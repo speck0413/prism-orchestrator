@@ -1,0 +1,32 @@
+# Rust / Tauri build artifacts
+/target
+src-tauri/gen
+
+# Node / Frontend build artifacts
+/dist
+/node_modules
+*.tsbuildinfo
+
+# Logs & Python bytecode
+*.log
+__pycache__/
+*.pyc
+
+# Playwright & E2E test outputs
+playwright-report/
+test-results/
+
+# PRISM runtime state, caches, and worktrees
+.prism/state/
+.prism/cache/
+.prism/worktrees/
+
+# PRISM generated review media & scratch capture outputs
+# (Keep review-manifest.json, demo-manifest.json, tickets-dag.json, uat-matrix.json, and review.config.toml tracked)
+.prism/reviews/**/*.wav
+.prism/reviews/**/*.webm
+.prism/reviews/**/playwright-output/
+.prism/uat-results/
+
+# Large demo media (kept locally, not versioned)
+demo/*.mp4

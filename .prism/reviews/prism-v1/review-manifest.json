@@ -1,0 +1,71 @@
+{
+  "milestone_id": "prism-v1",
+  "milestone_version": "v1.0.0",
+  "milestone_label": "PRISM v1 Complete Release",
+  "covered_tickets": [
+    "V1-01",
+    "V1-02",
+    "V1-03",
+    "V1-04",
+    "V1-05",
+    "V1-06",
+    "V1-07",
+    "V1-08"
+  ],
+  "playwright_script": "e2e/v1-full-walkthrough.spec.ts",
+  "capture_artifact": ".prism/reviews/prism-v1/capture.webm",
+  "review_artifact": ".prism/reviews/prism-v1/standup-review.webm",
+  "tts_engine": "kokoro",
+  "tts_voice": "af_heart",
+  "audio_muxed": true,
+  "narration_tracks": [
+    {
+      "ticket_id": "V1-01",
+      "title": "Project Home Hub & Multi-Project Explorer Switching",
+      "narration": "Home Hub loads multiple isolated projects into the left Explorer.",
+      "audio_path": ".prism/reviews/prism-v1/narration-v1-01.wav"
+    },
+    {
+      "ticket_id": "V1-02",
+      "title": "Unified 3-Step Setup Wizard Modal",
+      "narration": "The Setup Wizard runs Ask Planning Agent, harness checks, and PRD slices.",
+      "audio_path": ".prism/reviews/prism-v1/narration-v1-02.wav"
+    },
+    {
+      "ticket_id": "V1-03",
+      "title": "Planning Perspectives: Kanban, Gantt & Matrix",
+      "narration": "Kanban tooltips, orthogonal Gantt elbows, and Matrix map every vertical slice.",
+      "audio_path": ".prism/reviews/prism-v1/narration-v1-03.wav"
+    },
+    {
+      "ticket_id": "V1-04",
+      "title": "On-Demand Inspector, Escalations & Planning Chat",
+      "narration": "Inspector overrides policy models, dispatches Planning Chat, and resolves escalations.",
+      "audio_path": ".prism/reviews/prism-v1/narration-v1-04.wav"
+    },
+    {
+      "ticket_id": "V1-05",
+      "title": "Full Settings, Model Discovery & Dual State Machines",
+      "narration": "Settings configures harnesses, model probes, state diagrams, agent specs, and reviews.",
+      "audio_path": ".prism/reviews/prism-v1/narration-v1-05.wav"
+    },
+    {
+      "ticket_id": "V1-06",
+      "title": "Engineering Drawer & Embedded Monaco Editor",
+      "narration": "Double-clicking opens Monaco tabs while the drawer reveals Git diffs and audits.",
+      "audio_path": ".prism/reviews/prism-v1/narration-v1-06.wav"
+    },
+    {
+      "ticket_id": "V1-07",
+      "title": "Live Execution Controls & Stable/Experimental Launch",
+      "narration": "Command Bar Run, Pause, Resume, and Stable or Experimental Launch stream logs.",
+      "audio_path": ".prism/reviews/prism-v1/narration-v1-07.wav"
+    },
+    {
+      "ticket_id": "V1-08",
+      "title": "Light / Dark+ Theme Parity & 120px Chrome Budget",
+      "narration": "Light and Dark Plus themes preserve the 120-pixel chrome budget.",
+      "audio_path": ".prism/reviews/prism-v1/narration-v1-08.wav"
+    }
+  ]
+}

@@ -1,0 +1,337 @@
+# =============================================================================
+# PRISM — Local Orchestrator Configuration (prism.config.toml)
+# =============================================================================
+# Every setting here is 100% user-controllable. PRISM ships opinionated defaults
+# to facilitate efficient token use and repeatable design patterns—never lock-in.
+
+[harness]
+# Supported pluggable harnesses: "opencode" | "pi" | "claude" | "antigravity" | "codex" | "custom"
+active = "opencode"
+# Optional explicit path if not on $PATH
+# binary_path = "/usr/local/bin/opencode"
+
+# Claude Code only: value passed as `claude --permission-mode <value>`.
+# Unset, PRISM uses "acceptEdits": the agent may edit files, but any other tool call that needs
+# approval (running tests, builds, git, installs) is refused, because nobody is there to approve it.
+# Fully unattended ("dark factory") runs therefore need "bypassPermissions". That lets the agent run
+# ANY command and touch ANY file your user account can, with no prompt and no review: only enable it
+# in a workspace, container or VM where that is acceptable, and never where secrets or production
+# credentials are reachable.
+# claude_permission_mode = "bypassPermissions"
+
+# Claude Code only: lean launch. Adds `--strict-mcp-config --disable-slash-commands
+# --setting-sources project`, so user-level MCP servers, slash commands/skills and user settings are
+# not loaded into every message. Measured on a real run: the fixed overhead per Claude message drops
+# from ~29k tokens to ~8.7k tokens with these flags plus the `claude_tools` list below.
+# Set to false only if your agents need MCP servers (e.g. a browser MCP for the milestone E2E).
+claude_lean = true
+# Claude Code only: built-in tools the agent gets (`--tools Bash,Edit,...`). Every tool definition is
+# paid for on every message. An empty list does not pass the flag (all tools available).
+claude_tools = ["Bash", "Edit", "Read", "Write", "Glob", "Grep"]
+
+# Project-scoped Skills injected into the active harness (toggle per project to save tokens)
+skills = [
+  "prism-orchestrator-cli",
+  "grill-me",
+  "to-spec",
+  "to-tickets",
+]
+
+# Registered MCP servers (validated via Settings -> Harness Onboarding)
+mcp_servers = [
+  "filesystem",
+  "git-audit",
+  "playwright-e2e",
+]
+
+[planning]
+# Default model for Planning Mode (Discovery, Spec/PRD, and Kanban feedback chat).
+# Recommended: "claude-opus" or "claude-sonnet" if Claude available; "gemini-neon" if Gemini available.
+default_model = "claude-opus"
+
+# Smallest-model-first default for thin vertical slice execution tickets.
+default_execution_model = "claude-haiku"
+
+# Trigger deeper due diligence & module deconstruction on broad prompts (e.g., "clone Microsoft Office").
+generic_prompt_due_diligence = true
+
+# Automatically injected when a UI project does not specify a visual style.
+ui_default_profile = "facet-mui-vscode-dense"
+
+# How slices are tested:
+#   "e2e_only" (default)  implement -> qa -> milestone E2E. The implementer adds end-to-end/integration
+#                         tests with the slice; no test-first state, no unit tests.
+#   "tdd"                 test_author -> implement -> qa -> milestone E2E (failing tests first).
+# It selects the implementation machine PRISM generates when [state_machines.implementation] lists no
+# states, and the machine new projects are created with. The states written out below win.
+test_strategy = "e2e_only"
+
+# Requirements document agents are pointed at. Mentioned in prompts only when the file exists.
+spec_path = "docs/PRD.md"
+
+[context_limits]
+# Adjustable, model-aware context ceilings (tokens).
+# Note: Haiku's 100k cap avoids a 5x pricing cliff at 100k+ tokens.
+# Other models depend on prompt cache hit-rate curves; tune during initial scoping.
+default = 100000
+claude-haiku = 100000
+claude-sonnet = 150000
+"claude-agent/claude-sonnet-5" = 150000
+"claude-sonnet-5.5" = 150000
+claude-opus = 150000
+gemini-neon = 200000
+inkling-2-mini = 90000
+local-qwen = 64000
+
+[models]
+# Empty allowlist permits all discovered/configured models; denied is subtracted after allowlist.
+allowed = []
+denied = []
+# Optional custom CLI command for custom harnesses:
+# list_models_command = ["my-harness", "models", "--json"]
+
+[models.aliases]
+planning = "claude-agent/claude-sonnet-5"
+fast = "inkling-2-mini"
+e2e_vision = "claude-agent/claude-sonnet-5"
+
+[models.endpoints.inkling-2-mini]
+provider = "openai_compatible"
+display_name = "Inkling 2 Mini (local server)"
+base_url = "https://local-llm.example:18753/v1"
+model = "inkling-2-mini"
+family = "inkling"
+api_key_file = "~/.config/prism/local-llm-key"
+context_window = 131072
+max_output = 32768
+vision = true
+reasoning = true
+tools = true
+
+[runner]
+# Agent dispatches allowed per ticket in one run before it escalates with kind "step_cap".
+# Harness retries, provider back-off retries, merge-conflict requeues and merge-gate regressions
+# do not count against it.
+max_steps_per_ticket = 16
+# Waits (seconds) between retries when the harness fails because the provider is rate limited,
+# overloaded, out of quota or has an expired login. One retry per entry; after the last one the
+# ticket blocks with escalation kind "harness_unavailable".
+backoff_secs = [30, 120, 480]
+# Hard character budget for the ticket-board sections injected into every agent prompt ("Ticket
+# thread", "Parent handoffs", "In progress elsewhere"). Oldest thread entries are elided first; the
+# latest review and gate result are always kept. 0 disables the injection.
+thread_budget_chars = 6000
+# QA regressions of one ticket before it escalates with kind "rework_loop" (the planner then
+# re-scopes it) instead of being dispatched for another round. 0 disables the limit.
+max_qa_rounds = 3
+# Autonomous planner interventions per ticket or milestone. Between waves the planning model resolves
+# blocked tickets of kind escalate_to_planning / step_cap / merge_gate_failed /
+# required_command_failed / rework_loop / budget_exceeded and failed milestone E2E checks (resume,
+# amend, split, add fix tickets). After this many interventions, or when the planner asks for one,
+# the subject is left for a human. 0 disables the planner.
+max_replans_per_subject = 3
+# Optional spend cap per agent dispatch (Claude Code `--max-budget-usd`). A dispatch stopped by it
+# escalates with kind "budget_exceeded" (planner-resolvable, like the step cap).
+# max_budget_usd_per_dispatch = 5.0
+# Long-lived agent sessions. "resume": when the same role (implement, qa, test_author) is dispatched
+# again for a ticket, PRISM continues that agent's harness session and sends only a short delta
+# (review findings, gate output, planner/human notes) instead of briefing a fresh agent with the
+# whole prompt. "fresh": every dispatch is a new agent. The milestone E2E, the planner, tickets the
+# planner created or amended, and tickets whose worktree was recreated always start fresh. Resume
+# needs a harness with sessions: claude (--resume), opencode (--session), pi (--session-id).
+session_reuse = "resume"
+# A session idle for longer than this starts fresh. Claude Code caches prompts for 1 hour; past that
+# a resume re-reads the whole history at full price (measured a few minutes idle: 8301 tokens read
+# from cache, 479 written).
+resume_max_idle_secs = 3300
+# A session whose last dispatch reported more context than this starts fresh, so an oversized
+# history is not re-read on every turn.
+resume_max_context_tokens = 150000
+# Usage limits. An agent pair (harness + model) that fails with a usage / quota / rate-limit error
+# that outlasts `backoff_secs` is marked out of usage until the reset time its harness reports
+# ("Resets in 79h51m36s", "resets 6:50am (America/Chicago)"). Nothing is dispatched to it meanwhile:
+# its roles use their fallback (see [roles] and [[fallbacks]] below) or their tickets WAIT, and the
+# run stays alive. When the harness gives no reset time PRISM checks with a one-line prompt on this
+# schedule (seconds; the last value repeats).
+# usage_probe_secs = [300, 900, 1800]
+# Longest total wait for one pair (seconds, default 48h). Past it the waiting tickets block for a
+# human with kind "harness_unavailable". 0 = never wait.
+# max_usage_wait_secs = 172800
+# The moment a dispatch hits a usage limit its raw output is saved under
+# .prism/state/limit-captures/. With this set, one tiny prompt is also sent through this pair and
+# the capture records whether it has a separate or a shared allowance.
+# limit_cross_check = { harness = "opencode", model = "claude-agent/claude-haiku-5-5" }
+# Timeout (seconds) of one gate, setup or prerequisite command. Unset = 300. The environment
+# variable PRISM_CMD_TIMEOUT_SECS overrides it.
+# command_timeout_secs = 900
+
+# =============================================================================
+# Agents: which harness + model runs each role, and what takes over when it runs out
+# =============================================================================
+# [roles.<role>] names the agent of every state with that role (roles are the `role` of the states
+# below, plus `planner` for the autonomous planner and plan generation). `model` may be an alias.
+# Roles without an entry use [harness].active with the state's `model`, else the ticket's model.
+# A model you assign to a ticket yourself still wins for the implement-type state, and
+# `harness:model` there also picks the harness.
+#
+# [roles.implement]
+# harness = "claude"
+# model = "claude-haiku-5-5"
+# fallback = { harness = "opencode", model = "claude-agent/claude-haiku-5-5" }   # or: fallback = "none"
+#
+# [[fallbacks]] is a flat one-to-one table used by every role without its own `fallback`. A
+# fallback may have its own row (a chain); cycles are rejected by `prism validate`. `to = "none"`,
+# or no row at all, means: wait for usage to come back.
+#
+# [[fallbacks]]
+# harness = "claude"
+# model = "claude-haiku-5-5"
+# to = { harness = "opencode", model = "claude-agent/claude-haiku-5-5" }
+#
+# [[fallbacks]]
+# harness = "opencode"
+# model = "claude-agent/claude-haiku-5-5"
+# to = { harness = "opencode", model = "inkling-2-mini" }
+#
+# Binary of a harness other than the active one (the active one may keep [harness].binary_path):
+# [harnesses.claude]
+# binary_path = "/usr/local/bin/claude"
+
+[git]
+# Run parallel DAG workers in isolated git worktrees so agents never compete for files.
+use_worktrees = true
+worktree_root = ".prism/worktrees"
+# Tagged commits passing Vision E2E are launched by "Launch: Stable" mode.
+stable_tag_prefix = "prism-stable-"
+
+[ui]
+# Facet UI Shell parity: "light" | "dark+" (VS Code Dark+ palette)
+theme = "dark+"
+chrome_budget_px = 120
+# Ctrl+P primary (matches VS Code), Ctrl+K mirrored backup if Ctrl+P is reserved for Print.
+command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
+# Require clean 90-degree orthogonal elbow connectors on Gantt dependency lines.
+orthogonal_gantt_connectors = true
+
+[standup_review]
+# Opt-in automated milestone stand-up review reels (Playwright capture + TTS narration).
+enabled = false
+# Pluggable TTS engine: "kokoro" (default) | "mock"
+tts_engine = "kokoro"
+# Voice preset passed to the TTS engine
+tts_voice = "af_heart"
+# Output root directory for milestone review reels and manifests
+output_dir = ".prism/reviews"
+# Enforce programmatic coverage of every ticket in a milestone's required_tickets
+require_all_milestone_slices = true
+
+# =============================================================================
+# Dual State Machines (Fully customizable; policies:
+#   "back_any_forward_one" | "next_previous_only" | "to_any")
+# =============================================================================
+
+[state_machines.planning]
+policy = "back_any_forward_one"
+
+[[state_machines.planning.states]]
+id = "discovery"
+label = "Discovery (Grill me)"
+agent_spec = ".prism/agents/discovery-grill-me.md"
+
+[[state_machines.planning.states]]
+id = "spec_prd"
+label = "Specification & PRD"
+agent_spec = ".prism/agents/spec-architect.md"
+
+[[state_machines.planning.states]]
+id = "decomposition"
+label = "Vertical slice decomposition"
+agent_spec = ".prism/agents/slice-planner.md"
+
+[[state_machines.planning.states]]
+id = "user_approval"
+label = "User approval / Ready"
+# Human gate (no agent_spec)
+
+# Each implementation state has a `role`: any name. It selects the agent ([roles.<role>]) and keys
+# sessions and usage. Four names carry default behaviour, so states can be renamed freely:
+#   "test_author"   writes the failing tests first (tdd flow only); resumable
+#   "implement"     writes the code; rework_target = true, resumable
+#   "qa"            gates the slice before merge; merge_gate = true, resumable,
+#                   max_rounds = [runner].max_qa_rounds
+#   "milestone_e2e" scope = "milestone": runs once per milestone, never per slice
+# When `role` is omitted it defaults from the IDs make_it_red / make_it_green / perform_qa / vision_e2e.
+#
+# Optional keys that make other flows expressible (all default as described above):
+#   kind = "agent" | "commands" | "human_gate"
+#                     default: "agent" with an agent_spec, else "human_gate". A "commands" step
+#                     runs its required_commands / required_failing_commands with no agent; a
+#                     "human_gate" parks the ticket until `prism ticket approve <id>` or
+#                     `prism ticket reject <id> --note "..."`.
+#   rework_target     merge conflicts, merge-gate failures and review failures return here
+#   merge_gate        its required_commands are the default merge gate; passing it merges
+#   scope             "ticket" | "milestone" (at most one milestone state, and it comes last)
+#   resumable         continue this role's agent session on its next dispatch
+#   on_fail           state a failure of this one goes to (default: the nearest earlier
+#                     rework_target). A target LATER in the list is a repair step: skipped on the
+#                     way forward, run only after this state failed, and its advance returns here.
+#   max_rounds        failures of this state per ticket before it escalates (0 = unlimited)
+#   on_exhausted      "planner" (default: the planner re-scopes the ticket) | "human"
+#
+# Per-state gates that Rust (not the agent) enforces before accepting an `advance`:
+#   required_commands          must all exit 0
+#   required_failing_commands  must all exit NON-zero (proves the new tests really fail before the
+#                              implementation exists); otherwise the same state is dispatched again
+#
+# Default flow: e2e_only (see [planning].test_strategy).
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "implement"
+role = "implement"
+label = "Implement + E2E tests"
+agent_spec = ".prism/agents/e2e-implementer.md"
+
+[[state_machines.implementation.states]]
+id = "perform_qa"
+role = "qa"
+label = "QA (E2E coverage + red-team)"
+agent_spec = ".prism/agents/e2e-qa-reviewer.md"
+required_commands = ["cargo clippy -- -D warnings", "cargo test"]
+
+[[state_machines.implementation.states]]
+id = "vision_e2e"
+role = "milestone_e2e"
+label = "Milestone E2E & Stable release"
+agent_spec = ".prism/agents/vision-e2e.md"
+# required_commands here run in the milestone's temporary checkout before its tag is created.
+
+# --- Alternative: the tdd flow. Set [planning].test_strategy = "tdd" and replace the three states
+# --- above with these four.
+#
+# [[state_machines.implementation.states]]
+# id = "make_it_red"
+# role = "test_author"
+# label = "Make it red (TDD)"
+# agent_spec = ".prism/agents/tdd-author.md"
+# # required_failing_commands = ["cargo test"]
+#
+# [[state_machines.implementation.states]]
+# id = "make_it_green"
+# role = "implement"
+# label = "Make it green"
+# agent_spec = ".prism/agents/implementer.md"
+#
+# [[state_machines.implementation.states]]
+# id = "perform_qa"
+# role = "qa"
+# label = "Perform QA (Red-team + Linters)"
+# agent_spec = ".prism/agents/qa-style-reviewer.md"
+# required_commands = ["cargo clippy -- -D warnings", "cargo test"]
+#
+# [[state_machines.implementation.states]]
+# id = "vision_e2e"
+# role = "milestone_e2e"
+# label = "Vision E2E & Stable release"
+# agent_spec = ".prism/agents/vision-e2e.md"

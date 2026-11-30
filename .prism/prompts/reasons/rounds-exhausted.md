@@ -1,0 +1,1 @@
+'{{state.label}}' failed {{rounds}} time(s) for {{ticket.id}} (limit {{max_rounds}}); another round was not started. Last failure: {{last_failure}}

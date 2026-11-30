@@ -1,0 +1,108 @@
+# PRISM v1 Stand-Up Review Generation Config (opt-in enabled for prism-v1 reel)
+[harness]
+active = "opencode"
+skills = ["prism-orchestrator-cli", "grill-me", "to-spec", "to-tickets"]
+mcp_servers = ["filesystem", "git-audit", "playwright-e2e"]
+
+[planning]
+default_model = "claude-opus"
+default_execution_model = "claude-haiku"
+generic_prompt_due_diligence = true
+ui_default_profile = "facet-mui-vscode-dense"
+
+[context_limits]
+default = 100000
+claude-haiku = 100000
+claude-sonnet = 150000
+"claude-agent/claude-sonnet-5" = 150000
+"claude-sonnet-5.5" = 150000
+claude-opus = 150000
+gemini-neon = 200000
+inkling-2-mini = 90000
+local-qwen = 64000
+
+[models]
+allowed = []
+denied = []
+
+[models.aliases]
+planning = "claude-agent/claude-sonnet-5"
+fast = "inkling-2-mini"
+e2e_vision = "claude-agent/claude-sonnet-5"
+
+[models.endpoints.inkling-2-mini]
+provider = "openai_compatible"
+display_name = "Inkling 2 Mini (Tailnet)"
+base_url = "https://local-llm.example:18753/v1"
+model = "inkling-2-mini"
+family = "inkling"
+api_key_file = "~/.config/prism/local-llm-key"
+context_window = 131072
+max_output = 32768
+vision = true
+reasoning = true
+tools = true
+
+[git]
+use_worktrees = true
+worktree_root = ".prism/worktrees"
+stable_tag_prefix = "prism-stable-"
+
+[ui]
+theme = "dark+"
+chrome_budget_px = 120
+command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
+orthogonal_gantt_connectors = true
+
+[standup_review]
+enabled = true
+tts_engine = "kokoro"
+tts_voice = "af_heart"
+output_dir = ".prism/reviews"
+require_all_milestone_slices = true
+
+[state_machines.planning]
+policy = "back_any_forward_one"
+
+[[state_machines.planning.states]]
+id = "discovery"
+label = "Discovery (Grill me)"
+agent_spec = ".prism/agents/discovery-grill-me.md"
+
+[[state_machines.planning.states]]
+id = "spec_prd"
+label = "Specification & PRD"
+agent_spec = ".prism/agents/spec-architect.md"
+
+[[state_machines.planning.states]]
+id = "decomposition"
+label = "Vertical slice decomposition"
+agent_spec = ".prism/agents/slice-planner.md"
+
+[[state_machines.planning.states]]
+id = "user_approval"
+label = "User approval / Ready"
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "make_it_red"
+label = "Make it red (TDD)"
+agent_spec = ".prism/agents/tdd-author.md"
+
+[[state_machines.implementation.states]]
+id = "make_it_green"
+label = "Make it green"
+agent_spec = ".prism/agents/implementer.md"
+
+[[state_machines.implementation.states]]
+id = "perform_qa"
+label = "Perform QA (Red-team + Linters)"
+agent_spec = ".prism/agents/qa-style-reviewer.md"
+required_commands = ["cargo clippy -- -D warnings", "cargo test"]
+
+[[state_machines.implementation.states]]
+id = "vision_e2e"
+label = "Vision E2E & Stable release"
+agent_spec = ".prism/agents/vision-e2e.md"

@@ -1,0 +1,79 @@
+import { expect, test, type Page } from '@playwright/test';
+
+// First-run experience in the browser preview: a folder with no project, a damaged project, and the
+// size of the setup wizard on a big screen and at the smallest window.
+async function openFolder(page: Page, path: string) {
+  await page.goto('/');
+  await expect(page.getByTestId('facet-shell')).toBeVisible();
+  await page.getByTestId('activity-home-btn').click();
+  await page.getByTestId('home-open-folder-input').fill(path);
+  await page.getByTestId('home-open-folder-btn').click();
+}
+
+test.describe('First run: empty folder, damaged project, wizard size', () => {
+  test('a folder with no project shows a friendly empty state, not a raw error', async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await openFolder(page, '/home/demo/no-project');
+    await expect(page.getByTestId('empty-workspace-state')).toBeVisible();
+    await expect(page.getByTestId('empty-workspace-state')).toContainText('no project yet');
+    await expect(page.locator('body')).not.toContainText('Failed to load ticket DAG');
+    await expect(page.locator('body')).not.toContainText('os error 2');
+    await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: claude');
+
+    // Start here: the wizard opens with this folder and the Claude-first defaults.
+    await page.getByTestId('empty-workspace-new-project-btn').click();
+    await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
+    await expect(page.getByTestId('wizard-workspace-root')).toHaveValue('/home/demo/no-project');
+    await page.getByTestId('wizard-project-name').fill('Recipe Box');
+    await expect(page.getByTestId('wizard-workspace-root')).toHaveValue('/home/demo/no-project');
+
+    const box = await page.getByTestId('setup-wizard-modal').boundingBox();
+    expect(box!.width).toBeGreaterThanOrEqual(900);
+    expect(box!.width).toBeLessThanOrEqual(1100);
+    expect(box!.height).toBeGreaterThanOrEqual(700);
+  });
+
+  test('wizard defaults are Claude with the stronger and faster Claude models', async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await openFolder(page, '/home/demo/no-project');
+    await page.getByTestId('empty-workspace-new-project-btn').click();
+    await expect(page.getByTestId('wizard-planning-model-select')).toContainText('claude-sonnet-5-5');
+    await page.getByTestId('wizard-project-name').fill('Recipe Box');
+    await page.getByTestId('wizard-next-btn').click();
+    await expect(page.getByTestId('wizard-harness-select')).toContainText('claude');
+    await expect(page.getByTestId('wizard-execution-model-select')).toContainText('claude-haiku-5-5');
+  });
+
+  test('"Open another folder" leads to the folder picker', async ({ page }) => {
+    await openFolder(page, '/home/demo/no-project');
+    await page.getByTestId('empty-workspace-open-btn').click();
+    await expect(page.getByTestId('home-open-folder-input')).toBeVisible();
+  });
+
+  test('a damaged project is reported in plain words with details tucked away', async ({ page }) => {
+    await openFolder(page, '/home/demo/broken-project');
+    await expect(page.getByTestId('empty-workspace-state')).toHaveCount(0);
+    await expect(page.getByTestId('workspace-error')).toContainText('could not open this project');
+    await expect(page.getByTestId('workspace-error-details')).toHaveCount(0);
+    await page.getByTestId('workspace-error-details-toggle').click();
+    await expect(page.getByTestId('workspace-error-details')).toContainText('tickets-dag.json');
+    await expect(page.getByTestId('workspace-error-details')).toContainText('expected value');
+  });
+
+  test('the wizard fits at the 1024x640 minimum window', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 640 });
+    await page.goto('/');
+    await expect(page.getByTestId('facet-shell')).toBeVisible();
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('command-palette-input').fill('Setup Wizard');
+    await page.keyboard.press('Enter');
+    const modal = page.getByTestId('setup-wizard-modal');
+    await expect(modal).toBeVisible();
+    const box = await modal.boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(1024);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(640);
+    await expect(page.getByTestId('wizard-next-btn')).toBeInViewport();
+  });
+});

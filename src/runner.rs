@@ -1,0 +1,8675 @@
+use crate::agents::{
+    capture_usage_limit, choose_agent, probe_delay_secs, probe_pair, resolve_role_agent,
+    resolve_state_agent, usage_limit_from_error, AgentChoice, HarnessRegistry, ResolvedAgent,
+    SingleAdapterRegistry, UsageLimit, PHASE_USAGE_PROBE,
+};
+use crate::board::{
+    append_board_entry, board_cursor, compact_board, milestone_subject, read_board,
+    render_prompt_sections_with, render_resume_sections_with, BoardEntry, BoardKind, ThreadContext,
+};
+use crate::config::{split_harness_model, AgentPair, ConfigError, PrismConfig, SessionReuse};
+use crate::dag::{
+    Assignee, DagError, DagLoadError, ReleaseMilestone, Ticket, TicketDag, TicketStatus,
+};
+use crate::harness::{
+    resolve_model_catalog_cached_or_configured, validate_model_selection, HarnessAdapter,
+    HarnessError, HarnessInvocation, HarnessOutput, SessionSupport, TokenUsage,
+};
+use crate::planner::{
+    apply_plan, build_planner_prompt, parse_planner_plan, PlanOutcome, PlanSubject,
+    PlannerPromptInput,
+};
+use crate::process_util::shutdown_requested;
+use crate::prompts::{render as render_prompt, Data as PromptData};
+pub use crate::run_control::{
+    active_run_pid, append_inbox_request, drain_inbox, inbox_path, run_lock_path, ControlRequest,
+    RunLock, INBOX_REL_PATH, RUN_LOCK_REL_PATH,
+};
+use crate::standup::{
+    build_tts_adapter, default_manifest_path, generate_milestone_review, CliPlaywrightAdapter,
+    MockPlaywrightAdapter, PlaywrightCaptureAdapter, StandupError,
+};
+use crate::state_machine::{
+    fail_target_index, is_repair_step, AgentSignal, MachineKind, OnExhausted, StateDefinition,
+    StateMachine, StateMachineError, StateRole, StepKind,
+};
+use crate::worktree::{WorktreeError, WorktreeManager};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+
+/// Relative path under the workspace root for crash-recoverable orchestrator run state.
+pub const RUN_STATE_REL_PATH: &str = ".prism/state/run-state.json";
+
+/// Relative path under the workspace root of the append-only log holding every run event.
+pub const EVENTS_LOG_REL_PATH: &str = ".prism/state/events.jsonl";
+
+/// Most recent events kept inside `run-state.json`; the full history lives in `events.jsonl`.
+pub const MAX_EVENTS_IN_RUN_STATE: usize = 500;
+
+/// Case-insensitive markers in a failed harness's output that mean the model provider is
+/// temporarily unavailable (rate limited, overloaded, out of quota, or login expired). Such
+/// failures are retried with `[runner].backoff_secs` instead of blocking the ticket at once.
+pub const PROVIDER_UNAVAILABLE_MARKERS: &[&str] = &[
+    "rate limit",
+    "rate_limit",
+    "429",
+    "too many requests",
+    "overloaded",
+    "usage limit",
+    "quota",
+    "service unavailable",
+    "authentication_error",
+    "invalid api key",
+    "token has expired",
+    "unauthorized",
+];
+
+/// Default maximum autonomous planner interventions per ticket or milestone before it is left for
+/// a human (`[runner].max_replans_per_subject`).
+pub const MAX_REPLANS_PER_SUBJECT: u32 = 3;
+
+/// Maximum post-merge gate failures per ticket before the planner is asked to re-scope it.
+const MAX_MERGE_GATE_FAILURES: u32 = 3;
+
+/// Escalation kinds the autonomous planner resolves without a human. Every other kind
+/// (`blocked`, `harness_unavailable`, `worker_panic`, `worker_error`) waits for a human.
+pub const PLANNER_RESOLVABLE_KINDS: &[&str] = &[
+    "escalate_to_planning",
+    "step_cap",
+    "merge_gate_failed",
+    "required_command_failed",
+    "rework_loop",
+    "budget_exceeded",
+];
+
+/// Board/usage role of the autonomous planner.
+pub const PLANNER_ROLE: &str = "planner";
+
+/// Board role of entries PRISM writes itself.
+pub const ORCHESTRATOR_ROLE: &str = "orchestrator";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Idle,
+    Running,
+    Paused,
+    Blocked,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EscalationRecord {
+    pub ticket_id: String,
+    /// `"escalate_to_planning"` | `"blocked"` | `"required_command_failed"` | `"step_cap"` |
+    /// `"merge_gate_failed"` | `"rework_loop"` | `"budget_exceeded"` | `"harness_unavailable"` |
+    /// `"worker_panic"` | `"worker_error"` (see [`PLANNER_RESOLVABLE_KINDS`])
+    pub kind: String,
+    pub target_planning_state: Option<String>,
+    pub reason: String,
+    pub resolved: bool,
+    pub resolution_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandExecutionLog {
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEvent {
+    pub timestamp_epoch_secs: u64,
+    pub ticket_id: Option<String>,
+    pub milestone_id: Option<String>,
+    /// `"state_transition"` | `"command_exit"` | `"escalation"` | `"milestone_e2e"` | `"merge"` | `"info"` |
+    /// `"error"` | `"usage"` (one per completed agent dispatch, carrying `usage`) | `"planner"`
+    /// (one per decision of the autonomous planner)
+    pub event_type: String,
+    pub state: Option<String>,
+    pub model: Option<String>,
+    pub command: Option<String>,
+    pub exit_code: Option<i32>,
+    pub tokens: Option<usize>,
+    /// Token usage of the agent dispatch this event reports (only on `"usage"` events).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsage>,
+    /// True when `usage` was guessed from text length because the harness reported none.
+    #[serde(default)]
+    pub estimated: bool,
+    /// On the `"usage"` event of a ticket dispatch: whether it resumed an agent session, and how
+    /// long that session had been idle. With `usage.cache_read_input_tokens` and
+    /// `usage.cache_creation_input_tokens` this gives the cache-hit ratio of resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionUse>,
+    /// On `"usage"` events: the harness + model pair that actually ran the dispatch, and whether
+    /// it was a fallback for an exhausted pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentUse>,
+    /// On `"usage"` events (and, with the per-file map, `"run_config"` events): the fingerprint of
+    /// the configuration that produced the dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<crate::fingerprint::ConfigRecord>,
+    pub message: String,
+}
+
+/// The pair that ran one dispatch (see [`RunEvent::agent`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentUse {
+    pub harness: String,
+    pub model: String,
+    /// True when the dispatch ran on a fallback pair because the role's own pair was out of usage.
+    #[serde(default)]
+    pub fallback: bool,
+}
+
+impl AgentUse {
+    pub fn new(pair: &AgentPair, fallback: bool) -> Self {
+        Self {
+            harness: pair.harness.clone(),
+            model: pair.model.clone(),
+            fallback,
+        }
+    }
+}
+
+/// An agent pair that ran out of usage, and what waits for it (`RunState::waiting_for_usage`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWait {
+    pub pair: AgentPair,
+    /// When the pair was first found exhausted.
+    pub since_epoch_secs: u64,
+    /// When the harness said the allowance resets, if it said.
+    #[serde(default)]
+    pub resume_at_epoch_secs: Option<u64>,
+    /// When PRISM next checks the pair with a one-line probe.
+    pub next_probe_at_epoch_secs: u64,
+    /// The harness's own words.
+    pub reason: String,
+    /// Probes made so far.
+    #[serde(default)]
+    pub probes: u32,
+    /// True once `[runner].max_usage_wait_secs` has passed: work that needs this pair now blocks
+    /// for a human instead of waiting. Probing continues.
+    #[serde(default)]
+    pub gave_up: bool,
+    /// Tickets waiting for this pair right now.
+    #[serde(default)]
+    pub tickets: Vec<String>,
+}
+
+/// The usage wait of one ticket (`TicketRunState::waiting_for_usage`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketUsageWait {
+    pub harness: String,
+    pub model: String,
+    pub since_epoch_secs: u64,
+    #[serde(default)]
+    pub resume_at_epoch_secs: Option<u64>,
+}
+
+/// A human's decision on a ticket parked at a human gate, until the runner acts on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateDecision {
+    pub state_id: String,
+    pub approved: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// How one dispatch used an agent session (see [`RunEvent::session`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionUse {
+    /// True when the dispatch continued an earlier session with a delta prompt.
+    pub resumed: bool,
+    /// Seconds since the resumed session was last used (`None` for a fresh dispatch).
+    #[serde(default)]
+    pub idle_secs: Option<u64>,
+    /// Session the dispatch ran in, when the harness has sessions.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// One live agent session of a ticket (one per state role).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub session_id: String,
+    pub last_used_epoch_secs: u64,
+    /// Dispatches that ran in this session so far.
+    pub dispatches: u32,
+    /// Approximate context size after its last dispatch (see `TokenUsage::context_tokens`).
+    pub last_context_tokens: u64,
+    /// Model the session runs on; a session is never resumed on a different model.
+    #[serde(default)]
+    pub model: String,
+    /// Harness the session lives in; a session is never resumed across harnesses.
+    #[serde(default)]
+    pub harness: String,
+    /// Newest board entry the agent had been shown; a resume sends only what came after it.
+    #[serde(default)]
+    pub board_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TicketRunState {
+    pub ticket_id: String,
+    pub status: TicketStatus,
+    pub state_machine: StateMachine,
+    pub resolved_model: String,
+    pub worktree_branch: Option<String>,
+    pub worktree_path: Option<String>,
+    pub context_tokens: usize,
+    pub attempts: usize,
+    pub escalation: Option<EscalationRecord>,
+    #[serde(default)]
+    pub pending_resolution_note: Option<String>,
+    #[serde(default)]
+    pub last_command_logs: Vec<CommandExecutionLog>,
+    /// Post-merge gate failures for this ticket (see `[git].merge_gate_commands`).
+    #[serde(default)]
+    pub merge_gate_failures: u32,
+    /// Times QA has sent this ticket back since it was last (re)planned (see `[runner].max_qa_rounds`).
+    #[serde(default)]
+    pub qa_rounds: u32,
+    /// Summary of the last accepted advance out of the implement-role state (the merge handoff).
+    #[serde(default)]
+    pub last_implement_summary: Option<String>,
+    /// Live agent sessions of this ticket, keyed by state role (`implement`, `qa`, `test_author`).
+    #[serde(default)]
+    pub sessions: HashMap<String, SessionRecord>,
+    /// Failures per state ID since the ticket was last (re)planned (see a state's `max_rounds`).
+    /// The legacy `qa` role counts in `qa_rounds` instead.
+    #[serde(default)]
+    pub fail_rounds: HashMap<String, u32>,
+    /// For a repair step entered because another state failed: repair state ID -> the state its
+    /// `advance` returns to.
+    #[serde(default)]
+    pub repair_return: HashMap<String, String>,
+    /// A human gate decision the runner has not acted on yet.
+    #[serde(default)]
+    pub gate_decision: Option<GateDecision>,
+    /// Set while the ticket is parked at a human gate: the ID of that state.
+    #[serde(default)]
+    pub awaiting_approval: Option<String>,
+    /// Set while the ticket waits for an exhausted agent pair to come back.
+    #[serde(default)]
+    pub waiting_for_usage: Option<TicketUsageWait>,
+    /// True while the rework-target state resolves a merge conflict: its summary then does not
+    /// replace the implementer's own handoff summary.
+    #[serde(default)]
+    pub conflict_rework: bool,
+    /// Prerequisites this ticket needs that are missing on this computer; while it is not empty
+    /// the ticket waits for the person (status `awaiting_human`).
+    #[serde(default)]
+    pub missing_prerequisites: Vec<String>,
+}
+
+/// The ticket's assigned model with aliases resolved (a `harness:` prefix is not part of it).
+fn ticket_model(config: &PrismConfig, ticket: &Ticket) -> String {
+    config.resolve_model_alias(split_harness_model(&ticket.model_assignment.model).1)
+}
+
+/// Fresh run state for `ticket`: the configured implementation machine positioned at the
+/// ticket's `implementation_state` (or its first state when that ID is unknown).
+pub fn new_ticket_run_state(
+    ticket: &Ticket,
+    config: &PrismConfig,
+) -> Result<TicketRunState, RunnerError> {
+    let mut sm = StateMachine::new(
+        MachineKind::Implementation,
+        config.state_machines.implementation.policy,
+        config.state_machines.implementation.states.clone(),
+    )?;
+    if let Ok(idx) = sm.index_of(&ticket.implementation_state) {
+        sm.current_index = idx;
+    }
+    Ok(TicketRunState {
+        ticket_id: ticket.id.clone(),
+        status: ticket.status,
+        state_machine: sm,
+        resolved_model: ticket_model(config, ticket),
+        worktree_branch: ticket.worktree_branch.clone(),
+        worktree_path: None,
+        context_tokens: ticket.model_assignment.context_tokens,
+        attempts: 0,
+        escalation: None,
+        pending_resolution_note: None,
+        last_command_logs: Vec::new(),
+        merge_gate_failures: 0,
+        qa_rounds: 0,
+        last_implement_summary: None,
+        sessions: HashMap::new(),
+        fail_rounds: HashMap::new(),
+        repair_return: HashMap::new(),
+        gate_decision: None,
+        awaiting_approval: None,
+        waiting_for_usage: None,
+        conflict_rework: false,
+        missing_prerequisites: Vec::new(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunState {
+    pub run_id: String,
+    pub status: RunStatus,
+    pub dag_path: String,
+    pub domain_profile: String,
+    pub max_parallel: usize,
+    pub integration_branch: String,
+    pub started_at_epoch_secs: u64,
+    pub updated_at_epoch_secs: u64,
+    pub pause_requested: bool,
+    pub tickets: HashMap<String, TicketRunState>,
+    #[serde(default)]
+    pub milestones_completed: Vec<String>,
+    #[serde(default)]
+    pub events: Vec<RunEvent>,
+    /// Milestone Vision E2E failures awaiting the autonomous planner (it adds fix tickets).
+    #[serde(default)]
+    pub pending_milestone_replans: Vec<MilestoneReplan>,
+    /// Planner interventions so far, keyed by ticket ID or `milestone:<id>`.
+    #[serde(default)]
+    pub replan_attempts: HashMap<String, u32>,
+    /// Token usage summed per resolved model ID.
+    #[serde(default)]
+    pub usage_by_model: HashMap<String, TokenUsage>,
+    /// Token usage summed per state role (`test_author`, `implement`, `qa`, `milestone_e2e`,
+    /// `planner`; `other` for states without a role).
+    #[serde(default)]
+    pub usage_by_role: HashMap<String, TokenUsage>,
+    /// Subjects (ticket ID or `milestone:<id>`) the autonomous planner handed to a human or gave
+    /// up on, with the reason. The planner never touches them again until a human resolves them.
+    #[serde(default)]
+    pub needs_human: HashMap<String, String>,
+    /// Why the planner's last plan for a subject was rejected; fed back on its next attempt.
+    #[serde(default)]
+    pub planner_feedback: HashMap<String, String>,
+    /// Token usage summed per harness that actually ran the dispatches.
+    #[serde(default)]
+    pub usage_by_harness: HashMap<String, TokenUsage>,
+    /// Token usage of the dispatches that ran on a fallback pair.
+    #[serde(default)]
+    pub usage_on_fallback: TokenUsage,
+    /// Agent pairs that are out of usage right now, and the work waiting for each.
+    #[serde(default)]
+    pub waiting_for_usage: Vec<UsageWait>,
+    /// Prerequisites of the plan that were missing when the run last started.
+    #[serde(default)]
+    pub missing_prerequisites: Vec<String>,
+    /// Fingerprint of the configuration of the last dispatch; a `run_config` event is recorded
+    /// whenever it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_config_fingerprint: Option<String>,
+    /// Every configuration fingerprint already described by a `run_config` event in this run, so
+    /// roles that alternate (implement, review, implement) do not repeat the same file map.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_config_fingerprints: Vec<String>,
+    /// Tickets whose agent is running right now (in this process only; never persisted).
+    #[serde(skip)]
+    pub dispatching: HashSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneReplan {
+    pub milestone_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunnerOptions {
+    pub dag_path: Option<PathBuf>,
+    pub config_path: Option<PathBuf>,
+    pub max_parallel: usize,
+    pub pause_flag: Option<Arc<AtomicBool>>,
+}
+
+impl Default for RunnerOptions {
+    fn default() -> Self {
+        Self {
+            dag_path: None,
+            config_path: None,
+            max_parallel: 2,
+            pause_flag: None,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum RunnerError {
+    #[error("{0}")]
+    Config(#[from] ConfigError),
+    #[error("{0}")]
+    DagLoad(#[from] DagLoadError),
+    #[error("DAG validation failed: {0}")]
+    DagValidation(#[from] DagError),
+    #[error("state machine error: {0}")]
+    StateMachine(#[from] StateMachineError),
+    #[error("worktree error: {0}")]
+    Worktree(#[from] WorktreeError),
+    #[error("harness error: {0}")]
+    Harness(#[from] HarnessError),
+    #[error("stand-up review error: {0}")]
+    Standup(#[from] StandupError),
+    #[error("git command `{command}` failed: {stderr}")]
+    Git { command: String, stderr: String },
+    #[error("state persistence IO error at '{path}': {source}")]
+    StateIo {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("state persistence JSON error at '{path}': {source}")]
+    StateJson {
+        path: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("unknown ticket '{0}' in run state")]
+    UnknownTicket(String),
+    #[error("max_parallel must be at least 1")]
+    InvalidMaxParallel,
+    #[error("another PRISM run is already active for this workspace (pid {pid})")]
+    AlreadyRunning { pid: u32 },
+    #[error("{0}")]
+    TicketAction(String),
+}
+
+/// Deterministic boundary for executing state `required_commands` (tests/linters).
+pub trait CommandRunner: Send + Sync {
+    fn run_command(&self, command: &str, working_dir: &Path) -> CommandExecutionLog;
+}
+
+/// Default shell command runner executing commands via `sh -c` (or `cmd /C` on Windows).
+#[derive(Debug, Default, Clone)]
+pub struct ShellCommandRunner;
+
+impl CommandRunner for ShellCommandRunner {
+    fn run_command(&self, command: &str, working_dir: &Path) -> CommandExecutionLog {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", command]).current_dir(working_dir);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", command]).current_dir(working_dir);
+            c
+        };
+
+        let timeout = crate::process_util::command_timeout();
+        match crate::process_util::run_command_isolated(&mut cmd, Some(timeout), None) {
+            Ok(out) => {
+                let exit_code = out.exit_code();
+                let success = out.success();
+                let raw_stderr = if out.timed_out {
+                    format!(
+                        "command `{command}` timed out after {}s and its process group was terminated\n{}",
+                        timeout.as_secs(),
+                        out.stderr
+                    )
+                } else {
+                    out.stderr
+                };
+                CommandExecutionLog {
+                    command: command.to_string(),
+                    exit_code,
+                    success,
+                    stdout: truncate_output(&out.stdout, 2048),
+                    stderr: truncate_output(&raw_stderr, 2048),
+                }
+            }
+            Err(err) => CommandExecutionLog {
+                command: command.to_string(),
+                exit_code: None,
+                success: false,
+                stdout: String::new(),
+                stderr: format!("failed to spawn command: {err}"),
+            },
+        }
+    }
+}
+
+/// Keep the END of command output (test runners print failure summaries last).
+fn tail_output(s: &str, max_len: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() <= max_len {
+        return trimmed.to_string();
+    }
+    let mut start = trimmed.len() - max_len;
+    while !trimmed.is_char_boundary(start) && start < trimmed.len() {
+        start += 1;
+    }
+    format!("(truncated)…{}", &trimmed[start..])
+}
+
+/// Commands for the post-merge gate: `[git].merge_gate_commands`, else the QA-role state's required commands.
+fn merge_gate_commands(config: &PrismConfig) -> Vec<String> {
+    if !config.git.merge_gate_commands.is_empty() {
+        return config.git.merge_gate_commands.clone();
+    }
+    config
+        .state_machines
+        .implementation
+        .states
+        .iter()
+        .find(|s| !s.is_milestone_scope() && s.is_merge_gate())
+        .map(|s| s.required_commands.clone())
+        .unwrap_or_default()
+}
+
+/// Lock a mutex, recovering the data if another thread panicked while holding it. Run state is
+/// persisted after every mutation, so continuing with the last written value is always safe.
+fn lock_state<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Index of the state merge conflicts and merge-gate failures send a ticket to: the nearest
+/// rework target at or before the current state, else the first one anywhere, else the state
+/// before the current one.
+fn rework_index(sm: &StateMachine) -> usize {
+    let current = sm.current_index.min(sm.states.len().saturating_sub(1));
+    (0..=current)
+        .rev()
+        .find(|i| sm.states[*i].is_rework_target() && !sm.states[*i].is_milestone_scope())
+        .or_else(|| {
+            sm.states
+                .iter()
+                .position(|s| s.is_rework_target() && !s.is_milestone_scope())
+        })
+        .unwrap_or_else(|| sm.current_index.saturating_sub(1))
+}
+
+/// ID of the state [`rework_index`] names.
+fn implement_state_id(sm: &StateMachine) -> String {
+    sm.states[rework_index(sm)].id.clone()
+}
+
+/// Index of the state a failure of the current state sends the ticket to (its `on_fail`, else the
+/// nearest earlier rework target, else the previous state). `None` when there is nowhere else to
+/// go: the same state answers its own failure.
+fn failure_route_index(sm: &StateMachine, kind: StepKind) -> Option<usize> {
+    let current = sm.current_index;
+    fail_target_index(&sm.states, current)
+        .or_else(|| {
+            // An agent's `regress` without a rework target goes one state back, as it always did.
+            (kind == StepKind::Agent)
+                .then(|| current.checked_sub(1))
+                .flatten()
+        })
+        .filter(|idx| *idx != current && !sm.states[*idx].is_milestone_scope())
+}
+
+/// `2026-11-30 06:50 UTC` for an epoch time (messages only).
+pub fn format_epoch_utc(epoch_secs: u64) -> String {
+    let days = (epoch_secs / 86_400) as i64;
+    let secs_of_day = epoch_secs % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60
+    )
+}
+
+/// The "until ..." part of a usage wait: the resume time when known, else the next probe.
+fn usage_wait_until(workspace_root: &Path, resume_at: Option<u64>, next_probe_at: u64) -> String {
+    match resume_at {
+        Some(at) => rec(
+            workspace_root,
+            "wait_until_time",
+            &[("time", format_epoch_utc(at))],
+        ),
+        None => rec(
+            workspace_root,
+            "wait_until_unknown",
+            &[("next_check", format_epoch_utc(next_probe_at))],
+        ),
+    }
+}
+
+/// True when a failed harness's output carries one of [`PROVIDER_UNAVAILABLE_MARKERS`].
+pub fn is_provider_unavailable(output: &str) -> bool {
+    let haystack = output.to_ascii_lowercase();
+    PROVIDER_UNAVAILABLE_MARKERS
+        .iter()
+        .any(|marker| haystack.contains(marker))
+}
+
+/// True for a non-zero harness exit whose output says the provider is unavailable.
+fn harness_error_is_provider_unavailable(err: &HarnessError) -> bool {
+    match err {
+        HarnessError::NonZeroExit { stdout, stderr, .. } => {
+            is_provider_unavailable(stdout)
+                || is_provider_unavailable(stderr)
+                || usage_limit_from_error(err, now_epoch_secs()).is_some()
+        }
+        _ => usage_limit_from_error(err, now_epoch_secs()).is_some(),
+    }
+}
+
+/// Cooperative stop conditions checked by the scheduler and every worker.
+struct StopSignal<'a> {
+    /// In-process pause flag supplied by the caller (desktop app).
+    pause_flag: Option<&'a Arc<AtomicBool>>,
+    /// Set when a pause request arrives through the inbox from another process.
+    inbox_pause: &'a AtomicBool,
+}
+
+impl StopSignal<'_> {
+    fn requested(&self) -> bool {
+        is_paused(self.pause_flag)
+            || self.inbox_pause.load(Ordering::SeqCst)
+            || shutdown_requested()
+    }
+}
+
+/// Sleep for `duration`, waking early if a pause or shutdown is requested.
+fn sleep_unless_stopped(duration: Duration, stop: &StopSignal<'_>) {
+    let deadline = std::time::Instant::now() + duration;
+    while !stop.requested() {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(200)));
+    }
+}
+
+fn truncate_output(s: &str, max_len: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() <= max_len {
+        trimmed.to_string()
+    } else {
+        let mut end = max_len;
+        while !trimmed.is_char_boundary(end) && end > 0 {
+            end -= 1;
+        }
+        format!("{}…(truncated)", &trimmed[..end])
+    }
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Canonical path to `<workspace_root>/.prism/state/run-state.json`.
+pub fn run_state_path(workspace_root: &Path) -> PathBuf {
+    workspace_root.join(RUN_STATE_REL_PATH)
+}
+
+/// Load persisted `RunState` from `.prism/state/run-state.json` if it exists.
+pub fn load_run_state(workspace_root: &Path) -> Result<Option<RunState>, RunnerError> {
+    let path = run_state_path(workspace_root);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|source| RunnerError::StateIo {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let state: RunState = serde_json::from_str(&raw).map_err(|source| RunnerError::StateJson {
+        path: path.display().to_string(),
+        source,
+    })?;
+    Ok(Some(state))
+}
+
+/// Atomically persist `RunState` to `.prism/state/run-state.json`.
+pub fn save_run_state(workspace_root: &Path, state: &RunState) -> Result<PathBuf, RunnerError> {
+    let path = run_state_path(workspace_root);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| RunnerError::StateIo {
+            path: parent.display().to_string(),
+            source,
+        })?;
+    }
+    let serialized =
+        serde_json::to_string_pretty(state).map_err(|source| RunnerError::StateJson {
+            path: path.display().to_string(),
+            source,
+        })?;
+    crate::fs_util::atomic_write(&path, format!("{serialized}\n").as_bytes()).map_err(
+        |source| RunnerError::StateIo {
+            path: path.display().to_string(),
+            source,
+        },
+    )?;
+    Ok(path)
+}
+
+/// Canonical path to `<workspace_root>/.prism/state/events.jsonl` (one JSON `RunEvent` per line).
+pub fn events_log_path(workspace_root: &Path) -> PathBuf {
+    workspace_root.join(EVENTS_LOG_REL_PATH)
+}
+
+/// Record a run event: append it to `events.jsonl` (the complete history) and keep only the most
+/// recent [`MAX_EVENTS_IN_RUN_STATE`] in `state.events`, so `run-state.json` stays small.
+pub fn record_event(
+    workspace_root: &Path,
+    state: &mut RunState,
+    event: RunEvent,
+) -> Result<(), RunnerError> {
+    let path = events_log_path(workspace_root);
+    let io_err = |source: std::io::Error| RunnerError::StateIo {
+        path: path.display().to_string(),
+        source,
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(io_err)?;
+    }
+    let mut line = serde_json::to_string(&event).map_err(|source| RunnerError::StateJson {
+        path: path.display().to_string(),
+        source,
+    })?;
+    line.push('\n');
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+        .map_err(io_err)?;
+    std::io::Write::write_all(&mut file, line.as_bytes()).map_err(io_err)?;
+
+    state.events.push(event);
+    if state.events.len() > MAX_EVENTS_IN_RUN_STATE {
+        let excess = state.events.len() - MAX_EVENTS_IN_RUN_STATE;
+        state.events.drain(..excess);
+    }
+    Ok(())
+}
+
+/// Initialize an idle `RunState` snapshot from the current workspace DAG and config without executing.
+pub fn init_run_state_from_workspace(
+    workspace_root: &Path,
+    dag: &TicketDag,
+    dag_path: &Path,
+    config: &PrismConfig,
+    max_parallel: usize,
+) -> Result<RunState, RunnerError> {
+    let now = now_epoch_secs();
+    let integration_branch = detect_git_branch(workspace_root).unwrap_or_else(|_| "master".into());
+    let mut tickets = HashMap::new();
+
+    for ticket in &dag.tickets {
+        let mut ts = new_ticket_run_state(ticket, config)?;
+        if ticket.status == TicketStatus::Blocked {
+            ts.escalation = Some(EscalationRecord {
+                ticket_id: ticket.id.clone(),
+                kind: "blocked".to_string(),
+                target_planning_state: Some("spec_prd".to_string()),
+                reason: rec(workspace_root, "reason_blocked_in_plan", &[]).to_string(),
+                resolved: false,
+                resolution_note: None,
+            });
+        }
+        tickets.insert(ticket.id.clone(), ts);
+    }
+
+    let milestones_completed = dag
+        .milestones
+        .iter()
+        .filter(|m| m.vision_e2e_passed)
+        .map(|m| m.id.clone())
+        .collect();
+
+    Ok(RunState {
+        last_config_fingerprint: None,
+        seen_config_fingerprints: Vec::new(),
+        run_id: format!("run-{now}"),
+        status: RunStatus::Idle,
+        dag_path: dag_path.display().to_string(),
+        domain_profile: dag.resolved_domain_profile().to_string(),
+        max_parallel: max_parallel.max(1),
+        integration_branch,
+        started_at_epoch_secs: now,
+        updated_at_epoch_secs: now,
+        pause_requested: false,
+        tickets,
+        milestones_completed,
+        events: Vec::new(),
+        pending_milestone_replans: Vec::new(),
+        replan_attempts: HashMap::new(),
+        usage_by_model: HashMap::new(),
+        usage_by_role: HashMap::new(),
+        needs_human: HashMap::new(),
+        planner_feedback: HashMap::new(),
+        usage_by_harness: HashMap::new(),
+        usage_on_fallback: TokenUsage::default(),
+        waiting_for_usage: Vec::new(),
+        missing_prerequisites: Vec::new(),
+        dispatching: HashSet::new(),
+    })
+}
+
+fn info_event(ticket_id: Option<&str>, event_type: &str, message: String) -> RunEvent {
+    RunEvent {
+        config: None,
+        timestamp_epoch_secs: now_epoch_secs(),
+        ticket_id: ticket_id.map(str::to_string),
+        milestone_id: None,
+        event_type: event_type.into(),
+        state: None,
+        model: None,
+        command: None,
+        exit_code: None,
+        tokens: None,
+        usage: None,
+        session: None,
+        agent: None,
+        estimated: false,
+        message,
+    }
+}
+
+/// Apply `prism ticket submit` in memory: a human finished a human-assigned ticket. Their work is
+/// committed on the ticket branch, recorded as an `attempt` by `human` with the files git reports,
+/// and the ticket moves to the QA state so the normal QA agent, gates and merge apply.
+fn apply_ticket_submission(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    state: &mut RunState,
+    dag: &mut TicketDag,
+    ticket_id: &str,
+    summary: &str,
+) -> Result<(), RunnerError> {
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return Err(RunnerError::TicketAction(
+            "a submission needs a summary of what was done".into(),
+        ));
+    }
+    let title = ticket_title(dag, ticket_id);
+    let ts = state
+        .tickets
+        .get_mut(ticket_id)
+        .ok_or_else(|| RunnerError::UnknownTicket(ticket_id.to_string()))?;
+    if ts.status != TicketStatus::AwaitingHuman {
+        return Err(RunnerError::TicketAction(format!(
+            "ticket {ticket_id} is {}, not awaiting_human; there is nothing to submit",
+            ts.status.as_str()
+        )));
+    }
+    if !ts.missing_prerequisites.is_empty() {
+        return Err(RunnerError::TicketAction(format!(
+            "ticket {ticket_id} waits for tools that are not installed ({}); install them (`prism doctor` lists what is missing) and start the run again",
+            ts.missing_prerequisites.join(", ")
+        )));
+    }
+    if let Some(gate) = ts.awaiting_approval.as_deref() {
+        return Err(RunnerError::TicketAction(format!(
+            "ticket {ticket_id} is waiting for approval at '{gate}', not for submitted work; use `prism ticket approve {ticket_id}` or `prism ticket reject {ticket_id} --note \"...\"`"
+        )));
+    }
+    let wt_path = ts
+        .worktree_path
+        .as_deref()
+        .map(PathBuf::from)
+        .or_else(|| {
+            WorktreeManager::new(workspace_root, &config.git.worktree_root)
+                .worktree_path_for(ticket_id)
+                .ok()
+        })
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| {
+            RunnerError::TicketAction(format!(
+                "the worktree of ticket {ticket_id} no longer exists; run `prism run` to prepare it again"
+            ))
+        })?;
+    let current = ts.state_machine.current_index;
+    let target = (current + 1..ts.state_machine.states.len())
+        .find(|idx| {
+            let s = &ts.state_machine.states[*idx];
+            s.is_merge_gate() && !s.is_milestone_scope()
+        })
+        .or_else(|| (current + 1 < ts.state_machine.states.len()).then_some(current + 1))
+        .ok_or_else(|| {
+            RunnerError::TicketAction(format!(
+                "the implementation state machine has no state after '{}' to review ticket {ticket_id}",
+                ts.state_machine.current_state().id
+            ))
+        })?;
+
+    let changed_files = changed_files_in_worktree(&wt_path, workspace_root);
+    let wt_nm = wt_path.join("node_modules");
+    if let Ok(meta) = std::fs::symlink_metadata(&wt_nm) {
+        if meta.file_type().is_symlink() {
+            let _ = std::fs::remove_file(&wt_nm);
+        }
+    }
+    commit_worktree_changes(&wt_path, &format!("feat({ticket_id}): {title} (human)"))?;
+
+    let from_id = ts.state_machine.current_state().id.clone();
+    let to_id = ts.state_machine.states[target].id.clone();
+    ts.state_machine.current_index = target;
+    ts.state_machine
+        .history
+        .push(crate::state_machine::TransitionRecord {
+            from_state: from_id.clone(),
+            to_state: to_id.clone(),
+            reason: rec(
+                workspace_root,
+                "human_submitted",
+                &[("summary", summary.to_string())],
+            ),
+            escalated: false,
+        });
+    ts.status = if ts.state_machine.current_state().is_merge_gate() {
+        TicketStatus::InQa
+    } else {
+        TicketStatus::InProgress
+    };
+    ts.last_implement_summary = Some(summary.to_string());
+    ts.pending_resolution_note = None;
+    let status = ts.status;
+    if let Some(ticket) = dag.tickets.iter_mut().find(|t| t.id == ticket_id) {
+        ticket.status = status;
+        ticket.implementation_state = to_id.clone();
+    }
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket_id,
+            BoardKind::Attempt,
+            "human",
+            rec(
+                workspace_root,
+                "attempt_human",
+                &[("summary", summary.to_string())],
+            ),
+        )
+        .state(from_id.clone())
+        .meta("signal", "advance")
+        .meta("changed_files", changed_files),
+    );
+    if state.status == RunStatus::Paused || state.status == RunStatus::Blocked {
+        state.status = RunStatus::Paused;
+    }
+    state.updated_at_epoch_secs = now_epoch_secs();
+    let mut event = info_event(
+        Some(ticket_id),
+        "state_transition",
+        format!("{from_id} -> {to_id}: submitted by a human: {summary}"),
+    );
+    event.state = Some(to_id);
+    record_event(workspace_root, state, event)
+}
+
+/// Apply `prism ticket assign` in memory. `model` = `None` assigns the ticket to a human;
+/// `Some(model_or_alias)` assigns it to that model after the `[models]` policy check.
+fn apply_ticket_assignment(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    state: &mut RunState,
+    dag: &mut TicketDag,
+    ticket_id: &str,
+    model: Option<&str>,
+) -> Result<(), RunnerError> {
+    if state.dispatching.contains(ticket_id) {
+        return Err(RunnerError::TicketAction(format!(
+            "ticket {ticket_id} is mid-dispatch (an agent is working on it right now); assign it again when that dispatch has finished"
+        )));
+    }
+    let ticket = dag
+        .tickets
+        .iter_mut()
+        .find(|t| t.id == ticket_id)
+        .ok_or_else(|| RunnerError::UnknownTicket(ticket_id.to_string()))?;
+    if ticket.status.is_done() {
+        return Err(RunnerError::TicketAction(format!(
+            "ticket {ticket_id} is {} and cannot be reassigned",
+            ticket.status.as_str()
+        )));
+    }
+    let description = match model.map(str::trim) {
+        Some(model) => {
+            let catalog = resolve_model_catalog_cached_or_configured(workspace_root, config);
+            // `harness:model` also chooses the harness; only the model part is a model.
+            let (harness, model_part) = split_harness_model(model);
+            validate_model_selection(
+                &config.models_config(),
+                &catalog.effective_models,
+                model_part,
+            )
+            .map_err(|e| RunnerError::TicketAction(format!("cannot assign {ticket_id}: {e}")))?;
+            let model_owned = match harness {
+                Some(harness) => format!("{harness}:{model_part}"),
+                None => model_part.to_string(),
+            };
+            let model = model_owned.as_str();
+            ticket.model_assignment.model = model.to_string();
+            ticket.model_assignment.user_override = true;
+            ticket.model_assignment.rationale = "Assigned by the user.".to_string();
+            ticket.assignee = Assignee::Model;
+            if ticket.status == TicketStatus::AwaitingHuman {
+                // An agent picks up where the human left off.
+                ticket.status = TicketStatus::InProgress;
+            }
+            let status = ticket.status;
+            if let Some(ts) = state.tickets.get_mut(ticket_id) {
+                ts.resolved_model = config.resolve_model_alias(model_part);
+                ts.status = status;
+                // Sessions belong to the previous assignee's model.
+                ts.sessions.clear();
+            }
+            rec(
+                workspace_root,
+                "assignee_model",
+                &[("model", model.to_string())],
+            )
+        }
+        None => {
+            ticket.assignee = Assignee::Human;
+            if let Some(ts) = state.tickets.get_mut(ticket_id) {
+                ts.sessions.clear();
+            }
+            rec(workspace_root, "assignee_human", &[])
+        }
+    };
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket_id,
+            BoardKind::Decision,
+            "human",
+            rec(
+                workspace_root,
+                "assigned",
+                &[("description", description.to_string())],
+            ),
+        )
+        .meta("assignee", if model.is_some() { "model" } else { "human" }),
+    );
+    state.updated_at_epoch_secs = now_epoch_secs();
+    record_event(
+        workspace_root,
+        state,
+        info_event(
+            Some(ticket_id),
+            "info",
+            format!("Ticket {ticket_id} assigned to {description}."),
+        ),
+    )
+}
+
+/// Load what a ticket command needs when no run is active.
+fn load_for_ticket_command(
+    workspace_root: &Path,
+) -> Result<(PrismConfig, PathBuf, TicketDag, RunState), RunnerError> {
+    let config = PrismConfig::load_from_file(workspace_root.join("prism.config.toml"))?;
+    let dag_path = default_dag_path(workspace_root);
+    let dag = TicketDag::load_from_file(&dag_path)?;
+    let state = match load_run_state(workspace_root)? {
+        Some(existing) => existing,
+        None => init_run_state_from_workspace(workspace_root, &dag, &dag_path, &config, 2)?,
+    };
+    Ok((config, dag_path, dag, state))
+}
+
+/// A human submits their work on a human-assigned ticket (`prism ticket submit`).
+///
+/// Returns `Ok(true)` when applied now. While a run is active the request is queued in the inbox
+/// and applied by the runner (`Ok(false)`); a problem is then reported as a run event and on the
+/// ticket's board thread.
+pub fn submit_ticket(
+    workspace_root: &Path,
+    ticket_id: &str,
+    summary: &str,
+) -> Result<bool, RunnerError> {
+    if active_run_pid(workspace_root).is_some() {
+        append_inbox_request(
+            workspace_root,
+            &ControlRequest::SubmitTicket {
+                ticket_id: ticket_id.to_string(),
+                summary: summary.trim().to_string(),
+            },
+        )?;
+        return Ok(false);
+    }
+    let (config, dag_path, mut dag, mut state) = load_for_ticket_command(workspace_root)?;
+    apply_ticket_submission(
+        workspace_root,
+        &config,
+        &mut state,
+        &mut dag,
+        ticket_id,
+        summary,
+    )?;
+    dag.save_to_file(&dag_path)?;
+    save_run_state(workspace_root, &state)?;
+    Ok(true)
+}
+
+/// Assign a ticket to a model (`Some(model_or_alias)`) or to a human (`None`)
+/// (`prism ticket assign`). Same return convention as [`submit_ticket`].
+pub fn assign_ticket(
+    workspace_root: &Path,
+    ticket_id: &str,
+    model: Option<&str>,
+) -> Result<bool, RunnerError> {
+    if active_run_pid(workspace_root).is_some() {
+        append_inbox_request(
+            workspace_root,
+            &ControlRequest::AssignTicket {
+                ticket_id: ticket_id.to_string(),
+                model: model.map(|m| m.trim().to_string()),
+            },
+        )?;
+        return Ok(false);
+    }
+    let (config, dag_path, mut dag, mut state) = load_for_ticket_command(workspace_root)?;
+    if !state.tickets.contains_key(ticket_id) {
+        return Err(RunnerError::UnknownTicket(ticket_id.to_string()));
+    }
+    apply_ticket_assignment(
+        workspace_root,
+        &config,
+        &mut state,
+        &mut dag,
+        ticket_id,
+        model,
+    )?;
+    dag.save_to_file(&dag_path)?;
+    save_run_state(workspace_root, &state)?;
+    Ok(true)
+}
+
+/// Request a cooperative pause on the workspace's `RunState`.
+///
+/// While a run is active (in this or another process) the request is queued in
+/// `.prism/state/inbox.jsonl` and the runner pauses itself; the returned state is the last
+/// persisted snapshot with `pause_requested` set. With no active run the persisted state is
+/// updated directly.
+pub fn request_pause_run(workspace_root: &Path) -> Result<RunState, RunnerError> {
+    let mut state = match load_run_state(workspace_root)? {
+        Some(existing) => existing,
+        None => {
+            let config = PrismConfig::load_from_file(workspace_root.join("prism.config.toml"))?;
+            let dag_path = default_dag_path(workspace_root);
+            let dag = TicketDag::load_from_file(&dag_path)?;
+            init_run_state_from_workspace(workspace_root, &dag, &dag_path, &config, 2)?
+        }
+    };
+    state.pause_requested = true;
+
+    if active_run_pid(workspace_root).is_some() {
+        // The active runner is the single writer of run-state.json; hand the request to it.
+        append_inbox_request(workspace_root, &ControlRequest::Pause)?;
+        return Ok(state);
+    }
+
+    if state.status == RunStatus::Running || state.status == RunStatus::Idle {
+        state.status = RunStatus::Paused;
+    }
+    state.updated_at_epoch_secs = now_epoch_secs();
+    record_event(
+        workspace_root,
+        &mut state,
+        info_event(
+            None,
+            "info",
+            "Pause requested by user; active wave will halt cleanly.".into(),
+        ),
+    )?;
+    save_run_state(workspace_root, &state)?;
+    Ok(state)
+}
+
+/// Clear a paused `EscalateToPlanning` or `Blocked` state for a ticket so the runner can resume it.
+///
+/// While a run is active (in this or another process) the request is queued in
+/// `.prism/state/inbox.jsonl` and applied by the runner to its in-memory state at its next
+/// scheduling iteration; the returned state is then the last persisted snapshot, NOT yet showing
+/// the resolution. With no active run the DAG and run state files are updated directly.
+pub fn resolve_ticket_escalation(
+    workspace_root: &Path,
+    ticket_id: &str,
+    resolution_note: &str,
+    resume_state: Option<&str>,
+    dag_override: Option<&Path>,
+) -> Result<RunState, RunnerError> {
+    let config = PrismConfig::load_from_file(workspace_root.join("prism.config.toml"))?;
+    let dag_path = dag_override
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_dag_path(workspace_root));
+    let mut dag = TicketDag::load_from_file(&dag_path)?;
+
+    let mut state = match load_run_state(workspace_root)? {
+        Some(existing) => existing,
+        None => init_run_state_from_workspace(workspace_root, &dag, &dag_path, &config, 2)?,
+    };
+    if !state.tickets.contains_key(ticket_id) {
+        return Err(RunnerError::UnknownTicket(ticket_id.to_string()));
+    }
+
+    if active_run_pid(workspace_root).is_some() {
+        // The active runner would overwrite a direct edit with its in-memory copy.
+        append_inbox_request(
+            workspace_root,
+            &ControlRequest::ResolveEscalation {
+                ticket_id: ticket_id.to_string(),
+                resolution_note: resolution_note.trim().to_string(),
+                resume_state: resume_state.map(str::to_string),
+            },
+        )?;
+        return Ok(state);
+    }
+
+    apply_escalation_resolution(
+        workspace_root,
+        &mut state,
+        &mut dag,
+        ticket_id,
+        resolution_note,
+        resume_state,
+    )?;
+    dag.save_to_file(&dag_path)?;
+    save_run_state(workspace_root, &state)?;
+    Ok(state)
+}
+
+/// Clear a ticket's escalation and requeue it, in memory only (no events, no files). Returns the
+/// state the ticket resumes in. Shared by human resolutions and the autonomous planner.
+///
+/// Also resets the per-ticket loop counters that cause blocks (`qa_rounds`, `merge_gate_failures`)
+/// and takes the ticket off the waiting-for-a-human list.
+pub(crate) fn resolve_escalation_in_memory(
+    state: &mut RunState,
+    dag: &mut TicketDag,
+    ticket_id: &str,
+    resolution_note: &str,
+    resume_state: Option<&str>,
+) -> Result<String, RunnerError> {
+    let t_state = state
+        .tickets
+        .get_mut(ticket_id)
+        .ok_or_else(|| RunnerError::UnknownTicket(ticket_id.to_string()))?;
+
+    t_state.state_machine.clear_escalation();
+    if let Some(target_state_id) = resume_state.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(idx) = t_state.state_machine.index_of(target_state_id) {
+            t_state.state_machine.current_index = idx;
+        }
+    } else if t_state.state_machine.current_state().is_merge_gate()
+        && t_state
+            .escalation
+            .as_ref()
+            .map(|e| e.kind == "required_command_failed")
+            .unwrap_or(false)
+    {
+        // A failed QA gate goes back to the implementer rather than re-running QA unchanged.
+        t_state.state_machine.current_index = rework_index(&t_state.state_machine);
+    }
+
+    if let Some(ref mut esc) = t_state.escalation {
+        esc.resolved = true;
+        esc.resolution_note = Some(resolution_note.trim().to_string());
+    }
+    t_state.pending_resolution_note = Some(resolution_note.trim().to_string());
+    t_state.status = TicketStatus::Queued;
+    t_state.qa_rounds = 0;
+    t_state.fail_rounds.clear();
+    t_state.merge_gate_failures = 0;
+    t_state.gate_decision = None;
+    t_state.awaiting_approval = None;
+    t_state.waiting_for_usage = None;
+    let next_state_id = t_state.state_machine.current_state().id.clone();
+
+    // Mirror resumed status back into tickets-dag.json
+    if let Some(ticket) = dag.tickets.iter_mut().find(|t| t.id == ticket_id) {
+        ticket.status = TicketStatus::Queued;
+        ticket.implementation_state = next_state_id.clone();
+    }
+    state.needs_human.remove(ticket_id);
+    state.planner_feedback.remove(ticket_id);
+    state.updated_at_epoch_secs = now_epoch_secs();
+    if state.status == RunStatus::Blocked {
+        state.status = RunStatus::Paused;
+    }
+    Ok(next_state_id)
+}
+
+/// Apply a human's escalation resolution to in-memory run state and DAG (shared by the direct
+/// path and the runner's inbox). Callers persist both afterwards.
+fn apply_escalation_resolution(
+    workspace_root: &Path,
+    state: &mut RunState,
+    dag: &mut TicketDag,
+    ticket_id: &str,
+    resolution_note: &str,
+    resume_state: Option<&str>,
+) -> Result<(), RunnerError> {
+    let next_state_id =
+        resolve_escalation_in_memory(state, dag, ticket_id, resolution_note, resume_state)?;
+    // A human decision gives the planner a fresh allowance for this ticket.
+    state.replan_attempts.remove(ticket_id);
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket_id,
+            BoardKind::Decision,
+            "human",
+            rec(
+                workspace_root,
+                "escalation_resolved",
+                &[
+                    ("next_state_id", next_state_id.to_string()),
+                    ("a0", resolution_note.trim().to_string()),
+                ],
+            ),
+        )
+        .state(next_state_id.clone()),
+    );
+    let mut event = info_event(
+        Some(ticket_id),
+        "escalation",
+        format!(
+            "Escalation resolved for {ticket_id}: {}",
+            resolution_note.trim()
+        ),
+    );
+    event.state = Some(next_state_id);
+    record_event(workspace_root, state, event)
+}
+
+/// Append an entry to the ticket board. The board is advisory memory: a failed write must never
+/// stop a run, so the error is only reported on stderr.
+fn post_board(workspace_root: &Path, entry: BoardEntry) -> Option<BoardEntry> {
+    match append_board_entry(workspace_root, entry) {
+        Ok(stored) => Some(stored),
+        Err(err) => {
+            eprintln!("prism: could not write to the ticket board: {err}");
+            None
+        }
+    }
+}
+
+/// Clear a milestone the autonomous planner gave up on, in memory: its end-to-end check becomes
+/// eligible again and the planner gets a fresh allowance.
+fn apply_milestone_resolution(
+    workspace_root: &Path,
+    state: &mut RunState,
+    milestone_id: &str,
+    resolution_note: &str,
+) -> Result<(), RunnerError> {
+    let subject = milestone_subject(milestone_id);
+    state
+        .pending_milestone_replans
+        .retain(|r| r.milestone_id != milestone_id);
+    state.needs_human.remove(&subject);
+    state.planner_feedback.remove(&subject);
+    state.replan_attempts.remove(&subject);
+    if state.status == RunStatus::Blocked {
+        state.status = RunStatus::Paused;
+    }
+    state.updated_at_epoch_secs = now_epoch_secs();
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            subject,
+            BoardKind::Decision,
+            "human",
+            rec(
+                workspace_root,
+                "milestone_resolved",
+                &[("a0", resolution_note.trim().to_string())],
+            ),
+        ),
+    );
+    let mut event = info_event(
+        None,
+        "escalation",
+        format!(
+            "Milestone {milestone_id} block resolved: {}",
+            resolution_note.trim()
+        ),
+    );
+    event.milestone_id = Some(milestone_id.to_string());
+    record_event(workspace_root, state, event)
+}
+
+/// Resolve a milestone that is waiting for a human (the planner gave up on it or its end-to-end
+/// agent reported `blocked`). Its end-to-end check is dispatched again by the next run.
+///
+/// While a run is active the request is queued in the inbox and applied by the runner.
+pub fn resolve_milestone_block(
+    workspace_root: &Path,
+    milestone_id: &str,
+    resolution_note: &str,
+) -> Result<(), RunnerError> {
+    if active_run_pid(workspace_root).is_some() {
+        return append_inbox_request(
+            workspace_root,
+            &ControlRequest::ResolveMilestone {
+                milestone_id: milestone_id.to_string(),
+                resolution_note: resolution_note.trim().to_string(),
+            },
+        );
+    }
+    let Some(mut state) = load_run_state(workspace_root)? else {
+        return Ok(());
+    };
+    apply_milestone_resolution(workspace_root, &mut state, milestone_id, resolution_note)?;
+    save_run_state(workspace_root, &state)?;
+    Ok(())
+}
+
+/// Add a comment to the ticket board. While a run is active the comment goes through the inbox,
+/// so the runner stays the single writer of workspace state; otherwise it is appended directly.
+pub fn post_board_comment(
+    workspace_root: &Path,
+    subject: &str,
+    body: &str,
+    author_role: &str,
+    author_model: Option<&str>,
+    state_id: Option<&str>,
+) -> Result<bool, RunnerError> {
+    if active_run_pid(workspace_root).is_some() {
+        append_inbox_request(
+            workspace_root,
+            &ControlRequest::BoardComment {
+                subject: subject.to_string(),
+                body: body.to_string(),
+                author_role: author_role.to_string(),
+                author_model: author_model.map(str::to_string),
+                state_id: state_id.map(str::to_string),
+            },
+        )?;
+        return Ok(false);
+    }
+    let mut entry = BoardEntry::new(subject, BoardKind::Comment, author_role, body);
+    entry.author_model = author_model.map(str::to_string);
+    entry.state_id = state_id.map(str::to_string);
+    append_board_entry(workspace_root, entry).map_err(|source| RunnerError::StateIo {
+        path: crate::board::board_path(workspace_root)
+            .display()
+            .to_string(),
+        source,
+    })?;
+    Ok(true)
+}
+
+/// Drain `.prism/state/inbox.jsonl` under the state lock and apply each request to the runner's
+/// in-memory state, then persist. Returns how many requests were taken.
+///
+/// `honour_pause` is false for the first drain of a run: a pause still queued from a previous run
+/// must not stop the new one.
+fn apply_inbox_requests(
+    workspace_root: &Path,
+    dag_path: &Path,
+    config: &PrismConfig,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    inbox_pause: &AtomicBool,
+    honour_pause: bool,
+) -> Result<usize, RunnerError> {
+    let mut guard = lock_state(state_lock);
+    let requests = drain_inbox(workspace_root)?;
+    if requests.is_empty() {
+        return Ok(0);
+    }
+    let (ref mut rs, ref mut dag) = *guard;
+    let count = requests.len();
+    for request in requests {
+        match request {
+            Ok(ControlRequest::Pause) => {
+                let message = if honour_pause {
+                    inbox_pause.store(true, Ordering::SeqCst);
+                    "Pause requested via inbox; in-flight agent steps will finish, then the run pauses."
+                } else {
+                    "Ignored a pause request left over from a previous run."
+                };
+                record_event(
+                    workspace_root,
+                    rs,
+                    info_event(None, "info", message.to_string()),
+                )?;
+            }
+            Ok(ControlRequest::ResolveEscalation {
+                ticket_id,
+                resolution_note,
+                resume_state,
+            }) => {
+                let status = rs.tickets.get(&ticket_id).map(|t| t.status);
+                match status {
+                    Some(TicketStatus::Blocked | TicketStatus::Queued) => {
+                        apply_escalation_resolution(
+                            workspace_root,
+                            rs,
+                            dag,
+                            &ticket_id,
+                            &resolution_note,
+                            resume_state.as_deref(),
+                        )?;
+                        // The resolved ticket is schedulable again in this same run.
+                        if rs.status != RunStatus::Running {
+                            rs.status = RunStatus::Running;
+                        }
+                    }
+                    Some(other) => record_event(
+                        workspace_root,
+                        rs,
+                        info_event(
+                            Some(&ticket_id),
+                            "info",
+                            format!(
+                                "Ignored escalation resolution for {ticket_id}: ticket is {other:?}, not blocked."
+                            ),
+                        ),
+                    )?,
+                    None => record_event(
+                        workspace_root,
+                        rs,
+                        info_event(
+                            None,
+                            "error",
+                            format!("Ignored escalation resolution for unknown ticket '{ticket_id}'."),
+                        ),
+                    )?,
+                }
+            }
+            Ok(ControlRequest::RecordStandupArtifact {
+                milestone_id,
+                artifact_rel,
+            }) => {
+                if let Some(m) = dag.milestones.iter_mut().find(|m| m.id == milestone_id) {
+                    m.standup_review_artifact = Some(artifact_rel);
+                }
+            }
+            Ok(ControlRequest::BoardComment {
+                subject,
+                body,
+                author_role,
+                author_model,
+                state_id,
+            }) => {
+                let mut entry = BoardEntry::new(subject, BoardKind::Comment, author_role, body);
+                entry.author_model = author_model;
+                entry.state_id = state_id;
+                post_board(workspace_root, entry);
+            }
+            Ok(
+                request @ (ControlRequest::SubmitTicket { .. }
+                | ControlRequest::AssignTicket { .. }
+                | ControlRequest::GateDecision { .. }),
+            ) => {
+                let (ticket_id, what, result) = match &request {
+                    ControlRequest::GateDecision {
+                        ticket_id,
+                        approved,
+                        note,
+                    } => (
+                        ticket_id.clone(),
+                        if *approved { "approval" } else { "rejection" },
+                        apply_gate_decision(workspace_root, rs, dag, ticket_id, *approved, note),
+                    ),
+                    ControlRequest::SubmitTicket { ticket_id, summary } => (
+                        ticket_id.clone(),
+                        "submission",
+                        apply_ticket_submission(
+                            workspace_root,
+                            config,
+                            rs,
+                            dag,
+                            ticket_id,
+                            summary,
+                        ),
+                    ),
+                    ControlRequest::AssignTicket { ticket_id, model } => (
+                        ticket_id.clone(),
+                        "assignment",
+                        apply_ticket_assignment(
+                            workspace_root,
+                            config,
+                            rs,
+                            dag,
+                            ticket_id,
+                            model.as_deref(),
+                        ),
+                    ),
+                    _ => unreachable!("matched above"),
+                };
+                match result {
+                    Ok(()) => {
+                        if rs.status != RunStatus::Running {
+                            rs.status = RunStatus::Running;
+                        }
+                    }
+                    Err(err) => {
+                        // The requester is another process: tell it where it will look.
+                        let message = rec(
+                            workspace_root,
+                            "request_rejected",
+                            &[
+                                ("what", rec(workspace_root, &format!("what.{what}"), &[])),
+                                ("ticket_id", ticket_id.to_string()),
+                                ("err", err.to_string()),
+                            ],
+                        );
+                        if rs.tickets.contains_key(&ticket_id) {
+                            post_board(
+                                workspace_root,
+                                BoardEntry::new(
+                                    ticket_id.clone(),
+                                    BoardKind::Comment,
+                                    ORCHESTRATOR_ROLE,
+                                    message.clone(),
+                                )
+                                .meta("outcome", "rejected"),
+                            );
+                        }
+                        record_event(
+                            workspace_root,
+                            rs,
+                            info_event(Some(&ticket_id), "error", message),
+                        )?;
+                    }
+                }
+            }
+            Ok(ControlRequest::ResolveMilestone {
+                milestone_id,
+                resolution_note,
+            }) => {
+                apply_milestone_resolution(workspace_root, rs, &milestone_id, &resolution_note)?;
+                if rs.status != RunStatus::Running {
+                    rs.status = RunStatus::Running;
+                }
+            }
+            Err(raw) => record_event(
+                workspace_root,
+                rs,
+                info_event(
+                    None,
+                    "error",
+                    format!(
+                        "Ignored malformed inbox request: {}",
+                        truncate_output(&raw, 200)
+                    ),
+                ),
+            )?,
+        }
+    }
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    save_run_state(workspace_root, rs)?;
+    dag.save_to_file(dag_path)?;
+    Ok(count)
+}
+
+/// Record a milestone's generated stand-up review artifact in the ticket DAG.
+///
+/// While a run is active the update is queued in the inbox (the runner owns the DAG file) and
+/// `Ok(false)` is returned; otherwise `dag` is updated and saved atomically and `Ok(true)` returned.
+pub fn record_standup_artifact(
+    workspace_root: &Path,
+    dag_path: &Path,
+    dag: &mut TicketDag,
+    milestone_id: &str,
+    artifact_rel: &str,
+) -> Result<bool, RunnerError> {
+    if active_run_pid(workspace_root).is_some() {
+        append_inbox_request(
+            workspace_root,
+            &ControlRequest::RecordStandupArtifact {
+                milestone_id: milestone_id.to_string(),
+                artifact_rel: artifact_rel.to_string(),
+            },
+        )?;
+        return Ok(false);
+    }
+    if let Some(milestone) = dag.milestones.iter_mut().find(|m| m.id == milestone_id) {
+        milestone.standup_review_artifact = Some(artifact_rel.to_string());
+        dag.save_to_file(dag_path)?;
+    }
+    Ok(true)
+}
+
+fn default_dag_path(workspace_root: &Path) -> PathBuf {
+    let primary = workspace_root.join(".prism").join("tickets-dag.json");
+    if primary.is_file() {
+        primary
+    } else {
+        workspace_root.join("tickets-dag.json")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Usage availability
+// ---------------------------------------------------------------------------------------------
+
+fn find_usage_wait<'a>(
+    config: &PrismConfig,
+    rs: &'a RunState,
+    pair: &AgentPair,
+) -> Option<&'a UsageWait> {
+    let wanted = config.canonical_pair(pair);
+    rs.waiting_for_usage
+        .iter()
+        .find(|w| config.canonical_pair(&w.pair) == wanted)
+}
+
+/// The pair to dispatch `agent` to right now, given which pairs are out of usage.
+fn choose_for(config: &PrismConfig, rs: &RunState, agent: &ResolvedAgent) -> AgentChoice {
+    choose_agent(config, agent, &|pair| {
+        find_usage_wait(config, rs, pair).is_some()
+    })
+}
+
+/// Record that `pair` is out of usage (a no-op when it already is). Returns the wait entry.
+fn mark_pair_exhausted(
+    rs: &mut RunState,
+    config: &PrismConfig,
+    pair: &AgentPair,
+    limit: &UsageLimit,
+) -> UsageWait {
+    if let Some(existing) = find_usage_wait(config, rs, pair) {
+        return existing.clone();
+    }
+    let runner_cfg = config.runner_config();
+    let now = now_epoch_secs();
+    let next_probe = limit
+        .resume_at_epoch_secs
+        .filter(|at| *at > now)
+        .unwrap_or_else(|| now + probe_delay_secs(&runner_cfg.usage_probe_secs, 0));
+    let wait = UsageWait {
+        pair: config.canonical_pair(pair),
+        since_epoch_secs: now,
+        resume_at_epoch_secs: limit.resume_at_epoch_secs,
+        next_probe_at_epoch_secs: next_probe,
+        reason: limit.reason.clone(),
+        probes: 0,
+        gave_up: runner_cfg.max_usage_wait_secs == 0,
+        tickets: Vec::new(),
+    };
+    rs.waiting_for_usage.push(wait.clone());
+    wait
+}
+
+/// The agent a ticket's current state needs and what it would do if dispatched now. `None` when
+/// the state needs no agent (a commands step, a human gate, a human assignee, the milestone tail).
+fn ticket_agent_choice(
+    config: &PrismConfig,
+    rs: &RunState,
+    ticket: &Ticket,
+    ts: &TicketRunState,
+) -> Option<AgentChoice> {
+    let state = ts.state_machine.current_state();
+    if state.is_milestone_scope() || state.step_kind() != StepKind::Agent {
+        return None;
+    }
+    if ticket.assignee == Assignee::Human
+        && (state.is_rework_target() || state.has_role(StateRole::TestAuthor))
+    {
+        return None;
+    }
+    let agent = resolve_state_agent(config, state, ticket);
+    Some(choose_for(config, rs, &agent))
+}
+
+/// Put a ticket into (or keep it in) the waiting-for-usage condition: marker on the ticket, the
+/// ticket listed on the pair's wait entry, and, the first time, a board entry plus a run event.
+fn note_ticket_waiting(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    rs: &mut RunState,
+    ticket_id: &str,
+    waiting_on: &AgentPair,
+) -> Result<(), RunnerError> {
+    let Some(wait) = find_usage_wait(config, rs, waiting_on).cloned() else {
+        return Ok(());
+    };
+    for entry in rs.waiting_for_usage.iter_mut() {
+        if entry.pair == wait.pair {
+            if !entry.tickets.iter().any(|t| t == ticket_id) {
+                entry.tickets.push(ticket_id.to_string());
+            }
+        } else {
+            entry.tickets.retain(|t| t != ticket_id);
+        }
+    }
+    let marker = TicketUsageWait {
+        harness: wait.pair.harness.clone(),
+        model: wait.pair.model.clone(),
+        since_epoch_secs: now_epoch_secs(),
+        resume_at_epoch_secs: wait.resume_at_epoch_secs,
+    };
+    let Some(ts) = rs.tickets.get_mut(ticket_id) else {
+        return Ok(());
+    };
+    let already = ts
+        .waiting_for_usage
+        .as_ref()
+        .is_some_and(|m| m.harness == marker.harness && m.model == marker.model);
+    if already {
+        if let Some(existing) = ts.waiting_for_usage.as_mut() {
+            existing.resume_at_epoch_secs = marker.resume_at_epoch_secs;
+        }
+        return Ok(());
+    }
+    let state_id = ts.state_machine.current_state().id.clone();
+    ts.waiting_for_usage = Some(marker);
+    let message = rec(
+        workspace_root,
+        "usage_waiting",
+        &[
+            ("ticket_id", ticket_id.to_string()),
+            (
+                "a0",
+                usage_wait_until(
+                    workspace_root,
+                    wait.resume_at_epoch_secs,
+                    wait.next_probe_at_epoch_secs,
+                )
+                .to_string(),
+            ),
+            ("a1", wait.pair.label().to_string()),
+            ("a2", truncate_output(&wait.reason, 300).to_string()),
+        ],
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket_id,
+            BoardKind::Comment,
+            ORCHESTRATOR_ROLE,
+            message.clone(),
+        )
+        .state(state_id.clone())
+        .meta("outcome", "waiting_for_usage")
+        .meta("harness", wait.pair.harness.clone())
+        .meta("model", wait.pair.model.clone())
+        .meta(
+            "resume_at_epoch_secs",
+            wait.resume_at_epoch_secs
+                .map(serde_json::Value::from)
+                .unwrap_or(serde_json::Value::Null),
+        ),
+    );
+    let mut event = info_event(Some(ticket_id), "usage_wait", message);
+    event.state = Some(state_id);
+    event.model = Some(wait.pair.model.clone());
+    event.agent = Some(AgentUse::new(&wait.pair, false));
+    record_event(workspace_root, rs, event)
+}
+
+/// Take a ticket out of the waiting-for-usage condition.
+fn clear_ticket_waiting(rs: &mut RunState, ticket_id: &str) {
+    for entry in rs.waiting_for_usage.iter_mut() {
+        entry.tickets.retain(|t| t != ticket_id);
+    }
+    if let Some(ts) = rs.tickets.get_mut(ticket_id) {
+        ts.waiting_for_usage = None;
+    }
+}
+
+/// Probe every exhausted pair whose probe is due, mark recovered pairs available again, and block
+/// what has waited longer than `[runner].max_usage_wait_secs`.
+fn service_usage_waits(
+    workspace_root: &Path,
+    dag_path: &Path,
+    config: &PrismConfig,
+    registry: &dyn HarnessRegistry,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    stop: &StopSignal<'_>,
+) -> Result<(), RunnerError> {
+    let runner_cfg = config.runner_config();
+    let due: Vec<UsageWait> = {
+        let mut guard = lock_state(state_lock);
+        let now = now_epoch_secs();
+        let due: Vec<UsageWait> = guard
+            .0
+            .waiting_for_usage
+            .iter()
+            .filter(|w| now >= w.next_probe_at_epoch_secs)
+            .cloned()
+            .collect();
+        // Claim the probes: the scheduler and every worker call this, and one probe is enough.
+        for wait in guard.0.waiting_for_usage.iter_mut() {
+            if now >= wait.next_probe_at_epoch_secs {
+                wait.next_probe_at_epoch_secs = now + 60;
+            }
+        }
+        due
+    };
+    for wait in due {
+        if stop.requested() {
+            return Ok(());
+        }
+        // A configured endpoint has a free liveness probe; anything else gets the cheapest real
+        // call the harness can make.
+        let is_endpoint = config
+            .models_config()
+            .resolve_endpoint(&wait.pair.model)
+            .is_some();
+        let (available, resume_at, detail) = if is_endpoint {
+            match registry.adapter(&wait.pair.harness) {
+                Ok(adapter) => {
+                    let report = crate::harness::check_model_endpoint(
+                        workspace_root,
+                        config,
+                        &wait.pair.model,
+                        adapter.as_ref(),
+                        &crate::harness::CurlHttpProbeClient::default(),
+                    );
+                    (report.ok, None, report.message)
+                }
+                Err(err) => (false, None, err.to_string()),
+            }
+        } else {
+            let probe = probe_pair(registry, workspace_root, &wait.pair, PHASE_USAGE_PROBE);
+            account_probe(state_lock, &probe);
+            let detail = truncate_output(&format!("{}\n{}", probe.stderr, probe.stdout), 300);
+            (probe.succeeded(), probe.resume_at_epoch_secs, detail)
+        };
+        if shutdown_requested() {
+            return Ok(());
+        }
+        let mut guard = lock_state(state_lock);
+        let (ref mut rs, _) = *guard;
+        let now = now_epoch_secs();
+        let Some(pos) = rs
+            .waiting_for_usage
+            .iter()
+            .position(|w| w.pair == wait.pair)
+        else {
+            continue;
+        };
+        if available {
+            let entry = rs.waiting_for_usage.remove(pos);
+            for ticket_id in &entry.tickets {
+                if let Some(ts) = rs.tickets.get_mut(ticket_id) {
+                    ts.waiting_for_usage = None;
+                }
+            }
+            let message = rec(
+                workspace_root,
+                "usage_available",
+                &[
+                    ("a0", entry.pair.label().to_string()),
+                    ("a1", now.saturating_sub(entry.since_epoch_secs).to_string()),
+                ],
+            );
+            for ticket_id in entry.tickets.iter().filter(|t| rs.tickets.contains_key(*t)) {
+                post_board(
+                    workspace_root,
+                    BoardEntry::new(
+                        ticket_id.clone(),
+                        BoardKind::Comment,
+                        ORCHESTRATOR_ROLE,
+                        message.clone(),
+                    )
+                    .meta("outcome", "usage_available")
+                    .meta("harness", entry.pair.harness.clone())
+                    .meta("model", entry.pair.model.clone()),
+                );
+            }
+            let mut event = info_event(None, "usage_wait", message);
+            event.model = Some(entry.pair.model.clone());
+            event.agent = Some(AgentUse::new(&entry.pair, false));
+            record_event(workspace_root, rs, event)?;
+        } else {
+            let entry = &mut rs.waiting_for_usage[pos];
+            entry.probes += 1;
+            if let Some(at) = resume_at {
+                entry.resume_at_epoch_secs = Some(at);
+            }
+            entry.next_probe_at_epoch_secs = entry
+                .resume_at_epoch_secs
+                .filter(|at| *at > now)
+                .unwrap_or_else(|| {
+                    now + probe_delay_secs(&runner_cfg.usage_probe_secs, entry.probes).max(1)
+                });
+            let message = format!(
+                "{} is still out of usage (probe {}); waiting {}: {}",
+                entry.pair.label(),
+                entry.probes,
+                usage_wait_until(
+                    workspace_root,
+                    entry.resume_at_epoch_secs,
+                    entry.next_probe_at_epoch_secs
+                ),
+                detail
+            );
+            let pair = entry.pair.clone();
+            let mut event = info_event(None, "usage_wait", message);
+            event.model = Some(pair.model.clone());
+            event.agent = Some(AgentUse::new(&pair, false));
+            record_event(workspace_root, rs, event)?;
+        }
+        rs.updated_at_epoch_secs = now;
+        save_run_state(workspace_root, rs)?;
+    }
+    // Past the longest allowed wait: what waits on the pair blocks for a human.
+    let mut guard = lock_state(state_lock);
+    let (ref mut rs, ref mut dag) = *guard;
+    let now = now_epoch_secs();
+    let mut changed = false;
+    for idx in 0..rs.waiting_for_usage.len() {
+        let wait = rs.waiting_for_usage[idx].clone();
+        if wait.gave_up
+            || now.saturating_sub(wait.since_epoch_secs) < runner_cfg.max_usage_wait_secs
+        {
+            continue;
+        }
+        rs.waiting_for_usage[idx].gave_up = true;
+        rs.waiting_for_usage[idx].tickets.clear();
+        changed = true;
+        let reason = usage_give_up_reason(workspace_root, &wait, runner_cfg.max_usage_wait_secs);
+        for ticket_id in &wait.tickets {
+            let waiting = rs.tickets.get(ticket_id).is_some_and(|ts| {
+                ts.waiting_for_usage.is_some()
+                    && matches!(
+                        ts.status,
+                        TicketStatus::Queued | TicketStatus::InProgress | TicketStatus::InQa
+                    )
+            });
+            if !waiting {
+                continue;
+            }
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    ticket_id.clone(),
+                    BoardKind::Comment,
+                    ORCHESTRATOR_ROLE,
+                    rec(
+                        workspace_root,
+                        "blocked_usage",
+                        &[("reason", reason.to_string())],
+                    ),
+                )
+                .meta("outcome", "blocked")
+                .meta("escalation_kind", "harness_unavailable"),
+            );
+            let mut event = info_event(Some(ticket_id), "escalation", reason.clone());
+            if let Some(ts) = rs.tickets.get_mut(ticket_id) {
+                ts.status = TicketStatus::Blocked;
+                ts.waiting_for_usage = None;
+                ts.escalation = Some(EscalationRecord {
+                    ticket_id: ticket_id.clone(),
+                    kind: "harness_unavailable".into(),
+                    target_planning_state: None,
+                    reason: reason.clone(),
+                    resolved: false,
+                    resolution_note: None,
+                });
+                event.state = Some(ts.state_machine.current_state().id.clone());
+            }
+            if let Some(ticket) = dag.tickets.iter_mut().find(|t| &t.id == ticket_id) {
+                ticket.status = TicketStatus::Blocked;
+            }
+            event.agent = Some(AgentUse::new(&wait.pair, false));
+            record_event(workspace_root, rs, event)?;
+        }
+    }
+    if changed {
+        rs.updated_at_epoch_secs = now;
+        save_run_state(workspace_root, rs)?;
+        dag.save_to_file(dag_path)?;
+    }
+    Ok(())
+}
+
+/// Role under which availability probes and limit cross-checks are counted.
+pub const PROBE_ROLE: &str = "probe";
+
+/// Count a probe or cross-check call in the usage totals (role `probe`).
+fn account_probe(state_lock: &Mutex<(RunState, TicketDag)>, probe: &crate::agents::ProbeResult) {
+    if let Some(usage) = probe.usage.as_ref() {
+        let agent = AgentUse {
+            harness: probe.harness.clone(),
+            model: probe.model.clone(),
+            fallback: false,
+        };
+        accumulate_usage(&mut lock_state(state_lock).0, &agent, PROBE_ROLE, usage);
+    }
+}
+
+/// A tool the plan needs and whether it is installed (`prism doctor`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrerequisiteStatus {
+    pub name: String,
+    pub check: String,
+    pub install_hint: String,
+    pub present: bool,
+    /// Tail of the check's output when it failed.
+    pub detail: String,
+}
+
+/// Run every prerequisite check of the plan in the workspace.
+pub fn check_prerequisites<C: CommandRunner + ?Sized>(
+    workspace_root: &Path,
+    dag: &TicketDag,
+    command_runner: &C,
+) -> Vec<PrerequisiteStatus> {
+    dag.prerequisites
+        .iter()
+        .filter(|p| !p.name.trim().is_empty())
+        .map(|p| {
+            let (present, detail) = if p.check.trim().is_empty() {
+                (true, String::new())
+            } else {
+                let log = command_runner.run_command(p.check.trim(), workspace_root);
+                (
+                    log.success,
+                    tail_output(&format!("{}\n{}", log.stdout, log.stderr), 300),
+                )
+            };
+            PrerequisiteStatus {
+                name: p.name.trim().to_string(),
+                check: p.check.trim().to_string(),
+                install_hint: p.install_hint.trim().to_string(),
+                present,
+                detail: if present { String::new() } else { detail },
+            }
+        })
+        .collect()
+}
+
+/// `prism doctor` for a workspace: the prerequisite checks of its plan, run with the shell.
+pub fn doctor(workspace_root: &Path) -> Result<Vec<PrerequisiteStatus>, RunnerError> {
+    let dag = TicketDag::load_from_file(default_dag_path(workspace_root))?;
+    if let Ok(config) = PrismConfig::load_from_file(workspace_root.join("prism.config.toml")) {
+        crate::process_util::set_command_timeout_secs(
+            config.runner_config().command_timeout_secs.unwrap_or(0),
+        );
+    }
+    Ok(check_prerequisites(
+        workspace_root,
+        &dag,
+        &ShellCommandRunner,
+    ))
+}
+
+/// Plain-language report of what is missing (empty when nothing is).
+pub fn describe_missing_prerequisites(statuses: &[PrerequisiteStatus]) -> String {
+    statuses
+        .iter()
+        .filter(|s| !s.present)
+        .map(|s| {
+            if s.install_hint.is_empty() {
+                format!(
+                    "- {} is not installed (checked with `{}`).",
+                    s.name, s.check
+                )
+            } else {
+                format!("- {} is not installed. {}", s.name, s.install_hint)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Marker a worktree gets once the plan's setup commands ran in it (never committed).
+const SETUP_MARKER_REL: &str = ".prism/state/setup-done";
+
+/// Run the plan's setup commands in `dir` unless exactly these commands already ran there.
+/// Returns the logs, or the log of the command that failed.
+fn run_setup_commands<C: CommandRunner + ?Sized>(
+    command_runner: &C,
+    commands: &[String],
+    dir: &Path,
+) -> Result<Vec<CommandExecutionLog>, CommandExecutionLog> {
+    let commands: Vec<&str> = commands
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marker = dir.join(SETUP_MARKER_REL);
+    let fingerprint = commands.join("\n");
+    if std::fs::read_to_string(&marker).is_ok_and(|done| done == fingerprint) {
+        return Ok(Vec::new());
+    }
+    let mut logs = Vec::new();
+    for command in commands {
+        let log = command_runner.run_command(command, dir);
+        if !log.success {
+            return Err(log);
+        }
+        logs.push(log);
+    }
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&marker, fingerprint);
+    Ok(logs)
+}
+
+fn setup_failed_reason(workspace_root: &Path, log: &CommandExecutionLog, place: &str) -> String {
+    render_note(
+        workspace_root,
+        "reasons/setup-failed",
+        &PromptData::new()
+            .set("command", log.command.clone())
+            .set("exit_code", exit_text(log.exit_code))
+            .set("where", place)
+            .set(
+                "output",
+                tail_output(&format!("{}\n{}", log.stdout, log.stderr), 3000),
+            ),
+    )
+}
+
+/// List, on each wait entry, the milestone checks (`milestone:<id>`) and the planner (`planner`)
+/// that wait for that pair, next to the tickets, so the wait is visible when no ticket waits.
+fn annotate_usage_waits(
+    config: &PrismConfig,
+    rs: &mut RunState,
+    dag: &TicketDag,
+    max_replans: u32,
+) {
+    let mut subjects: Vec<(AgentPair, String)> = Vec::new();
+    for milestone_id in eligible_milestone_ids(rs, dag) {
+        if let AgentChoice::Wait { waiting_on } = choose_for(config, rs, &milestone_agent(config)) {
+            subjects.push((waiting_on, milestone_subject(&milestone_id)));
+        }
+    }
+    if planner_work_pending(rs, dag, max_replans) {
+        if let AgentChoice::Wait { waiting_on } = choose_for(config, rs, &planner_agent(config)) {
+            subjects.push((waiting_on, PLANNER_ROLE.to_string()));
+        }
+    }
+    for wait in rs.waiting_for_usage.iter_mut() {
+        wait.tickets
+            .retain(|t| t != PLANNER_ROLE && !t.starts_with("milestone:"));
+        for (pair, subject) in &subjects {
+            if config.canonical_pair(pair) == config.canonical_pair(&wait.pair)
+                && !wait.tickets.contains(subject)
+            {
+                wait.tickets.push(subject.clone());
+            }
+        }
+    }
+}
+
+fn usage_give_up_reason(workspace_root: &Path, wait: &UsageWait, max_wait_secs: u64) -> String {
+    rec(
+        workspace_root,
+        "reason_usage_gave_up",
+        &[
+            ("a0", wait.pair.label().to_string()),
+            (
+                "a1",
+                now_epoch_secs()
+                    .saturating_sub(wait.since_epoch_secs)
+                    .to_string(),
+            ),
+            ("max_wait_secs", max_wait_secs.to_string()),
+            ("a2", truncate_output(&wait.reason, 400).to_string()),
+        ],
+    )
+}
+
+/// The agent of the milestone-scope state (role `milestone_e2e` unless the state says otherwise).
+fn milestone_agent(config: &PrismConfig) -> ResolvedAgent {
+    let state = config
+        .state_machines
+        .implementation
+        .states
+        .iter()
+        .find(|s| s.is_milestone_scope());
+    let role = state
+        .map(|s| s.role_key())
+        .filter(|r| r != "other")
+        .unwrap_or_else(|| StateRole::MilestoneE2e.as_str().to_string());
+    let default_model = state
+        .and_then(|s| s.model.as_deref())
+        .map(|m| resolve_role_model(config, m))
+        .unwrap_or_else(|| config.resolve_model_alias("e2e_vision"));
+    resolve_role_agent(config, &role, &default_model)
+}
+
+/// The agent of the autonomous planner and of plan generation (role `planner`).
+pub fn planner_agent(config: &PrismConfig) -> ResolvedAgent {
+    resolve_role_agent(
+        config,
+        PLANNER_ROLE,
+        &resolve_role_model(config, "planning"),
+    )
+}
+
+/// Milestones whose end-to-end check could be dispatched right now.
+fn eligible_milestone_ids(rs: &RunState, dag: &TicketDag) -> Vec<String> {
+    let awaiting_replan: HashSet<&str> = rs
+        .pending_milestone_replans
+        .iter()
+        .map(|r| r.milestone_id.as_str())
+        .collect();
+    dag.milestones
+        .iter()
+        .filter(|m| {
+            !m.vision_e2e_passed
+                && !awaiting_replan.contains(m.id.as_str())
+                && dag.milestone_ready_for_e2e(m)
+        })
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+/// When the run should wake up if everything left to do is waiting for usage: the earliest
+/// resume or probe time among the pairs that tickets, an eligible milestone check or the planner
+/// are waiting for. `None` when nothing waits for usage.
+fn usage_wake_time(
+    config: &PrismConfig,
+    rs: &RunState,
+    dag: &TicketDag,
+    max_replans: u32,
+) -> Option<u64> {
+    let mut pairs: Vec<AgentPair> = Vec::new();
+    for ticket in &dag.tickets {
+        if !matches!(
+            ticket.status,
+            TicketStatus::Queued | TicketStatus::InProgress | TicketStatus::InQa
+        ) {
+            continue;
+        }
+        if let Some(marker) = rs
+            .tickets
+            .get(&ticket.id)
+            .and_then(|ts| ts.waiting_for_usage.as_ref())
+        {
+            pairs.push(AgentPair::new(marker.harness.clone(), marker.model.clone()));
+        }
+    }
+    if !eligible_milestone_ids(rs, dag).is_empty() {
+        if let AgentChoice::Wait { waiting_on } = choose_for(config, rs, &milestone_agent(config)) {
+            pairs.push(waiting_on);
+        }
+    }
+    if planner_work_pending(rs, dag, max_replans) {
+        if let AgentChoice::Wait { waiting_on } = choose_for(config, rs, &planner_agent(config)) {
+            pairs.push(waiting_on);
+        }
+    }
+    // Wake for the next probe, or for the moment the longest allowed wait runs out.
+    let max_wait = config.runner_config().max_usage_wait_secs;
+    pairs
+        .iter()
+        .filter_map(|pair| find_usage_wait(config, rs, pair))
+        .filter(|wait| !wait.gave_up)
+        .map(|wait| {
+            wait.next_probe_at_epoch_secs
+                .min(wait.since_epoch_secs.saturating_add(max_wait))
+        })
+        .min()
+}
+
+/// Sleep until `wake_epoch_secs`, waking early on a pause or shutdown request or when another
+/// process puts a request in the inbox.
+fn sleep_until_wake(workspace_root: &Path, wake_epoch_secs: u64, stop: &StopSignal<'_>) {
+    let inbox = inbox_path(workspace_root);
+    while !stop.requested() && now_epoch_secs() < wake_epoch_secs {
+        if std::fs::metadata(&inbox).is_ok_and(|m| m.len() > 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Deterministic parallel DAG execution orchestrator with crash recovery,
+/// `required_commands` enforcement, escalation pause/resume, and two-tier visual verification.
+///
+/// `adapter` answers for every harness a role names. Runs that really dispatch to several
+/// harnesses use [`run_orchestrator_with_registry`].
+pub fn run_orchestrator<A, C>(
+    workspace_root: &Path,
+    options: &RunnerOptions,
+    adapter: &A,
+    command_runner: &C,
+) -> Result<RunState, RunnerError>
+where
+    A: HarnessAdapter + Sync,
+    C: CommandRunner + Sync,
+{
+    run_orchestrator_with_registry(
+        workspace_root,
+        options,
+        &SingleAdapterRegistry(adapter),
+        command_runner,
+    )
+}
+
+/// [`run_orchestrator`] with a registry that builds one adapter per harness on demand, so
+/// different roles can run on different harnesses within one run.
+pub fn run_orchestrator_with_registry<C>(
+    workspace_root: &Path,
+    options: &RunnerOptions,
+    registry: &dyn HarnessRegistry,
+    command_runner: &C,
+) -> Result<RunState, RunnerError>
+where
+    C: CommandRunner + Sync,
+{
+    if options.max_parallel == 0 {
+        return Err(RunnerError::InvalidMaxParallel);
+    }
+
+    // Exclusive for the whole run; released by RAII on every exit path (including `?` and panics).
+    let _run_lock = RunLock::acquire(workspace_root)?;
+    // Opening the workspace for a run: prompt and agent files that are missing or empty are
+    // written from their factory defaults (existing files are never touched). From here on a
+    // dispatch only ever reads the files on disk.
+    let populated_prompt_files = crate::prompts::ensure_files(workspace_root);
+    crate::prompts::reset_reported(workspace_root);
+    let _ = crate::prompts::take_notices(workspace_root);
+    // Keep the ticket board small enough to read on every dispatch (old entries are archived).
+    let _ = compact_board(workspace_root);
+
+    let config_path = options
+        .config_path
+        .clone()
+        .unwrap_or_else(|| workspace_root.join("prism.config.toml"));
+    let config = PrismConfig::load_from_file(&config_path)?;
+    crate::process_util::set_command_timeout_secs(
+        config.runner_config().command_timeout_secs.unwrap_or(0),
+    );
+
+    let dag_path = options
+        .dag_path
+        .clone()
+        .unwrap_or_else(|| default_dag_path(workspace_root));
+    let mut dag = TicketDag::load_from_file(&dag_path)?;
+
+    // Validate DAG structure + [models] policy before dispatching any agent
+    let models_cfg = config.models_config();
+    let catalog = resolve_model_catalog_cached_or_configured(workspace_root, &config);
+    dag.validate_with_policy(&models_cfg, &catalog.effective_models)?;
+
+    // Crash recovery: resume from .prism/state/run-state.json if present, else initialize fresh
+    let run_state = match load_run_state(workspace_root)? {
+        Some(mut recovered) => {
+            reconcile_recovered_state(&mut recovered, &mut dag, &config)?;
+            recovered.max_parallel = options.max_parallel;
+            recovered.pause_requested = false;
+            recovered.status = RunStatus::Running;
+            recovered.updated_at_epoch_secs = now_epoch_secs();
+            record_event(
+                workspace_root,
+                &mut recovered,
+                info_event(
+                    None,
+                    "info",
+                    "Resumed orchestrator run from persisted .prism/state/run-state.json.".into(),
+                ),
+            )?;
+            recovered
+        }
+        None => {
+            let mut fresh = init_run_state_from_workspace(
+                workspace_root,
+                &dag,
+                &dag_path,
+                &config,
+                options.max_parallel,
+            )?;
+            fresh.status = RunStatus::Running;
+            let started = info_event(
+                None,
+                "info",
+                format!(
+                    "Started parallel orchestrator run (max_parallel={}, domain_profile={}).",
+                    fresh.max_parallel, fresh.domain_profile
+                ),
+            );
+            record_event(workspace_root, &mut fresh, started)?;
+            fresh
+        }
+    };
+
+    save_run_state(workspace_root, &run_state)?;
+
+    let worktree_mgr = WorktreeManager::new(workspace_root, &config.git.worktree_root);
+    // A ticket waiting for a human needs its worktree; if that is gone, prepare it again.
+    let mut run_state = run_state;
+    // One summary event when opening the workspace wrote prompt or role files, so a file the
+    // user deleted is visibly back.
+    if !populated_prompt_files.is_empty() {
+        let message = rec(
+            workspace_root,
+            "prompts_populated_at_start",
+            &[("files", populated_prompt_files.join(", "))],
+        );
+        post_board(
+            workspace_root,
+            BoardEntry::new(
+                crate::board::GENERAL_SUBJECT,
+                BoardKind::Comment,
+                ORCHESTRATOR_ROLE,
+                message.clone(),
+            )
+            .meta("outcome", "prompts_populated")
+            .meta("files", populated_prompt_files.clone()),
+        );
+        record_event(
+            workspace_root,
+            &mut run_state,
+            info_event(None, "info", message),
+        )?;
+    }
+    // Pre-run check: which of the plan's prerequisites are missing on this computer. Tickets
+    // that need a missing one wait for the person; everything else proceeds.
+    let prerequisite_statuses = check_prerequisites(workspace_root, &dag, command_runner);
+    let missing_prerequisites: Vec<String> = prerequisite_statuses
+        .iter()
+        .filter(|s| !s.present)
+        .map(|s| s.name.clone())
+        .collect();
+    run_state.missing_prerequisites = missing_prerequisites.clone();
+    if !missing_prerequisites.is_empty() {
+        record_event(
+            workspace_root,
+            &mut run_state,
+            info_event(
+                None,
+                "warning",
+                format!(
+                    "Some tools this project needs are not installed; slices that need them wait for you, the rest proceeds:\n{}",
+                    describe_missing_prerequisites(&prerequisite_statuses)
+                ),
+            ),
+        )?;
+    }
+    for ticket in dag.tickets.iter_mut() {
+        // A ticket held for a tool that is installed now goes back into the queue.
+        let held = run_state
+            .tickets
+            .get(&ticket.id)
+            .is_some_and(|ts| !ts.missing_prerequisites.is_empty());
+        if held {
+            let still_missing = ticket
+                .requires
+                .iter()
+                .any(|r| missing_prerequisites.contains(r));
+            if !still_missing {
+                if ticket.status == TicketStatus::AwaitingHuman {
+                    ticket.status = TicketStatus::Queued;
+                }
+                if let Some(ts) = run_state.tickets.get_mut(&ticket.id) {
+                    ts.missing_prerequisites.clear();
+                    ts.status = ticket.status;
+                }
+            }
+            continue;
+        }
+        if ticket.status == TicketStatus::AwaitingHuman
+            && !worktree_mgr
+                .worktree_path_for(&ticket.id)
+                .is_ok_and(|p| p.is_dir())
+        {
+            ticket.status = TicketStatus::Queued;
+            if let Some(ts) = run_state.tickets.get_mut(&ticket.id) {
+                ts.status = TicketStatus::Queued;
+                ts.worktree_path = None;
+            }
+        }
+    }
+    let merge_lock = Mutex::new(());
+    let state_lock = Mutex::new((run_state, dag));
+    let inbox_pause = AtomicBool::new(false);
+    let stop = StopSignal {
+        pause_flag: options.pause_flag.as_ref(),
+        inbox_pause: &inbox_pause,
+    };
+    let mut first_iteration = true;
+    let mut last_usage_sleep_notice: Option<u64> = None;
+
+    loop {
+        // Single-writer rule: requests from other processes (resolve escalation, pause) arrive
+        // through the inbox and are applied here to the in-memory state.
+        apply_inbox_requests(
+            workspace_root,
+            &dag_path,
+            &config,
+            &state_lock,
+            &inbox_pause,
+            !first_iteration,
+        )?;
+        first_iteration = false;
+
+        if stop.requested() {
+            let mut guard = lock_state(&state_lock);
+            guard.0.pause_requested = true;
+            guard.0.status = RunStatus::Paused;
+            guard.0.updated_at_epoch_secs = now_epoch_secs();
+            save_run_state(workspace_root, &guard.0)?;
+            break;
+        }
+
+        {
+            let mut guard = lock_state(&state_lock);
+            flush_prompt_notices(workspace_root, &mut guard.0)?;
+        }
+        // Exhausted agent pairs: probe the ones that are due and release what recovered.
+        service_usage_waits(
+            workspace_root,
+            &dag_path,
+            &config,
+            registry,
+            &state_lock,
+            &stop,
+        )?;
+        if stop.requested() {
+            continue;
+        }
+
+        // Autonomous planner: between waves, while no worker runs, the planning model resolves
+        // planner-resolvable blocked tickets and failed milestone end-to-end checks.
+        run_planner_pass(
+            workspace_root,
+            &dag_path,
+            &config,
+            &catalog.effective_models,
+            &worktree_mgr,
+            registry,
+            &state_lock,
+            &stop,
+        )?;
+        if stop.requested() {
+            continue;
+        }
+
+        // Determine next parallel batch: resumed in-progress tickets + ready_tickets()
+        let batch: Vec<(Ticket, TicketRunState)> = {
+            let mut guard = lock_state(&state_lock);
+            let (ref mut rs, ref mut current_dag) = *guard;
+
+            let mut selected_ids: Vec<String> = Vec::new();
+            let mut selected_set: HashSet<String> = HashSet::new();
+
+            // Tickets whose agent pair is out of usage with no usable fallback WAIT: they are
+            // not dispatched (so they burn no retries) and do not hold a worker slot.
+            let mut waiting: Vec<(String, AgentPair)> = Vec::new();
+            let mut not_waiting: Vec<String> = Vec::new();
+            if !rs.waiting_for_usage.is_empty()
+                || rs.tickets.values().any(|t| t.waiting_for_usage.is_some())
+            {
+                let ready: HashSet<&str> = current_dag
+                    .ready_tickets()
+                    .iter()
+                    .map(|t| t.id.as_str())
+                    .collect();
+                for ticket in &current_dag.tickets {
+                    let schedulable =
+                        matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa)
+                            || ready.contains(ticket.id.as_str());
+                    if !schedulable {
+                        continue;
+                    }
+                    let fresh;
+                    let ts = match rs.tickets.get(&ticket.id) {
+                        Some(ts) => ts,
+                        None => {
+                            fresh = new_ticket_run_state(ticket, &config)?;
+                            &fresh
+                        }
+                    };
+                    match ticket_agent_choice(&config, rs, ticket, ts) {
+                        Some(AgentChoice::Wait { waiting_on })
+                            if find_usage_wait(&config, rs, &waiting_on)
+                                .is_some_and(|w| !w.gave_up) =>
+                        {
+                            waiting.push((ticket.id.clone(), waiting_on));
+                        }
+                        _ => not_waiting.push(ticket.id.clone()),
+                    }
+                }
+            }
+            for id in &not_waiting {
+                clear_ticket_waiting(rs, id);
+            }
+            // Tickets that need a tool this computer lacks are held as waiting-on-you.
+            if !rs.missing_prerequisites.is_empty() {
+                let ready: HashSet<String> = current_dag
+                    .ready_tickets()
+                    .iter()
+                    .map(|t| t.id.clone())
+                    .collect();
+                let mut held: Vec<(String, Vec<String>)> = Vec::new();
+                for ticket in &current_dag.tickets {
+                    let schedulable =
+                        matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa)
+                            || ready.contains(&ticket.id);
+                    let missing: Vec<String> = ticket
+                        .requires
+                        .iter()
+                        .filter(|r| rs.missing_prerequisites.contains(r))
+                        .cloned()
+                        .collect();
+                    if schedulable && !missing.is_empty() {
+                        held.push((ticket.id.clone(), missing));
+                    }
+                }
+                for (id, missing) in held {
+                    let Some(ticket) = current_dag.tickets.iter_mut().find(|t| t.id == id) else {
+                        continue;
+                    };
+                    if !rs.tickets.contains_key(&id) {
+                        rs.tickets
+                            .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
+                    }
+                    ticket.status = TicketStatus::AwaitingHuman;
+                    let Some(ts) = rs.tickets.get_mut(&id) else {
+                        continue;
+                    };
+                    ts.status = TicketStatus::AwaitingHuman;
+                    ts.awaiting_approval = None;
+                    let newly = ts.missing_prerequisites != missing;
+                    ts.missing_prerequisites = missing.clone();
+                    if newly {
+                        let rows = current_dag
+                            .prerequisites
+                            .iter()
+                            .filter(|p| missing.contains(&p.name.trim().to_string()))
+                            .map(|p| {
+                                crate::prompts::row([
+                                    ("name", p.name.trim().to_string()),
+                                    ("install_hint", p.install_hint.trim().to_string()),
+                                ])
+                            })
+                            .collect();
+                        let body = render_note(
+                            workspace_root,
+                            "board/missing-prerequisite",
+                            &PromptData::new()
+                                .set("ticket.id", id.clone())
+                                .rows("prerequisites", rows),
+                        );
+                        post_board(
+                            workspace_root,
+                            BoardEntry::new(
+                                id.clone(),
+                                BoardKind::Comment,
+                                ORCHESTRATOR_ROLE,
+                                body.clone(),
+                            )
+                            .meta("outcome", "missing_prerequisite")
+                            .meta("prerequisites", missing.clone()),
+                        );
+                        record_event(workspace_root, rs, info_event(Some(&id), "info", body))?;
+                    }
+                }
+                rs.updated_at_epoch_secs = now_epoch_secs();
+                save_run_state(workspace_root, rs)?;
+                current_dag.save_to_file(&dag_path)?;
+            }
+            for (id, pair) in &waiting {
+                if !rs.tickets.contains_key(id) {
+                    if let Some(ticket) = current_dag.tickets.iter().find(|t| &t.id == id) {
+                        rs.tickets
+                            .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
+                    }
+                }
+                note_ticket_waiting(workspace_root, &config, rs, id, pair)?;
+            }
+            let waiting_ids: HashSet<&str> = waiting.iter().map(|(id, _)| id.as_str()).collect();
+            if !waiting.is_empty() {
+                rs.updated_at_epoch_secs = now_epoch_secs();
+                save_run_state(workspace_root, rs)?;
+            }
+
+            // 1. Resumed in-progress / in-qa tickets without unresolved escalation
+            for ticket in &current_dag.tickets {
+                if selected_ids.len() >= options.max_parallel {
+                    break;
+                }
+                if waiting_ids.contains(ticket.id.as_str()) {
+                    continue;
+                }
+                if matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa) {
+                    let is_paused_esc = rs
+                        .tickets
+                        .get(&ticket.id)
+                        .and_then(|ts| ts.escalation.as_ref())
+                        .map(|e| !e.resolved)
+                        .unwrap_or(false);
+                    if !is_paused_esc && selected_set.insert(ticket.id.clone()) {
+                        selected_ids.push(ticket.id.clone());
+                    }
+                }
+            }
+
+            // 2. Ready queued tickets whose dependencies are all Verified
+            for ready in current_dag.ready_tickets() {
+                if selected_ids.len() >= options.max_parallel {
+                    break;
+                }
+                if waiting_ids.contains(ready.id.as_str()) {
+                    continue;
+                }
+                if selected_set.insert(ready.id.clone()) {
+                    selected_ids.push(ready.id.clone());
+                }
+            }
+
+            let mut items = Vec::new();
+            for id in selected_ids {
+                if let Some(ticket) = current_dag.tickets.iter_mut().find(|t| t.id == id) {
+                    if ticket.status == TicketStatus::Queued {
+                        ticket.status = TicketStatus::InProgress;
+                    }
+                    if !rs.tickets.contains_key(&id) {
+                        rs.tickets
+                            .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
+                    }
+                    let Some(ts) = rs.tickets.get_mut(&id) else {
+                        continue;
+                    };
+                    ts.status = ticket.status;
+                    items.push((ticket.clone(), ts.clone()));
+                }
+            }
+
+            if !items.is_empty() {
+                rs.updated_at_epoch_secs = now_epoch_secs();
+                save_run_state(workspace_root, rs)?;
+                current_dag.save_to_file(&dag_path)?;
+            }
+            items
+        };
+
+        if batch.is_empty() {
+            // Check milestones once more before concluding
+            run_eligible_milestones(
+                workspace_root,
+                &dag_path,
+                &config,
+                &worktree_mgr,
+                registry,
+                command_runner,
+                &state_lock,
+                &stop,
+            )?;
+            if stop.requested() {
+                continue;
+            }
+
+            let mut guard = lock_state(&state_lock);
+            let (ref mut rs, ref current_dag) = *guard;
+            let max_replans = config.runner_config().max_replans_per_subject;
+            // A milestone that just failed (or a ticket the planner can still resolve) gets its
+            // planner turn before the run concludes, unless the planner itself waits for usage.
+            let planner_waits = matches!(
+                choose_for(&config, rs, &planner_agent(&config)),
+                AgentChoice::Wait { .. }
+            );
+            if planner_work_pending(rs, current_dag, max_replans) && !planner_waits {
+                continue;
+            }
+            // Everything left to do is waiting for usage: the run stays alive and sleeps until
+            // the earliest resume or probe time instead of ending as blocked or paused.
+            annotate_usage_waits(&config, rs, current_dag, max_replans);
+            if let Some(wake) = usage_wake_time(&config, rs, current_dag, max_replans) {
+                if last_usage_sleep_notice != Some(wake) {
+                    last_usage_sleep_notice = Some(wake);
+                    let pairs = rs
+                        .waiting_for_usage
+                        .iter()
+                        .filter(|w| !w.gave_up)
+                        .map(|w| w.pair.label())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    record_event(
+                        workspace_root,
+                        rs,
+                        info_event(
+                            None,
+                            "usage_wait",
+                            format!(
+                                "All remaining work is waiting for usage ({pairs}); the run stays alive and checks again at {}.",
+                                format_epoch_utc(wake)
+                            ),
+                        ),
+                    )?;
+                    rs.status = RunStatus::Running;
+                    rs.updated_at_epoch_secs = now_epoch_secs();
+                    save_run_state(workspace_root, rs)?;
+                }
+                drop(guard);
+                sleep_until_wake(workspace_root, wake, &stop);
+                continue;
+            }
+            // Blocked: something waits for a human (a blocked ticket, a subject the planner gave
+            // up on, or a failed milestone nobody re-planned).
+            let any_blocked = current_dag
+                .tickets
+                .iter()
+                .any(|t| t.status == TicketStatus::Blocked)
+                || !rs.needs_human.is_empty()
+                || !rs.pending_milestone_replans.is_empty();
+            // Completed means everything: every ticket done AND every milestone passed its E2E.
+            let all_done = current_dag.all_tickets_done() && current_dag.all_milestones_passed();
+            rs.status = if any_blocked {
+                RunStatus::Blocked
+            } else if all_done {
+                RunStatus::Completed
+            } else {
+                RunStatus::Paused
+            };
+            let at_gate = |id: &str| {
+                rs.tickets
+                    .get(id)
+                    .is_some_and(|ts| ts.awaiting_approval.is_some())
+            };
+            let approvals: Vec<&str> = current_dag
+                .tickets
+                .iter()
+                .filter(|t| t.status == TicketStatus::AwaitingHuman && at_gate(&t.id))
+                .map(|t| t.id.as_str())
+                .collect();
+            let awaiting: Vec<&str> = current_dag
+                .tickets
+                .iter()
+                .filter(|t| {
+                    t.status == TicketStatus::AwaitingHuman
+                        && !at_gate(&t.id)
+                        && !rs
+                            .tickets
+                            .get(&t.id)
+                            .is_some_and(|ts| !ts.missing_prerequisites.is_empty())
+                })
+                .map(|t| t.id.as_str())
+                .collect();
+            if !approvals.is_empty() {
+                let message = format!(
+                    "Run {}: waiting for your approval on {}. Run `prism ticket approve <ticket_id> [--note \"...\"]` or `prism ticket reject <ticket_id> --note \"what to change\"`, then `prism run` again.",
+                    if rs.status == RunStatus::Blocked {
+                        "blocked"
+                    } else {
+                        "paused"
+                    },
+                    approvals.join(", ")
+                );
+                record_event(workspace_root, rs, info_event(None, "info", message))?;
+            }
+            if !awaiting.is_empty() {
+                let message = format!(
+                    "Run {}: waiting for a human on {}. Do the work in each ticket's worktree, run `prism ticket submit <ticket_id> --summary \"<what you did>\"`, then `prism run` again.",
+                    if rs.status == RunStatus::Blocked {
+                        "blocked"
+                    } else {
+                        "paused"
+                    },
+                    awaiting.join(", ")
+                );
+                record_event(workspace_root, rs, info_event(None, "info", message))?;
+            }
+            rs.updated_at_epoch_secs = now_epoch_secs();
+            save_run_state(workspace_root, rs)?;
+            break;
+        }
+
+        let domain_profile = {
+            let guard = lock_state(&state_lock);
+            guard.0.domain_profile.clone()
+        };
+
+        // Execute the batch of ready tickets in parallel across isolated git worktrees
+        let worker_results: Vec<(String, std::thread::Result<Result<(), RunnerError>>)> =
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(batch.len());
+                for (ticket, ticket_state) in batch {
+                    let wt_mgr = &worktree_mgr;
+                    let cfg = &config;
+                    let m_lock = &merge_lock;
+                    let s_lock = &state_lock;
+                    let dp = domain_profile.as_str();
+                    let dag_p = dag_path.as_path();
+                    let stop_ref = &stop;
+                    let ticket_id = ticket.id.clone();
+
+                    handles.push((
+                        ticket_id,
+                        scope.spawn(move || {
+                            execute_ticket_in_worktree(
+                                workspace_root,
+                                dag_p,
+                                cfg,
+                                wt_mgr,
+                                registry,
+                                command_runner,
+                                m_lock,
+                                s_lock,
+                                ticket,
+                                ticket_state,
+                                dp,
+                                stop_ref,
+                            )
+                        }),
+                    ));
+                }
+                handles
+                    .into_iter()
+                    .map(|(ticket_id, handle)| (ticket_id, handle.join()))
+                    .collect()
+            });
+
+        // A failing or panicking worker blocks only its own ticket; the other tickets keep going.
+        for (ticket_id, result) in worker_results {
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    block_ticket_after_worker_failure(
+                        workspace_root,
+                        &dag_path,
+                        &state_lock,
+                        &ticket_id,
+                        "worker_error",
+                        &rec(
+                            workspace_root,
+                            "reason_worker_error",
+                            &[
+                                ("ticket_id", ticket_id.to_string()),
+                                ("a0", truncate_output(&err.to_string(), 1500).to_string()),
+                            ],
+                        ),
+                    )?;
+                }
+                Err(payload) => {
+                    block_ticket_after_worker_failure(
+                        workspace_root,
+                        &dag_path,
+                        &state_lock,
+                        &ticket_id,
+                        "worker_panic",
+                        &rec(
+                            workspace_root,
+                            "reason_worker_panic",
+                            &[
+                                ("ticket_id", ticket_id.to_string()),
+                                (
+                                    "a0",
+                                    truncate_output(&panic_message(payload.as_ref()), 1000)
+                                        .to_string(),
+                                ),
+                            ],
+                        ),
+                    )?;
+                }
+            }
+        }
+
+        // Milestone-only Vision E2E check strictly after tickets in the wave are Verified
+        run_eligible_milestones(
+            workspace_root,
+            &dag_path,
+            &config,
+            &worktree_mgr,
+            registry,
+            command_runner,
+            &state_lock,
+            &stop,
+        )?;
+    }
+
+    let final_state = state_lock.into_inner().unwrap_or_else(|e| e.into_inner()).0;
+    Ok(final_state)
+}
+
+/// Subjects the autonomous planner may act on right now: blocked tickets whose escalation kind is
+/// planner-resolvable, and failed milestones awaiting a re-plan. Subjects waiting for a human are
+/// never included.
+fn planner_subjects(rs: &RunState, dag: &TicketDag) -> Vec<PlanSubject> {
+    let mut subjects = Vec::new();
+    for ticket in &dag.tickets {
+        if ticket.status != TicketStatus::Blocked || rs.needs_human.contains_key(&ticket.id) {
+            continue;
+        }
+        let resolvable = rs
+            .tickets
+            .get(&ticket.id)
+            .and_then(|ts| ts.escalation.as_ref())
+            .is_some_and(|e| !e.resolved && PLANNER_RESOLVABLE_KINDS.contains(&e.kind.as_str()));
+        if resolvable {
+            subjects.push(PlanSubject::Ticket(ticket.id.clone()));
+        }
+    }
+    for replan in &rs.pending_milestone_replans {
+        if !rs
+            .needs_human
+            .contains_key(&milestone_subject(&replan.milestone_id))
+        {
+            subjects.push(PlanSubject::Milestone(replan.milestone_id.clone()));
+        }
+    }
+    subjects
+}
+
+fn planner_work_pending(rs: &RunState, dag: &TicketDag, max_replans: u32) -> bool {
+    max_replans > 0 && !planner_subjects(rs, dag).is_empty()
+}
+
+fn planner_event(
+    subject: &PlanSubject,
+    event_type: &str,
+    model: &str,
+    message: String,
+) -> RunEvent {
+    let mut event = info_event(None, event_type, message);
+    match subject {
+        PlanSubject::Ticket(id) => event.ticket_id = Some(id.clone()),
+        PlanSubject::Milestone(id) => event.milestone_id = Some(id.clone()),
+    }
+    event.state = Some(PLANNER_ROLE.to_string());
+    event.model = Some(model.to_string());
+    event
+}
+
+/// Leave `subject` for a human: the planner never touches it again until a human resolves it.
+fn mark_needs_human(
+    workspace_root: &Path,
+    rs: &mut RunState,
+    subject: &PlanSubject,
+    author_role: &str,
+    reason: &str,
+) -> Result<(), RunnerError> {
+    let key = subject.key();
+    rs.needs_human.insert(key.clone(), reason.to_string());
+    match subject {
+        PlanSubject::Ticket(id) => {
+            if let Some(esc) = rs.tickets.get_mut(id).and_then(|ts| ts.escalation.as_mut()) {
+                esc.reason = format!(
+                    "Needs a human: {reason}\n\nOriginal escalation ({}): {}",
+                    esc.kind, esc.reason
+                );
+            }
+        }
+        PlanSubject::Milestone(id) => {
+            match rs
+                .pending_milestone_replans
+                .iter_mut()
+                .find(|r| &r.milestone_id == id)
+            {
+                Some(replan) => {
+                    replan.reason = format!(
+                        "Needs a human: {reason}\n\nOriginal failure: {}",
+                        replan.reason
+                    )
+                }
+                None => rs.pending_milestone_replans.push(MilestoneReplan {
+                    milestone_id: id.clone(),
+                    reason: format!("Needs a human: {reason}"),
+                }),
+            }
+        }
+    }
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            key.clone(),
+            BoardKind::Decision,
+            author_role,
+            rec(
+                workspace_root,
+                "left_for_human",
+                &[("reason", reason.to_string())],
+            ),
+        )
+        .meta("outcome", "needs_human"),
+    );
+    let mut event = planner_event(
+        subject,
+        "escalation",
+        "",
+        format!("{key} needs a human: {reason}"),
+    );
+    event.model = None;
+    record_event(workspace_root, rs, event)
+}
+
+/// Record a planner attempt that changed nothing: the error is fed back on the next attempt, and
+/// after the last allowed attempt the subject is left for a human.
+#[allow(clippy::too_many_arguments)]
+fn reject_plan(
+    workspace_root: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    subject: &PlanSubject,
+    model: &str,
+    attempt: u32,
+    max_attempts: u32,
+    error: &str,
+) -> Result<(), RunnerError> {
+    let key = subject.key();
+    let error = truncate_output(error, 1500);
+    let mut guard = lock_state(state_lock);
+    let (ref mut rs, _) = *guard;
+    rs.planner_feedback.insert(key.clone(), error.clone());
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            key.clone(),
+            BoardKind::Decision,
+            PLANNER_ROLE,
+            rec(
+                workspace_root,
+                "plan_rejected",
+                &[
+                    ("attempt", attempt.to_string()),
+                    ("max_attempts", max_attempts.to_string()),
+                    ("error", error.to_string()),
+                ],
+            ),
+        )
+        .model(model)
+        .meta("outcome", "rejected"),
+    );
+    record_event(
+        workspace_root,
+        rs,
+        planner_event(
+            subject,
+            "planner",
+            model,
+            format!("Planner intervention {attempt}/{max_attempts} for {key} rejected, nothing applied: {error}"),
+        ),
+    )?;
+    if attempt >= max_attempts {
+        mark_needs_human(
+            workspace_root,
+            rs,
+            subject,
+            ORCHESTRATOR_ROLE,
+            &rec(
+                workspace_root,
+                "needs_human_planner_exhausted",
+                &[
+                    ("max_attempts", max_attempts.to_string()),
+                    ("error", error.to_string()),
+                ],
+            ),
+        )?;
+    }
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    save_run_state(workspace_root, rs).map(|_| ())
+}
+
+/// Commit everything in a ticket worktree on its branch (orchestrator-owned paths excluded).
+/// Returns whether a commit was made.
+fn commit_worktree_changes(wt_path: &Path, message: &str) -> Result<bool, RunnerError> {
+    let status = run_git_in(wt_path, &["status", "--porcelain"])?;
+    let in_merge = run_git_in(wt_path, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok();
+    if status.trim().is_empty() && !in_merge {
+        return Ok(false);
+    }
+    run_git_in(wt_path, &["add", "--all"])?;
+    // Unstage orchestrator-owned/generated paths cleanly even if already in .gitignore
+    for excluded in [
+        ".prism/skills",
+        ".prism/state",
+        ".prism/cache",
+        ".prism/tickets-dag.json",
+    ] {
+        let _ = run_git_in(wt_path, &["reset", "-q", "HEAD", "--", excluded]);
+    }
+    let staged = run_git_in(wt_path, &["diff", "--cached", "--name-only"])?;
+    if staged.trim().is_empty() && !in_merge {
+        return Ok(false);
+    }
+    run_git_in(wt_path, &["commit", "-m", message])?;
+    Ok(true)
+}
+
+/// Git side of a split: carry the original ticket's work over to the inheriting replacement's
+/// branch (uncommitted changes included), then remove the original worktree and branch.
+fn apply_split_git(
+    workspace_root: &Path,
+    worktree_mgr: &WorktreeManager,
+    original_ticket: &str,
+    inherit_into: Option<&str>,
+) -> Result<(), RunnerError> {
+    let orig_branch = worktree_mgr.branch_for(original_ticket)?;
+    let orig_path = worktree_mgr.worktree_path_for(original_ticket)?;
+    if orig_path.is_dir() {
+        // An unfinished merge is dropped; the replacement merges the integration branch again.
+        if run_git_in(&orig_path, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok()
+            && run_git_in(&orig_path, &["merge", "--abort"]).is_err()
+        {
+            let _ = run_git_in(&orig_path, &["reset", "--merge"]);
+        }
+        let wt_nm = orig_path.join("node_modules");
+        if let Ok(meta) = std::fs::symlink_metadata(&wt_nm) {
+            if meta.file_type().is_symlink() {
+                let _ = std::fs::remove_file(&wt_nm);
+            }
+        }
+        if inherit_into.is_some() {
+            commit_worktree_changes(
+                &orig_path,
+                &format!("wip({original_ticket}): work carried over by planner split"),
+            )?;
+        }
+    }
+    let branch_exists = run_git_in(
+        workspace_root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{orig_branch}"),
+        ],
+    )
+    .is_ok();
+    if let (Some(inherit), true) = (inherit_into, branch_exists) {
+        let new_branch = worktree_mgr.branch_for(inherit)?;
+        run_git_in(workspace_root, &["branch", "-f", &new_branch, &orig_branch])?;
+    }
+    if orig_path.exists() || branch_exists {
+        worktree_mgr.clean(original_ticket)?;
+    }
+    Ok(())
+}
+
+/// Autonomous planner pass. Runs between scheduling waves while no worker is running: for every
+/// planner-resolvable blocked ticket and every failed milestone, the planning model is asked for a
+/// plan, which Rust validates and applies as a whole or not at all.
+///
+/// Each subject gets at most `[runner].max_replans_per_subject` interventions (0 disables the
+/// pass); after that, or on `escalate_human`, it is left for a human with the reason.
+#[allow(clippy::too_many_arguments)]
+fn run_planner_pass(
+    workspace_root: &Path,
+    dag_path: &Path,
+    config: &PrismConfig,
+    effective_models: &[String],
+    worktree_mgr: &WorktreeManager,
+    registry: &dyn HarnessRegistry,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    stop: &StopSignal<'_>,
+) -> Result<(), RunnerError> {
+    let max_attempts = config.runner_config().max_replans_per_subject;
+    if max_attempts == 0 {
+        return Ok(());
+    }
+    let subjects = {
+        let guard = lock_state(state_lock);
+        planner_subjects(&guard.0, &guard.1)
+    };
+    if subjects.is_empty() {
+        return Ok(());
+    }
+    // The planner's own pair is out of usage with no usable fallback: its subjects wait (or, past
+    // the longest allowed wait, are left for a human). No intervention is spent.
+    {
+        let mut guard = lock_state(state_lock);
+        let (ref mut rs, _) = *guard;
+        if let AgentChoice::Wait { waiting_on } = choose_for(config, rs, &planner_agent(config)) {
+            let wait = find_usage_wait(config, rs, &waiting_on).cloned();
+            if let Some(wait) = wait.filter(|w| w.gave_up) {
+                let reason = usage_give_up_reason(
+                    workspace_root,
+                    &wait,
+                    config.runner_config().max_usage_wait_secs,
+                );
+                for subject in &subjects {
+                    mark_needs_human(workspace_root, rs, subject, ORCHESTRATOR_ROLE, &reason)?;
+                }
+                rs.updated_at_epoch_secs = now_epoch_secs();
+                save_run_state(workspace_root, rs)?;
+            }
+            return Ok(());
+        }
+    }
+    for subject in subjects {
+        if stop.requested() {
+            break;
+        }
+        let key = subject.key();
+        let attempt = {
+            let mut guard = lock_state(state_lock);
+            let (ref mut rs, ref dag) = *guard;
+            // An earlier plan in this pass may already have dealt with this subject.
+            if !planner_subjects(rs, dag).contains(&subject) {
+                continue;
+            }
+            let used = rs.replan_attempts.get(&key).copied().unwrap_or(0);
+            if used >= max_attempts {
+                mark_needs_human(
+                    workspace_root,
+                    rs,
+                    &subject,
+                    ORCHESTRATOR_ROLE,
+                    &rec(
+                        workspace_root,
+                        "needs_human_blocked_again",
+                        &[("max_attempts", max_attempts.to_string())],
+                    ),
+                )?;
+                rs.updated_at_epoch_secs = now_epoch_secs();
+                save_run_state(workspace_root, rs)?;
+                continue;
+            }
+            // Counted before the dispatch, so a crash mid-intervention cannot loop forever.
+            rs.replan_attempts.insert(key.clone(), used + 1);
+            save_run_state(workspace_root, rs)?;
+            used + 1
+        };
+        plan_one_subject(
+            workspace_root,
+            dag_path,
+            config,
+            effective_models,
+            worktree_mgr,
+            registry,
+            state_lock,
+            stop,
+            &subject,
+            attempt,
+            max_attempts,
+        )?;
+    }
+    Ok(())
+}
+
+/// One planner intervention for `subject`: dispatch the planning model in a throwaway checkout of
+/// the integration HEAD, parse its plan, and apply it atomically.
+#[allow(clippy::too_many_arguments)]
+fn plan_one_subject(
+    workspace_root: &Path,
+    dag_path: &Path,
+    config: &PrismConfig,
+    effective_models: &[String],
+    worktree_mgr: &WorktreeManager,
+    registry: &dyn HarnessRegistry,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    stop: &StopSignal<'_>,
+    subject: &PlanSubject,
+    attempt: u32,
+    max_attempts: u32,
+) -> Result<(), RunnerError> {
+    let key = subject.key();
+    let runner_cfg = config.runner_config();
+    // Role `planner`: its own pair, or its fallback while that pair is out of usage.
+    let give_back_attempt = |state_lock: &Mutex<(RunState, TicketDag)>| -> Result<(), RunnerError> {
+        let mut guard = lock_state(state_lock);
+        if let Some(used) = guard.0.replan_attempts.get_mut(&key) {
+            *used = used.saturating_sub(1);
+        }
+        save_run_state(workspace_root, &guard.0).map(|_| ())
+    };
+    let choice = {
+        let guard = lock_state(state_lock);
+        choose_for(config, &guard.0, &planner_agent(config))
+    };
+    let (pair, on_fallback) = match choice {
+        AgentChoice::Run { pair, fallback } => (pair, fallback),
+        AgentChoice::Wait { .. } => return give_back_attempt(state_lock),
+    };
+    let agent_use = AgentUse::new(&pair, on_fallback);
+    crate::prompts::begin_read_log();
+    let model = pair.model.clone();
+    let adapter = match registry.adapter(&pair.harness) {
+        Ok(adapter) => adapter,
+        Err(err) => {
+            return reject_plan(
+                workspace_root,
+                state_lock,
+                subject,
+                &model,
+                attempt,
+                max_attempts,
+                &rec(
+                    workspace_root,
+                    "planner_harness_not_started",
+                    &[("a0", pair.harness.to_string()), ("err", err.to_string())],
+                ),
+            );
+        }
+    };
+    // Snapshot what the prompt needs.
+    let (
+        dag_snapshot,
+        domain_profile,
+        subject_title,
+        kind,
+        reason,
+        description,
+        current_state,
+        gate_output,
+        previous_error,
+        parents,
+    ) = {
+        let guard = lock_state(state_lock);
+        let (ref rs, ref dag) = *guard;
+        let previous_error = rs.planner_feedback.get(&key).cloned();
+        match subject {
+            PlanSubject::Ticket(id) => {
+                let ticket = dag.tickets.iter().find(|t| &t.id == id);
+                let ts = rs.tickets.get(id);
+                let esc = ts.and_then(|ts| ts.escalation.as_ref());
+                let gate_output = ts
+                    .map(|ts| {
+                        ts.last_command_logs
+                            .iter()
+                            .filter(|log| !log.success)
+                            .map(|log| {
+                                rec(
+                                    workspace_root,
+                                    "gate_output_entry",
+                                    &[
+                                        ("a0", log.command.to_string()),
+                                        ("a1", format!("{:?}", log.exit_code)),
+                                        (
+                                            "a2",
+                                            tail_output(
+                                                &format!("{}\n{}", log.stdout, log.stderr),
+                                                3000,
+                                            )
+                                            .to_string(),
+                                        ),
+                                    ],
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                let parents: Vec<(String, String)> = ticket
+                    .map(|t| {
+                        t.depends_on
+                            .iter()
+                            .map(|d| (d.clone(), ticket_title(dag, d)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (
+                    dag.clone(),
+                    rs.domain_profile.clone(),
+                    ticket.map(|t| t.title.clone()).unwrap_or_default(),
+                    esc.map(|e| e.kind.clone())
+                        .unwrap_or_else(|| "blocked".into()),
+                    esc.map(|e| e.reason.clone()).unwrap_or_default(),
+                    ticket.map(|t| t.description.clone()),
+                    ts.map(|ts| ts.state_machine.current_state().id.clone()),
+                    gate_output,
+                    previous_error,
+                    parents,
+                )
+            }
+            PlanSubject::Milestone(id) => {
+                let milestone = dag.milestones.iter().find(|m| &m.id == id);
+                let reason = rs
+                    .pending_milestone_replans
+                    .iter()
+                    .find(|r| &r.milestone_id == id)
+                    .map(|r| r.reason.clone())
+                    .unwrap_or_default();
+                let parents: Vec<(String, String)> = milestone
+                    .map(|m| {
+                        m.required_tickets
+                            .iter()
+                            .map(|d| (d.clone(), ticket_title(dag, d)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (
+                    dag.clone(),
+                    rs.domain_profile.clone(),
+                    milestone
+                        .map(|m| format!("{} ({})", m.label, m.version))
+                        .unwrap_or_default(),
+                    "milestone_e2e_failed".to_string(),
+                    reason,
+                    None,
+                    None,
+                    String::new(),
+                    previous_error,
+                    parents,
+                )
+            }
+        }
+    };
+    let board = read_board(workspace_root).unwrap_or_default();
+    let labels = crate::prompts::labels(workspace_root);
+    let thread = render_prompt_sections_with(
+        &board,
+        &ThreadContext {
+            subject: key.clone(),
+            thread_heading: labels.get("thread_planner").cloned().unwrap_or_default(),
+            parents,
+            in_progress: Vec::new(),
+        },
+        runner_cfg.thread_budget_chars,
+        &labels,
+    );
+    let prompt = build_planner_prompt(&PlannerPromptInput {
+        workspace_root,
+        planner_guidance: planner_guidance(workspace_root, config),
+        subject,
+        subject_title,
+        kind,
+        reason,
+        description,
+        current_state,
+        gate_output,
+        thread,
+        dag: &dag_snapshot,
+        state_ids: config
+            .state_machines
+            .implementation
+            .states
+            .iter()
+            .filter(|s| !s.is_milestone_scope())
+            .map(|s| s.id.clone())
+            .collect(),
+        attempt,
+        max_attempts,
+        previous_error,
+    });
+
+    let prepared = run_git_in(workspace_root, &["rev-parse", "HEAD"])
+        .map(|out| out.trim().to_string())
+        .and_then(|sha| {
+            prepare_detached_checkout(
+                workspace_root,
+                worktree_mgr,
+                dag_path,
+                "planner",
+                &key,
+                &sha,
+            )
+        });
+    let checkout = match prepared {
+        Ok(checkout) => checkout,
+        Err(err) => {
+            return reject_plan(
+                workspace_root,
+                state_lock,
+                subject,
+                &model,
+                attempt,
+                max_attempts,
+                &rec(
+                    workspace_root,
+                    "planner_checkout_failed",
+                    &[("err", err.to_string())],
+                ),
+            );
+        }
+    };
+    let _checkout_guard = MilestoneCheckoutGuard {
+        workspace_root,
+        checkout: checkout.clone(),
+    };
+
+    let mut env = vec![
+        ("PRISM_PLANNER_SUBJECT".to_string(), key.clone()),
+        ("PRISM_STATE_ID".to_string(), PLANNER_ROLE.to_string()),
+        ("PRISM_DOMAIN_PROFILE".to_string(), domain_profile),
+        ("PRISM_MODEL".to_string(), model.clone()),
+        ("PRISM_VISUAL_TIER".to_string(), "none".to_string()),
+        (
+            "PRISM_EXECUTION_PHASE".to_string(),
+            PLANNER_ROLE.to_string(),
+        ),
+        (
+            "PRISM_WORKSPACE_ROOT".to_string(),
+            workspace_root.display().to_string(),
+        ),
+    ];
+    if let PlanSubject::Milestone(id) = subject {
+        env.push(("PRISM_PLANNER_MILESTONE_ID".to_string(), id.clone()));
+    }
+    let invocation = HarnessInvocation {
+        working_dir: checkout.clone(),
+        prompt,
+        model: Some(model.clone()),
+        skill_file: None,
+        env,
+        resume_session: None,
+    };
+    {
+        let mut guard = lock_state(state_lock);
+        guard.0.updated_at_epoch_secs = now_epoch_secs();
+        record_event(
+            workspace_root,
+            &mut guard.0,
+            planner_event(
+                subject,
+                "planner",
+                &model,
+                format!(
+                    "Dispatching planner intervention {attempt}/{max_attempts} for {key} to {model}"
+                ),
+            ),
+        )?;
+        save_run_state(workspace_root, &guard.0)?;
+    }
+
+    // Provider outages are retried with the configured back-off before the attempt is spent.
+    let mut backoff_attempts = 0usize;
+    let mut limit_captured = false;
+    let invoked = loop {
+        match adapter.invoke(&invocation) {
+            Ok(out) => break Ok(out),
+            Err(err) => {
+                if !limit_captured && !shutdown_requested() {
+                    if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                        limit_captured = true;
+                        if let Some(probe) = capture_usage_limit(
+                            workspace_root,
+                            config,
+                            registry,
+                            &pair,
+                            Some(PLANNER_ROLE),
+                            Some(&key),
+                            &err,
+                            &limit,
+                        )
+                        .cross_check
+                        {
+                            account_probe(state_lock, &probe);
+                        }
+                    }
+                }
+                match runner_cfg.backoff_secs.get(backoff_attempts).copied() {
+                    Some(delay_secs)
+                        if !stop.requested() && harness_error_is_provider_unavailable(&err) =>
+                    {
+                        backoff_attempts += 1;
+                        sleep_unless_stopped(Duration::from_secs(delay_secs), stop);
+                    }
+                    _ => break Err(err),
+                }
+            }
+        }
+    };
+    let output = match invoked {
+        Ok(out) => out,
+        Err(err) => {
+            if shutdown_requested() || stop.requested() {
+                // PRISM stopped the planner itself: the intervention was not used.
+                return give_back_attempt(state_lock);
+            }
+            // Out of usage: the pair is marked exhausted and the intervention is not spent. The
+            // next pass uses the planner's fallback, or waits.
+            if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                {
+                    let mut guard = lock_state(state_lock);
+                    let wait = mark_pair_exhausted(&mut guard.0, config, &pair, &limit);
+                    let mut event = planner_event(
+                        subject,
+                        "usage_wait",
+                        &model,
+                        format!(
+                            "The planner's pair {} is out of usage ({}); waiting {}.",
+                            pair.label(),
+                            truncate_output(&limit.reason, 300),
+                            usage_wait_until(
+                                workspace_root,
+                                wait.resume_at_epoch_secs,
+                                wait.next_probe_at_epoch_secs
+                            )
+                        ),
+                    );
+                    event.agent = Some(agent_use.clone());
+                    record_event(workspace_root, &mut guard.0, event)?;
+                }
+                return give_back_attempt(state_lock);
+            }
+            if let HarnessError::BudgetExceeded {
+                usage: Some(usage), ..
+            } = &err
+            {
+                let mut guard = lock_state(state_lock);
+                accumulate_usage(&mut guard.0, &agent_use, PLANNER_ROLE, usage);
+            }
+            return reject_plan(
+                workspace_root,
+                state_lock,
+                subject,
+                &model,
+                attempt,
+                max_attempts,
+                &rec(
+                    workspace_root,
+                    "planner_dispatch_failed",
+                    &[("err", err.to_string())],
+                ),
+            );
+        }
+    };
+
+    // Token accounting under role `planner`.
+    {
+        let usage = dispatch_usage(&output, &invocation.prompt);
+        let mut guard = lock_state(state_lock);
+        let rs = &mut guard.0;
+        accumulate_usage(rs, &agent_use, PLANNER_ROLE, &usage);
+        let mut event = planner_event(
+            subject,
+            "usage",
+            &model,
+            usage_message(&format!("Planner for {key}"), PLANNER_ROLE, &model, &usage),
+        );
+        event.tokens = Some(usage.total_tokens() as usize);
+        event.estimated = usage.estimated;
+        event.usage = Some(usage);
+        event.agent = Some(agent_use.clone());
+        event.config = Some(dispatch_config(
+            workspace_root,
+            config,
+            rs,
+            &pair.harness,
+            &model,
+        )?);
+        record_event(workspace_root, rs, event)?;
+        save_run_state(workspace_root, rs)?;
+    }
+
+    // Rejections and effects are worded by the workspace's `planner/messages.md`.
+    let parsed = crate::prompts::with_root(workspace_root, || parse_planner_plan(&output.stdout));
+    let plan = match parsed {
+        Ok(plan) => plan,
+        Err(parse_error) => match &output.signal {
+            // No plan, but an explicit request for a human: honour it.
+            AgentSignal::Blocked { reason, .. }
+            | AgentSignal::EscalateToPlanning { reason, .. } => crate::planner::PlannerPlan {
+                rationale: String::new(),
+                actions: vec![crate::planner::PlanAction::EscalateHuman {
+                    reason: reason.clone(),
+                }],
+            },
+            _ => {
+                return reject_plan(
+                    workspace_root,
+                    state_lock,
+                    subject,
+                    &model,
+                    attempt,
+                    max_attempts,
+                    &parse_error,
+                );
+            }
+        },
+    };
+
+    // Apply to copies; commit only a plan that is valid as a whole.
+    let mut guard = lock_state(state_lock);
+    let mut next_rs = guard.0.clone();
+    let mut next_dag = guard.1.clone();
+    let applied: Result<PlanOutcome, String> = crate::prompts::with_root(workspace_root, || {
+        apply_plan(
+            &mut next_rs,
+            &mut next_dag,
+            config,
+            effective_models,
+            subject,
+            &plan,
+        )
+    })
+    .and_then(|outcome| {
+        for split in &outcome.splits {
+            apply_split_git(
+                workspace_root,
+                worktree_mgr,
+                &split.original_ticket,
+                split.inherit_into.as_deref(),
+            )
+            .map_err(|e| {
+                rec(
+                    workspace_root,
+                    "planner_split_git_failed",
+                    &[
+                        ("a0", split.original_ticket.to_string()),
+                        ("e", e.to_string()),
+                    ],
+                )
+            })?;
+        }
+        Ok(outcome)
+    });
+    let outcome = match applied {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            drop(guard);
+            return reject_plan(
+                workspace_root,
+                state_lock,
+                subject,
+                &model,
+                attempt,
+                max_attempts,
+                &error,
+            );
+        }
+    };
+    *guard = (next_rs, next_dag);
+    let (ref mut rs, ref mut dag) = *guard;
+    rs.planner_feedback.remove(&key);
+    for effect in &outcome.effects {
+        let mut entry = BoardEntry::new(
+            effect.subject.clone(),
+            effect.kind,
+            PLANNER_ROLE,
+            effect.body.clone(),
+        )
+        .model(model.clone())
+        .meta("planner_subject", key.clone());
+        for (k, v) in &effect.metadata {
+            entry.metadata.insert(k.clone(), v.clone());
+        }
+        post_board(workspace_root, entry);
+        let mut event = planner_event(subject, "planner", &model, effect.body.clone());
+        if !effect.subject.starts_with("milestone:") {
+            event.ticket_id = Some(effect.subject.clone());
+        }
+        record_event(workspace_root, rs, event)?;
+    }
+    if let Some(reason) = outcome.escalate_human.as_deref() {
+        mark_needs_human(workspace_root, rs, subject, PLANNER_ROLE, reason)?;
+    }
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    save_run_state(workspace_root, rs)?;
+    dag.save_to_file(dag_path)?;
+    Ok(())
+}
+
+fn ticket_title(dag: &TicketDag, ticket_id: &str) -> String {
+    dag.tickets
+        .iter()
+        .find(|t| t.id == ticket_id)
+        .map(|t| t.title.clone())
+        .unwrap_or_default()
+}
+
+/// Resolve a role alias (`planning`, `fast`, `e2e_vision`, ...) or a raw model ID to a concrete model.
+/// `planning` falls back to `[planning].default_model` when no alias is configured.
+pub fn resolve_role_model(config: &PrismConfig, alias_or_model: &str) -> String {
+    let resolved = config.resolve_model_alias(alias_or_model);
+    if alias_or_model == "planning" && (resolved == "planning" || resolved.trim().is_empty()) {
+        config.resolve_model_alias(&config.planning.default_model)
+    } else {
+        resolved
+    }
+}
+
+fn is_paused(flag: Option<&Arc<AtomicBool>>) -> bool {
+    flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false)
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    }
+}
+
+/// Turn a worker that panicked or returned an error into a blocked ticket (escalation `kind`)
+/// plus an error event, and persist both files. Neither kind is planner-resolvable.
+fn block_ticket_after_worker_failure(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket_id: &str,
+    kind: &str,
+    reason: &str,
+) -> Result<(), RunnerError> {
+    let mut guard = lock_state(state_lock);
+    let (ref mut rs, ref mut dag) = *guard;
+    let reason = reason.to_string();
+    let mut event = info_event(Some(ticket_id), "error", reason.clone());
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket_id,
+            BoardKind::Comment,
+            ORCHESTRATOR_ROLE,
+            rec(
+                workspace_root,
+                "blocked_for_human",
+                &[("kind", kind.to_string()), ("reason", reason.to_string())],
+            ),
+        )
+        .meta("escalation_kind", kind),
+    );
+    if let Some(ts) = rs.tickets.get_mut(ticket_id) {
+        ts.status = TicketStatus::Blocked;
+        ts.state_machine.clear_escalation();
+        ts.escalation = Some(EscalationRecord {
+            ticket_id: ticket_id.to_string(),
+            kind: kind.into(),
+            target_planning_state: None,
+            reason,
+            resolved: false,
+            resolution_note: None,
+        });
+        event.state = Some(ts.state_machine.current_state().id.clone());
+        event.model = Some(ts.resolved_model.clone());
+    }
+    if let Some(ticket) = dag.tickets.iter_mut().find(|t| t.id == ticket_id) {
+        ticket.status = TicketStatus::Blocked;
+        event.milestone_id = ticket.milestone_id.clone();
+    }
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    record_event(workspace_root, rs, event)?;
+    save_run_state(workspace_root, rs)?;
+    dag.save_to_file(dag_path)?;
+    Ok(())
+}
+
+/// Rebuild a ticket's state machine from the current config, keeping its position by state ID
+/// (or the nearest valid index when that ID no longer exists) plus its history and escalation.
+fn refresh_state_machine_from_config(sm: &mut StateMachine, config: &PrismConfig) {
+    let fresh = &config.state_machines.implementation;
+    if fresh.states.is_empty() {
+        return;
+    }
+    let current_id = sm.states.get(sm.current_index).map(|s| s.id.clone());
+    let new_index = current_id
+        .and_then(|id| fresh.states.iter().position(|s| s.id == id))
+        .unwrap_or_else(|| sm.current_index.min(fresh.states.len() - 1));
+    sm.states = fresh.states.clone();
+    sm.policy = fresh.policy;
+    sm.current_index = new_index;
+}
+
+fn reconcile_recovered_state(
+    recovered: &mut RunState,
+    dag: &mut TicketDag,
+    config: &PrismConfig,
+) -> Result<(), RunnerError> {
+    recovered.domain_profile = dag.resolved_domain_profile().to_string();
+
+    for ticket in &mut dag.tickets {
+        if let Some(ts) = recovered.tickets.get_mut(&ticket.id) {
+            // Each ticket stores a copy of the state machine; refresh it so config edits
+            // (`required_commands`, `model`, roles, ...) take effect on resume.
+            refresh_state_machine_from_config(&mut ts.state_machine, config);
+            // If user manually resolved or updated status in DAG (e.g. from Blocked -> Queued),
+            // respect the cleared escalation.
+            if ticket.status == TicketStatus::Queued
+                && ts.status == TicketStatus::Blocked
+                && ts.escalation.as_ref().map(|e| e.resolved).unwrap_or(false)
+            {
+                ts.status = TicketStatus::Queued;
+            } else {
+                ticket.status = ts.status;
+                ticket.implementation_state = ts.state_machine.current_state().id.clone();
+                if ts.worktree_branch.is_some() {
+                    ticket.worktree_branch = ts.worktree_branch.clone();
+                }
+                ticket.model_assignment.context_tokens = ts.context_tokens;
+            }
+            ts.resolved_model = ticket_model(config, ticket);
+        } else {
+            recovered
+                .tickets
+                .insert(ticket.id.clone(), new_ticket_run_state(ticket, config)?);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_ticket_in_worktree<C>(
+    workspace_root: &Path,
+    dag_path: &Path,
+    config: &PrismConfig,
+    worktree_mgr: &WorktreeManager,
+    registry: &dyn HarnessRegistry,
+    command_runner: &C,
+    merge_lock: &Mutex<()>,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: Ticket,
+    mut ts: TicketRunState,
+    domain_profile: &str,
+    stop: &StopSignal<'_>,
+) -> Result<(), RunnerError>
+where
+    C: CommandRunner + Sync,
+{
+    // 1. Prepare (or reuse on crash recovery) isolated git worktree
+    let (wt_path, wt_branch) = {
+        let _git_guard = lock_state(merge_lock);
+        let expected_path = worktree_mgr.worktree_path_for(&ticket.id)?;
+        let expected_branch = worktree_mgr.branch_for(&ticket.id)?;
+        let pair = if expected_path.is_dir() {
+            (expected_path, expected_branch)
+        } else {
+            let info = worktree_mgr.prepare(&ticket.id)?;
+            // A new worktree is a new working copy: agents that knew the old one start fresh.
+            ts.sessions.clear();
+            (info.path, info.branch)
+        };
+        // Plans without `setup_commands` (older Node projects) share the workspace's
+        // node_modules into the worktree by symlink. A plan with setup commands installs in
+        // every checkout itself, so nothing is linked.
+        #[cfg(unix)]
+        {
+            let root_nm = workspace_root.join("node_modules");
+            let wt_nm = pair.0.join("node_modules");
+            let has_setup_commands = !lock_state(state_lock).1.setup_commands.is_empty();
+            if !has_setup_commands && root_nm.is_dir() && !wt_nm.exists() {
+                let _ = std::os::unix::fs::symlink(&root_nm, &wt_nm);
+            }
+        }
+        pair
+    };
+
+    ts.worktree_branch = Some(wt_branch.clone());
+    ts.worktree_path = Some(wt_path.display().to_string());
+    persist_ticket_update(
+        workspace_root,
+        dag_path,
+        state_lock,
+        &ts,
+        Some(RunEvent {
+            config: None,
+            timestamp_epoch_secs: now_epoch_secs(),
+            ticket_id: Some(ticket.id.clone()),
+            milestone_id: ticket.milestone_id.clone(),
+            event_type: "info".into(),
+            state: Some(ts.state_machine.current_state().id.clone()),
+            model: Some(ts.resolved_model.clone()),
+            command: None,
+            exit_code: None,
+            tokens: Some(ts.context_tokens),
+            usage: None,
+            session: None,
+            agent: None,
+            estimated: false,
+            message: format!(
+                "Prepared isolated worktree {} on branch {}",
+                wt_path.display(),
+                wt_branch
+            ),
+        }),
+    )?;
+
+    // The plan's setup commands run once per worktree, before its first dispatch.
+    let setup_commands = lock_state(state_lock).1.setup_commands.clone();
+    match run_setup_commands(command_runner, &setup_commands, &wt_path) {
+        Ok(logs) => {
+            for log in logs {
+                let mut event = info_event(
+                    Some(&ticket.id),
+                    "command_exit",
+                    format!("setup command `{}` passed (exit 0)", log.command),
+                );
+                event.command = Some(log.command.clone());
+                event.exit_code = log.exit_code;
+                persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+            }
+        }
+        Err(failed) => {
+            if shutdown_requested() {
+                persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
+                return Ok(());
+            }
+            let reason = setup_failed_reason(workspace_root, &failed, "the ticket's worktree");
+            ts.status = TicketStatus::Blocked;
+            ts.last_command_logs = vec![failed.clone()];
+            ts.escalation = Some(EscalationRecord {
+                ticket_id: ticket.id.clone(),
+                kind: "setup_failed".into(),
+                target_planning_state: None,
+                reason: reason.clone(),
+                resolved: false,
+                resolution_note: None,
+            });
+            let mut event = info_event(Some(&ticket.id), "escalation", reason);
+            event.command = Some(failed.command.clone());
+            event.exit_code = failed.exit_code;
+            persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+            return Ok(());
+        }
+    }
+
+    // 2. Drive the ticket through per-slice Implementation states (stopping before the milestone-only E2E state)
+    let runner_cfg = config.runner_config();
+    // Budget of completed agent dispatches. Harness retries, provider back-off retries,
+    // merge-conflict requeues and merge-gate regressions do not consume it.
+    let mut step_budget = runner_cfg.max_steps_per_ticket;
+    let mut steps_used: usize = 0;
+    let mut merge_conflict_retries: u32 = 0;
+    let mut signal_format_retries: u32 = 0;
+    let mut backoff_attempts: usize = 0;
+    // Set after a failed resume: the same step is dispatched again as a fresh agent.
+    let mut force_fresh = false;
+    // Set when the harness refused a session ID PRISM chose: no sessions for the rest of this run
+    // of the ticket.
+    let mut sessions_disabled = false;
+    while steps_used < step_budget {
+        apply_inbox_requests(
+            workspace_root,
+            dag_path,
+            config,
+            state_lock,
+            stop.inbox_pause,
+            true,
+        )?;
+        if stop.requested() {
+            persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
+            return Ok(());
+        }
+        // A pair that came back while this ticket was busy is used again from its next dispatch.
+        service_usage_waits(workspace_root, dag_path, config, registry, state_lock, stop)?;
+        // Something else may have blocked this ticket meanwhile (a usage wait that ran out).
+        if lock_state(state_lock)
+            .0
+            .tickets
+            .get(&ticket.id)
+            .is_some_and(|shared| shared.status == TicketStatus::Blocked)
+        {
+            return Ok(());
+        }
+
+        let current_state = ts.state_machine.current_state().clone();
+        let index_at_start = ts.state_machine.current_index;
+        let step_kind = current_state.step_kind();
+        // Where a failure of this step sends the ticket (named in the prompt's signal contract).
+        let failure_route = failure_route_index(&ts.state_machine, step_kind);
+        let implement_id = fail_target_index(&ts.state_machine.states, index_at_start)
+            .filter(|idx| !ts.state_machine.states[*idx].is_milestone_scope())
+            .map(|idx| ts.state_machine.states[idx].id.clone())
+            .unwrap_or_else(|| implement_state_id(&ts.state_machine));
+
+        // The ticket as the DAG has it now (the planner may have amended it, a user may have
+        // reassigned it since the batch was built).
+        let ticket = {
+            let guard = lock_state(state_lock);
+            guard
+                .1
+                .tickets
+                .iter()
+                .find(|t| t.id == ticket.id)
+                .cloned()
+                .unwrap_or_else(|| ticket.clone())
+        };
+        // A slice's own gate replaces the merge-gate state's commands for its review step; the
+        // full gate still runs before the merge.
+        let current_state = if current_state.is_merge_gate() && !ticket.gate_commands.is_empty() {
+            StateDefinition {
+                required_commands: ticket.gate_commands.clone(),
+                ..current_state
+            }
+        } else {
+            current_state
+        };
+        let assigned_model = ticket_model(config, &ticket);
+        if assigned_model != ts.resolved_model {
+            ts.resolved_model = assigned_model;
+            ts.sessions.clear();
+        }
+
+        // Human-assigned ticket: PRISM never dispatches an agent to write the tests or the code.
+        // The worktree is ready; the ticket waits (without blocking the run) for
+        // `prism ticket submit`. QA findings and gate failures arrive here the same way.
+        if ticket.assignee == Assignee::Human
+            && (current_state.is_rework_target() || current_state.has_role(StateRole::TestAuthor))
+        {
+            ts.state_machine.current_index = rework_index(&ts.state_machine);
+            let findings = ts.pending_resolution_note.take();
+            ts.status = TicketStatus::AwaitingHuman;
+            ts.awaiting_approval = None;
+            let body = render_note(
+                workspace_root,
+                "board/human-assigned",
+                &PromptData::new()
+                    .opt(
+                        "findings",
+                        findings.as_deref().map(str::trim).filter(|f| !f.is_empty()),
+                    )
+                    .set("worktree", wt_path.display().to_string())
+                    .set("branch", wt_branch.clone())
+                    .set("ticket.id", ticket.id.clone())
+                    .set("description", ticket.description.trim()),
+            );
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    ticket.id.clone(),
+                    BoardKind::Comment,
+                    ORCHESTRATOR_ROLE,
+                    body,
+                )
+                .state(ts.state_machine.current_state().id.clone())
+                .meta("outcome", "awaiting_human")
+                .meta("worktree_path", wt_path.display().to_string())
+                .meta("branch", wt_branch.clone()),
+            );
+            let mut event = info_event(
+                Some(&ticket.id),
+                "info",
+                format!(
+                    "{} is assigned to a human and waits for `prism ticket submit` (worktree {}, branch {wt_branch}){}",
+                    ticket.id,
+                    wt_path.display(),
+                    findings
+                        .as_deref()
+                        .map(|f| format!(": {}", truncate_output(f, 400)))
+                        .unwrap_or_default()
+                ),
+            );
+            event.milestone_id = ticket.milestone_id.clone();
+            event.state = Some(ts.state_machine.current_state().id.clone());
+            persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+            return Ok(());
+        }
+
+        // Milestone-only Vision E2E is NEVER run per individual slice; if a ticket reaches the
+        // milestone E2E state, it has already passed QA and is ready to merge & mark Verified.
+        if current_state.is_milestone_scope() {
+            match finalize_verified_slice(
+                workspace_root,
+                dag_path,
+                config,
+                worktree_mgr,
+                command_runner,
+                merge_lock,
+                state_lock,
+                &ticket,
+                &mut ts,
+                &wt_path,
+                &wt_branch,
+                &mut merge_conflict_retries,
+            )? {
+                FinalizeOutcome::Merged
+                | FinalizeOutcome::Blocked
+                | FinalizeOutcome::Interrupted => return Ok(()),
+                FinalizeOutcome::ConflictRequeued => {
+                    // Rework forced by a sibling's merge is free: grant the steps it costs.
+                    step_budget += index_at_start.saturating_sub(ts.state_machine.current_index);
+                    continue;
+                }
+            }
+        }
+
+        ts.status = if current_state.is_merge_gate() {
+            TicketStatus::InQa
+        } else {
+            TicketStatus::InProgress
+        };
+        let role_key_owned = current_state.role_key();
+        let role_key = role_key_owned.as_str();
+        let delivered_note = ts.pending_resolution_note.clone();
+
+        // Steps without an agent produce their outcome here: a commands step from the exit codes
+        // of its commands, a human gate from the human's decision (or it parks the ticket).
+        let mut synthetic: Option<(AgentSignal, String)> = None;
+        match step_kind {
+            StepKind::Agent => {}
+            StepKind::HumanGate => {
+                let decision = ts
+                    .gate_decision
+                    .take()
+                    .filter(|d| d.state_id == current_state.id);
+                let Some(decision) = decision else {
+                    let reject_route = failure_route
+                        .map(|idx| ts.state_machine.states[idx].display_label().to_string());
+                    park_at_human_gate(
+                        workspace_root,
+                        dag_path,
+                        state_lock,
+                        &ticket,
+                        &mut ts,
+                        &current_state,
+                        reject_route,
+                    )?;
+                    return Ok(());
+                };
+                ts.awaiting_approval = None;
+                let gate_data = PromptData::new()
+                    .set("gate.label", current_state.display_label())
+                    .set("note", decision.note.trim());
+                let signal = if decision.approved {
+                    AgentSignal::Advance {
+                        target_state: None,
+                        summary: render_note(workspace_root, "notes/gate-approved", &gate_data),
+                        notes: None,
+                    }
+                } else {
+                    AgentSignal::Regress {
+                        target_state: String::new(),
+                        reason: render_note(workspace_root, "notes/gate-rejected", &gate_data),
+                        notes: None,
+                    }
+                };
+                synthetic = Some((signal, "human".to_string()));
+            }
+            StepKind::Commands => {
+                let mut failure: Option<String> = None;
+                ts.last_command_logs.clear();
+                let commands = current_state
+                    .required_commands
+                    .iter()
+                    .map(|c| (c, false))
+                    .chain(
+                        current_state
+                            .required_failing_commands
+                            .iter()
+                            .map(|c| (c, true)),
+                    );
+                for (cmd_str, must_fail) in commands {
+                    let log = command_runner.run_command(cmd_str, &wt_path);
+                    if shutdown_requested() {
+                        persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
+                        return Ok(());
+                    }
+                    // A must-fail command passes only with a real non-zero exit.
+                    let ok = if must_fail {
+                        !log.success && log.exit_code.is_some()
+                    } else {
+                        log.success
+                    };
+                    let (gate, verdict) = match (must_fail, ok) {
+                        (false, true) => ("required command", "passed"),
+                        (false, false) => ("required command", "failed"),
+                        (true, true) => ("must-fail command", "failed as required"),
+                        (true, false) => ("must-fail command", "did not fail"),
+                    };
+                    let mut event = info_event(
+                        Some(&ticket.id),
+                        "command_exit",
+                        format!(
+                            "{gate} `{}` of step '{}' {verdict} (exit {:?}){}",
+                            log.command,
+                            current_state.id,
+                            log.exit_code,
+                            if ok {
+                                String::new()
+                            } else {
+                                format!(
+                                    ": {}",
+                                    tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
+                                )
+                            }
+                        ),
+                    );
+                    event.milestone_id = ticket.milestone_id.clone();
+                    event.state = Some(current_state.id.clone());
+                    event.command = Some(log.command.clone());
+                    event.exit_code = log.exit_code;
+                    event.tokens = Some(ts.context_tokens);
+                    ts.last_command_logs.push(log.clone());
+                    post_gate(
+                        workspace_root,
+                        &ticket.id,
+                        &current_state.id,
+                        gate,
+                        &log,
+                        ok,
+                        verdict,
+                    );
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                    if !ok {
+                        failure = Some(render_note(
+                            workspace_root,
+                            "notes/command-failed",
+                            &PromptData::new()
+                                .flag("must_fail", must_fail)
+                                .set("command", log.command.clone())
+                                .set("exit_code", exit_text(log.exit_code))
+                                .set("step.label", current_state.display_label())
+                                .set(
+                                    "output",
+                                    tail_output(&format!("{}\n{}", log.stdout, log.stderr), 6000),
+                                ),
+                        ));
+                        break;
+                    }
+                }
+                let signal = match failure {
+                    None => AgentSignal::Advance {
+                        target_state: None,
+                        summary: format!(
+                            "'{}' passed ({} command(s))",
+                            current_state.display_label(),
+                            current_state.required_commands.len()
+                                + current_state.required_failing_commands.len()
+                        ),
+                        notes: None,
+                    },
+                    Some(reason) => {
+                        // A failed commands step costs a step, so a loop of failing steps ends
+                        // at the step cap even when no agent is involved.
+                        steps_used += 1;
+                        AgentSignal::Regress {
+                            target_state: String::new(),
+                            reason,
+                            notes: None,
+                        }
+                    }
+                };
+                synthetic = Some((signal, "commands".to_string()));
+            }
+        }
+
+        let (output_signal, attempt_id, changed_files, state_model) = if let Some((signal, actor)) =
+            synthetic
+        {
+            (
+                signal,
+                None,
+                changed_files_in_worktree(&wt_path, workspace_root),
+                actor,
+            )
+        } else {
+            // The agent for this step: the role's own pair, or its fallback while that pair is out of
+            // usage. With neither, the ticket waits (it is not dispatched, so it burns no retries).
+            let agent = resolve_state_agent(config, &current_state, &ticket);
+            let choice = {
+                let guard = lock_state(state_lock);
+                choose_for(config, &guard.0, &agent)
+            };
+            let (pair, on_fallback) = match choice {
+                AgentChoice::Run { pair, fallback } => (pair, fallback),
+                AgentChoice::Wait { waiting_on } => {
+                    if park_ticket_for_usage(
+                        workspace_root,
+                        dag_path,
+                        config,
+                        state_lock,
+                        &mut ts,
+                        &waiting_on,
+                    )? {
+                        return Ok(());
+                    }
+                    // The pair came back between the check and now.
+                    continue;
+                }
+            };
+            let adapter = match registry.adapter(&pair.harness) {
+                Ok(adapter) => adapter,
+                Err(err) => {
+                    let reason = rec(
+                        workspace_root,
+                        "reason_harness_not_started",
+                        &[
+                            ("a0", pair.harness.to_string()),
+                            ("a1", current_state.id.to_string()),
+                            ("role_key", role_key.to_string()),
+                            ("err", err.to_string()),
+                        ],
+                    );
+                    ts.status = TicketStatus::Blocked;
+                    ts.escalation = Some(EscalationRecord {
+                        ticket_id: ticket.id.clone(),
+                        kind: "blocked".into(),
+                        target_planning_state: None,
+                        reason: reason.clone(),
+                        resolved: false,
+                        resolution_note: None,
+                    });
+                    let mut event = info_event(Some(&ticket.id), "error", reason);
+                    event.milestone_id = ticket.milestone_id.clone();
+                    event.state = Some(current_state.id.clone());
+                    event.model = Some(pair.model.clone());
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                    return Ok(());
+                }
+            };
+            if ts.waiting_for_usage.take().is_some() {
+                clear_ticket_waiting(&mut lock_state(state_lock).0, &ticket.id);
+            }
+            let agent_use = AgentUse::new(&pair, on_fallback);
+            crate::prompts::begin_read_log();
+            let state_model = pair.model.clone();
+            ts.attempts += 1;
+
+            // Long-lived sessions: when this role already spoke for this ticket, continue that
+            // agent's session with a short delta prompt instead of briefing a fresh agent. A session
+            // is never resumed on a different harness or model.
+            let session_support = adapter.session_support();
+            let session_role = runner_cfg.session_reuse == SessionReuse::Resume
+                && !sessions_disabled
+                && session_support != SessionSupport::None
+                && current_state.is_resumable();
+            let dispatch_started = now_epoch_secs();
+            let resume_from: Option<(SessionRecord, u64)> = ts
+                .sessions
+                .get(role_key)
+                .filter(|_| session_role && !force_fresh)
+                .and_then(|session| {
+                    let idle = dispatch_started.saturating_sub(session.last_used_epoch_secs);
+                    (session.dispatches > 0
+                        && !session.session_id.trim().is_empty()
+                        && session.model == state_model
+                        && (session.harness.is_empty() || session.harness == pair.harness)
+                        && idle <= runner_cfg.resume_max_idle_secs
+                        && session.last_context_tokens <= runner_cfg.resume_max_context_tokens)
+                        .then(|| (session.clone(), idle))
+                });
+            let dispatch_session: Option<String> = match &resume_from {
+                Some((session, _)) => Some(session.session_id.clone()),
+                // Create-or-reuse harnesses get the ID of the session to create up front.
+                None if session_role && session_support == SessionSupport::ClientChosen => {
+                    Some(new_session_id())
+                }
+                None => None,
+            };
+
+            let board = read_board(workspace_root).unwrap_or_default();
+            let board_seen = board_cursor(&board);
+            let mut board_ctx = ticket_board_context(state_lock, &ticket);
+            let labels = crate::prompts::labels(workspace_root);
+            let prompt = match &resume_from {
+                Some((session, _)) => {
+                    board_ctx.thread_heading =
+                        labels.get("thread_resumed").cloned().unwrap_or_default();
+                    let updates = render_resume_sections_with(
+                        &board,
+                        &board_ctx,
+                        session.board_cursor.as_deref(),
+                        session.last_used_epoch_secs,
+                        role_key,
+                        runner_cfg.thread_budget_chars,
+                        &labels,
+                    );
+                    build_resume_prompt(&ResumePrompt {
+                        root: workspace_root,
+                        ticket: &ticket,
+                        state: &current_state,
+                        resolution_note: delivered_note.as_deref(),
+                        implement_state_id: &implement_id,
+                        can_regress: failure_route.is_some(),
+                        updates: &updates,
+                    })
+                }
+                None => {
+                    let agent_spec_content = load_agent_spec(workspace_root, &current_state);
+                    let project_summary =
+                        lock_state(state_lock).1.summary_for_prompts().to_string();
+                    let thread_block = render_prompt_sections_with(
+                        &board,
+                        &board_ctx,
+                        runner_cfg.thread_budget_chars,
+                        &labels,
+                    );
+                    let spec_path = Some(config.planning.spec_path.trim())
+                        .filter(|p| !p.is_empty() && wt_path.join(p).is_file());
+                    build_slice_prompt(&SlicePrompt {
+                        root: workspace_root,
+                        ticket: &ticket,
+                        state: &current_state,
+                        agent_spec: agent_spec_content.as_deref(),
+                        domain_profile,
+                        project_summary: &project_summary,
+                        resolution_note: delivered_note.as_deref(),
+                        implement_state_id: &implement_id,
+                        can_regress: failure_route.is_some(),
+                        spec_path,
+                        thread: &thread_block,
+                    })
+                }
+            };
+
+            let advisor_label = config
+                .models_config()
+                .resolve_advisor_model()
+                .filter(|a| !a.eq_ignore_ascii_case(&state_model))
+                .map(|a| format!(" (advisor: {a})"))
+                .unwrap_or_default();
+
+            persist_ticket_update(
+                workspace_root,
+                dag_path,
+                state_lock,
+                &ts,
+                Some(RunEvent {
+                    config: None,
+                    timestamp_epoch_secs: now_epoch_secs(),
+                    ticket_id: Some(ticket.id.clone()),
+                    milestone_id: ticket.milestone_id.clone(),
+                    event_type: "info".into(),
+                    state: Some(current_state.id.clone()),
+                    model: Some(state_model.clone()),
+                    command: None,
+                    exit_code: None,
+                    tokens: Some(ts.context_tokens),
+                    usage: None,
+                    session: None,
+                    agent: None,
+                    estimated: false,
+                    message: format!(
+                        "Dispatching {} ({}) to {}{}{} in {}{}",
+                        ticket.id,
+                        current_state.id,
+                        state_model,
+                        if on_fallback {
+                            format!(
+                                " on {} (fallback: {} is out of usage)",
+                                pair.harness,
+                                agent.pair.label()
+                            )
+                        } else {
+                            String::new()
+                        },
+                        advisor_label,
+                        wt_path.display(),
+                        match &resume_from {
+                            Some((session, idle)) =>
+                                format!(" (resuming session {}, idle {idle}s)", session.session_id),
+                            None => String::new(),
+                        }
+                    ),
+                }),
+            )?;
+
+            let visual_tier = if current_state.is_rework_target() {
+                "slice_mini_visual_check"
+            } else {
+                "none"
+            };
+
+            let invocation = HarnessInvocation {
+                working_dir: wt_path.clone(),
+                prompt,
+                model: Some(state_model.clone()),
+                skill_file: None,
+                env: vec![
+                    ("PRISM_TICKET_ID".into(), ticket.id.clone()),
+                    ("PRISM_STATE_ID".into(), current_state.id.clone()),
+                    ("PRISM_DOMAIN_PROFILE".into(), domain_profile.to_string()),
+                    ("PRISM_MODEL".into(), state_model.clone()),
+                    ("PRISM_HARNESS".into(), pair.harness.clone()),
+                    ("PRISM_ROLE".into(), role_key.to_string()),
+                    ("PRISM_VISUAL_TIER".into(), visual_tier.to_string()),
+                    (
+                        "PRISM_EXECUTION_PHASE".into(),
+                        "slice_implementation".to_string(),
+                    ),
+                    (
+                        "PRISM_WORKSPACE_ROOT".into(),
+                        workspace_root.display().to_string(),
+                    ),
+                ],
+                resume_session: dispatch_session.clone(),
+            };
+
+            lock_state(state_lock)
+                .0
+                .dispatching
+                .insert(ticket.id.clone());
+            let invoked = adapter.invoke(&invocation);
+            lock_state(state_lock).0.dispatching.remove(&ticket.id);
+            let output = match invoked {
+                Ok(out) => {
+                    signal_format_retries = 0;
+                    backoff_attempts = 0;
+                    force_fresh = false;
+                    out
+                }
+                Err(err) => {
+                    // PRISM itself is stopping (Ctrl-C): the agent was killed on purpose. Leave the
+                    // ticket in progress so the next run resumes it instead of blocking it.
+                    if shutdown_requested() {
+                        persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
+                        return Ok(());
+                    }
+
+                    // A usage limit: keep the raw evidence the moment it is seen (once per episode;
+                    // the back-off retries that follow would only repeat it).
+                    let usage_limit = usage_limit_from_error(&err, now_epoch_secs());
+                    if let Some(limit) = usage_limit.as_ref().filter(|_| backoff_attempts == 0) {
+                        if let Some(probe) = capture_usage_limit(
+                            workspace_root,
+                            config,
+                            registry,
+                            &pair,
+                            Some(role_key),
+                            Some(&ticket.id),
+                            &err,
+                            limit,
+                        )
+                        .cross_check
+                        {
+                            account_probe(state_lock, &probe);
+                        }
+                    }
+
+                    // A resume that fails (unknown or expired session, harness that cannot resume)
+                    // falls back to a fresh agent with the full prompt in this same step. It costs
+                    // neither the step budget nor a harness retry.
+                    if let Some((session, idle)) =
+                        resume_from.as_ref().filter(|_| resume_failed(&err))
+                    {
+                        ts.sessions.remove(role_key);
+                        ts.attempts = ts.attempts.saturating_sub(1);
+                        force_fresh = true;
+                        let message = rec(
+                            workspace_root,
+                            "resume_failed",
+                            &[
+                                ("role_key", role_key.to_string()),
+                                ("a0", session.session_id.to_string()),
+                                ("a1", ticket.id.to_string()),
+                                ("idle", idle.to_string()),
+                                ("a2", truncate_output(&err.to_string(), 400).to_string()),
+                            ],
+                        );
+                        post_board(
+                            workspace_root,
+                            BoardEntry::new(
+                                ticket.id.clone(),
+                                BoardKind::Comment,
+                                ORCHESTRATOR_ROLE,
+                                message.clone(),
+                            )
+                            .state(current_state.id.clone())
+                            .meta("outcome", "resume_failed"),
+                        );
+                        let mut event = info_event(Some(&ticket.id), "info", message);
+                        event.milestone_id = ticket.milestone_id.clone();
+                        event.state = Some(current_state.id.clone());
+                        event.model = Some(state_model.clone());
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
+                        continue;
+                    }
+
+                    // Stopped by the per-dispatch budget: like the step cap, the ticket is too big
+                    // for one dispatch. The planner re-scopes it; this is not a harness crash.
+                    if let HarnessError::BudgetExceeded {
+                        limit_usd, usage, ..
+                    } = &err
+                    {
+                        let reason = render_note(
+                            workspace_root,
+                            "reasons/budget-stop",
+                            &PromptData::new()
+                                .set("state.id", current_state.id.clone())
+                                .set(
+                                    "limit",
+                                    limit_usd.map(|l| format!("{l:.2}")).unwrap_or_default(),
+                                ),
+                        );
+                        if let Some(usage) = usage {
+                            let mut guard = lock_state(state_lock);
+                            accumulate_usage(&mut guard.0, &agent_use, role_key, usage);
+                        }
+                        post_board(
+                            workspace_root,
+                            BoardEntry::new(
+                                ticket.id.clone(),
+                                BoardKind::Attempt,
+                                role_key,
+                                rec(workspace_root, "attempt_budget_exceeded", &[]),
+                            )
+                            .model(state_model.clone())
+                            .state(current_state.id.clone())
+                            .meta("signal", "budget_exceeded")
+                            .meta(
+                                "changed_files",
+                                changed_files_in_worktree(&wt_path, workspace_root),
+                            ),
+                        );
+                        ts.status = TicketStatus::Blocked;
+                        ts.escalation = Some(EscalationRecord {
+                            ticket_id: ticket.id.clone(),
+                            kind: "budget_exceeded".into(),
+                            target_planning_state: Some("decomposition".into()),
+                            reason: reason.clone(),
+                            resolved: false,
+                            resolution_note: None,
+                        });
+                        let mut event = info_event(Some(&ticket.id), "escalation", reason);
+                        event.milestone_id = ticket.milestone_id.clone();
+                        event.state = Some(current_state.id.clone());
+                        event.model = Some(state_model.clone());
+                        event.tokens = Some(ts.context_tokens);
+                        event.usage = usage.clone();
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
+                        return Ok(());
+                    }
+
+                    // The harness refused a session ID PRISM chose for a first dispatch: carry on
+                    // without sessions rather than block the ticket on an optional feature.
+                    if resume_from.is_none() && dispatch_session.is_some() && resume_failed(&err) {
+                        sessions_disabled = true;
+                        ts.sessions.remove(role_key);
+                        ts.attempts = ts.attempts.saturating_sub(1);
+                        let message = rec(
+                            workspace_root,
+                            "sessions_disabled",
+                            &[
+                                ("a0", ticket.id.to_string()),
+                                ("role_key", role_key.to_string()),
+                                ("a1", truncate_output(&err.to_string(), 400).to_string()),
+                            ],
+                        );
+                        post_board(
+                            workspace_root,
+                            BoardEntry::new(
+                                ticket.id.clone(),
+                                BoardKind::Comment,
+                                ORCHESTRATOR_ROLE,
+                                message.clone(),
+                            )
+                            .state(current_state.id.clone())
+                            .meta("outcome", "sessions_disabled"),
+                        );
+                        let mut event = info_event(Some(&ticket.id), "info", message);
+                        event.milestone_id = ticket.milestone_id.clone();
+                        event.state = Some(current_state.id.clone());
+                        event.model = Some(state_model.clone());
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
+                        continue;
+                    }
+
+                    let is_retryable_harness_err = matches!(
+                        err,
+                        crate::harness::HarnessError::MissingSignal { .. }
+                            | crate::harness::HarnessError::InvalidSignal { .. }
+                            | crate::harness::HarnessError::NonZeroExit {
+                                exit_code: Some(143 | 137),
+                                ..
+                            }
+                    );
+                    if is_retryable_harness_err
+                        && usage_limit.is_none()
+                        && signal_format_retries < 2
+                    {
+                        signal_format_retries += 1;
+                        ts.pending_resolution_note = Some(render_note(
+                            workspace_root,
+                            "notes/harness-retry",
+                            &PromptData::new()
+                                .set("attempt", signal_format_retries.to_string())
+                                .set("max_attempts", "2")
+                                .set("state.id", current_state.id.clone())
+                                // Structured parts; the template words them.
+                                .flag(
+                                    "no_signal",
+                                    matches!(err, HarnessError::MissingSignal { .. }),
+                                )
+                                .flag(
+                                    "invalid_signal",
+                                    matches!(err, HarnessError::InvalidSignal { .. }),
+                                )
+                                .flag("killed", matches!(err, HarnessError::NonZeroExit { .. }))
+                                .set(
+                                    "exit_code",
+                                    match &err {
+                                        HarnessError::NonZeroExit { exit_code, .. } => {
+                                            exit_text(*exit_code)
+                                        }
+                                        _ => String::new(),
+                                    },
+                                )
+                                .set(
+                                    "output",
+                                    match &err {
+                                        HarnessError::MissingSignal { stdout } => {
+                                            tail_output(stdout, 400)
+                                        }
+                                        HarnessError::InvalidSignal { raw, .. } => {
+                                            tail_output(raw, 400)
+                                        }
+                                        HarnessError::NonZeroExit { stderr, .. } => {
+                                            tail_output(stderr, 400)
+                                        }
+                                        _ => String::new(),
+                                    },
+                                )
+                                .flag("can_regress", failure_route.is_some())
+                                .set("regress_target", implement_id.clone()),
+                        ));
+                        persist_ticket_update(
+                        workspace_root,
+                        dag_path,
+                        state_lock,
+                        &ts,
+                        Some(RunEvent {
+                            config: None,
+                            timestamp_epoch_secs: now_epoch_secs(),
+                            ticket_id: Some(ticket.id.clone()),
+                            milestone_id: ticket.milestone_id.clone(),
+                            event_type: "info".into(),
+                            state: Some(current_state.id.clone()),
+                            model: Some(state_model.clone()),
+                            command: None,
+                            exit_code: None,
+                            tokens: Some(ts.context_tokens),
+                            usage: None,
+                            session: None,
+                            agent: None,
+                            estimated: false,
+                            message: format!(
+                                "Retrying {} ({}) after transient harness/signal interruption (attempt {signal_format_retries}/2): {err}",
+                                ticket.id, current_state.id
+                            ),
+                        }),
+                    )?;
+                        continue;
+                    }
+
+                    // Provider rate limit / overload / quota / expired login: wait and retry before
+                    // giving up, so a temporary outage does not stop an unattended run.
+                    let provider_unavailable = harness_error_is_provider_unavailable(&err);
+                    if provider_unavailable {
+                        if let Some(&delay_secs) = runner_cfg.backoff_secs.get(backoff_attempts) {
+                            backoff_attempts += 1;
+                            persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(RunEvent {
+                                config: None,
+                                timestamp_epoch_secs: now_epoch_secs(),
+                                ticket_id: Some(ticket.id.clone()),
+                                milestone_id: ticket.milestone_id.clone(),
+                                event_type: "info".into(),
+                                state: Some(current_state.id.clone()),
+                                model: Some(state_model.clone()),
+                                command: None,
+                                exit_code: None,
+                                tokens: Some(ts.context_tokens),
+                                usage: None,
+                                session: None,
+                                agent: None,
+                                estimated: false,
+                                message: format!(
+                                    "Provider unavailable for {} ({}); backing off {delay_secs}s before retry {backoff_attempts}/{}: {}",
+                                    ticket.id,
+                                    current_state.id,
+                                    runner_cfg.backoff_secs.len(),
+                                    truncate_output(&err.to_string(), 400)
+                                ),
+                            }),
+                        )?;
+                            sleep_unless_stopped(Duration::from_secs(delay_secs), stop);
+                            continue;
+                        }
+                    }
+
+                    // Out of usage for longer than the back-off covers: the pair is marked exhausted
+                    // until its resume time. Nothing is dispatched to it meanwhile; this ticket goes
+                    // round again and gets the role's fallback pair, or waits.
+                    if let Some(limit) = usage_limit {
+                        let wait = {
+                            let mut guard = lock_state(state_lock);
+                            mark_pair_exhausted(&mut guard.0, config, &pair, &limit)
+                        };
+                        ts.attempts = ts.attempts.saturating_sub(1);
+                        backoff_attempts = 0;
+                        let message = format!(
+                            "{} is out of usage ({}); no further dispatches go to it {}.",
+                            pair.label(),
+                            truncate_output(&limit.reason, 300),
+                            usage_wait_until(
+                                workspace_root,
+                                wait.resume_at_epoch_secs,
+                                wait.next_probe_at_epoch_secs
+                            )
+                        );
+                        let mut event = info_event(Some(&ticket.id), "usage_wait", message);
+                        event.milestone_id = ticket.milestone_id.clone();
+                        event.state = Some(current_state.id.clone());
+                        event.model = Some(state_model.clone());
+                        event.agent = Some(agent_use.clone());
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
+                        continue;
+                    }
+
+                    // Harness error (crash, non-zero exit, or repeated missing/invalid structured signal) pauses ticket cleanly
+                    let (kind, reason) = if provider_unavailable {
+                        (
+                            "harness_unavailable",
+                            rec(
+                                workspace_root,
+                                "reason_provider_unavailable",
+                                &[
+                                    ("a0", current_state.id.to_string()),
+                                    ("a1", runner_cfg.backoff_secs.len().to_string()),
+                                    ("err", err.to_string()),
+                                ],
+                            ),
+                        )
+                    } else {
+                        (
+                            "blocked",
+                            rec(
+                                workspace_root,
+                                "reason_harness_failed",
+                                &[
+                                    ("a0", current_state.id.to_string()),
+                                    ("err", err.to_string()),
+                                ],
+                            ),
+                        )
+                    };
+                    ts.status = TicketStatus::Blocked;
+                    ts.escalation = Some(EscalationRecord {
+                        ticket_id: ticket.id.clone(),
+                        kind: kind.into(),
+                        target_planning_state: None,
+                        reason: reason.clone(),
+                        resolved: false,
+                        resolution_note: None,
+                    });
+                    persist_ticket_update(
+                        workspace_root,
+                        dag_path,
+                        state_lock,
+                        &ts,
+                        Some(RunEvent {
+                            config: None,
+                            timestamp_epoch_secs: now_epoch_secs(),
+                            ticket_id: Some(ticket.id.clone()),
+                            milestone_id: ticket.milestone_id.clone(),
+                            event_type: "error".into(),
+                            state: Some(current_state.id.clone()),
+                            model: Some(state_model.clone()),
+                            command: None,
+                            exit_code: None,
+                            tokens: Some(ts.context_tokens),
+                            usage: None,
+                            session: None,
+                            agent: None,
+                            estimated: false,
+                            message: reason,
+                        }),
+                    )?;
+                    return Ok(());
+                }
+            };
+
+            // A completed agent dispatch is the only thing that consumes the step budget.
+            steps_used += 1;
+
+            // Clear any one-shot resolution note once delivered to the agent
+            ts.pending_resolution_note = None;
+
+            // Token accounting: real usage when the harness reports it, else a marked estimate.
+            let usage = dispatch_usage(&output, &invocation.prompt);
+
+            // Remember the session this role now has for the ticket (or forget a dead one).
+            let session_id = output.session_id.clone().or(dispatch_session.clone());
+            let session_use = SessionUse {
+                resumed: resume_from.is_some(),
+                idle_secs: resume_from.as_ref().map(|(_, idle)| *idle),
+                session_id: session_id.clone(),
+            };
+            if session_role {
+                match session_id.filter(|id| !id.trim().is_empty()) {
+                    Some(id) => {
+                        let earlier = resume_from
+                            .as_ref()
+                            .filter(|(session, _)| session.session_id == id)
+                            .map(|(session, _)| session.dispatches)
+                            .unwrap_or(0);
+                        ts.sessions.insert(
+                            role_key.to_string(),
+                            SessionRecord {
+                                session_id: id,
+                                last_used_epoch_secs: now_epoch_secs(),
+                                dispatches: earlier + 1,
+                                last_context_tokens: usage.context_tokens(),
+                                model: state_model.clone(),
+                                harness: pair.harness.clone(),
+                                board_cursor: board_seen.clone(),
+                            },
+                        );
+                    }
+                    None => {
+                        ts.sessions.remove(role_key);
+                    }
+                }
+            }
+            let added_tokens = if usage.estimated {
+                extract_or_estimate_tokens(&output.stdout, &invocation.prompt)
+            } else {
+                // New context this dispatch produced; cache reads re-count context already seen.
+                usage
+                    .input_tokens
+                    .saturating_add(usage.output_tokens)
+                    .saturating_add(usage.cache_creation_input_tokens) as usize
+            };
+            ts.context_tokens = ts.context_tokens.saturating_add(added_tokens);
+            let dispatch_cfg = {
+                let mut guard = lock_state(state_lock);
+                accumulate_usage(&mut guard.0, &agent_use, role_key, &usage);
+                dispatch_config(
+                    workspace_root,
+                    config,
+                    &mut guard.0,
+                    &pair.harness,
+                    &state_model,
+                )?
+            };
+            persist_ticket_update(
+                workspace_root,
+                dag_path,
+                state_lock,
+                &ts,
+                Some(RunEvent {
+                    config: Some(dispatch_cfg),
+                    timestamp_epoch_secs: now_epoch_secs(),
+                    ticket_id: Some(ticket.id.clone()),
+                    milestone_id: ticket.milestone_id.clone(),
+                    event_type: "usage".into(),
+                    state: Some(current_state.id.clone()),
+                    model: Some(state_model.clone()),
+                    command: None,
+                    exit_code: None,
+                    tokens: Some(usage.total_tokens() as usize),
+                    estimated: usage.estimated,
+                    message: format!(
+                        "{}{}{}",
+                        usage_message(&ticket.id, &current_state.id, &state_model, &usage),
+                        match session_use.idle_secs {
+                            Some(idle) => format!(" [resumed session, idle {idle}s]"),
+                            None => String::new(),
+                        },
+                        if on_fallback {
+                            format!(" [fallback on {}]", pair.harness)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                    usage: Some(usage),
+                    session: Some(session_use),
+                    agent: Some(agent_use.clone()),
+                }),
+            )?;
+
+            // Board: what this dispatch did and which files the ticket has changed so far, plus the
+            // agent's own note for other agents.
+            let changed_files = changed_files_in_worktree(&wt_path, workspace_root);
+            let attempt_id = post_board(
+                workspace_root,
+                BoardEntry::new(
+                    ticket.id.clone(),
+                    BoardKind::Attempt,
+                    role_key,
+                    rec(
+                        workspace_root,
+                        "attempt",
+                        &[
+                            ("signal", output.signal.kind().to_string()),
+                            ("text", output.signal.text().trim().to_string()),
+                        ],
+                    ),
+                )
+                .model(state_model.clone())
+                .state(current_state.id.clone())
+                .meta("signal", output.signal.kind())
+                .meta("dispatch", ts.attempts as u64)
+                .meta("harness", pair.harness.clone())
+                .meta("fallback", on_fallback)
+                .meta("changed_files", changed_files.clone()),
+            )
+            .map(|entry| entry.id);
+            if let Some(notes) = output.signal.notes() {
+                post_board(
+                    workspace_root,
+                    BoardEntry::new(ticket.id.clone(), BoardKind::Comment, role_key, notes)
+                        .model(state_model.clone())
+                        .state(current_state.id.clone()),
+                );
+            }
+            // An agent naming a state that does not exist (or is not reachable) must not stop the run.
+            let output_signal = normalize_signal(&ts.state_machine, output.signal);
+            (output_signal, attempt_id, changed_files, state_model)
+        };
+
+        // Prove red: `required_failing_commands` must exit NON-zero before an Advance is accepted.
+        if step_kind == StepKind::Agent
+            && matches!(output_signal, AgentSignal::Advance { .. })
+            && !current_state.required_failing_commands.is_empty()
+        {
+            let mut not_red: Option<CommandExecutionLog> = None;
+            ts.last_command_logs.clear();
+            for cmd_str in &current_state.required_failing_commands {
+                let log = command_runner.run_command(cmd_str, &wt_path);
+                if shutdown_requested() {
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
+                    return Ok(());
+                }
+                // Only a real non-zero exit proves red; a timeout or spawn failure proves nothing.
+                let proved_red = !log.success && log.exit_code.is_some();
+                let event = RunEvent {
+                    config: None,
+                    timestamp_epoch_secs: now_epoch_secs(),
+                    ticket_id: Some(ticket.id.clone()),
+                    milestone_id: ticket.milestone_id.clone(),
+                    event_type: "command_exit".into(),
+                    state: Some(current_state.id.clone()),
+                    model: Some(state_model.clone()),
+                    command: Some(log.command.clone()),
+                    exit_code: log.exit_code,
+                    tokens: Some(ts.context_tokens),
+                    usage: None,
+                    session: None,
+                    agent: None,
+                    estimated: false,
+                    message: if proved_red {
+                        format!(
+                            "required_failing_command `{}` failed as required (exit {:?})",
+                            log.command, log.exit_code
+                        )
+                    } else {
+                        format!(
+                            "required_failing_command `{}` did not fail (exit {:?}); advance refused",
+                            log.command, log.exit_code
+                        )
+                    },
+                };
+                ts.last_command_logs.push(log.clone());
+                post_gate(
+                    workspace_root,
+                    &ticket.id,
+                    &current_state.id,
+                    "must-fail command",
+                    &log,
+                    proved_red,
+                    if proved_red {
+                        "failed as required"
+                    } else {
+                        "did not fail; advance refused"
+                    },
+                );
+                persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                if !proved_red {
+                    not_red = Some(log);
+                    break;
+                }
+            }
+
+            if let Some(passed) = not_red {
+                let detail = if passed.exit_code == Some(0) {
+                    format!("`{}` exited 0", passed.command)
+                } else {
+                    format!(
+                        "`{}` did not run to completion: {}",
+                        passed.command,
+                        truncate_output(&passed.stderr, 300)
+                    )
+                };
+                // Do not advance; re-dispatch the same state with the explanation.
+                ts.pending_resolution_note = Some(render_note(
+                    workspace_root,
+                    "notes/must-fail-refused",
+                    &PromptData::new()
+                        .set("state.id", current_state.id.clone())
+                        .flag("exited_zero", passed.exit_code == Some(0))
+                        .set("command", passed.command.clone())
+                        .set("stderr", truncate_output(&passed.stderr, 300))
+                        .set(
+                            "commands",
+                            current_state.required_failing_commands.join(" && "),
+                        ),
+                ));
+                persist_ticket_update(
+                    workspace_root,
+                    dag_path,
+                    state_lock,
+                    &ts,
+                    Some(RunEvent {
+                        config: None,
+                        timestamp_epoch_secs: now_epoch_secs(),
+                        ticket_id: Some(ticket.id.clone()),
+                        milestone_id: ticket.milestone_id.clone(),
+                        event_type: "info".into(),
+                        state: Some(current_state.id.clone()),
+                        model: Some(state_model.clone()),
+                        command: Some(passed.command.clone()),
+                        exit_code: passed.exit_code,
+                        tokens: Some(ts.context_tokens),
+                        usage: None,
+                        session: None,
+                        agent: None,
+                        estimated: false,
+                        message: format!(
+                            "Refused advance out of '{}' for {}: {detail}. Re-dispatching the same state.",
+                            current_state.id, ticket.id
+                        ),
+                    }),
+                )?;
+                continue;
+            }
+        }
+
+        // Enforce `required_commands` BEFORE allowing any forward Advance transition
+        if step_kind == StepKind::Agent
+            && matches!(output_signal, AgentSignal::Advance { .. })
+            && !current_state.required_commands.is_empty()
+        {
+            let mut failed_cmd: Option<CommandExecutionLog> = None;
+            ts.last_command_logs.clear();
+
+            for cmd_str in &current_state.required_commands {
+                let log = command_runner.run_command(cmd_str, &wt_path);
+                if shutdown_requested() {
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
+                    return Ok(());
+                }
+                let ok = log.success;
+                let event = RunEvent {
+                    config: None,
+                    timestamp_epoch_secs: now_epoch_secs(),
+                    ticket_id: Some(ticket.id.clone()),
+                    milestone_id: ticket.milestone_id.clone(),
+                    event_type: "command_exit".into(),
+                    state: Some(current_state.id.clone()),
+                    model: Some(state_model.clone()),
+                    command: Some(log.command.clone()),
+                    exit_code: log.exit_code,
+                    tokens: Some(ts.context_tokens),
+                    usage: None,
+                    session: None,
+                    agent: None,
+                    estimated: false,
+                    message: if ok {
+                        format!("required_command `{}` passed (exit 0)", log.command)
+                    } else {
+                        format!(
+                            "required_command `{}` failed (exit {:?}): {}",
+                            log.command, log.exit_code, log.stderr
+                        )
+                    },
+                };
+                ts.last_command_logs.push(log.clone());
+                post_gate(
+                    workspace_root,
+                    &ticket.id,
+                    &current_state.id,
+                    "required command",
+                    &log,
+                    ok,
+                    if ok { "passed" } else { "failed" },
+                );
+                persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+
+                if !ok {
+                    failed_cmd = Some(log);
+                    break;
+                }
+            }
+
+            if let Some(failed) = failed_cmd {
+                let reason = render_note(
+                    workspace_root,
+                    "reasons/required-command-failed",
+                    &PromptData::new()
+                        .set("state.id", current_state.id.clone())
+                        .set("command", failed.command.clone())
+                        .set("exit_code", exit_text(failed.exit_code))
+                        .set("stderr", failed.stderr.clone()),
+                );
+                ts.status = TicketStatus::Blocked;
+                ts.escalation = Some(EscalationRecord {
+                    ticket_id: ticket.id.clone(),
+                    kind: "required_command_failed".into(),
+                    target_planning_state: None,
+                    reason: reason.clone(),
+                    resolved: false,
+                    resolution_note: None,
+                });
+                persist_ticket_update(
+                    workspace_root,
+                    dag_path,
+                    state_lock,
+                    &ts,
+                    Some(RunEvent {
+                        config: None,
+                        timestamp_epoch_secs: now_epoch_secs(),
+                        ticket_id: Some(ticket.id.clone()),
+                        milestone_id: ticket.milestone_id.clone(),
+                        event_type: "escalation".into(),
+                        state: Some(current_state.id.clone()),
+                        model: Some(state_model.clone()),
+                        command: Some(failed.command),
+                        exit_code: failed.exit_code,
+                        tokens: Some(ts.context_tokens),
+                        usage: None,
+                        session: None,
+                        agent: None,
+                        estimated: false,
+                        message: reason,
+                    }),
+                )?;
+                return Ok(());
+            }
+        }
+
+        // Strict deterministic transition via StateMachine::apply_signal
+        let signal = output_signal;
+        match &signal {
+            AgentSignal::EscalateToPlanning {
+                target_planning_state,
+                reason,
+                ..
+            } => {
+                let target_plan = target_planning_state.clone();
+                let esc_reason = reason.clone();
+                ts.state_machine.apply_signal(signal)?;
+                ts.status = TicketStatus::Blocked;
+                ts.escalation = Some(EscalationRecord {
+                    ticket_id: ticket.id.clone(),
+                    kind: "escalate_to_planning".into(),
+                    target_planning_state: Some(target_plan.clone()),
+                    reason: esc_reason.clone(),
+                    resolved: false,
+                    resolution_note: None,
+                });
+                persist_ticket_update(
+                    workspace_root,
+                    dag_path,
+                    state_lock,
+                    &ts,
+                    Some(RunEvent {
+                        config: None,
+                        timestamp_epoch_secs: now_epoch_secs(),
+                        ticket_id: Some(ticket.id.clone()),
+                        milestone_id: ticket.milestone_id.clone(),
+                        event_type: "escalation".into(),
+                        state: Some(current_state.id.clone()),
+                        model: Some(state_model.clone()),
+                        command: None,
+                        exit_code: None,
+                        tokens: Some(ts.context_tokens),
+                        usage: None,
+                        session: None,
+                        agent: None,
+                        estimated: false,
+                        message: format!("Escalated to planning::{target_plan}: {esc_reason}"),
+                    }),
+                )?;
+                return Ok(());
+            }
+            AgentSignal::Blocked { reason, .. } => {
+                let blk_reason = reason.clone();
+                ts.state_machine.apply_signal(signal)?;
+                ts.status = TicketStatus::Blocked;
+                ts.escalation = Some(EscalationRecord {
+                    ticket_id: ticket.id.clone(),
+                    kind: "blocked".into(),
+                    target_planning_state: None,
+                    reason: blk_reason.clone(),
+                    resolved: false,
+                    resolution_note: None,
+                });
+                persist_ticket_update(
+                    workspace_root,
+                    dag_path,
+                    state_lock,
+                    &ts,
+                    Some(RunEvent {
+                        config: None,
+                        timestamp_epoch_secs: now_epoch_secs(),
+                        ticket_id: Some(ticket.id.clone()),
+                        milestone_id: ticket.milestone_id.clone(),
+                        event_type: "escalation".into(),
+                        state: Some(current_state.id.clone()),
+                        model: Some(state_model.clone()),
+                        command: None,
+                        exit_code: None,
+                        tokens: Some(ts.context_tokens),
+                        usage: None,
+                        session: None,
+                        agent: None,
+                        estimated: false,
+                        message: format!("Ticket blocked: {blk_reason}"),
+                    }),
+                )?;
+                return Ok(());
+            }
+            AgentSignal::Advance {
+                summary,
+                target_state,
+                ..
+            } => {
+                let summary_text = summary.clone();
+                let from_id = current_state.id.clone();
+                // Where the ticket goes next: back to the state a repair step was entered from,
+                // else the state the agent named (already checked against the transition
+                // policy), else the next state on the way forward (repair steps are skipped).
+                let repair_return = ts
+                    .repair_return
+                    .remove(&current_state.id)
+                    .and_then(|id| ts.state_machine.index_of(&id).ok());
+                let target_index: Option<usize> = repair_return
+                    .or_else(|| {
+                        target_state
+                            .as_deref()
+                            .and_then(|id| ts.state_machine.index_of(id).ok())
+                    })
+                    .or_else(|| {
+                        (index_at_start + 1..ts.state_machine.states.len())
+                            .find(|i| !is_repair_step(&ts.state_machine.states, *i))
+                    });
+                if step_kind == StepKind::Agent && current_state.is_rework_target() {
+                    // The merge handoff carries what the implementer built, not the summary of a
+                    // later merge-conflict resolution.
+                    let conflict_rework = std::mem::take(&mut ts.conflict_rework);
+                    if !(conflict_rework && ts.last_implement_summary.is_some()) {
+                        ts.last_implement_summary = Some(summary_text.clone());
+                    }
+                }
+                if step_kind == StepKind::Agent && current_state.is_merge_gate() {
+                    let mut review = BoardEntry::new(
+                        ticket.id.clone(),
+                        BoardKind::Review,
+                        role_key,
+                        rec(
+                            workspace_root,
+                            "review_approved",
+                            &[("a0", summary_text.trim().to_string())],
+                        ),
+                    )
+                    .model(state_model.clone())
+                    .state(current_state.id.clone())
+                    .meta("outcome", "approved")
+                    .meta("changed_files", changed_files.clone());
+                    if let Some(id) = attempt_id.as_deref() {
+                        review = review.meta("attempt_id", id);
+                    }
+                    post_board(workspace_root, review);
+                }
+
+                let Some(target_index) = target_index else {
+                    // Last per-ticket state (a flow without a trailing milestone-scope state).
+                    match finalize_verified_slice(
+                        workspace_root,
+                        dag_path,
+                        config,
+                        worktree_mgr,
+                        command_runner,
+                        merge_lock,
+                        state_lock,
+                        &ticket,
+                        &mut ts,
+                        &wt_path,
+                        &wt_branch,
+                        &mut merge_conflict_retries,
+                    )? {
+                        FinalizeOutcome::Merged
+                        | FinalizeOutcome::Blocked
+                        | FinalizeOutcome::Interrupted => return Ok(()),
+                        FinalizeOutcome::ConflictRequeued => {
+                            // The dispatch that led here is not counted, and the rework the
+                            // requeue forces is granted on top of the budget.
+                            steps_used = steps_used.saturating_sub(1);
+                            step_budget +=
+                                index_at_start.saturating_sub(ts.state_machine.current_index);
+                            continue;
+                        }
+                    }
+                };
+
+                let next_state_id = ts
+                    .state_machine
+                    .force_transition(target_index, summary_text.clone())?
+                    .id
+                    .clone();
+                persist_ticket_update(
+                    workspace_root,
+                    dag_path,
+                    state_lock,
+                    &ts,
+                    Some(RunEvent {
+                        config: None,
+                        timestamp_epoch_secs: now_epoch_secs(),
+                        ticket_id: Some(ticket.id.clone()),
+                        milestone_id: ticket.milestone_id.clone(),
+                        event_type: "state_transition".into(),
+                        state: Some(next_state_id.clone()),
+                        model: Some(state_model.clone()),
+                        command: None,
+                        exit_code: None,
+                        tokens: Some(ts.context_tokens),
+                        usage: None,
+                        session: None,
+                        agent: None,
+                        estimated: false,
+                        message: format!("{from_id} -> {next_state_id}: {summary_text}"),
+                    }),
+                )?;
+
+                // Passing the merge gate (or reaching the milestone-scope tail) merges the slice
+                // and cleans its worktree.
+                if current_state.is_merge_gate()
+                    || ts.state_machine.current_state().is_milestone_scope()
+                {
+                    match finalize_verified_slice(
+                        workspace_root,
+                        dag_path,
+                        config,
+                        worktree_mgr,
+                        command_runner,
+                        merge_lock,
+                        state_lock,
+                        &ticket,
+                        &mut ts,
+                        &wt_path,
+                        &wt_branch,
+                        &mut merge_conflict_retries,
+                    )? {
+                        FinalizeOutcome::Merged
+                        | FinalizeOutcome::Blocked
+                        | FinalizeOutcome::Interrupted => return Ok(()),
+                        FinalizeOutcome::ConflictRequeued => {
+                            // The dispatch that led here is not counted, and the rework the
+                            // requeue forces is granted on top of the budget.
+                            steps_used = steps_used.saturating_sub(1);
+                            step_budget +=
+                                index_at_start.saturating_sub(ts.state_machine.current_index);
+                            continue;
+                        }
+                    }
+                }
+            }
+            AgentSignal::Regress {
+                reason,
+                target_state,
+                ..
+            } => {
+                let from_id = current_state.id.clone();
+                let reason_clone = reason.clone();
+                // Where the failure sends the ticket: an earlier state the agent named (already
+                // checked against the transition policy), else this state's `on_fail`, else the
+                // nearest earlier rework target.
+                let named = Some(target_state.trim())
+                    .filter(|t| !t.is_empty())
+                    .and_then(|t| ts.state_machine.index_of(t).ok())
+                    .filter(|idx| *idx < index_at_start);
+                let Some(target_index) = named.or(failure_route) else {
+                    if step_kind == StepKind::Agent {
+                        // Nothing to go back to: dispatch the same step again with the reason.
+                        ts.pending_resolution_note = Some(render_note(
+                            workspace_root,
+                            "notes/regress-first-step",
+                            &PromptData::new()
+                                .set("state.id", from_id.clone())
+                                .set("reason", reason_clone.clone()),
+                        ));
+                        let mut event = info_event(
+                            Some(&ticket.id),
+                            "info",
+                            format!(
+                                "{} signalled regress from its first state '{from_id}'; dispatching the same state again: {reason_clone}",
+                                ticket.id
+                            ),
+                        );
+                        event.milestone_id = ticket.milestone_id.clone();
+                        event.state = Some(from_id.clone());
+                        event.model = Some(state_model.clone());
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
+                        continue;
+                    }
+                    // A commands step or a human gate with nowhere to send the ticket.
+                    let kind = if step_kind == StepKind::Commands {
+                        "required_command_failed"
+                    } else {
+                        "blocked"
+                    };
+                    let reason = rec(
+                        workspace_root,
+                        "reason_no_failure_route",
+                        &[
+                            ("from_id", from_id.to_string()),
+                            ("reason_clone", reason_clone.to_string()),
+                        ],
+                    );
+                    ts.status = TicketStatus::Blocked;
+                    ts.escalation = Some(EscalationRecord {
+                        ticket_id: ticket.id.clone(),
+                        kind: kind.into(),
+                        target_planning_state: None,
+                        reason: reason.clone(),
+                        resolved: false,
+                        resolution_note: None,
+                    });
+                    let mut event = info_event(Some(&ticket.id), "escalation", reason);
+                    event.milestone_id = ticket.milestone_id.clone();
+                    event.state = Some(from_id.clone());
+                    event.tokens = Some(ts.context_tokens);
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                    return Ok(());
+                };
+                // A target further along is a repair step: its `advance` comes back here.
+                if target_index > index_at_start {
+                    ts.repair_return.insert(
+                        ts.state_machine.states[target_index].id.clone(),
+                        from_id.clone(),
+                    );
+                }
+                let next_state_id = ts
+                    .state_machine
+                    .force_transition(target_index, reason_clone.clone())?
+                    .id
+                    .clone();
+                // Deliver the root cause directly to the target state's next prompt
+                let feedback = PromptData::new()
+                    .set("from.id", from_id.clone())
+                    .set("reason", reason_clone.clone());
+                ts.pending_resolution_note = Some(match step_kind {
+                    StepKind::Agent => {
+                        render_note(workspace_root, "notes/regression-feedback", &feedback)
+                    }
+                    StepKind::Commands => {
+                        render_note(workspace_root, "notes/check-failed", &feedback)
+                    }
+                    // The rejection text is already the note for the step it returns to.
+                    StepKind::HumanGate => reason_clone.clone(),
+                });
+                // Rounds: how often this state has failed for the ticket.
+                let rounds = if current_state.has_role(StateRole::Qa) {
+                    ts.qa_rounds += 1;
+                    ts.qa_rounds
+                } else {
+                    let counter = ts.fail_rounds.entry(current_state.id.clone()).or_insert(0);
+                    *counter += 1;
+                    *counter
+                };
+                if step_kind == StepKind::Agent && current_state.is_merge_gate() {
+                    let mut review = BoardEntry::new(
+                        ticket.id.clone(),
+                        BoardKind::Review,
+                        role_key,
+                        rec(
+                            workspace_root,
+                            "review_changes_requested",
+                            &[("a0", reason_clone.trim().to_string())],
+                        ),
+                    )
+                    .model(state_model.clone())
+                    .state(current_state.id.clone())
+                    .meta("outcome", "changes_requested")
+                    .meta("round", rounds)
+                    .meta("changed_files", changed_files.clone());
+                    if let Some(id) = attempt_id.as_deref() {
+                        review = review.meta("attempt_id", id);
+                    }
+                    post_board(workspace_root, review);
+                }
+                persist_ticket_update(
+                    workspace_root,
+                    dag_path,
+                    state_lock,
+                    &ts,
+                    Some(RunEvent {
+                        config: None,
+                        timestamp_epoch_secs: now_epoch_secs(),
+                        ticket_id: Some(ticket.id.clone()),
+                        milestone_id: ticket.milestone_id.clone(),
+                        event_type: "state_transition".into(),
+                        state: Some(next_state_id.clone()),
+                        model: Some(state_model.clone()),
+                        command: None,
+                        exit_code: None,
+                        tokens: Some(ts.context_tokens),
+                        usage: None,
+                        session: None,
+                        agent: None,
+                        estimated: false,
+                        message: format!("Regressed {from_id} -> {next_state_id}: {reason_clone}"),
+                    }),
+                )?;
+
+                // Round limit: the state keeps failing. Another round would repeat the same
+                // failure, so the planner re-scopes the ticket, or a human takes over.
+                let max_rounds = current_state.effective_max_rounds(runner_cfg.max_qa_rounds);
+                if ticket.assignee != Assignee::Human && max_rounds > 0 && rounds >= max_rounds {
+                    let reason = render_note(
+                        workspace_root,
+                        if current_state.has_role(StateRole::Qa) {
+                            "reasons/rework-loop"
+                        } else {
+                            "reasons/rounds-exhausted"
+                        },
+                        &PromptData::new()
+                            .set("ticket.id", ticket.id.clone())
+                            .set("state.label", current_state.display_label())
+                            .set("rounds", rounds.to_string())
+                            .set("max_rounds", max_rounds.to_string())
+                            .set("last_failure", reason_clone.clone()),
+                    );
+                    let (kind, target_planning_state) = match current_state.effective_on_exhausted()
+                    {
+                        OnExhausted::Planner => ("rework_loop", Some("decomposition".to_string())),
+                        OnExhausted::Human => ("rounds_exhausted", None),
+                    };
+                    ts.status = TicketStatus::Blocked;
+                    ts.escalation = Some(EscalationRecord {
+                        ticket_id: ticket.id.clone(),
+                        kind: kind.into(),
+                        target_planning_state,
+                        reason: reason.clone(),
+                        resolved: false,
+                        resolution_note: None,
+                    });
+                    let mut event = info_event(Some(&ticket.id), "escalation", reason);
+                    event.milestone_id = ticket.milestone_id.clone();
+                    event.state = Some(next_state_id);
+                    event.model = Some(state_model.clone());
+                    event.tokens = Some(ts.context_tokens);
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    // Safety fallback if max steps hit without concluding
+    ts.status = TicketStatus::Blocked;
+    let reason = render_note(
+        workspace_root,
+        "reasons/step-cap",
+        &PromptData::new().set("max_steps", runner_cfg.max_steps_per_ticket.to_string()),
+    );
+    ts.state_machine.clear_escalation();
+    ts.escalation = Some(EscalationRecord {
+        ticket_id: ticket.id.clone(),
+        kind: "step_cap".into(),
+        target_planning_state: Some("decomposition".into()),
+        reason: reason.clone(),
+        resolved: false,
+        resolution_note: None,
+    });
+    persist_ticket_update(
+        workspace_root,
+        dag_path,
+        state_lock,
+        &ts,
+        Some(RunEvent {
+            config: None,
+            timestamp_epoch_secs: now_epoch_secs(),
+            ticket_id: Some(ticket.id.clone()),
+            milestone_id: ticket.milestone_id.clone(),
+            event_type: "escalation".into(),
+            state: Some(ts.state_machine.current_state().id.clone()),
+            model: Some(ts.resolved_model.clone()),
+            command: None,
+            exit_code: None,
+            tokens: Some(ts.context_tokens),
+            usage: None,
+            session: None,
+            agent: None,
+            estimated: false,
+            message: reason,
+        }),
+    )?;
+    Ok(())
+}
+
+/// Park a ticket at a human gate: it waits (without blocking the run) for
+/// `prism ticket approve|reject`. The board entry says what is to be approved.
+fn park_at_human_gate(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: &Ticket,
+    ts: &mut TicketRunState,
+    gate: &StateDefinition,
+    reject_route: Option<String>,
+) -> Result<(), RunnerError> {
+    let already_parked = ts.status == TicketStatus::AwaitingHuman
+        && ts.awaiting_approval.as_deref() == Some(gate.id.as_str());
+    ts.status = TicketStatus::AwaitingHuman;
+    ts.awaiting_approval = Some(gate.id.clone());
+    if already_parked {
+        return persist_ticket_update(workspace_root, dag_path, state_lock, ts, None);
+    }
+    let body = render_note(
+        workspace_root,
+        "board/human-gate",
+        &PromptData::new()
+            .set("gate.label", gate.display_label())
+            .set("ticket.id", ticket.id.clone())
+            .set("ticket.title", ticket.title.clone())
+            .opt("description", gate.description.as_deref().map(str::trim))
+            .opt("worktree", ts.worktree_path.as_deref())
+            .opt("work", ts.last_implement_summary.as_deref().map(str::trim))
+            .opt("reject_route", reject_route.as_deref()),
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket.id.clone(),
+            BoardKind::Comment,
+            ORCHESTRATOR_ROLE,
+            body,
+        )
+        .state(gate.id.clone())
+        .meta("outcome", "awaiting_approval")
+        .meta("gate", gate.id.clone())
+        .meta("gate_label", gate.display_label()),
+    );
+    let mut event = info_event(
+        Some(&ticket.id),
+        "info",
+        format!(
+            "{} waits for a human to approve '{}' (`prism ticket approve {}` / `prism ticket reject {} --note ...`).",
+            ticket.id,
+            gate.display_label(),
+            ticket.id,
+            ticket.id
+        ),
+    );
+    event.milestone_id = ticket.milestone_id.clone();
+    event.state = Some(gate.id.clone());
+    persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))
+}
+
+/// A ticket whose agent pair is out of usage with no usable fallback. Returns `Ok(true)` when the
+/// worker should stop (the ticket now waits, or was blocked because the wait already exceeded
+/// `[runner].max_usage_wait_secs`), `Ok(false)` when the pair is available again after all.
+fn park_ticket_for_usage(
+    workspace_root: &Path,
+    dag_path: &Path,
+    config: &PrismConfig,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ts: &mut TicketRunState,
+    waiting_on: &AgentPair,
+) -> Result<bool, RunnerError> {
+    let wait = {
+        let guard = lock_state(state_lock);
+        find_usage_wait(config, &guard.0, waiting_on).cloned()
+    };
+    let Some(wait) = wait else {
+        return Ok(false);
+    };
+    if wait.gave_up {
+        let reason = usage_give_up_reason(
+            workspace_root,
+            &wait,
+            config.runner_config().max_usage_wait_secs,
+        );
+        ts.status = TicketStatus::Blocked;
+        ts.waiting_for_usage = None;
+        ts.escalation = Some(EscalationRecord {
+            ticket_id: ts.ticket_id.clone(),
+            kind: "harness_unavailable".into(),
+            target_planning_state: None,
+            reason: reason.clone(),
+            resolved: false,
+            resolution_note: None,
+        });
+        let mut event = info_event(Some(&ts.ticket_id), "error", reason);
+        event.state = Some(ts.state_machine.current_state().id.clone());
+        event.model = Some(wait.pair.model.clone());
+        event.agent = Some(AgentUse::new(&wait.pair, false));
+        persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))?;
+        clear_ticket_waiting(&mut lock_state(state_lock).0, &ts.ticket_id);
+        return Ok(true);
+    }
+    // Persist the ticket first, then put the waiting marker on the shared copy and mirror it.
+    persist_ticket_update(workspace_root, dag_path, state_lock, ts, None)?;
+    let mut guard = lock_state(state_lock);
+    let (ref mut rs, _) = *guard;
+    note_ticket_waiting(workspace_root, config, rs, &ts.ticket_id, waiting_on)?;
+    ts.waiting_for_usage = rs
+        .tickets
+        .get(&ts.ticket_id)
+        .and_then(|t| t.waiting_for_usage.clone());
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    save_run_state(workspace_root, rs)?;
+    Ok(true)
+}
+
+/// Apply a human's decision on a ticket parked at a human gate, in memory. The runner acts on it
+/// when the ticket is next scheduled: approve advances it, reject routes it per `on_fail` with
+/// the note.
+fn apply_gate_decision(
+    workspace_root: &Path,
+    state: &mut RunState,
+    dag: &mut TicketDag,
+    ticket_id: &str,
+    approved: bool,
+    note: &str,
+) -> Result<(), RunnerError> {
+    let note = note.trim();
+    let ts = state
+        .tickets
+        .get_mut(ticket_id)
+        .ok_or_else(|| RunnerError::UnknownTicket(ticket_id.to_string()))?;
+    let gate = ts.state_machine.current_state().clone();
+    if ts.status != TicketStatus::AwaitingHuman
+        || gate.step_kind() != StepKind::HumanGate
+        || ts.awaiting_approval.as_deref() != Some(gate.id.as_str())
+    {
+        return Err(RunnerError::TicketAction(format!(
+            "ticket {ticket_id} is not waiting for approval (status {}, state '{}'); there is nothing to {}",
+            ts.status.as_str(),
+            gate.id,
+            if approved { "approve" } else { "reject" }
+        )));
+    }
+    if !approved && note.is_empty() {
+        return Err(RunnerError::TicketAction(
+            "a rejection needs a note saying what to change".into(),
+        ));
+    }
+    ts.gate_decision = Some(GateDecision {
+        state_id: gate.id.clone(),
+        approved,
+        note: note.to_string(),
+    });
+    ts.awaiting_approval = None;
+    ts.status = TicketStatus::InProgress;
+    if let Some(ticket) = dag.tickets.iter_mut().find(|t| t.id == ticket_id) {
+        ticket.status = TicketStatus::InProgress;
+    }
+    let verdict = if approved { "approved" } else { "rejected" };
+    let body = if note.is_empty() {
+        rec(
+            workspace_root,
+            "gate_decision",
+            &[
+                (
+                    "verdict",
+                    rec(workspace_root, &format!("verdict.{verdict}"), &[]),
+                ),
+                ("a0", gate.display_label().to_string()),
+            ],
+        )
+    } else {
+        rec(
+            workspace_root,
+            "gate_decision_note",
+            &[
+                (
+                    "verdict",
+                    rec(workspace_root, &format!("verdict.{verdict}"), &[]),
+                ),
+                ("a0", gate.display_label().to_string()),
+                ("note", note.to_string()),
+            ],
+        )
+    };
+    post_board(
+        workspace_root,
+        BoardEntry::new(ticket_id, BoardKind::Decision, "human", body.clone())
+            .state(gate.id.clone())
+            .meta("outcome", verdict)
+            .meta("gate", gate.id.clone()),
+    );
+    if state.status == RunStatus::Blocked {
+        state.status = RunStatus::Paused;
+    }
+    state.updated_at_epoch_secs = now_epoch_secs();
+    let mut event = info_event(Some(ticket_id), "info", format!("{ticket_id}: {body}"));
+    event.state = Some(gate.id);
+    record_event(workspace_root, state, event)
+}
+
+/// Approve (`approved = true`) or reject a ticket parked at a human gate
+/// (`prism ticket approve|reject`). A rejection needs a note. Returns `Ok(true)` when applied
+/// now; while a run is active the request is queued in the inbox (`Ok(false)`). The ticket moves
+/// on when it is next scheduled (`prism run` when no run is active).
+pub fn decide_ticket_gate(
+    workspace_root: &Path,
+    ticket_id: &str,
+    approved: bool,
+    note: &str,
+) -> Result<bool, RunnerError> {
+    if active_run_pid(workspace_root).is_some() {
+        append_inbox_request(
+            workspace_root,
+            &ControlRequest::GateDecision {
+                ticket_id: ticket_id.to_string(),
+                approved,
+                note: note.trim().to_string(),
+            },
+        )?;
+        return Ok(false);
+    }
+    let (_config, dag_path, mut dag, mut state) = load_for_ticket_command(workspace_root)?;
+    apply_gate_decision(
+        workspace_root,
+        &mut state,
+        &mut dag,
+        ticket_id,
+        approved,
+        note,
+    )?;
+    dag.save_to_file(&dag_path)?;
+    save_run_state(workspace_root, &state)?;
+    Ok(true)
+}
+
+const MAX_MERGE_CONFLICT_RETRIES: u32 = 3;
+
+enum FinalizeOutcome {
+    Merged,
+    /// Regressed to the implement state (merge conflict or merge-gate failure) for automatic rework.
+    ConflictRequeued,
+    Blocked,
+    /// PRISM is shutting down; nothing was decided and the ticket stays in progress.
+    Interrupted,
+}
+
+enum MergeAttemptResult {
+    Merged,
+    Interrupted,
+    ConflictInWorktree {
+        integration_branch: String,
+        conflicted_files: Vec<String>,
+    },
+    GateFailed {
+        integration_branch: String,
+    },
+    Failed(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_verified_slice<C>(
+    workspace_root: &Path,
+    dag_path: &Path,
+    config: &PrismConfig,
+    worktree_mgr: &WorktreeManager,
+    command_runner: &C,
+    merge_lock: &Mutex<()>,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: &Ticket,
+    ts: &mut TicketRunState,
+    wt_path: &Path,
+    wt_branch: &str,
+    merge_conflict_retries: &mut u32,
+) -> Result<FinalizeOutcome, RunnerError>
+where
+    C: CommandRunner + Sync,
+{
+    let can_auto_resolve = *merge_conflict_retries < MAX_MERGE_CONFLICT_RETRIES
+        && (ts
+            .state_machine
+            .states
+            .iter()
+            .any(|s| s.is_rework_target() && !s.is_milestone_scope())
+            || ts.state_machine.current_index > 0);
+    let gate_commands = merge_gate_commands(config);
+    let has_setup_commands = !lock_state(state_lock).1.setup_commands.is_empty();
+    let mut gate_logs: Vec<CommandExecutionLog> = Vec::new();
+    // Files this slice changes relative to the integration branch (for the merge handoff).
+    let mut merged_files: Vec<String> = Vec::new();
+
+    let merge_result: MergeAttemptResult = 'merge: {
+        let _git_guard = lock_state(merge_lock);
+        let root_nm = workspace_root.join("node_modules");
+        let wt_nm = wt_path.join("node_modules");
+
+        // Remove symlinked node_modules before staging, or hoist newly installed node_modules
+        // into workspace_root so subsequent worktrees inherit dependencies without re-installing.
+        if let Ok(meta) = std::fs::symlink_metadata(&wt_nm) {
+            if meta.file_type().is_symlink() {
+                let _ = std::fs::remove_file(&wt_nm);
+            } else if meta.is_dir() && !root_nm.exists() && !has_setup_commands {
+                // Legacy sharing for plans without `setup_commands`: a slice's own install is
+                // hoisted so later worktrees can link to it. With setup commands every checkout
+                // installs for itself and nothing is moved or linked.
+                let _ = std::fs::rename(&wt_nm, &root_nm);
+            }
+        }
+
+        // If agent wrote files in the worktree without committing (or resolved a merge without committing),
+        // commit them on the slice branch.
+        commit_worktree_changes(wt_path, &format!("feat({}): {}", ticket.id, ticket.title))?;
+
+        // 1. Bring the current integration branch into the slice so the gate below tests exactly
+        //    what the integration branch will contain after this merge.
+        let integration_branch =
+            detect_git_branch(workspace_root).unwrap_or_else(|_| "master".into());
+        if let Err(err) = run_git_in(wt_path, &["merge", "--no-edit", &integration_branch]) {
+            let conflicted_files: Vec<String> =
+                run_git_in(wt_path, &["diff", "--name-only", "--diff-filter=U"])
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+            if conflicted_files.is_empty() || !can_auto_resolve {
+                let _ = run_git_in(wt_path, &["merge", "--abort"]);
+                break 'merge MergeAttemptResult::Failed(err.to_string());
+            }
+            // Restore node_modules symlink inside wt_path so the agent can
+            // run typecheck/test/build while resolving conflicts.
+            #[cfg(unix)]
+            {
+                if !has_setup_commands && root_nm.is_dir() && !wt_nm.exists() {
+                    let _ = std::os::unix::fs::symlink(&root_nm, &wt_nm);
+                }
+            }
+            break 'merge MergeAttemptResult::ConflictInWorktree {
+                integration_branch,
+                conflicted_files,
+            };
+        }
+
+        // 2. Deterministic merge gate: PRISM itself runs the gate on the would-be integration result.
+        //    A slice whose QA agent claimed "passes" but breaks the integrated suite never merges.
+        if !gate_commands.is_empty() {
+            #[cfg(unix)]
+            {
+                if !has_setup_commands && root_nm.is_dir() && !wt_nm.exists() {
+                    let _ = std::os::unix::fs::symlink(&root_nm, &wt_nm);
+                }
+            }
+            let mut failed = false;
+            for cmd in &gate_commands {
+                let log = command_runner.run_command(cmd, wt_path);
+                let ok = log.success;
+                gate_logs.push(log);
+                if !ok {
+                    failed = true;
+                    break;
+                }
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&wt_nm) {
+                if meta.file_type().is_symlink() {
+                    let _ = std::fs::remove_file(&wt_nm);
+                }
+            }
+            // A gate command killed by PRISM's own shutdown is not a gate failure.
+            if shutdown_requested() {
+                break 'merge MergeAttemptResult::Interrupted;
+            }
+            if failed {
+                break 'merge MergeAttemptResult::GateFailed { integration_branch };
+            }
+        }
+
+        merged_files = filter_changed_files(
+            run_git_in(
+                wt_path,
+                &[
+                    "diff",
+                    "--name-only",
+                    &format!("{integration_branch}...HEAD"),
+                ],
+            )
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string),
+        );
+
+        // 3. Merge the gated slice into the integration branch.
+        let merge_msg = format!("Merge {} ({})", wt_branch, ticket.id);
+        match run_git_in(
+            workspace_root,
+            &["merge", "--no-ff", "--no-edit", "-m", &merge_msg, wt_branch],
+        ) {
+            Ok(_) => {
+                let _ = worktree_mgr.clean(&ticket.id)?;
+                MergeAttemptResult::Merged
+            }
+            Err(err) => {
+                // Always abort failed merge so workspace_root is never left in MERGING state
+                let _ = run_git_in(workspace_root, &["merge", "--abort"]);
+                MergeAttemptResult::Failed(err.to_string())
+            }
+        }
+    };
+
+    if matches!(merge_result, MergeAttemptResult::Interrupted) {
+        persist_ticket_update(workspace_root, dag_path, state_lock, ts, None)?;
+        return Ok(FinalizeOutcome::Interrupted);
+    }
+
+    // Record every gate command outcome for the Engineering Drawer / audit trail.
+    for log in &gate_logs {
+        post_gate(
+            workspace_root,
+            &ticket.id,
+            "merge_gate",
+            "merge gate",
+            log,
+            log.success,
+            if log.success { "passed" } else { "failed" },
+        );
+        persist_ticket_update(
+            workspace_root,
+            dag_path,
+            state_lock,
+            ts,
+            Some(RunEvent {
+                config: None,
+                timestamp_epoch_secs: now_epoch_secs(),
+                ticket_id: Some(ticket.id.clone()),
+                milestone_id: ticket.milestone_id.clone(),
+                event_type: "command_exit".into(),
+                state: Some("merge_gate".into()),
+                model: None,
+                command: Some(log.command.clone()),
+                exit_code: log.exit_code,
+                tokens: Some(ts.context_tokens),
+                usage: None,
+                session: None,
+                agent: None,
+                estimated: false,
+                message: if log.success {
+                    format!("merge gate `{}` passed (exit 0)", log.command)
+                } else {
+                    format!(
+                        "merge gate `{}` failed (exit {:?}): {}",
+                        log.command,
+                        log.exit_code,
+                        tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
+                    )
+                },
+            }),
+        )?;
+    }
+
+    match merge_result {
+        MergeAttemptResult::ConflictInWorktree {
+            integration_branch,
+            conflicted_files,
+        } => {
+            *merge_conflict_retries += 1;
+            let files_list = conflicted_files.join(", ");
+            let target_state = implement_state_id(&ts.state_machine);
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    ticket.id.clone(),
+                    BoardKind::Gate,
+                    ORCHESTRATOR_ROLE,
+                    rec(
+                        workspace_root,
+                        "merge_conflict",
+                        &[
+                            ("integration_branch", integration_branch.to_string()),
+                            ("files_list", files_list.to_string()),
+                            ("a0", merge_conflict_retries.to_string()),
+                            ("max_retries", MAX_MERGE_CONFLICT_RETRIES.to_string()),
+                            ("target_state", target_state.to_string()),
+                        ],
+                    ),
+                )
+                .state("merge")
+                .meta("outcome", "merge_conflict")
+                .meta("conflicted_files", conflicted_files.clone()),
+            );
+            let regress_reason = rec(
+                workspace_root,
+                "merge_conflict_regress_reason",
+                &[
+                    ("integration_branch", integration_branch.to_string()),
+                    ("files_list", files_list.to_string()),
+                    ("a0", merge_conflict_retries.to_string()),
+                    ("max_retries", MAX_MERGE_CONFLICT_RETRIES.to_string()),
+                ],
+            );
+            if ts
+                .state_machine
+                .apply_signal(AgentSignal::Regress {
+                    target_state: target_state.clone(),
+                    reason: regress_reason.clone(),
+                    notes: None,
+                })
+                .is_err()
+            {
+                if let Ok(idx) = ts.state_machine.index_of(&target_state) {
+                    ts.state_machine.current_index = idx;
+                }
+            }
+            ts.status = TicketStatus::InProgress;
+            ts.conflict_rework = true;
+            ts.pending_resolution_note = Some(render_note(
+                workspace_root,
+                "notes/merge-conflict",
+                &PromptData::new()
+                    .set("attempt", merge_conflict_retries.to_string())
+                    .set("max_attempts", MAX_MERGE_CONFLICT_RETRIES.to_string())
+                    .set("integration_branch", integration_branch.clone())
+                    .set("files", files_list.clone()),
+            ));
+            persist_ticket_update(
+                workspace_root,
+                dag_path,
+                state_lock,
+                ts,
+                Some(RunEvent {
+                    config: None,
+                    timestamp_epoch_secs: now_epoch_secs(),
+                    ticket_id: Some(ticket.id.clone()),
+                    milestone_id: ticket.milestone_id.clone(),
+                    event_type: "state_transition".into(),
+                    state: Some(target_state.clone()),
+                    model: Some(ts.resolved_model.clone()),
+                    command: Some(format!("git merge --no-edit {integration_branch}")),
+                    exit_code: Some(1),
+                    tokens: Some(ts.context_tokens),
+                    usage: None,
+                    session: None,
+                    agent: None,
+                    estimated: false,
+                    message: rec(
+                        workspace_root,
+                        "merge_conflict_event",
+                        &[
+                            ("integration_branch", integration_branch.to_string()),
+                            ("files_list", files_list.to_string()),
+                            ("ticket_id", ticket.id.to_string()),
+                            ("target_state", target_state.to_string()),
+                            ("a0", merge_conflict_retries.to_string()),
+                            ("max_retries", MAX_MERGE_CONFLICT_RETRIES.to_string()),
+                        ],
+                    ),
+                }),
+            )?;
+            return Ok(FinalizeOutcome::ConflictRequeued);
+        }
+        MergeAttemptResult::Failed(merge_err) => {
+            let reason = rec(
+                workspace_root,
+                "reason_merge_failed",
+                &[
+                    ("wt_branch", wt_branch.to_string()),
+                    ("merge_err", merge_err.to_string()),
+                ],
+            );
+            ts.status = TicketStatus::Blocked;
+            ts.escalation = Some(EscalationRecord {
+                ticket_id: ticket.id.clone(),
+                kind: "blocked".into(),
+                target_planning_state: None,
+                reason: reason.clone(),
+                resolved: false,
+                resolution_note: None,
+            });
+            persist_ticket_update(
+                workspace_root,
+                dag_path,
+                state_lock,
+                ts,
+                Some(RunEvent {
+                    config: None,
+                    timestamp_epoch_secs: now_epoch_secs(),
+                    ticket_id: Some(ticket.id.clone()),
+                    milestone_id: ticket.milestone_id.clone(),
+                    event_type: "error".into(),
+                    state: Some(ts.state_machine.current_state().id.clone()),
+                    model: Some(ts.resolved_model.clone()),
+                    command: Some(format!("git merge --no-ff {wt_branch}")),
+                    exit_code: Some(1),
+                    tokens: Some(ts.context_tokens),
+                    usage: None,
+                    session: None,
+                    agent: None,
+                    estimated: false,
+                    message: reason,
+                }),
+            )?;
+            return Ok(FinalizeOutcome::Blocked);
+        }
+        MergeAttemptResult::GateFailed { integration_branch } => {
+            ts.merge_gate_failures += 1;
+            let failed = gate_logs.iter().find(|l| !l.success).cloned();
+            let failed_cmd = failed
+                .as_ref()
+                .map(|l| l.command.clone())
+                .unwrap_or_default();
+            let output_tail = failed
+                .as_ref()
+                .map(|l| tail_output(&format!("{}\n{}", l.stdout, l.stderr), 6000))
+                .unwrap_or_default();
+            let reason = render_note(
+                workspace_root,
+                "reasons/merge-gate-failed",
+                &PromptData::new()
+                    .set("command", failed_cmd.clone())
+                    .set("integration_branch", integration_branch.clone())
+                    .set("failures", ts.merge_gate_failures.to_string())
+                    .set("max_failures", MAX_MERGE_GATE_FAILURES.to_string()),
+            );
+            if ts.merge_gate_failures >= MAX_MERGE_GATE_FAILURES {
+                ts.status = TicketStatus::Blocked;
+                ts.escalation = Some(EscalationRecord {
+                    ticket_id: ticket.id.clone(),
+                    kind: "merge_gate_failed".into(),
+                    target_planning_state: Some("decomposition".into()),
+                    reason: format!("{reason}\n{output_tail}"),
+                    resolved: false,
+                    resolution_note: None,
+                });
+                persist_ticket_update(
+                    workspace_root,
+                    dag_path,
+                    state_lock,
+                    ts,
+                    Some(RunEvent {
+                        config: None,
+                        timestamp_epoch_secs: now_epoch_secs(),
+                        ticket_id: Some(ticket.id.clone()),
+                        milestone_id: ticket.milestone_id.clone(),
+                        event_type: "escalation".into(),
+                        state: Some(ts.state_machine.current_state().id.clone()),
+                        model: Some(ts.resolved_model.clone()),
+                        command: Some(failed_cmd),
+                        exit_code: failed.as_ref().and_then(|l| l.exit_code),
+                        tokens: Some(ts.context_tokens),
+                        usage: None,
+                        session: None,
+                        agent: None,
+                        estimated: false,
+                        message: reason,
+                    }),
+                )?;
+                return Ok(FinalizeOutcome::Blocked);
+            }
+            let target_state = implement_state_id(&ts.state_machine);
+            if ts
+                .state_machine
+                .apply_signal(AgentSignal::Regress {
+                    target_state: target_state.clone(),
+                    reason: reason.clone(),
+                    notes: None,
+                })
+                .is_err()
+            {
+                if let Ok(idx) = ts.state_machine.index_of(&target_state) {
+                    ts.state_machine.current_index = idx;
+                }
+            }
+            ts.status = TicketStatus::InProgress;
+            ts.pending_resolution_note = Some(render_note(
+                workspace_root,
+                "notes/merge-gate-failure",
+                &PromptData::new()
+                    .set("failures", ts.merge_gate_failures.to_string())
+                    .set("max_failures", MAX_MERGE_GATE_FAILURES.to_string())
+                    .set("integration_branch", integration_branch.clone())
+                    .set("command", failed_cmd.clone())
+                    .set("output", output_tail.clone()),
+            ));
+            persist_ticket_update(
+                workspace_root,
+                dag_path,
+                state_lock,
+                ts,
+                Some(RunEvent {
+                    config: None,
+                    timestamp_epoch_secs: now_epoch_secs(),
+                    ticket_id: Some(ticket.id.clone()),
+                    milestone_id: ticket.milestone_id.clone(),
+                    event_type: "state_transition".into(),
+                    state: Some(target_state.clone()),
+                    model: Some(ts.resolved_model.clone()),
+                    command: Some(failed_cmd),
+                    exit_code: failed.as_ref().and_then(|l| l.exit_code),
+                    tokens: Some(ts.context_tokens),
+                    usage: None,
+                    session: None,
+                    agent: None,
+                    estimated: false,
+                    message: format!("Regressed {} -> {target_state}: {reason}", ticket.id),
+                }),
+            )?;
+            return Ok(FinalizeOutcome::ConflictRequeued);
+        }
+        MergeAttemptResult::Merged | MergeAttemptResult::Interrupted => {}
+    }
+
+    ts.status = TicketStatus::Verified;
+    ts.worktree_path = None;
+    // Handoff: what dependent tickets need to know about this one, without reading its code.
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket.id.clone(),
+            BoardKind::Handoff,
+            ts.state_machine.states[rework_index(&ts.state_machine)].role_key(),
+            ts.last_implement_summary
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    rec(
+                        workspace_root,
+                        "handoff_no_summary",
+                        &[("a0", ticket.title.to_string())],
+                    )
+                }),
+        )
+        .model(ts.resolved_model.clone())
+        .meta("outcome", "merged")
+        .meta("title", ticket.title.clone())
+        .meta("changed_files", merged_files),
+    );
+    persist_ticket_update(
+        workspace_root,
+        dag_path,
+        state_lock,
+        ts,
+        Some(RunEvent {
+            config: None,
+            timestamp_epoch_secs: now_epoch_secs(),
+            ticket_id: Some(ticket.id.clone()),
+            milestone_id: ticket.milestone_id.clone(),
+            event_type: "merge".into(),
+            state: Some(ts.state_machine.current_state().id.clone()),
+            model: Some(ts.resolved_model.clone()),
+            command: Some(format!("git merge --no-ff {wt_branch} && prism worktree clean {}", ticket.id)),
+            exit_code: Some(0),
+            tokens: Some(ts.context_tokens),
+            usage: None,
+            session: None,
+            agent: None,
+            estimated: false,
+            message: format!(
+                "Merged {wt_branch} into integration branch, cleaned worktree, and marked {} Verified.",
+                ticket.id
+            ),
+        }),
+    )?;
+    Ok(FinalizeOutcome::Merged)
+}
+
+/// Usage for one completed dispatch: what the harness reported, else a marked length estimate.
+fn dispatch_usage(output: &HarnessOutput, prompt: &str) -> TokenUsage {
+    match &output.usage {
+        Some(reported) => TokenUsage {
+            dispatches: 1,
+            estimated: false,
+            ..reported.clone()
+        },
+        None => TokenUsage::estimate(prompt, &output.stdout),
+    }
+}
+
+/// Add one dispatch's usage to the per-model, per-role and per-harness totals, and to the
+/// fallback total when it ran on a fallback pair.
+fn accumulate_usage(rs: &mut RunState, agent: &AgentUse, role_key: &str, usage: &TokenUsage) {
+    rs.usage_by_model
+        .entry(agent.model.clone())
+        .or_default()
+        .accumulate(usage);
+    rs.usage_by_role
+        .entry(role_key.to_string())
+        .or_default()
+        .accumulate(usage);
+    if !agent.harness.trim().is_empty() {
+        rs.usage_by_harness
+            .entry(agent.harness.clone())
+            .or_default()
+            .accumulate(usage);
+    }
+    if agent.fallback {
+        rs.usage_on_fallback.accumulate(usage);
+    }
+}
+
+/// Record the token usage of one planner call made outside a run (project plan generation):
+/// summed per model and under role `planner`, plus a `usage` event, so `prism usage` shows it.
+pub fn record_planner_usage(
+    workspace_root: &Path,
+    state: &mut RunState,
+    model: &str,
+    subject: &str,
+    usage: &TokenUsage,
+) -> Result<(), RunnerError> {
+    record_planner_usage_on(workspace_root, state, None, model, subject, usage)
+}
+
+/// [`record_planner_usage`] that also names the harness the planner ran on.
+pub fn record_planner_usage_on(
+    workspace_root: &Path,
+    state: &mut RunState,
+    harness: Option<&str>,
+    model: &str,
+    subject: &str,
+    usage: &TokenUsage,
+) -> Result<(), RunnerError> {
+    let agent = AgentUse {
+        harness: harness.map(str::to_string).unwrap_or_default(),
+        model: model.to_string(),
+        fallback: false,
+    };
+    accumulate_usage(state, &agent, PLANNER_ROLE, usage);
+    state.updated_at_epoch_secs = now_epoch_secs();
+    record_event(
+        workspace_root,
+        state,
+        RunEvent {
+            config: None,
+            timestamp_epoch_secs: now_epoch_secs(),
+            ticket_id: None,
+            milestone_id: None,
+            event_type: "usage".into(),
+            state: Some(PLANNER_ROLE.to_string()),
+            model: Some(model.to_string()),
+            command: None,
+            exit_code: None,
+            tokens: Some(usage.total_tokens() as usize),
+            usage: Some(usage.clone()),
+            estimated: usage.estimated,
+            session: None,
+            agent: Some(agent).filter(|a| !a.harness.is_empty()),
+            message: usage_message(subject, PLANNER_ROLE, model, usage),
+        },
+    )
+}
+
+/// The configuration fingerprint of the dispatch that just ran on this thread (the prompt and
+/// agent files it read, see [`crate::prompts::begin_read_log`]). Records a `run_config` event with
+/// the full per-file map when this is the first dispatch of the run or the fingerprint differs
+/// from the last one (prompts are reloaded on every dispatch, so an edit mid-run shows up here).
+fn dispatch_config(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    rs: &mut RunState,
+    harness: &str,
+    model: &str,
+) -> Result<crate::fingerprint::ConfigRecord, RunnerError> {
+    let full = crate::fingerprint::compute(config, harness, model, crate::prompts::read_log());
+    let unseen = !rs.seen_config_fingerprints.contains(&full.fingerprint);
+    if unseen {
+        let mut event = info_event(
+            None,
+            "run_config",
+            format!(
+                "configuration {} on {harness}/{model}: {} prompt file(s)",
+                full.fingerprint,
+                full.files.len()
+            ),
+        );
+        event.model = Some(model.to_string());
+        event.config = Some(full.clone());
+        rs.seen_config_fingerprints.push(full.fingerprint.clone());
+        record_event(workspace_root, rs, event)?;
+    }
+    rs.last_config_fingerprint = Some(full.fingerprint.clone());
+    Ok(crate::fingerprint::ConfigRecord {
+        files: Vec::new(),
+        ..full
+    })
+}
+
+fn usage_message(subject: &str, state_id: &str, model: &str, usage: &TokenUsage) -> String {
+    format!(
+        "{subject} ({state_id}) on {model} used {} tokens{} (input {}, output {}, cache write {}, cache read {}{})",
+        usage.total_tokens(),
+        if usage.estimated { " (estimated)" } else { "" },
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_creation_input_tokens,
+        usage.cache_read_input_tokens,
+        if usage.cost_micro_usd > 0 {
+            format!(", ${:.4}", usage.cost_usd())
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// Create a detached temporary worktree at `sha` (named `<purpose>-<name>`) for a milestone's E2E
+/// verification or a planner intervention, so the agent never runs in (or dirties) the live
+/// integration checkout.
+fn prepare_detached_checkout(
+    workspace_root: &Path,
+    worktree_mgr: &WorktreeManager,
+    dag_path: &Path,
+    purpose: &str,
+    name: &str,
+    sha: &str,
+) -> Result<PathBuf, RunnerError> {
+    let slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let checkout = worktree_mgr.worktree_path_for(&format!("{purpose}-{slug}"))?;
+    if checkout.exists() {
+        // Left behind by a crashed run.
+        cleanup_milestone_checkout(workspace_root, &checkout);
+    }
+    if let Some(parent) = checkout.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| RunnerError::StateIo {
+            path: parent.display().to_string(),
+            source,
+        })?;
+    }
+    let checkout_str = checkout.to_string_lossy().to_string();
+    run_git_in(
+        workspace_root,
+        &["worktree", "add", "--detach", &checkout_str, sha],
+    )?;
+
+    #[cfg(unix)]
+    {
+        let root_nm = workspace_root.join("node_modules");
+        let wt_nm = checkout.join("node_modules");
+        let has_setup_commands =
+            TicketDag::load_from_file(dag_path).is_ok_and(|dag| !dag.setup_commands.is_empty());
+        if !has_setup_commands && root_nm.is_dir() && !wt_nm.exists() {
+            let _ = std::os::unix::fs::symlink(&root_nm, &wt_nm);
+        }
+    }
+    // The prompt points the agent at the ticket DAG; provide it when it is not tracked in git.
+    if let Ok(rel) = dag_path.strip_prefix(workspace_root) {
+        let dest = checkout.join(rel);
+        if !dest.exists() {
+            if let Some(parent) = dest.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::copy(dag_path, &dest);
+        }
+    }
+    Ok(checkout)
+}
+
+fn cleanup_milestone_checkout(workspace_root: &Path, checkout: &Path) {
+    let wt_nm = checkout.join("node_modules");
+    if let Ok(meta) = std::fs::symlink_metadata(&wt_nm) {
+        if meta.file_type().is_symlink() {
+            let _ = std::fs::remove_file(&wt_nm);
+        }
+    }
+    let checkout_str = checkout.to_string_lossy().to_string();
+    let _ = run_git_in(
+        workspace_root,
+        &["worktree", "remove", "--force", &checkout_str],
+    );
+    let _ = run_git_in(workspace_root, &["worktree", "prune"]);
+    if checkout.exists() {
+        let _ = std::fs::remove_dir_all(checkout);
+    }
+}
+/// Removes the milestone checkout when dropped, so every exit path cleans up.
+struct MilestoneCheckoutGuard<'a> {
+    workspace_root: &'a Path,
+    checkout: PathBuf,
+}
+impl Drop for MilestoneCheckoutGuard<'_> {
+    fn drop(&mut self) {
+        cleanup_milestone_checkout(self.workspace_root, &self.checkout);
+    }
+}
+fn milestone_event(
+    milestone_id: &str,
+    event_type: &str,
+    state_id: &str,
+    model: &str,
+    message: String,
+) -> RunEvent {
+    let mut event = info_event(None, event_type, message);
+    event.milestone_id = Some(milestone_id.to_string());
+    event.state = Some(state_id.to_string());
+    event.model = Some(model.to_string());
+    event
+}
+/// Record a milestone E2E that did not pass: the event plus a `pending_milestone_replans` entry
+/// (so the milestone is not re-dispatched until the planner has acted). The run continues.
+fn record_milestone_failure(
+    workspace_root: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    milestone_id: &str,
+    reason: &str,
+    event: RunEvent,
+) -> Result<(), RunnerError> {
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            milestone_subject(milestone_id),
+            BoardKind::Review,
+            ORCHESTRATOR_ROLE,
+            rec(
+                workspace_root,
+                "milestone_failed",
+                &[("reason", reason.to_string())],
+            ),
+        )
+        .meta("outcome", "changes_requested"),
+    );
+    let mut guard = lock_state(state_lock);
+    let (ref mut rs, _) = *guard;
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    // The autonomous planner turns the failure into fix ticket(s) before the next wave.
+    if !rs
+        .pending_milestone_replans
+        .iter()
+        .any(|r| r.milestone_id == milestone_id)
+    {
+        rs.pending_milestone_replans.push(MilestoneReplan {
+            milestone_id: milestone_id.to_string(),
+            reason: reason.to_string(),
+        });
+    }
+    record_event(workspace_root, rs, event)?;
+    save_run_state(workspace_root, rs)?;
+    Ok(())
+}
+
+/// Trigger milestone-only Vision E2E (`e2e_vision` tier alias, or the milestone E2E state's own
+/// `model`) strictly once all `required_tickets` of a `ReleaseMilestone` reach `Verified`.
+///
+/// The agent runs in a detached temporary worktree at the integration HEAD captured up front; on
+/// success exactly that commit is tagged `<stable_tag_prefix><version>`. Nothing here aborts the
+/// run: a harness error, a failing required command or a failed tag is recorded as an event plus a
+/// `pending_milestone_replans` entry and the run continues.
+#[allow(clippy::too_many_arguments)]
+fn run_eligible_milestones<C>(
+    workspace_root: &Path,
+    dag_path: &Path,
+    config: &PrismConfig,
+    worktree_mgr: &WorktreeManager,
+    registry: &dyn HarnessRegistry,
+    command_runner: &C,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    stop: &StopSignal<'_>,
+) -> Result<(), RunnerError>
+where
+    C: CommandRunner + Sync,
+{
+    let eligible_milestone_ids: Vec<String> = {
+        let guard = lock_state(state_lock);
+        eligible_milestone_ids(&guard.0, &guard.1)
+    };
+
+    if eligible_milestone_ids.is_empty() {
+        return Ok(());
+    }
+
+    // The milestone-scope state: it runs once per milestone, never per ticket.
+    let e2e_state = config
+        .state_machines
+        .implementation
+        .states
+        .iter()
+        .find(|s| s.is_milestone_scope());
+    let e2e_agent = milestone_agent(config);
+    let e2e_role = e2e_agent.role.clone();
+    let e2e_role = e2e_role.as_str();
+    // Its agent: the role's own pair, or its fallback while that pair is out of usage. With
+    // neither, the check waits (or, past the longest allowed wait, is left for a human).
+    // A milestone-scope `commands` step runs its commands and dispatches no agent.
+    let is_commands_step = e2e_state.is_some_and(|s| s.step_kind() == StepKind::Commands);
+    let (pair, on_fallback) = if is_commands_step {
+        (AgentPair::new("", "commands"), false)
+    } else {
+        let mut guard = lock_state(state_lock);
+        let (ref mut rs, _) = *guard;
+        match choose_for(config, rs, &e2e_agent) {
+            AgentChoice::Run { pair, fallback } => (pair, fallback),
+            AgentChoice::Wait { waiting_on } => {
+                let wait = find_usage_wait(config, rs, &waiting_on).cloned();
+                if let Some(wait) = wait.filter(|w| w.gave_up) {
+                    let reason = usage_give_up_reason(
+                        workspace_root,
+                        &wait,
+                        config.runner_config().max_usage_wait_secs,
+                    );
+                    for milestone_id in &eligible_milestone_ids {
+                        mark_needs_human(
+                            workspace_root,
+                            rs,
+                            &PlanSubject::Milestone(milestone_id.clone()),
+                            ORCHESTRATOR_ROLE,
+                            &reason,
+                        )?;
+                    }
+                    rs.updated_at_epoch_secs = now_epoch_secs();
+                    save_run_state(workspace_root, rs)?;
+                }
+                return Ok(());
+            }
+        }
+    };
+    let agent_use = AgentUse::new(&pair, on_fallback);
+    crate::prompts::begin_read_log();
+    let e2e_state_id = e2e_state
+        .map(|s| s.id.clone())
+        .unwrap_or_else(|| StateRole::MilestoneE2e.as_str().to_string());
+    // Messages name the check by the state's own label (the default machines call it
+    // "Milestone E2E & Stable release"), never by a hardcoded name.
+    let e2e_label = e2e_state
+        .map(|s| s.label.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| "Milestone E2E".to_string());
+    let e2e_label = e2e_label.as_str();
+    let e2e_model = pair.model.clone();
+    let adapter = if is_commands_step {
+        None
+    } else {
+        Some(registry.adapter(&pair.harness))
+    };
+    let required_commands: Vec<String> = e2e_state
+        .map(|s| s.required_commands.clone())
+        .unwrap_or_default();
+    let backoff_secs = config.runner_config().backoff_secs;
+
+    for milestone_id in eligible_milestone_ids {
+        if stop.requested() {
+            break;
+        }
+        let (milestone, domain_profile, project_summary) = {
+            let guard = lock_state(state_lock);
+            let m = guard
+                .1
+                .milestones
+                .iter()
+                .find(|m| m.id == milestone_id)
+                .cloned();
+            (
+                m,
+                guard.0.domain_profile.clone(),
+                guard.1.summary_for_prompts().to_string(),
+            )
+        };
+        let Some(milestone) = milestone else {
+            continue;
+        };
+
+        // (a) Pin the commit under test first, then verify it in a detached temporary worktree.
+        let prepared = run_git_in(workspace_root, &["rev-parse", "HEAD"])
+            .map(|out| out.trim().to_string())
+            .and_then(|sha| {
+                prepare_detached_checkout(
+                    workspace_root,
+                    worktree_mgr,
+                    dag_path,
+                    "milestone-e2e",
+                    &milestone.id,
+                    &sha,
+                )
+                .map(|checkout| (sha, checkout))
+            });
+        let prepared = match (&adapter, prepared) {
+            (Some(Err(err)), _) => Err(RunnerError::TicketAction(format!(
+                "harness '{}' could not be started: {err}",
+                pair.harness
+            ))),
+            (_, prepared) => prepared,
+        };
+        let (head_sha, checkout) = match prepared {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                let reason = rec(
+                    workspace_root,
+                    "milestone_could_not_start",
+                    &[
+                        ("a0", milestone.id.to_string()),
+                        ("e2e_label", e2e_label.to_string()),
+                        ("err", err.to_string()),
+                    ],
+                );
+                record_milestone_failure(
+                    workspace_root,
+                    state_lock,
+                    &milestone.id,
+                    &reason,
+                    milestone_event(
+                        &milestone.id,
+                        "error",
+                        &e2e_state_id,
+                        &e2e_model,
+                        reason.clone(),
+                    ),
+                )?;
+                continue;
+            }
+        };
+        let _checkout_guard = MilestoneCheckoutGuard {
+            workspace_root,
+            checkout: checkout.clone(),
+        };
+
+        // The plan's setup commands prepare the milestone checkout like any worktree.
+        let setup_commands = lock_state(state_lock).1.setup_commands.clone();
+        if let Err(failed) = run_setup_commands(command_runner, &setup_commands, &checkout) {
+            if shutdown_requested() {
+                return Ok(());
+            }
+            let reason = setup_failed_reason(workspace_root, &failed, "the milestone checkout");
+            let mut event = milestone_event(
+                &milestone.id,
+                "error",
+                &e2e_state_id,
+                &e2e_model,
+                reason.clone(),
+            );
+            event.command = Some(failed.command.clone());
+            event.exit_code = failed.exit_code;
+            record_milestone_failure(workspace_root, state_lock, &milestone.id, &reason, event)?;
+            let mut guard = lock_state(state_lock);
+            mark_needs_human(
+                workspace_root,
+                &mut guard.0,
+                &PlanSubject::Milestone(milestone.id.clone()),
+                ORCHESTRATOR_ROLE,
+                &reason,
+            )?;
+            save_run_state(workspace_root, &guard.0)?;
+            continue;
+        }
+
+        let m_subject = milestone_subject(&milestone.id);
+        let agent_signal: AgentSignal = if is_commands_step {
+            AgentSignal::Advance {
+                target_state: None,
+                summary: format!("{} command(s) of '{e2e_label}'", required_commands.len()),
+                notes: None,
+            }
+        } else {
+            let thread_block = {
+                let board = read_board(workspace_root).unwrap_or_default();
+                let parents: Vec<(String, String)> = {
+                    let guard = lock_state(state_lock);
+                    milestone
+                        .required_tickets
+                        .iter()
+                        .map(|id| (id.clone(), ticket_title(&guard.1, id)))
+                        .collect()
+                };
+                let labels = crate::prompts::labels(workspace_root);
+                render_prompt_sections_with(
+                    &board,
+                    &ThreadContext {
+                        subject: milestone_subject(&milestone.id),
+                        thread_heading: labels.get("thread_milestone").cloned().unwrap_or_default(),
+                        parents,
+                        in_progress: Vec::new(),
+                    },
+                    config.runner_config().thread_budget_chars,
+                    &labels,
+                )
+            };
+            let spec_path = Some(config.planning.spec_path.trim())
+                .filter(|p| !p.is_empty() && checkout.join(p).is_file());
+            // Role instructions are read from disk for every dispatch.
+            let vision_state_spec = e2e_state.and_then(|s| load_agent_spec(workspace_root, s));
+            let prompt = build_milestone_vision_prompt(
+                workspace_root,
+                &milestone,
+                vision_state_spec.as_deref(),
+                &domain_profile,
+                &project_summary,
+                &head_sha,
+                &required_commands,
+                spec_path,
+                &thread_block,
+            );
+
+            let invocation = HarnessInvocation {
+                working_dir: checkout.clone(),
+                prompt,
+                model: Some(e2e_model.clone()),
+                skill_file: None,
+                env: vec![
+                    ("PRISM_MILESTONE_ID".into(), milestone.id.clone()),
+                    ("PRISM_MILESTONE_VERSION".into(), milestone.version.clone()),
+                    ("PRISM_MILESTONE_SHA".into(), head_sha.clone()),
+                    ("PRISM_DOMAIN_PROFILE".into(), domain_profile.clone()),
+                    ("PRISM_MODEL".into(), e2e_model.clone()),
+                    ("PRISM_HARNESS".into(), pair.harness.clone()),
+                    ("PRISM_ROLE".into(), e2e_role.to_string()),
+                    ("PRISM_VISUAL_TIER".into(), "milestone_vision_e2e".into()),
+                    (
+                        "PRISM_EXECUTION_PHASE".into(),
+                        "milestone_vision_e2e".into(),
+                    ),
+                    (
+                        "PRISM_WORKSPACE_ROOT".into(),
+                        workspace_root.display().to_string(),
+                    ),
+                ],
+                resume_session: None,
+            };
+
+            {
+                let mut guard = lock_state(state_lock);
+                guard.0.updated_at_epoch_secs = now_epoch_secs();
+                record_event(
+                    workspace_root,
+                    &mut guard.0,
+                    milestone_event(
+                        &milestone.id,
+                        "info",
+                        &e2e_state_id,
+                        &e2e_model,
+                        format!(
+                            "Dispatching Milestone {} ({}) {e2e_label} to {} at {} in {}",
+                            milestone.id,
+                            milestone.version,
+                            e2e_model,
+                            head_sha,
+                            checkout.display()
+                        ),
+                    ),
+                )?;
+                save_run_state(workspace_root, &guard.0)?;
+            }
+
+            // (c) A harness error never propagates out of the run. Provider outages are retried with
+            // the same back-off as ticket dispatches first.
+            let Some(Ok(adapter)) = adapter.as_ref() else {
+                continue;
+            };
+            let mut backoff_attempts = 0usize;
+            let mut limit_captured = false;
+            let invoked = loop {
+                match adapter.invoke(&invocation) {
+                    Ok(out) => break Ok(out),
+                    Err(err) => {
+                        if !limit_captured && !shutdown_requested() {
+                            if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                                limit_captured = true;
+                                if let Some(probe) = capture_usage_limit(
+                                    workspace_root,
+                                    config,
+                                    registry,
+                                    &pair,
+                                    Some(e2e_role),
+                                    Some(&milestone_subject(&milestone.id)),
+                                    &err,
+                                    &limit,
+                                )
+                                .cross_check
+                                {
+                                    account_probe(state_lock, &probe);
+                                }
+                            }
+                        }
+                        let delay = backoff_secs.get(backoff_attempts).copied();
+                        match delay {
+                            Some(delay_secs)
+                                if !stop.requested()
+                                    && harness_error_is_provider_unavailable(&err) =>
+                            {
+                                backoff_attempts += 1;
+                                let mut guard = lock_state(state_lock);
+                                record_event(
+                                workspace_root,
+                                &mut guard.0,
+                                milestone_event(
+                                    &milestone.id,
+                                    "info",
+                                    &e2e_state_id,
+                                    &e2e_model,
+                                    format!(
+                                        "Provider unavailable for Milestone {} {e2e_label}; backing off {delay_secs}s before retry {backoff_attempts}/{}: {}",
+                                        milestone.id,
+                                        backoff_secs.len(),
+                                        truncate_output(&err.to_string(), 400)
+                                    ),
+                                ),
+                            )?;
+                                save_run_state(workspace_root, &guard.0)?;
+                                drop(guard);
+                                sleep_unless_stopped(Duration::from_secs(delay_secs), stop);
+                            }
+                            _ => break Err(err),
+                        }
+                    }
+                }
+            };
+            let output = match invoked {
+                Ok(out) => out,
+                Err(err) => {
+                    if shutdown_requested() {
+                        // PRISM killed the agent itself; the milestone is simply retried next run.
+                        return Ok(());
+                    }
+                    // Out of usage: the pair is marked exhausted and the check is not failed. It is
+                    // dispatched again on the fallback pair, or when the pair is back.
+                    if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                        let mut guard = lock_state(state_lock);
+                        let wait = mark_pair_exhausted(&mut guard.0, config, &pair, &limit);
+                        let mut event = milestone_event(
+                            &milestone.id,
+                            "usage_wait",
+                            &e2e_state_id,
+                            &e2e_model,
+                            format!(
+                                "Milestone {} {e2e_label}: {} is out of usage ({}); waiting {}.",
+                                milestone.id,
+                                pair.label(),
+                                truncate_output(&limit.reason, 300),
+                                usage_wait_until(
+                                    workspace_root,
+                                    wait.resume_at_epoch_secs,
+                                    wait.next_probe_at_epoch_secs
+                                )
+                            ),
+                        );
+                        event.agent = Some(agent_use.clone());
+                        record_event(workspace_root, &mut guard.0, event)?;
+                        save_run_state(workspace_root, &guard.0)?;
+                        return Ok(());
+                    }
+                    let reason = rec(
+                        workspace_root,
+                        "milestone_harness_failed",
+                        &[
+                            ("a0", milestone.id.to_string()),
+                            ("e2e_label", e2e_label.to_string()),
+                            ("a1", truncate_output(&err.to_string(), 1500).to_string()),
+                        ],
+                    );
+                    record_milestone_failure(
+                        workspace_root,
+                        state_lock,
+                        &milestone.id,
+                        &reason,
+                        milestone_event(
+                            &milestone.id,
+                            "error",
+                            &e2e_state_id,
+                            &e2e_model,
+                            reason.clone(),
+                        ),
+                    )?;
+                    continue;
+                }
+            };
+
+            // Token accounting for the milestone dispatch.
+            {
+                let usage = dispatch_usage(&output, &invocation.prompt);
+                let mut guard = lock_state(state_lock);
+                let rs = &mut guard.0;
+                accumulate_usage(rs, &agent_use, e2e_role, &usage);
+                let mut event = milestone_event(
+                    &milestone.id,
+                    "usage",
+                    &e2e_state_id,
+                    &e2e_model,
+                    usage_message(
+                        &format!("Milestone {}", milestone.id),
+                        &e2e_state_id,
+                        &e2e_model,
+                        &usage,
+                    ),
+                );
+                event.tokens = Some(usage.total_tokens() as usize);
+                event.estimated = usage.estimated;
+                event.usage = Some(usage);
+                event.agent = Some(agent_use.clone());
+                event.config = Some(dispatch_config(
+                    workspace_root,
+                    config,
+                    rs,
+                    &pair.harness,
+                    &e2e_model,
+                )?);
+                record_event(workspace_root, rs, event)?;
+                save_run_state(workspace_root, rs)?;
+            }
+
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    m_subject.clone(),
+                    BoardKind::Attempt,
+                    e2e_role,
+                    rec(
+                        workspace_root,
+                        "attempt",
+                        &[
+                            ("signal", output.signal.kind().to_string()),
+                            ("text", output.signal.text().trim().to_string()),
+                        ],
+                    ),
+                )
+                .model(e2e_model.clone())
+                .state(e2e_state_id.clone())
+                .meta("harness", pair.harness.clone())
+                .meta("fallback", on_fallback)
+                .meta("signal", output.signal.kind())
+                .meta("commit", head_sha.clone()),
+            );
+            if let Some(notes) = output.signal.notes() {
+                post_board(
+                    workspace_root,
+                    BoardEntry::new(m_subject.clone(), BoardKind::Comment, e2e_role, notes)
+                        .model(e2e_model.clone())
+                        .state(e2e_state_id.clone()),
+                );
+            }
+
+            // (d) Rust runs the milestone state's required commands in the same checkout and only
+            // accepts `Advance` when they all pass.
+            output.signal
+        };
+        let mut signal = agent_signal;
+        if matches!(signal, AgentSignal::Advance { .. }) && !required_commands.is_empty() {
+            for cmd_str in &required_commands {
+                let log = command_runner.run_command(cmd_str, &checkout);
+                if shutdown_requested() {
+                    return Ok(());
+                }
+                let mut event = milestone_event(
+                    &milestone.id,
+                    "command_exit",
+                    &e2e_state_id,
+                    &e2e_model,
+                    if log.success {
+                        format!(
+                            "milestone required_command `{}` passed (exit 0)",
+                            log.command
+                        )
+                    } else {
+                        format!(
+                            "milestone required_command `{}` failed (exit {:?}): {}",
+                            log.command,
+                            log.exit_code,
+                            tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
+                        )
+                    },
+                );
+                event.command = Some(log.command.clone());
+                event.exit_code = log.exit_code;
+                post_gate(
+                    workspace_root,
+                    &m_subject,
+                    &e2e_state_id,
+                    "milestone required command",
+                    &log,
+                    log.success,
+                    if log.success { "passed" } else { "failed" },
+                );
+                {
+                    let mut guard = lock_state(state_lock);
+                    record_event(workspace_root, &mut guard.0, event)?;
+                    save_run_state(workspace_root, &guard.0)?;
+                }
+                if !log.success {
+                    signal = AgentSignal::Regress {
+                        target_state: String::new(),
+                        reason: rec(
+                            workspace_root,
+                            "milestone_command_failed",
+                            &[
+                                ("a0", log.command.to_string()),
+                                ("a1", format!("{:?}", log.exit_code)),
+                                ("head_sha", head_sha.to_string()),
+                                (
+                                    "a2",
+                                    tail_output(&format!("{}\n{}", log.stdout, log.stderr), 3000)
+                                        .to_string(),
+                                ),
+                            ],
+                        ),
+                        notes: None,
+                    };
+                    break;
+                }
+            }
+        }
+
+        match signal {
+            AgentSignal::Advance { summary, .. } => {
+                let tag_name = format!("{}{}", config.git.stable_tag_prefix, milestone.version);
+                // (b) Tag exactly the verified commit, not whatever HEAD has become since
+                // (-f updates the tag if the milestone is re-verified in test/recovery).
+                if let Err(err) = run_git_in(workspace_root, &["tag", "-f", &tag_name, &head_sha]) {
+                    let reason = rec(
+                        workspace_root,
+                        "milestone_tag_failed",
+                        &[
+                            ("a0", milestone.id.to_string()),
+                            ("e2e_label", e2e_label.to_string()),
+                            ("head_sha", head_sha.to_string()),
+                            ("tag_name", tag_name.to_string()),
+                            ("err", err.to_string()),
+                        ],
+                    );
+                    record_milestone_failure(
+                        workspace_root,
+                        state_lock,
+                        &milestone.id,
+                        &reason,
+                        milestone_event(
+                            &milestone.id,
+                            "error",
+                            &e2e_state_id,
+                            &e2e_model,
+                            reason.clone(),
+                        ),
+                    )?;
+                    continue;
+                }
+
+                // Optionally invoke Slice 5's Stand-Up Review Reel when [standup_review].enabled = true.
+                // The reel is an optional artifact: failing to produce it never fails the milestone.
+                let mut standup_artifact: Option<String> = None;
+                let mut standup_error: Option<String> = None;
+                let standup_cfg = config.standup_review_config();
+                if standup_cfg.enabled {
+                    let manifest_path =
+                        default_manifest_path(workspace_root, &standup_cfg, &milestone.id);
+                    if manifest_path.is_file() {
+                        let current_dag = { lock_state(state_lock).1.clone() };
+                        let use_mock_capture = standup_cfg.tts_engine.eq_ignore_ascii_case("mock")
+                            || std::env::var("PRISM_MOCK_PLAYWRIGHT").as_deref() == Ok("1");
+                        let capture_adapter: Box<dyn PlaywrightCaptureAdapter> = if use_mock_capture
+                        {
+                            Box::new(MockPlaywrightAdapter)
+                        } else {
+                            Box::new(CliPlaywrightAdapter::default())
+                        };
+                        let generated: Result<String, StandupError> =
+                            build_tts_adapter(&standup_cfg.tts_engine).and_then(|tts_adapter| {
+                                generate_milestone_review(
+                                    workspace_root,
+                                    &standup_cfg,
+                                    &current_dag,
+                                    &milestone.id,
+                                    &manifest_path,
+                                    capture_adapter.as_ref(),
+                                    tts_adapter.as_ref(),
+                                )
+                                .map(|report| report.review_artifact_rel)
+                            });
+                        match generated {
+                            Ok(rel) => standup_artifact = Some(rel),
+                            Err(err) => standup_error = Some(err.to_string()),
+                        }
+                    }
+                }
+                post_board(
+                    workspace_root,
+                    BoardEntry::new(
+                        m_subject.clone(),
+                        BoardKind::Review,
+                        e2e_role,
+                        rec(
+                            workspace_root,
+                            "milestone_passed",
+                            &[
+                                ("head_sha", head_sha.to_string()),
+                                ("tag_name", tag_name.to_string()),
+                                ("a0", summary.trim().to_string()),
+                            ],
+                        ),
+                    )
+                    .model(e2e_model.clone())
+                    .state(e2e_state_id.clone())
+                    .meta("outcome", "approved")
+                    .meta("tag", tag_name.clone()),
+                );
+                let mut guard = lock_state(state_lock);
+                let (ref mut rs, ref mut dag) = *guard;
+                if let Some(m) = dag.milestones.iter_mut().find(|m| m.id == milestone.id) {
+                    m.vision_e2e_passed = true;
+                    m.stable_git_tag = Some(tag_name.clone());
+                    if let Some(ref rel) = standup_artifact {
+                        m.standup_review_artifact = Some(rel.clone());
+                    }
+                }
+                if !rs.milestones_completed.contains(&milestone.id) {
+                    rs.milestones_completed.push(milestone.id.clone());
+                }
+                rs.updated_at_epoch_secs = now_epoch_secs();
+                if let Some(err) = standup_error {
+                    record_event(
+                        workspace_root,
+                        rs,
+                        milestone_event(
+                            &milestone.id,
+                            "error",
+                            &e2e_state_id,
+                            &e2e_model,
+                            format!(
+                                "Stand-up review reel for milestone {} was not generated (milestone still passes): {err}",
+                                milestone.id
+                            ),
+                        ),
+                    )?;
+                }
+                let mut event = milestone_event(
+                    &milestone.id,
+                    "milestone_e2e",
+                    &e2e_state_id,
+                    &e2e_model,
+                    format!(
+                        "Milestone {} ({}) passed {e2e_label} on {} and tagged {} at {}{}: {}",
+                        milestone.id,
+                        milestone.version,
+                        e2e_model,
+                        tag_name,
+                        head_sha,
+                        standup_artifact
+                            .as_ref()
+                            .map(|a| format!(" (stand-up reel: {a})"))
+                            .unwrap_or_default(),
+                        summary
+                    ),
+                );
+                event.command = Some(format!("git tag -f {tag_name} {head_sha}"));
+                event.exit_code = Some(0);
+                record_event(workspace_root, rs, event)?;
+                dag.save_to_file(dag_path)?;
+                save_run_state(workspace_root, rs)?;
+            }
+            AgentSignal::EscalateToPlanning {
+                target_planning_state,
+                reason,
+                ..
+            }
+            | AgentSignal::Regress {
+                target_state: target_planning_state,
+                reason,
+                ..
+            } => {
+                record_milestone_failure(
+                    workspace_root,
+                    state_lock,
+                    &milestone.id,
+                    &reason,
+                    milestone_event(
+                        &milestone.id,
+                        "escalation",
+                        &e2e_state_id,
+                        &e2e_model,
+                        format!(
+                            "Milestone {} {e2e_label} did not pass (target: {target_planning_state}): {reason}",
+                            milestone.id
+                        ),
+                    ),
+                )?;
+            }
+            AgentSignal::Blocked { reason, .. } => {
+                // An explicit `blocked` is a request for a human: never handed to the planner.
+                record_milestone_failure(
+                    workspace_root,
+                    state_lock,
+                    &milestone.id,
+                    &reason,
+                    milestone_event(
+                        &milestone.id,
+                        "escalation",
+                        &e2e_state_id,
+                        &e2e_model,
+                        format!("Milestone {} {e2e_label} blocked: {reason}", milestone.id),
+                    ),
+                )?;
+                let mut guard = lock_state(state_lock);
+                let (ref mut rs, _) = *guard;
+                mark_needs_human(
+                    workspace_root,
+                    rs,
+                    &PlanSubject::Milestone(milestone.id.clone()),
+                    e2e_role,
+                    &rec(
+                        workspace_root,
+                        "needs_human_milestone_blocked",
+                        &[("reason", reason.to_string())],
+                    ),
+                )?;
+                rs.status = RunStatus::Blocked;
+                save_run_state(workspace_root, rs)?;
+            }
+        }
+    }
+    Ok(())
+}
+fn persist_ticket_update(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ts: &TicketRunState,
+    event: Option<RunEvent>,
+) -> Result<(), RunnerError> {
+    let mut guard = lock_state(state_lock);
+    let (ref mut rs, ref mut dag) = *guard;
+    // A newly raised escalation goes on the ticket's thread (the planner and humans read it there).
+    let previous_escalation = rs
+        .tickets
+        .get(&ts.ticket_id)
+        .and_then(|prev| prev.escalation.as_ref());
+    if let Some(esc) = ts.escalation.as_ref().filter(|e| !e.resolved) {
+        if previous_escalation != Some(esc) {
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    ts.ticket_id.clone(),
+                    BoardKind::Comment,
+                    ORCHESTRATOR_ROLE,
+                    rec(
+                        workspace_root,
+                        "escalated",
+                        &[
+                            ("kind", esc.kind.to_string()),
+                            ("reason", esc.reason.to_string()),
+                        ],
+                    ),
+                )
+                .state(ts.state_machine.current_state().id.clone())
+                .meta("outcome", "blocked")
+                .meta("escalation_kind", esc.kind.clone()),
+            );
+        }
+    }
+
+    rs.tickets.insert(ts.ticket_id.clone(), ts.clone());
+    if let Some(ev) = event {
+        record_event(workspace_root, rs, ev)?;
+    }
+    flush_prompt_notices(workspace_root, rs)?;
+    rs.updated_at_epoch_secs = now_epoch_secs();
+
+    if let Some(ticket) = dag.tickets.iter_mut().find(|t| t.id == ts.ticket_id) {
+        ticket.status = ts.status;
+        ticket.implementation_state = ts.state_machine.current_state().id.clone();
+        ticket.worktree_branch = ts.worktree_branch.clone();
+        ticket.model_assignment.context_tokens = ts.context_tokens;
+    }
+
+    save_run_state(workspace_root, rs)?;
+    dag.save_to_file(dag_path)?;
+    Ok(())
+}
+
+/// The role instructions of `state`, read from the workspace on every dispatch (a missing or
+/// empty built-in file is written from its factory default first).
+fn load_agent_spec(workspace_root: &Path, state: &StateDefinition) -> Option<String> {
+    crate::prompts::read_agent_spec(workspace_root, state.agent_spec.as_deref()?)
+}
+
+/// The planner guidance of the workspace: the role instructions of every planning state except
+/// discovery (`spec-architect.md` and `slice-planner.md` by default), read from disk.
+pub fn planner_guidance(workspace_root: &Path, config: &PrismConfig) -> String {
+    config
+        .state_machines
+        .planning
+        .states
+        .iter()
+        .filter(|s| !s.id.contains("discovery"))
+        .filter_map(|s| s.agent_spec.as_deref())
+        .filter_map(|rel| crate::prompts::read_agent_spec(workspace_root, rel))
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Turn what the prompt store reported for this workspace (a file populated from its factory
+/// default mid-run, an unknown placeholder, a missing file) into run events and board notes.
+fn flush_prompt_notices(workspace_root: &Path, rs: &mut RunState) -> Result<(), RunnerError> {
+    for notice in crate::prompts::take_notices(workspace_root) {
+        let message = match notice.kind.as_str() {
+            "populated" => rec(
+                workspace_root,
+                "prompt_populated",
+                &[("a0", notice.file.to_string())],
+            ),
+            "unknown_placeholder" => rec(
+                workspace_root,
+                "prompt_unknown_placeholder",
+                &[
+                    ("a0", notice.file.to_string()),
+                    ("a1", format!("{{{{{}}}}}", notice.detail)),
+                ],
+            ),
+            _ => rec(
+                workspace_root,
+                "prompt_problem",
+                &[
+                    ("a0", notice.file.to_string()),
+                    ("a1", notice.detail.to_string()),
+                ],
+            ),
+        };
+        post_board(
+            workspace_root,
+            BoardEntry::new(
+                crate::board::GENERAL_SUBJECT,
+                BoardKind::Comment,
+                ORCHESTRATOR_ROLE,
+                message.clone(),
+            )
+            .meta("outcome", format!("prompt_{}", notice.kind))
+            .meta("file", notice.file.clone()),
+        );
+        let event_type = if notice.kind == "populated" {
+            "info"
+        } else {
+            "warning"
+        };
+        record_event(workspace_root, rs, info_event(None, event_type, message))?;
+    }
+    Ok(())
+}
+
+/// What the board sections of a ticket's prompt are built for: its thread, its parents (their
+/// handoffs) and the other tickets in progress right now.
+fn ticket_board_context(
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: &Ticket,
+) -> ThreadContext {
+    let guard = lock_state(state_lock);
+    let dag = &guard.1;
+    ThreadContext {
+        subject: ticket.id.clone(),
+        thread_heading: String::new(),
+        parents: ticket
+            .depends_on
+            .iter()
+            .map(|d| (d.clone(), ticket_title(dag, d)))
+            .collect(),
+        in_progress: dag
+            .tickets
+            .iter()
+            .filter(|t| {
+                t.id != ticket.id
+                    && matches!(t.status, TicketStatus::InProgress | TicketStatus::InQa)
+            })
+            .map(|t| (t.id.clone(), t.title.clone()))
+            .collect(),
+    }
+}
+
+/// A session ID for harnesses that create the session they are given (UUID-shaped, unique per
+/// process and call).
+fn new_session_id() -> String {
+    use std::hash::{Hash, Hasher};
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (nanos, std::process::id(), seq, std::thread::current().id()).hash(&mut hasher);
+    let high = hasher.finish();
+    (seq, nanos, high).hash(&mut hasher);
+    let low = hasher.finish();
+    format!(
+        "{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
+        (high >> 32) as u32,
+        (high >> 16) as u16,
+        high & 0xfff,
+        (low >> 48) & 0xfff,
+        low & 0xffff_ffff_ffff
+    )
+}
+
+/// True when a failed RESUMED dispatch should be retried as a fresh agent: the harness exited
+/// non-zero for a reason that is neither a provider outage nor PRISM's own kill signal. Unknown
+/// or expired sessions and harnesses that cannot resume all look like this.
+fn resume_failed(err: &HarnessError) -> bool {
+    match err {
+        HarnessError::NonZeroExit { exit_code, .. } => {
+            !matches!(exit_code, Some(143 | 137)) && !harness_error_is_provider_unavailable(err)
+        }
+        _ => false,
+    }
+}
+
+/// Paths PRISM itself owns or generates inside a worktree; never reported as a ticket's changes.
+fn filter_changed_files(paths: impl Iterator<Item = String>) -> Vec<String> {
+    const MAX_FILES: usize = 200;
+    let mut files: Vec<String> = paths
+        .map(|p| p.trim().trim_matches('"').to_string())
+        .filter(|p| {
+            !p.is_empty()
+                && !p.starts_with(".prism/skills/")
+                && !p.starts_with(".prism/state/")
+                && !p.starts_with(".prism/cache/")
+                && !p.starts_with(".prism/worktrees/")
+                && p != ".prism/tickets-dag.json"
+                && p != "node_modules"
+                && !p.starts_with("node_modules/")
+        })
+        .collect();
+    files.sort();
+    files.dedup();
+    files.truncate(MAX_FILES);
+    files
+}
+
+/// Files a ticket has changed so far, computed by git (never taken from the agent's word): files
+/// changed on the ticket branch relative to the integration branch, plus uncommitted changes.
+fn changed_files_in_worktree(wt_path: &Path, workspace_root: &Path) -> Vec<String> {
+    let integration = detect_git_branch(workspace_root).unwrap_or_else(|_| "master".into());
+    let mut paths: Vec<String> = Vec::new();
+    if let Ok(out) = run_git_in(
+        wt_path,
+        &["diff", "--name-only", &format!("{integration}...HEAD")],
+    ) {
+        paths.extend(out.lines().map(str::to_string));
+    }
+    if let Ok(out) = run_git_in(
+        wt_path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+    ) {
+        for line in out.lines() {
+            // `XY path` or `XY old -> new`
+            let Some(rest) = line.get(3..) else {
+                continue;
+            };
+            let path = rest.rsplit(" -> ").next().unwrap_or(rest);
+            paths.push(path.to_string());
+        }
+    }
+    filter_changed_files(paths.into_iter())
+}
+
+/// Record a deterministic gate result on the board: command, exit code and output tail.
+fn post_gate(
+    workspace_root: &Path,
+    subject: &str,
+    state_id: &str,
+    gate: &str,
+    log: &CommandExecutionLog,
+    passed: bool,
+    verdict: &str,
+) {
+    let exit = log
+        .exit_code
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "none".to_string());
+    let mut entry = BoardEntry::new(
+        subject,
+        BoardKind::Gate,
+        ORCHESTRATOR_ROLE,
+        rec(
+            workspace_root,
+            "gate_line",
+            &[
+                (
+                    "gate",
+                    rec(workspace_root, &format!("gate.{}", key_part(gate)), &[]),
+                ),
+                ("command", log.command.clone()),
+                (
+                    "verdict",
+                    rec(
+                        workspace_root,
+                        &format!("gate_verdict.{}", key_part(verdict)),
+                        &[],
+                    ),
+                ),
+                ("exit_code", exit),
+            ],
+        ),
+    )
+    .state(state_id)
+    .meta("outcome", if passed { "passed" } else { "failed" })
+    .meta("gate", gate)
+    .meta("command", log.command.clone())
+    .meta(
+        "output_tail",
+        tail_output(
+            &format!("{}\n{}", log.stdout, log.stderr),
+            if passed { 300 } else { 1500 },
+        ),
+    );
+    entry.metadata.insert(
+        "exit_code".to_string(),
+        log.exit_code
+            .map(serde_json::Value::from)
+            .unwrap_or(serde_json::Value::Null),
+    );
+    post_board(workspace_root, entry);
+}
+
+/// Make an agent's signal applicable to the ticket's state machine. A target state that does not
+/// exist or cannot be reached is dropped (regress: the state's failure route applies; advance: the
+/// next state) instead of stopping the run.
+fn normalize_signal(sm: &StateMachine, signal: AgentSignal) -> AgentSignal {
+    match signal {
+        AgentSignal::Advance {
+            target_state: Some(target),
+            summary,
+            notes,
+        } => {
+            let reachable = sm
+                .index_of(&target)
+                .map(|idx| sm.can_transition_to(idx))
+                .unwrap_or(false);
+            AgentSignal::Advance {
+                target_state: reachable.then_some(target),
+                summary,
+                notes,
+            }
+        }
+        AgentSignal::Regress {
+            target_state,
+            reason,
+            notes,
+        } if !target_state.trim().is_empty() => {
+            let reachable = sm
+                .index_of(&target_state)
+                .map(|idx| idx < sm.current_index && sm.can_transition_to(idx))
+                .unwrap_or(false);
+            // An unreachable target is dropped: the state's own failure route applies.
+            let target_state = if reachable {
+                target_state
+            } else {
+                String::new()
+            };
+            AgentSignal::Regress {
+                target_state,
+                reason,
+                notes,
+            }
+        }
+        other => other,
+    }
+}
+
+/// Everything one slice prompt is built from.
+struct SlicePrompt<'a> {
+    /// Workspace whose `.prism/prompts/` templates are read.
+    root: &'a Path,
+    ticket: &'a Ticket,
+    state: &'a StateDefinition,
+    agent_spec: Option<&'a str>,
+    domain_profile: &'a str,
+    /// What the product is and who it is for (`{{project.summary}}`).
+    project_summary: &'a str,
+    /// One-shot note for this dispatch (regression feedback, gate failure, planner or human guidance).
+    resolution_note: Option<&'a str>,
+    implement_state_id: &'a str,
+    /// False in the first state, where there is nothing to regress to.
+    can_regress: bool,
+    /// `[planning].spec_path`, only when the file exists in the worktree.
+    spec_path: Option<&'a str>,
+    /// Pre-rendered board sections (see [`ticket_thread_block`]).
+    thread: &'a str,
+}
+
+/// Everything the short prompt of a RESUMED session is built from.
+struct ResumePrompt<'a> {
+    root: &'a Path,
+    ticket: &'a Ticket,
+    state: &'a StateDefinition,
+    resolution_note: Option<&'a str>,
+    implement_state_id: &'a str,
+    can_regress: bool,
+    /// Pre-rendered board delta (see `render_resume_sections`).
+    updates: &'a str,
+}
+
+/// The values every per-step template gets about the ticket and the step.
+fn step_data(ticket: &Ticket, state: &StateDefinition) -> PromptData {
+    PromptData::new()
+        .set("ticket.id", ticket.id.clone())
+        .set("ticket.title", ticket.title.clone())
+        .set("state.id", state.id.clone())
+        .set("state.label", state.label.clone())
+        .set("role", state.role_key())
+}
+
+/// An exit code as text for a template (`none` when the command produced none).
+fn exit_text(code: Option<i32>) -> String {
+    code.map(|c| c.to_string())
+        .unwrap_or_else(|| "none".to_string())
+}
+
+/// The wording of a board record or stop reason: `board/records.md`, by key.
+fn rec(workspace_root: &Path, key: &str, pairs: &[(&str, String)]) -> String {
+    crate::prompts::phrase(workspace_root, "board/records", key, pairs)
+}
+
+/// A key part from a fixed token (`must-fail command` -> `must_fail_command`).
+fn key_part(token: &str) -> String {
+    token
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .split('_')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// A rendered note: one of the `notes/` or `reasons/` templates, without trailing whitespace.
+fn render_note(root: &Path, name: &str, data: &PromptData) -> String {
+    render_prompt(root, name, data).trim_end().to_string()
+}
+
+/// Delta prompt for an agent that continues its earlier session on the ticket: what happened
+/// since it last spoke, the state it is in, and the output contract (`slice/resume.md`).
+fn build_resume_prompt(p: &ResumePrompt<'_>) -> String {
+    let note = p.resolution_note.map(str::trim).filter(|s| !s.is_empty());
+    let data = step_data(p.ticket, p.state)
+        .flag(
+            "has_updates",
+            note.is_some() || !p.updates.trim().is_empty(),
+        )
+        .opt("note", note)
+        .set("updates", p.updates)
+        .flag("can_regress", p.can_regress)
+        .set("regress_target", p.implement_state_id);
+    render_prompt(p.root, "slice/resume", &data)
+}
+
+/// The full prompt of a fresh agent step (`slice/frame.md`).
+fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
+    let (ticket, state) = (p.ticket, p.state);
+    let data = step_data(ticket, state)
+        .set("domain_profile", p.domain_profile)
+        .set("project.summary", p.project_summary)
+        .set("layers", ticket.layers_impacted.join(", "))
+        .set("description", ticket.description.trim())
+        .list(
+            "criteria",
+            ticket
+                .acceptance_criteria
+                .iter()
+                .map(|c| c.trim().to_string()),
+        )
+        .set(
+            "owned_paths",
+            ticket
+                .owned_paths
+                .iter()
+                .map(|p| format!("`{}`", p.trim()))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+        .opt("spec_path", p.spec_path)
+        .set("required_commands", state.required_commands.join(" && "))
+        .set(
+            "must_fail_commands",
+            state.required_failing_commands.join(" && "),
+        )
+        .flag(
+            "visual_check",
+            state.is_rework_target() && matches!(p.domain_profile, "ui_ux_app" | "tui_app"),
+        )
+        .opt(
+            "note",
+            p.resolution_note.map(str::trim).filter(|s| !s.is_empty()),
+        )
+        .set("thread", p.thread)
+        .opt("agent_spec", p.agent_spec.map(str::trim))
+        .flag("can_regress", p.can_regress)
+        .set("regress_target", p.implement_state_id);
+    render_prompt(p.root, "slice/frame", &data)
+}
+
+/// The milestone verification prompt (`milestone/verify.md`).
+#[allow(clippy::too_many_arguments)]
+fn build_milestone_vision_prompt(
+    root: &Path,
+    milestone: &ReleaseMilestone,
+    agent_spec: Option<&str>,
+    domain_profile: &str,
+    project_summary: &str,
+    commit_sha: &str,
+    required_commands: &[String],
+    spec_path: Option<&str>,
+    thread: &str,
+) -> String {
+    let data = PromptData::new()
+        .set("milestone.id", milestone.id.clone())
+        .set("milestone.version", milestone.version.clone())
+        .set("milestone.label", milestone.label.clone())
+        .set("domain_profile", domain_profile)
+        .set("project.summary", project_summary)
+        .set("required_tickets", milestone.required_tickets.join(", "))
+        .opt("spec_path", spec_path)
+        .set("commit_sha", commit_sha)
+        .set("required_commands", required_commands.join(" && "))
+        .set("thread", thread)
+        .opt("agent_spec", agent_spec.map(str::trim));
+    render_prompt(root, "milestone/verify", &data)
+}
+
+fn extract_or_estimate_tokens(stdout: &str, prompt: &str) -> usize {
+    for line in stdout.lines().rev() {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+            if let Some(total) = val
+                .get("usage")
+                .and_then(|u| u.get("total_tokens"))
+                .and_then(|t| t.as_u64())
+                .or_else(|| val.get("tokens").and_then(|t| t.as_u64()))
+            {
+                return total as usize;
+            }
+        }
+    }
+    // Deterministic fallback estimate (~4 chars per token)
+    ((prompt.len() + stdout.len()) / 4).max(128)
+}
+
+fn detect_git_branch(repo_root: &Path) -> Result<String, RunnerError> {
+    let out = run_git_in(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    Ok(out.trim().to_string())
+}
+
+fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, RunnerError> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| RunnerError::Git {
+            command: format!("git {}", args.join(" ")),
+            stderr: e.to_string(),
+        })?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let combined = match (stderr.is_empty(), stdout.is_empty()) {
+            (false, false) => format!("{stderr}\n{stdout}"),
+            (false, true) => stderr,
+            (true, false) => stdout,
+            (true, true) => format!("exit status {:?}", output.status.code()),
+        };
+        Err(RunnerError::Git {
+            command: format!("git {}", args.join(" ")),
+            stderr: combined,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slice_prompt_lists_acceptance_criteria_and_owned_paths() {
+        let ticket = Ticket {
+            id: "T01".into(),
+            title: "Open a file".into(),
+            description: "Opens a text file".into(),
+            status: TicketStatus::Queued,
+            depends_on: vec![],
+            layers_impacted: vec!["UI".into()],
+            implementation_state: "implement".into(),
+            model_assignment: crate::dag::ModelAssignment {
+                model: "m".into(),
+                rationale: String::new(),
+                user_override: false,
+                context_tokens: 0,
+            },
+            worktree_branch: None,
+            milestone_id: None,
+            assignee: Default::default(),
+            acceptance_criteria: vec![
+                "Running the tool on a file prints its line count".into(),
+                "A missing file prints an error and exits 2".into(),
+            ],
+            owned_paths: vec!["src/main.pl".into(), "t/".into()],
+            gate_commands: Vec::new(),
+            requires: Vec::new(),
+        };
+        let machine =
+            StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
+        let prompt_root = std::env::temp_dir().join(format!(
+            "prism-prompt-unit-{}-{}",
+            std::process::id(),
+            now_epoch_secs()
+        ));
+        std::fs::create_dir_all(&prompt_root).unwrap();
+        let render = |ticket: &Ticket| {
+            build_slice_prompt(&SlicePrompt {
+                root: &prompt_root,
+                ticket,
+                state: &machine.states[0],
+                agent_spec: None,
+                domain_profile: "cli_script",
+                project_summary: "A command-line tool that counts the lines of text files. It is for developers and sysadmins who want quick answers in a terminal.",
+                resolution_note: None,
+                implement_state_id: "implement",
+                can_regress: false,
+                spec_path: None,
+                thread: "",
+            })
+        };
+        let prompt = render(&ticket);
+        assert!(prompt.contains("Acceptance criteria"), "{prompt}");
+        assert!(prompt.contains("1. Running the tool on a file prints its line count"));
+        assert!(prompt.contains("2. A missing file prints an error and exits 2"));
+        assert!(prompt.contains("Owned paths"));
+        assert!(prompt.contains("`src/main.pl`, `t/`"));
+
+        let mut bare = ticket.clone();
+        bare.acceptance_criteria.clear();
+        bare.owned_paths.clear();
+        let prompt = render(&bare);
+        assert!(!prompt.contains("Acceptance criteria"));
+        assert!(!prompt.contains("Owned paths"));
+    }
+
+    fn fixture_ticket() -> Ticket {
+        Ticket {
+            id: "T01".into(),
+            title: "Open a file".into(),
+            description: "Opens a text file and prints its line count".into(),
+            status: TicketStatus::Queued,
+            depends_on: vec![],
+            layers_impacted: vec!["CLI".into()],
+            implementation_state: "implement".into(),
+            model_assignment: crate::dag::ModelAssignment {
+                model: "m".into(),
+                rationale: String::new(),
+                user_override: false,
+                context_tokens: 0,
+            },
+            worktree_branch: None,
+            milestone_id: None,
+            assignee: Default::default(),
+            acceptance_criteria: vec![
+                "Running the tool on a file prints its line count".into(),
+                "A missing file prints an error and exits 2".into(),
+            ],
+            owned_paths: vec!["src/main.pl".into(), "t/".into()],
+            gate_commands: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fresh_prompts_use_the_five_labelled_sections_in_order_with_the_role_first() {
+        let ticket = fixture_ticket();
+        let machine =
+            StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
+        let root = std::env::temp_dir().join(format!("prism-sections-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (idx, can_regress) in [(0usize, false), (1usize, true)] {
+            let mut state = machine.states[idx].clone();
+            state.required_commands = vec!["cargo test".into()];
+            let spec = load_agent_spec(&root, &state);
+            let prompt = build_slice_prompt(&SlicePrompt {
+                root: &root,
+                ticket: &ticket,
+                state: &state,
+                agent_spec: spec.as_deref(),
+                domain_profile: "cli_script",
+                project_summary: "A command-line tool that counts the lines of text files.",
+                resolution_note: None,
+                implement_state_id: "implement",
+                can_regress,
+                spec_path: Some("docs/spec.md"),
+                thread: "",
+            });
+            assert!(prompt.starts_with("role:\nYou are "), "{prompt}");
+            let positions: Vec<usize> = [
+                "\nintent_and_context:\n",
+                "\ntask:\n",
+                "\nguardrails:\n",
+                "\noutput_format:\n",
+            ]
+            .iter()
+            .map(|label| {
+                prompt
+                    .find(label)
+                    .unwrap_or_else(|| panic!("{label}\n{prompt}"))
+            })
+            .collect();
+            assert!(positions.windows(2).all(|w| w[0] < w[1]), "{prompt}");
+            assert!(prompt.contains("- Product: A command-line tool that counts"));
+            assert!(prompt.contains("no human will answer"));
+            assert!(!prompt.contains("<task>"), "labels, not XML tags: {prompt}");
+            assert!(prompt.contains(if can_regress {
+                "\"regress\""
+            } else {
+                "first step"
+            }));
+        }
+    }
+
+    fn config_with_states(ids: &[&str]) -> PrismConfig {
+        let states: String = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    "[[state_machines.implementation.states]]\nid = \"{id}\"\nlabel = \"{id}\"\nrequired_commands = [\"check-{id}\"]\n\n"
+                )
+            })
+            .collect();
+        toml::from_str(&format!(
+            r#"
+[harness]
+active = "opencode"
+
+[planning]
+default_model = "m"
+default_execution_model = "m"
+ui_default_profile = "p"
+
+[context_limits]
+default = 1000
+
+[git]
+worktree_root = ".prism/worktrees"
+stable_tag_prefix = "prism-stable-"
+
+[ui]
+theme = "dark+"
+chrome_budget_px = 120
+command_palette_shortcuts = []
+orthogonal_gantt_connectors = true
+
+[state_machines.planning]
+policy = "back_any_forward_one"
+states = []
+
+[state_machines.implementation]
+policy = "to_any"
+
+{states}"#
+        ))
+        .expect("test config parses")
+    }
+
+    #[test]
+    fn refresh_keeps_current_state_by_id_and_falls_back_to_nearest_index() {
+        // Same IDs, new definitions: position kept by ID even though the order changed.
+        let mut sm = StateMachine::default_implementation();
+        sm.current_index = sm.index_of("perform_qa").unwrap();
+        sm.history.push(crate::state_machine::TransitionRecord {
+            from_state: "make_it_green".into(),
+            to_state: "perform_qa".into(),
+            reason: "kept".into(),
+            escalated: false,
+        });
+        let reordered = config_with_states(&["perform_qa", "make_it_red", "make_it_green"]);
+        refresh_state_machine_from_config(&mut sm, &reordered);
+        assert_eq!(sm.current_state().id, "perform_qa");
+        assert_eq!(sm.current_index, 0);
+        assert_eq!(
+            sm.current_state().required_commands,
+            vec!["check-perform_qa"]
+        );
+        assert_eq!(sm.policy, crate::state_machine::TransitionPolicy::ToAny);
+        assert_eq!(sm.history.len(), 1, "history is preserved");
+
+        // Current ID no longer exists: nearest valid index (clamped to the new length).
+        let mut sm = StateMachine::default_implementation();
+        sm.current_index = 3;
+        refresh_state_machine_from_config(&mut sm, &config_with_states(&["a", "b"]));
+        assert_eq!(sm.current_index, 1);
+        assert_eq!(sm.current_state().id, "b");
+
+        let mut sm = StateMachine::default_implementation();
+        sm.current_index = 1;
+        refresh_state_machine_from_config(&mut sm, &config_with_states(&["a", "b", "c"]));
+        assert_eq!(sm.current_state().id, "b");
+    }
+
+    #[test]
+    fn provider_unavailable_markers_match_case_insensitively() {
+        for text in [
+            "API Error: 429 Too Many Requests",
+            "Rate Limit reached for requests",
+            "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}",
+            "Claude AI usage limit reached",
+            "You exceeded your current QUOTA",
+            "OAuth token has expired",
+            "authentication_error: invalid x-api-key",
+        ] {
+            assert!(is_provider_unavailable(text), "should match: {text}");
+        }
+        for text in ["test failed: expected 4 got 5", "command not found", ""] {
+            assert!(!is_provider_unavailable(text), "should not match: {text}");
+        }
+        assert!(harness_error_is_provider_unavailable(
+            &HarnessError::NonZeroExit {
+                binary: "claude".into(),
+                exit_code: Some(1),
+                stdout: "rate_limit_error".into(),
+                stderr: String::new(),
+            }
+        ));
+        assert!(!harness_error_is_provider_unavailable(
+            &HarnessError::MissingSignal {
+                stdout: "429".into(),
+            }
+        ));
+    }
+}

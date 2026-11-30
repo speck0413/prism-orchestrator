@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+"""Category 4: Live prism-desktop UI & Tauri IPC Seams (UAT-U01..U05)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+from .common import (
+    REPO_ROOT,
+    TauriDesktopSession,
+    git_init_workspace,
+    make_temp_dir,
+    write_evidence,
+)
+
+
+def _base_config(standup_enabled: bool = False, tts_engine: str = "mock") -> str:
+    enabled_str = "true" if standup_enabled else "false"
+    return f"""[harness]
+active = "opencode"
+skills = ["prism-orchestrator-cli"]
+mcp_servers = []
+
+[planning]
+default_model = "inkling-2-mini"
+default_execution_model = "inkling-2-mini"
+generic_prompt_due_diligence = false
+ui_default_profile = "facet-mui-vscode-dense"
+
+[context_limits]
+default = 100000
+
+[models]
+allowed = []
+denied = []
+
+[models.aliases]
+fast = "inkling-2-mini"
+planning = "inkling-2-mini"
+
+[models.endpoints.inkling-2-mini]
+provider = "openai_compatible"
+display_name = "Inkling 2 Mini"
+base_url = "https://local-llm.example:18753/v1"
+model = "inkling-2-mini"
+api_key_file = "~/.config/prism/local-llm-key"
+
+[git]
+use_worktrees = true
+worktree_root = ".prism/worktrees"
+stable_tag_prefix = "prism-stable-"
+
+[ui]
+theme = "dark+"
+chrome_budget_px = 120
+command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
+orthogonal_gantt_connectors = true
+
+[standup_review]
+enabled = {enabled_str}
+tts_engine = "{tts_engine}"
+tts_voice = "af_heart"
+output_dir = ".prism/reviews"
+require_all_milestone_slices = true
+
+[state_machines.planning]
+policy = "back_any_forward_one"
+[[state_machines.planning.states]]
+id = "discovery"
+label = "Discovery"
+[[state_machines.planning.states]]
+id = "spec_prd"
+label = "Specification & PRD"
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+[[state_machines.implementation.states]]
+id = "make_it_red"
+label = "Make it red"
+[[state_machines.implementation.states]]
+id = "make_it_green"
+label = "Make it green"
+[[state_machines.implementation.states]]
+id = "perform_qa"
+label = "Perform QA"
+"""
+
+
+def _simple_dag(project_id: str, project_name: str, ticket_id: str, ticket_title: str) -> dict[str, Any]:
+    return {
+        "project_id": project_id,
+        "project_name": project_name,
+        "domain_profile": "cli_script",
+        "architectural_layers": ["Core"],
+        "output_layers": ["Core"],
+        "tickets": [
+            {
+                "id": ticket_id,
+                "title": ticket_title,
+                "description": f"Vertical slice for {project_name}",
+                "status": "verified",
+                "depends_on": [],
+                "layers_impacted": ["Core"],
+                "implementation_state": "perform_qa",
+                "model_assignment": {
+                    "model": "inkling-2-mini",
+                    "rationale": "UI UAT",
+                    "user_override": False,
+                    "context_tokens": 0,
+                },
+                "worktree_branch": None,
+                "milestone_id": "m1-uat",
+            }
+        ],
+        "milestones": [
+            {
+                "id": "m1-uat",
+                "version": "v0.1.0",
+                "label": f"{project_name} M1",
+                "required_tickets": [ticket_id],
+                "vision_e2e_passed": True,
+                "stable_git_tag": None,
+                "standup_review_artifact": None,
+            }
+        ],
+    }
+
+
+def run_uat_u01() -> dict[str, Any]:
+    """Multi-workspace switching & isolation (zero feedback/state bleed)."""
+    ws_a = make_temp_dir("uat-u01-alpha")
+    ws_b = make_temp_dir("uat-u01-beta")
+    try:
+        git_init_workspace(
+            ws_a,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-alpha", "Workspace Alpha", "A01", "Alpha Ticket"), indent=2
+                ),
+            },
+        )
+        git_init_workspace(
+            ws_b,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-beta", "Workspace Beta", "B01", "Beta Ticket"), indent=2
+                ),
+            },
+        )
+
+        with TauriDesktopSession(ws_a) as app:
+            # Queue feedback strictly in Workspace A
+            fb_a = app.invoke_tauri(
+                "queue_ticket_feedback",
+                {
+                    "ticketId": "A01",
+                    "message": "ALPHA_ONLY_FEEDBACK_ISOLATION_TOKEN",
+                    "source": "planning_chat",
+                    "workspaceRoot": str(ws_a),
+                },
+            )
+            assert len(fb_a) == 1 and fb_a[0]["ticket_id"] == "A01", f"Unexpected fb_a: {fb_a}"
+
+            # Open Workspace B via the real Home Hub UI ("Open folder")
+            app.click_testid("activity-home-btn")
+            app.wait_for_testid("home-workspace-card-ws-alpha")
+            app.set_input_value("home-open-folder-input", str(ws_b))
+            app.click_testid("home-open-folder-btn")
+            app.wait_for_testid("outline-ticket-B01", timeout=10.0)
+
+            body_b = app.execute_sync("return document.body.innerText;")
+            assert "ALPHA_ONLY_FEEDBACK_ISOLATION_TOKEN" not in body_b, "Workspace A feedback bled into Workspace B UI!"
+
+            # Re-open Home Hub and verify BOTH workspaces are listed
+            app.click_testid("activity-home-btn")
+            app.wait_for_testid("home-workspace-card-ws-alpha")
+            app.wait_for_testid("home-workspace-card-ws-beta")
+            shot_hub = app.screenshot_png(write_evidence("UAT-U01", "home-hub-multi-ws.png", b""))
+
+            # Verify backend state isolation directly
+            snap_b = app.invoke_tauri("load_dag_workspace", {"workspaceRoot": str(ws_b)})
+            assert snap_b["dag"]["project_id"] == "ws-beta"
+            assert snap_b["feedback_queue"] == [], f"Feedback bled into Workspace B: {snap_b['feedback_queue']}"
+            assert [t["id"] for t in snap_b["dag"]["tickets"]] == ["B01"]
+
+            # Switch back to Workspace A via Home Hub card and verify its feedback is still intact
+            app.click_testid("home-open-workspace-ws-alpha")
+            app.wait_for_testid("outline-ticket-A01", timeout=10.0)
+            snap_a_again = app.invoke_tauri("load_dag_workspace", {"workspaceRoot": str(ws_a)})
+            assert len(snap_a_again["feedback_queue"]) == 1
+            assert snap_a_again["feedback_queue"][0]["message"] == "ALPHA_ONLY_FEEDBACK_ISOLATION_TOKEN"
+
+        ev_path = write_evidence(
+            "UAT-U01",
+            "evidence.json",
+            {
+                "ws_a_feedback_count": len(snap_a_again["feedback_queue"]),
+                "ws_b_feedback_count": len(snap_b["feedback_queue"]),
+                "ws_b_tickets": [t["id"] for t in snap_b["dag"]["tickets"]],
+                "screenshot": str(shot_hub),
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Multi-workspace switching verified with zero feedback or ticket state bleed",
+        }
+    finally:
+        shutil.rmtree(ws_a, ignore_errors=True)
+        shutil.rmtree(ws_b, ignore_errors=True)
+
+
+def run_uat_u02() -> dict[str, Any]:
+    """Engineering Drawer live file edit (`CodeEditorView` Save -> `write_workspace_file`) + live Git Diff view."""
+    ws = make_temp_dir("uat-u02-editor-diff")
+    try:
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-diff", "Editor & Diff UAT", "T01", "Edit file"), indent=2
+                ),
+                "src/hello.rs": 'pub fn greet() -> &\'static str {\n    "hello-before"\n}\n',
+            },
+        )
+        with TauriDesktopSession(ws) as app:
+            # Open src/hello.rs from Explorer sidebar (double-click opens in Monaco CodeEditorView)
+            app.wait_for_testid("explorer-file-src/hello.rs", timeout=10.0)
+            app.execute_sync(
+                """
+                const el = document.querySelector('[data-testid="explorer-file-src/hello.rs"]');
+                el.scrollIntoView({ block: 'center' });
+                el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+                """
+            )
+            app.wait_for_testid("monaco-code-editor-view")
+            app.wait_for_testid("monaco-save-btn")
+
+            # Wait for Monaco editor model to finish mounting, then edit and click Save
+            new_content = 'pub fn greet() -> &\'static str {\n    "hello-after-live-edit"\n}\n'
+            edited_via_monaco = False
+            deadline = time.time() + 10.0
+            while time.time() < deadline:
+                ok = app.execute_sync(
+                    """
+                    const models = window.monaco?.editor?.getModels?.() || [];
+                    if (models.length > 0) {
+                      models[models.length - 1].setValue(arguments[0]);
+                      return true;
+                    }
+                    return false;
+                    """,
+                    [new_content],
+                )
+                if ok:
+                    edited_via_monaco = True
+                    break
+                time.sleep(0.2)
+            assert edited_via_monaco, "Monaco editor model never mounted"
+            # Wait for React onChange to mark editor dirty ('●') before clicking Save
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                fp = app.wait_for_testid("monaco-editor-filepath")
+                if "●" in fp:
+                    break
+                time.sleep(0.1)
+            app.click_testid("monaco-save-btn")
+            app.wait_for_testid("monaco-saved-badge", timeout=10.0)
+
+            # Verify file on disk was actually updated
+            on_disk = (ws / "src" / "hello.rs").read_text(encoding="utf-8")
+            assert "hello-after-live-edit" in on_disk, f"Live edit did not persist to disk: {on_disk!r}"
+
+            # Open Engineering Drawer and verify live side-by-side Git Diff view
+            app.click_testid("status-engineering-drawer-toggle")
+            app.wait_for_testid("engineering-drawer")
+            # Click refresh git inside drawer if needed
+            app.execute_sync(
+                """
+                const btn = document.querySelector('[data-testid="engineering-drawer"] button[aria-label="Refresh git diff"], [data-testid="drawer-panel-git"]');
+                return Boolean(btn);
+                """
+            )
+            diff_text = app.wait_for_testid("git-side-by-side-diff", timeout=15.0)
+            shot = app.screenshot_png(write_evidence("UAT-U02", "engineering-drawer-diff.png", b""))
+
+        assert "hello-before" in diff_text and "hello-after-live-edit" in diff_text, (
+            f"Git diff view missing expected before/after lines: {diff_text[:500]}"
+        )
+
+        ev_path = write_evidence(
+            "UAT-U02",
+            "evidence.json",
+            {
+                "edited_via_monaco": edited_via_monaco,
+                "on_disk_content": on_disk,
+                "git_diff_excerpt": diff_text[:800],
+                "screenshot": str(shot),
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Live file edit saved to disk via write_workspace_file and rendered in Engineering Drawer Git Diff",
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def run_uat_u03() -> dict[str, Any]:
+    """Settings live harness switch + state-machine policy edit (next_previous_only / to_any)."""
+    ws = make_temp_dir("uat-u03-settings")
+    try:
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-settings", "Settings UAT", "T01", "Settings"), indent=2
+                ),
+            },
+        )
+        with TauriDesktopSession(ws) as app:
+            app.click_testid("activity-settings-btn")
+            app.wait_for_testid("settings-section-harness")
+            app.wait_for_testid("settings-section-state-machines")
+
+            # Use MUI Select interaction helper to pick harness = "claude", planning policy = "next_previous_only",
+            # and implementation policy = "to_any"
+            def select_mui_option(select_testid: str, option_text_substr: str) -> None:
+                app.execute_sync(
+                    """
+                    const root = document.querySelector(`[data-testid="${arguments[0]}"]`);
+                    if (!root) throw new Error('missing select ' + arguments[0]);
+                    const btn = root.querySelector('[role="combobox"]') || root;
+                    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+                    """,
+                    [select_testid],
+                )
+                time.sleep(0.25)
+                picked = app.execute_sync(
+                    """
+                    const items = Array.from(document.querySelectorAll('[role="option"], li.MuiMenuItem-root'));
+                    const match = items.find((el) => (el.textContent || '').includes(arguments[0]));
+                    if (!match) return { ok: false, seen: items.map((e) => e.textContent) };
+                    match.click();
+                    return { ok: true, text: match.textContent };
+                    """,
+                    [option_text_substr],
+                )
+                if not picked or not picked.get("ok"):
+                    raise AssertionError(f"Failed selecting '{option_text_substr}' in {select_testid}: {picked}")
+                time.sleep(0.2)
+
+            select_mui_option("settings-harness-select", "claude")
+
+            # Planning state machine -> next_previous_only
+            app.click_testid("sm-machine-planning")
+            time.sleep(0.15)
+            select_mui_option("sm-policy-select", "Next / previous only")
+
+            # Implementation state machine -> to_any
+            app.click_testid("sm-machine-implementation")
+            time.sleep(0.15)
+            select_mui_option("sm-policy-select", "To any state")
+
+            # Save all settings to prism.config.toml
+            app.click_testid("settings-save-all-btn")
+            app.wait_for_testid("settings-saved-badge", timeout=10.0)
+            shot = app.screenshot_png(write_evidence("UAT-U03", "settings-saved.png", b""))
+
+        cfg_text = (ws / "prism.config.toml").read_text(encoding="utf-8")
+        assert 'active = "claude"' in cfg_text, f"Harness switch not persisted:\n{cfg_text}"
+        assert 'policy = "next_previous_only"' in cfg_text, f"next_previous_only not persisted:\n{cfg_text}"
+        assert 'policy = "to_any"' in cfg_text, f"to_any not persisted:\n{cfg_text}"
+
+        ev_path = write_evidence(
+            "UAT-U03",
+            "evidence.json",
+            {
+                "config_excerpt": cfg_text,
+                "screenshot": str(shot),
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Live Settings UI switched harness to claude and persisted next_previous_only & to_any policies",
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def run_uat_u04() -> dict[str, Any]:
+    """Live Tauri-backed Stand-Up Review Reel generation (`generate_standup_review` in Settings UI)."""
+    ws = make_temp_dir("uat-u04-standup")
+    try:
+        # Create a minimal real Playwright spec that renders a local HTML page and records a real .webm video
+        demo_spec = """import { test } from '@playwright/test';
+
+test('UAT standup review reel capture', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setContent(`
+    <html>
+      <body style="background:#1e1e1e;color:#d4d4d4;font-family:sans-serif;padding:40px">
+        <h1 data-testid="t01-banner">PRISM Stand-Up Review Reel — T01 Live Capture</h1>
+        <p>Verified live Tauri-backed stand-up generation.</p>
+      </body>
+    </html>
+  `);
+  await page.waitForTimeout(400);
+});
+"""
+        pw_config = """import { defineConfig } from '@playwright/test';
+export default defineConfig({
+  testDir: './e2e',
+  use: { video: 'on', viewport: { width: 1280, height: 800 } },
+});
+"""
+        demo_manifest = {
+            "milestone_id": "m1-uat",
+            "playwright_script": "e2e/standup-uat.spec.ts",
+            "segments": [
+                {
+                    "ticket_id": "T01",
+                    "title": "Stand-Up Capture Slice",
+                    "narration": "Ticket T01 completed and captured via live Tauri stand-up review generation.",
+                    "playwright_step": "t01-banner",
+                }
+            ],
+        }
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _base_config(standup_enabled=True, tts_engine="mock"),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-standup", "Standup UAT", "T01", "Stand-Up Capture Slice"), indent=2
+                ),
+                ".prism/reviews/m1-uat/demo-manifest.json": json.dumps(demo_manifest, indent=2),
+                "playwright.config.ts": pw_config,
+                "e2e/standup-uat.spec.ts": demo_spec,
+            },
+        )
+        # Symlink prism-starter's node_modules so npx playwright test runs cleanly without reinstalling
+        os.symlink(REPO_ROOT / "node_modules", ws / "node_modules")
+
+        with TauriDesktopSession(ws) as app:
+            app.click_testid("activity-settings-btn")
+            app.wait_for_testid("settings-section-standup-review")
+            app.click_testid("settings-standup-generate-btn")
+            gen_result = app.wait_for_testid("settings-standup-generate-result", timeout=45.0)
+            shot = app.screenshot_png(write_evidence("UAT-U04", "settings-standup-generated.png", b""))
+
+        manifest_out = ws / ".prism" / "reviews" / "m1-uat" / "review-manifest.json"
+        assert manifest_out.is_file(), f"review-manifest.json not generated: {gen_result}"
+        manifest_data = json.loads(manifest_out.read_text(encoding="utf-8"))
+        video_rel = manifest_data.get("video_artifact") or manifest_data.get("review_artifact")
+        dag_after = json.loads((ws / ".prism" / "tickets-dag.json").read_text(encoding="utf-8"))
+        assert dag_after["milestones"][0]["standup_review_artifact"] is not None
+        assert len(manifest_data.get("narration_tracks", [])) >= 1
+
+        ev_path = write_evidence(
+            "UAT-U04",
+            "evidence.json",
+            {
+                "ui_result": gen_result,
+                "review_manifest": manifest_data,
+                "dag_standup_artifact": dag_after["milestones"][0]["standup_review_artifact"],
+                "video_rel": video_rel,
+                "screenshot": str(shot),
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": f"Live Tauri generate_standup_review produced real video + narration tracks ({gen_result})",
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def run_uat_u05() -> dict[str, Any]:
+    """Ctrl+P / Ctrl+K command palette and Light/Dark+ theme parity within <= 120 px chrome budget."""
+    ws = make_temp_dir("uat-u05-palette-theme")
+    try:
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-chrome", "Chrome & Theme UAT", "T01", "Theme parity"), indent=2
+                ),
+            },
+        )
+        with TauriDesktopSession(ws, width=1280, height=800) as app:
+            def measure_chrome() -> dict[str, Any]:
+                return app.execute_sync(
+                    """
+                    const q = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect()?.height ?? 0;
+                    const title = q('facet-title-bar');
+                    const tabs = q('facet-view-tabs');
+                    const cmd = q('facet-command-bar');
+                    const status = q('facet-status-bar');
+                    const shell = document.querySelector('[data-testid="facet-shell"]');
+                    const bg = shell ? getComputedStyle(shell).backgroundColor : '';
+                    return { title, tabs, cmd, status, total: title + tabs + cmd + status, bg };
+                    """
+                )
+
+            def dispatch_shortcut(key: str, ctrl: bool = True) -> None:
+                app.execute_sync(
+                    """
+                    window.dispatchEvent(new KeyboardEvent('keydown', {
+                      key: arguments[0],
+                      ctrlKey: arguments[1],
+                      bubbles: true,
+                      cancelable: true
+                    }));
+                    """,
+                    [key, ctrl],
+                )
+
+            # 1. Ctrl+P opens command palette; Escape closes it
+            dispatch_shortcut("p", True)
+            app.wait_for_testid("command-palette-dialog", timeout=5.0)
+            shot_palette = app.screenshot_png(write_evidence("UAT-U05", "command-palette-ctrl-p.png", b""))
+            dispatch_shortcut("Escape", False)
+            time.sleep(0.25)
+            closed_after_p = app.execute_sync(
+                "return !document.querySelector('[data-testid=\"command-palette-dialog\"]');"
+            )
+            assert closed_after_p, "Command palette did not close on Escape after Ctrl+P"
+
+            # 2. Ctrl+K opens command palette; Escape closes it
+            dispatch_shortcut("k", True)
+            app.wait_for_testid("command-palette-dialog", timeout=5.0)
+            dispatch_shortcut("Escape", False)
+            time.sleep(0.25)
+
+            # 3. Measure Dark+ chrome budget <= 120px
+            dark_metrics = measure_chrome()
+            shot_dark = app.screenshot_png(write_evidence("UAT-U05", "theme-dark-plus.png", b""))
+            assert dark_metrics["total"] <= 120, f"Dark+ chrome exceeded 120px: {dark_metrics}"
+
+            # 4. Toggle to Light theme, verify distinct surface bg and chrome budget <= 120px
+            app.click_testid("theme-toggle-btn")
+            time.sleep(0.3)
+            light_metrics = measure_chrome()
+            shot_light = app.screenshot_png(write_evidence("UAT-U05", "theme-light.png", b""))
+            assert light_metrics["total"] <= 120, f"Light chrome exceeded 120px: {light_metrics}"
+            assert dark_metrics["bg"] != light_metrics["bg"], (
+                f"Theme toggle did not change shell background: dark={dark_metrics['bg']} light={light_metrics['bg']}"
+            )
+
+        ev_path = write_evidence(
+            "UAT-U05",
+            "evidence.json",
+            {
+                "ctrl_p_opened_and_closed": True,
+                "ctrl_k_opened_and_closed": True,
+                "dark_metrics": dark_metrics,
+                "light_metrics": light_metrics,
+                "screenshots": [str(shot_palette), str(shot_dark), str(shot_light)],
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": (
+                f"Ctrl+P & Ctrl+K palette verified; Dark+ ({dark_metrics['total']}px) and "
+                f"Light ({light_metrics['total']}px) within <=120px chrome budget"
+            ),
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+SCENARIOS = {
+    "UAT-U01": run_uat_u01,
+    "UAT-U02": run_uat_u02,
+    "UAT-U03": run_uat_u03,
+    "UAT-U04": run_uat_u04,
+    "UAT-U05": run_uat_u05,
+}

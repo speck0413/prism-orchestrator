@@ -1,0 +1,213 @@
+{
+  "project_id": "prism-v1",
+  "project_name": "PRISM v1 Desktop Orchestrator",
+  "domain_profile": "ui_ux_app",
+  "architectural_layers": [
+    "Rust Core CLI",
+    "Tauri IPC Bridge",
+    "Facet UI Shell"
+  ],
+  "output_layers": [
+    "Facet UI Shell"
+  ],
+  "tickets": [
+    {
+      "id": "V1-01",
+      "title": "Project Home Hub & Multi-Project Explorer Switching",
+      "description": "Single-source multi-project workspaces in the left Explorer while top 26px tabs remain strictly for views and files.",
+      "status": "verified",
+      "depends_on": [],
+      "layers_impacted": [
+        "Tauri IPC Bridge",
+        "Facet UI Shell"
+      ],
+      "implementation_state": "vision_e2e",
+      "model_assignment": {
+        "model": "claude-sonnet-5.5",
+        "rationale": "Multi-workspace Explorer isolation and strict Facet navigation boundaries.",
+        "user_override": false,
+        "context_tokens": 42000
+      },
+      "worktree_branch": null,
+      "milestone_id": "prism-v1"
+    },
+    {
+      "id": "V1-02",
+      "title": "Unified 3-Step Setup Wizard Modal",
+      "description": "Discovery Q&A with Ask Planning Agent, Harness/Skills/MCP check, and WYSIWYG PRD preview with slice confirmation.",
+      "status": "verified",
+      "depends_on": [
+        "V1-01"
+      ],
+      "layers_impacted": [
+        "Tauri IPC Bridge",
+        "Facet UI Shell"
+      ],
+      "implementation_state": "vision_e2e",
+      "model_assignment": {
+        "model": "claude-sonnet-5.5",
+        "rationale": "Single-stepper wizard with live Planning Mode dispatch.",
+        "user_override": false,
+        "context_tokens": 46000
+      },
+      "worktree_branch": null,
+      "milestone_id": "prism-v1"
+    },
+    {
+      "id": "V1-03",
+      "title": "Planning Perspectives: Kanban, Gantt & Vertical Slices Matrix",
+      "description": "Kanban model rationale hover and right-click feedback, Gantt 90-degree orthogonal elbows with milestone badges, and Vertical Slices Matrix.",
+      "status": "verified",
+      "depends_on": [
+        "V1-01"
+      ],
+      "layers_impacted": [
+        "Rust Core CLI",
+        "Facet UI Shell"
+      ],
+      "implementation_state": "vision_e2e",
+      "model_assignment": {
+        "model": "claude-sonnet-5.5",
+        "rationale": "Dense Facet planning perspectives over validated ticket DAG waves.",
+        "user_override": false,
+        "context_tokens": 51000
+      },
+      "worktree_branch": null,
+      "milestone_id": "prism-v1"
+    },
+    {
+      "id": "V1-04",
+      "title": "On-Demand Inspector, Escalation Resolution & Planning Chat",
+      "description": "Filtered [models] policy override dropdown, escalation resolution banner, and live Planning Chat Send All Feedback.",
+      "status": "verified",
+      "depends_on": [
+        "V1-03"
+      ],
+      "layers_impacted": [
+        "Rust Core CLI",
+        "Tauri IPC Bridge",
+        "Facet UI Shell"
+      ],
+      "implementation_state": "vision_e2e",
+      "model_assignment": {
+        "model": "inkling-2-mini",
+        "rationale": "Policy-filtered model override and ticket-level escalation resolution.",
+        "user_override": false,
+        "context_tokens": 35000
+      },
+      "worktree_branch": null,
+      "milestone_id": "prism-v1"
+    },
+    {
+      "id": "V1-05",
+      "title": "Full Settings View & Dynamic Model Discovery",
+      "description": "Pluggable Harness selector, [models] policy & tier aliases, Refresh models, inkling-2-mini endpoint check, [context_limits], Dual State Machine Tabular/Diagram editor, agent specs, and [standup_review].",
+      "status": "verified",
+      "depends_on": [
+        "V1-04"
+      ],
+      "layers_impacted": [
+        "Rust Core CLI",
+        "Tauri IPC Bridge",
+        "Facet UI Shell"
+      ],
+      "implementation_state": "vision_e2e",
+      "model_assignment": {
+        "model": "claude-sonnet-5.5",
+        "rationale": "Full prism.config.toml round-trip and live endpoint probe controls.",
+        "user_override": false,
+        "context_tokens": 64000
+      },
+      "worktree_branch": null,
+      "milestone_id": "prism-v1"
+    },
+    {
+      "id": "V1-06",
+      "title": "Discoverable Engineering Drawer & Embedded Monaco Editor",
+      "description": "Double-click workspace files into embedded Monaco Editor tabs, side-by-side Git & Release Diff, and Audit & Observability token bars.",
+      "status": "verified",
+      "depends_on": [
+        "V1-03"
+      ],
+      "layers_impacted": [
+        "Tauri IPC Bridge",
+        "Facet UI Shell"
+      ],
+      "implementation_state": "vision_e2e",
+      "model_assignment": {
+        "model": "inkling-2-mini",
+        "rationale": "Zero-bloat hidden-by-default engineering drawer with Monaco integration.",
+        "user_override": false,
+        "context_tokens": 38000
+      },
+      "worktree_branch": null,
+      "milestone_id": "prism-v1"
+    },
+    {
+      "id": "V1-07",
+      "title": "Live Parallel Execution Controls & Launch Stable/Experimental",
+      "description": "Run, Pause, and Resume controls in the 48px Command Bar with live Audit progression and header Launch: Stable / Experimental execution.",
+      "status": "verified",
+      "depends_on": [
+        "V1-04",
+        "V1-06"
+      ],
+      "layers_impacted": [
+        "Rust Core CLI",
+        "Tauri IPC Bridge",
+        "Facet UI Shell"
+      ],
+      "implementation_state": "vision_e2e",
+      "model_assignment": {
+        "model": "claude-sonnet-5.5",
+        "rationale": "Live orchestrator execution loop and launch.json stable/experimental targets.",
+        "user_override": false,
+        "context_tokens": 58000
+      },
+      "worktree_branch": null,
+      "milestone_id": "prism-v1"
+    },
+    {
+      "id": "V1-08",
+      "title": "Light / VS Code Dark+ Theme Parity & 120px Chrome Budget",
+      "description": "Instant Light and VS Code Dark+ palette switching while strictly enforcing <= 120px vertical chrome at 1280x800.",
+      "status": "verified",
+      "depends_on": [
+        "V1-05",
+        "V1-07"
+      ],
+      "layers_impacted": [
+        "Facet UI Shell"
+      ],
+      "implementation_state": "vision_e2e",
+      "model_assignment": {
+        "model": "inkling-2-mini",
+        "rationale": "Facet theme parity and deterministic 120px vertical chrome invariant.",
+        "user_override": false,
+        "context_tokens": 24000
+      },
+      "worktree_branch": null,
+      "milestone_id": "prism-v1"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "prism-v1",
+      "version": "v1.0.0",
+      "label": "PRISM v1 Complete Release",
+      "required_tickets": [
+        "V1-01",
+        "V1-02",
+        "V1-03",
+        "V1-04",
+        "V1-05",
+        "V1-06",
+        "V1-07",
+        "V1-08"
+      ],
+      "vision_e2e_passed": true,
+      "stable_git_tag": "prism-stable-v1.0.0",
+      "standup_review_artifact": ".prism/reviews/prism-v1/standup-review.webm"
+    }
+  ]
+}

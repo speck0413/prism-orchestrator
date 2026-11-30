@@ -1,0 +1,28 @@
+[workspace]
+members = [".", "src-tauri"]
+default-members = [".", "src-tauri"]
+resolver = "2"
+
+[package]
+name = "prism-core"
+version = "0.1.0"
+edition = "2021"
+description = "PRISM (IDE 2.0) — Deterministic Rust state-machine and DAG orchestrator core"
+license = "MIT"
+
+[[bin]]
+name = "prism"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "0.8"
+
+# Unix-only: signal handlers, process-group signalling and advisory file locks.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+# Keep dependencies minimal and auditable (cargo audit)

@@ -1,0 +1,743 @@
+#!/usr/bin/env python3
+"""Category 3: Execution Control, Crash Recovery, Escalation, Git Merge Conflict, and Launch (UAT-R01..R03, UAT-G01..G02)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from .common import (
+    PRISM_BIN,
+    TauriDesktopSession,
+    git_init_workspace,
+    make_temp_dir,
+    run_cmd,
+    write_evidence,
+)
+
+
+def _make_executable(p: Path, content: str) -> Path:
+    p.write_text(content, encoding="utf-8")
+    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return p
+
+
+def _custom_config(binary_path: Path, extra_states: str = "") -> str:
+    states = extra_states or """[[state_machines.implementation.states]]
+id = "make_it_green"
+label = "Make it green"
+"""
+    return f"""[harness]
+active = "custom"
+binary_path = "{binary_path}"
+skills = ["prism-orchestrator-cli"]
+mcp_servers = []
+
+[planning]
+default_model = "custom-model"
+default_execution_model = "custom-model"
+generic_prompt_due_diligence = false
+ui_default_profile = "facet-mui-vscode-dense"
+
+[context_limits]
+default = 100000
+
+[models]
+allowed = []
+denied = []
+
+[models.aliases]
+fast = "custom-model"
+planning = "custom-model"
+e2e_vision = "custom-model"
+
+[git]
+use_worktrees = true
+worktree_root = ".prism/worktrees"
+stable_tag_prefix = "prism-stable-"
+
+[ui]
+theme = "dark+"
+chrome_budget_px = 120
+command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
+orthogonal_gantt_connectors = true
+
+[standup_review]
+enabled = false
+tts_engine = "mock"
+tts_voice = "af_heart"
+output_dir = ".prism/reviews"
+require_all_milestone_slices = true
+
+[state_machines.planning]
+policy = "back_any_forward_one"
+[[state_machines.planning.states]]
+id = "discovery"
+label = "Discovery"
+[[state_machines.planning.states]]
+id = "spec_prd"
+label = "Specification & PRD"
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+{states}
+"""
+
+
+def run_uat_r01() -> dict[str, Any]:
+    """Pause mid-wave and resume cleanly in live prism-desktop."""
+    ws = make_temp_dir("uat-r01-pause")
+    aux = make_temp_dir("uat-r01-aux")
+    try:
+        log_file = aux / "invocations.log"
+        t01_started = aux / "t01.started"
+        harness_script = _make_executable(
+            aux / "pause_harness.py",
+            f"""#!/usr/bin/env python3
+import json, os, sys, time, subprocess
+from pathlib import Path
+ticket = os.environ.get("PRISM_TICKET_ID", "UNKNOWN")
+Path({str(log_file)!r}).open("a").write(ticket + "\\n")
+if ticket == "T01":
+    Path({str(t01_started)!r}).write_text("started")
+    time.sleep(2.5)
+    Path("t01.txt").write_text("done t01\\n")
+    subprocess.run(["git", "add", "t01.txt"], check=True)
+    subprocess.run(["git", "commit", "-m", "feat: t01"], check=True)
+elif ticket == "T02":
+    Path("t02.txt").write_text("done t02\\n")
+    subprocess.run(["git", "add", "t02.txt"], check=True)
+    subprocess.run(["git", "commit", "-m", "feat: t02"], check=True)
+print(json.dumps({{"signal": "advance", "summary": f"completed {{ticket}}"}}))
+""",
+        )
+        dag = {
+            "project_id": "uat-r01-pause",
+            "project_name": "UAT R01 Pause & Resume",
+            "domain_profile": "cli_script",
+            "architectural_layers": ["Core"],
+            "output_layers": ["Core"],
+            "tickets": [
+                {
+                    "id": "T01",
+                    "title": "First slice",
+                    "description": "Slice 1",
+                    "status": "queued",
+                    "depends_on": [],
+                    "layers_impacted": ["Core"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "r01", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                },
+                {
+                    "id": "T02",
+                    "title": "Second slice",
+                    "description": "Slice 2",
+                    "status": "queued",
+                    "depends_on": ["T01"],
+                    "layers_impacted": ["Core"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "r01", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                },
+            ],
+            "milestones": [
+                {
+                    "id": "m1",
+                    "version": "v0.1.0",
+                    "label": "M1",
+                    "required_tickets": ["T01", "T02"],
+                    "vision_e2e_passed": False,
+                    "stable_git_tag": None,
+                    "standup_review_artifact": None,
+                }
+            ],
+        }
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _custom_config(harness_script),
+                ".prism/tickets-dag.json": json.dumps(dag, indent=2),
+            },
+        )
+
+        with TauriDesktopSession(ws) as app:
+            app.click_testid("exec-run-btn")
+            # Wait until T01 is actively executing inside the worker
+            deadline = time.time() + 15.0
+            while time.time() < deadline and not t01_started.exists():
+                time.sleep(0.1)
+            assert t01_started.exists(), "T01 never started"
+
+            # Pause mid-wave
+            app.click_testid("exec-pause-btn")
+            # Wait for runner to settle into paused state (T01 finishes, T02 must NOT run yet)
+            paused_state = None
+            deadline = time.time() + 15.0
+            while time.time() < deadline:
+                rs = app.invoke_tauri("get_run_state", {"workspaceRoot": str(ws)})
+                if rs.get("status") == "paused" and rs["tickets"]["T01"]["status"] == "verified":
+                    paused_state = rs
+                    break
+                time.sleep(0.25)
+            assert paused_state is not None, "Run did not pause cleanly after T01"
+            assert paused_state["tickets"]["T02"]["status"] != "verified", "T02 ran despite pause!"
+            shot_paused = app.screenshot_png(write_evidence("UAT-R01", "paused.png", b""))
+
+            # Resume cleanly
+            app.click_testid("exec-resume-btn")
+            completed_state = None
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                rs = app.invoke_tauri("get_run_state", {"workspaceRoot": str(ws)})
+                if rs.get("status") == "completed":
+                    completed_state = rs
+                    break
+                time.sleep(0.25)
+            assert completed_state is not None, "Run did not complete after resume"
+            shot_done = app.screenshot_png(write_evidence("UAT-R01", "resumed-completed.png", b""))
+
+        invocations = [l.strip() for l in log_file.read_text(encoding="utf-8").splitlines() if l.strip()]
+        assert invocations.count("T01") == 1, f"T01 was re-executed after resume: {invocations}"
+        assert invocations.count("T02") == 1, f"T02 did not run exactly once: {invocations}"
+        assert (ws / "t01.txt").exists() and (ws / "t02.txt").exists()
+
+        ev_path = write_evidence(
+            "UAT-R01",
+            "evidence.json",
+            {
+                "invocations": invocations,
+                "paused_status": paused_state["status"],
+                "completed_status": completed_state["status"],
+                "screenshots": [str(shot_paused), str(shot_done)],
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": f"Paused mid-wave and resumed cleanly in live prism-desktop; invocations={invocations}",
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+        shutil.rmtree(aux, ignore_errors=True)
+
+
+def run_uat_r02() -> dict[str, Any]:
+    """Simulate worker crash (SIGKILL) and verify crash recovery from .prism/state/run-state.json."""
+    ws = make_temp_dir("uat-r02-sigkill")
+    aux = make_temp_dir("uat-r02-aux")
+    try:
+        log_file = aux / "invocations.log"
+        t02_inflight = aux / "t02.inflight"
+        harness_script = _make_executable(
+            aux / "crash_harness.py",
+            f"""#!/usr/bin/env python3
+import os, time, subprocess
+from pathlib import Path
+ticket = os.environ.get("PRISM_TICKET_ID", "UNKNOWN")
+Path({str(log_file)!r}).open("a").write(ticket + "\\n")
+if ticket == "T01":
+    Path("t01.txt").write_text("t01 ok\\n")
+    subprocess.run(["git", "add", "t01.txt"], check=True)
+    subprocess.run(["git", "commit", "-m", "feat: t01"], check=True)
+    print('{{"signal": "advance", "summary": "t01 complete"}}')
+elif ticket == "T02":
+    marker = Path({str(t02_inflight)!r})
+    if not marker.exists():
+        marker.write_text("inflight")
+        # Hang so parent test sends SIGKILL to prism run
+        time.sleep(30)
+    Path("t02.txt").write_text("t02 recovered\\n")
+    subprocess.run(["git", "add", "t02.txt"], check=True)
+    subprocess.run(["git", "commit", "-m", "feat: t02"], check=True)
+    print('{{"signal": "advance", "summary": "t02 complete after recovery"}}')
+else:
+    print('{{"signal": "advance", "summary": "milestone verified"}}')
+""",
+        )
+        dag = {
+            "project_id": "uat-r02-sigkill",
+            "project_name": "UAT R02 SIGKILL Crash Recovery",
+            "domain_profile": "cli_script",
+            "architectural_layers": ["Core"],
+            "output_layers": ["Core"],
+            "tickets": [
+                {
+                    "id": "T01",
+                    "title": "Verified before crash",
+                    "description": "Slice 1",
+                    "status": "queued",
+                    "depends_on": [],
+                    "layers_impacted": ["Core"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "r02", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                },
+                {
+                    "id": "T02",
+                    "title": "Killed mid-flight and recovered",
+                    "description": "Slice 2",
+                    "status": "queued",
+                    "depends_on": ["T01"],
+                    "layers_impacted": ["Core"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "r02", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                },
+            ],
+            "milestones": [
+                {
+                    "id": "m1",
+                    "version": "v0.1.0",
+                    "label": "M1",
+                    "required_tickets": ["T01", "T02"],
+                    "vision_e2e_passed": False,
+                    "stable_git_tag": None,
+                    "standup_review_artifact": None,
+                }
+            ],
+        }
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _custom_config(harness_script),
+                ".prism/tickets-dag.json": json.dumps(dag, indent=2),
+            },
+        )
+
+        # Launch live `prism run` subprocess in its own process group so SIGKILL is clean
+        proc = subprocess.Popen(
+            [str(PRISM_BIN), "run", "--max-parallel", "1"],
+            cwd=str(ws),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        deadline = time.time() + 15.0
+        while time.time() < deadline and not t02_inflight.exists():
+            time.sleep(0.1)
+        assert t02_inflight.exists(), "T02 did not enter in-flight state before SIGKILL"
+
+        # Send real SIGKILL to the entire process group
+        os.killpg(proc.pid, signal.SIGKILL)
+        kill_rc = proc.wait(timeout=5)
+        assert kill_rc == -signal.SIGKILL, f"Expected SIGKILL exit (-9), got {kill_rc}"
+
+        # Inspect persisted run-state.json right after SIGKILL
+        rs_crash = json.loads((ws / ".prism" / "state" / "run-state.json").read_text(encoding="utf-8"))
+        assert rs_crash["tickets"]["T01"]["status"] == "verified", "T01 was not persisted as verified before crash"
+
+        # Now re-run `prism run` and prove crash recovery skips T01 and finishes T02
+        recover_res = run_cmd([str(PRISM_BIN), "run", "--max-parallel", "1"], cwd=ws, timeout=60)
+        assert recover_res.returncode == 0, f"Recovery run failed: {recover_res.stderr or recover_res.stdout}"
+
+        rs_final = json.loads((ws / ".prism" / "state" / "run-state.json").read_text(encoding="utf-8"))
+        invocations = [l.strip() for l in log_file.read_text(encoding="utf-8").splitlines() if l.strip()]
+        assert rs_final["status"] == "completed", f"Expected completed, got {rs_final['status']}"
+        assert invocations.count("T01") == 1, f"Crash recovery re-executed verified T01! invocations={invocations}"
+        assert invocations.count("T02") == 2, f"Expected T02 invoked twice (killed + recovered), got {invocations}"
+        assert (ws / "t01.txt").exists() and (ws / "t02.txt").exists()
+
+        ev_path = write_evidence(
+            "UAT-R02",
+            "evidence.json",
+            {
+                "kill_returncode": kill_rc,
+                "post_crash_t01_status": rs_crash["tickets"]["T01"]["status"],
+                "final_status": rs_final["status"],
+                "invocations": invocations,
+                "recovery_stdout": recover_res.stdout,
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": f"SIGKILL crash recovered cleanly from run-state.json without re-running T01; invocations={invocations}",
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+        shutil.rmtree(aux, ignore_errors=True)
+
+
+def run_uat_r03() -> dict[str, Any]:
+    """Trigger real EscalateToPlanning -> Blocked, resolve interactively in live Inspector UI,
+    and verify clean resume with user's resolution note injected."""
+    ws = make_temp_dir("uat-r03-escalation")
+    aux = make_temp_dir("uat-r03-aux")
+    try:
+        captured_prompt = aux / "resumed_prompt.txt"
+        token = "USER_DECISION_TOKEN_99"
+        harness_script = _make_executable(
+            aux / "escalate_harness.py",
+            f"""#!/usr/bin/env python3
+import json, sys, subprocess
+from pathlib import Path
+prompt = sys.argv[-1] if len(sys.argv) > 1 else ""
+if {token!r} not in prompt:
+    print(json.dumps({{
+        "signal": "escalate_to_planning",
+        "target_planning_state": "spec_prd",
+        "reason": "Ambiguous output schema: should we emit JSON v1 or JSON v2?"
+    }}))
+else:
+    Path({str(captured_prompt)!r}).write_text(prompt, encoding="utf-8")
+    Path("resolved.txt").write_text("applied {token}\\n")
+    subprocess.run(["git", "add", "resolved.txt"], check=True)
+    subprocess.run(["git", "commit", "-m", "feat: resolved escalation"], check=True)
+    print(json.dumps({{
+        "signal": "advance",
+        "summary": "Resumed cleanly with user resolution note injected"
+    }}))
+""",
+        )
+        dag = {
+            "project_id": "uat-r03-escalation",
+            "project_name": "UAT R03 Escalation Resolution",
+            "domain_profile": "cli_script",
+            "architectural_layers": ["Core"],
+            "output_layers": ["Core"],
+            "tickets": [
+                {
+                    "id": "T01",
+                    "title": "Schema format decision",
+                    "description": "Decide schema format",
+                    "status": "queued",
+                    "depends_on": [],
+                    "layers_impacted": ["Core"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "r03", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                }
+            ],
+            "milestones": [
+                {
+                    "id": "m1",
+                    "version": "v0.1.0",
+                    "label": "M1",
+                    "required_tickets": ["T01"],
+                    "vision_e2e_passed": False,
+                    "stable_git_tag": None,
+                    "standup_review_artifact": None,
+                }
+            ],
+        }
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _custom_config(harness_script),
+                ".prism/tickets-dag.json": json.dumps(dag, indent=2),
+            },
+        )
+
+        # 1. Trigger real EscalateToPlanning via compiled prism run
+        first_run = run_cmd([str(PRISM_BIN), "run", "--max-parallel", "1"], cwd=ws, timeout=60)
+        rs_blocked = json.loads((ws / ".prism" / "state" / "run-state.json").read_text(encoding="utf-8"))
+        assert rs_blocked["status"] == "blocked", f"Expected blocked run_state, got {rs_blocked['status']}"
+        assert rs_blocked["tickets"]["T01"]["status"] == "blocked"
+
+        # 2. Resolve interactively in live prism-desktop Inspector UI via tauri-driver
+        with TauriDesktopSession(ws) as app:
+            app.click_testid("outline-ticket-T01")
+            banner_txt = app.wait_for_testid("inspector-escalation-banner", timeout=10.0)
+            assert "spec_prd" in banner_txt or "Ambiguous output schema" in banner_txt
+            shot_blocked = app.screenshot_png(write_evidence("UAT-R03", "inspector-blocked.png", b""))
+
+            app.set_input_value("inspector-escalation-note", f"Use JSON v2 format ({token})")
+            app.click_testid("inspector-resolve-escalation-btn")
+            time.sleep(0.8)
+
+            # Resume execution from CommandBar (exec-resume-btn or exec-run-btn)
+            try:
+                app.click_testid("exec-resume-btn", timeout=3.0)
+            except Exception:
+                app.click_testid("exec-run-btn", timeout=5.0)
+
+            completed = None
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                rs = app.invoke_tauri("get_run_state", {"workspaceRoot": str(ws)})
+                if rs.get("status") == "completed":
+                    completed = rs
+                    break
+                time.sleep(0.25)
+            assert completed is not None, "Run did not complete after resolving escalation"
+            shot_done = app.screenshot_png(write_evidence("UAT-R03", "inspector-resolved.png", b""))
+
+        assert captured_prompt.exists(), "Resumed harness never received the user's resolution note!"
+        prompt_text = captured_prompt.read_text(encoding="utf-8")
+        assert token in prompt_text, "Resolution note token missing from resumed prompt"
+        assert (ws / "resolved.txt").exists()
+
+        ev_path = write_evidence(
+            "UAT-R03",
+            "evidence.json",
+            {
+                "initial_run_rc": first_run.returncode,
+                "blocked_banner": banner_txt,
+                "final_status": completed["status"],
+                "resolution_note_injected": True,
+                "prompt_excerpt": prompt_text[-600:],
+                "screenshots": [str(shot_blocked), str(shot_done)],
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Triggered EscalateToPlanning, resolved interactively in live Inspector UI, and verified resolution note injection on resume",
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+        shutil.rmtree(aux, ignore_errors=True)
+
+
+def run_uat_g01() -> dict[str, Any]:
+    """Parallel worktree merge-conflict auto-regression and clean resolution."""
+    ws = make_temp_dir("uat-g01-merge-conflict")
+    aux = make_temp_dir("uat-g01-aux")
+    try:
+        t01_merged_marker = aux / "t01.done"
+        harness_script = _make_executable(
+            aux / "conflict_harness.py",
+            f"""#!/usr/bin/env python3
+import os, time, subprocess
+from pathlib import Path
+ticket = os.environ.get("PRISM_TICKET_ID", "UNKNOWN")
+shared = Path("shared.txt")
+if ticket == "T01":
+    shared.write_text("line1-from-T01\\n")
+    subprocess.run(["git", "add", "shared.txt"], check=True)
+    subprocess.run(["git", "commit", "-m", "feat: T01 edit shared"], check=True)
+    Path({str(t01_merged_marker)!r}).write_text("done")
+    print('{{"signal": "advance", "summary": "T01 updated shared.txt"}}')
+elif ticket == "T02":
+    content = shared.read_text() if shared.exists() else ""
+    if "<<<<<<<" in content or Path(".git/MERGE_HEAD").exists():
+        # Auto-regressed conflict resolution pass
+        shared.write_text("line1-from-T01+T02\\n")
+        subprocess.run(["git", "add", "shared.txt"], check=True)
+        subprocess.run(["git", "commit", "--no-edit"], check=True)
+        print('{{"signal": "advance", "summary": "T02 resolved merge conflict cleanly"}}')
+    else:
+        # Wait slightly so T01 merges first, guaranteeing a real merge conflict
+        for _ in range(40):
+            if Path({str(t01_merged_marker)!r}).exists():
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)
+        shared.write_text("line1-from-T02\\n")
+        subprocess.run(["git", "add", "shared.txt"], check=True)
+        subprocess.run(["git", "commit", "-m", "feat: T02 conflicting edit"], check=True)
+        print('{{"signal": "advance", "summary": "T02 updated shared.txt"}}')
+else:
+    print('{{"signal": "advance", "summary": "milestone verified"}}')
+""",
+        )
+        dag = {
+            "project_id": "uat-g01-conflict",
+            "project_name": "UAT G01 Parallel Worktree Merge Conflict",
+            "domain_profile": "cli_script",
+            "architectural_layers": ["Core"],
+            "output_layers": ["Core"],
+            "tickets": [
+                {
+                    "id": "T01",
+                    "title": "Edit shared.txt (worker 1)",
+                    "description": "Modify shared.txt",
+                    "status": "queued",
+                    "depends_on": [],
+                    "layers_impacted": ["Core"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "g01", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                },
+                {
+                    "id": "T02",
+                    "title": "Edit shared.txt (worker 2)",
+                    "description": "Modify shared.txt in parallel",
+                    "status": "queued",
+                    "depends_on": [],
+                    "layers_impacted": ["Core"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "g01", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                },
+            ],
+            "milestones": [
+                {
+                    "id": "m1",
+                    "version": "v0.1.0",
+                    "label": "M1",
+                    "required_tickets": ["T01", "T02"],
+                    "vision_e2e_passed": False,
+                    "stable_git_tag": None,
+                    "standup_review_artifact": None,
+                }
+            ],
+        }
+        git_init_workspace(
+            ws,
+            {
+                "shared.txt": "line1-initial\n",
+                "prism.config.toml": _custom_config(harness_script),
+                ".prism/tickets-dag.json": json.dumps(dag, indent=2),
+            },
+        )
+
+        res = run_cmd([str(PRISM_BIN), "run", "--max-parallel", "2"], cwd=ws, timeout=90)
+        assert res.returncode == 0, f"Merge-conflict run failed: {res.stderr or res.stdout}"
+
+        rs = json.loads((ws / ".prism" / "state" / "run-state.json").read_text(encoding="utf-8"))
+        final_shared = (ws / "shared.txt").read_text(encoding="utf-8").strip()
+        conflict_events = [
+            ev for ev in rs.get("events", []) if "conflict" in ev.get("message", "").lower()
+        ]
+        assert rs["status"] == "completed"
+        assert final_shared == "line1-from-T01+T02", f"Unexpected merged shared.txt: {final_shared!r}"
+        assert len(conflict_events) >= 1, "Expected merge-conflict auto-regression event in run-state.json"
+
+        ev_path = write_evidence(
+            "UAT-G01",
+            "evidence.json",
+            {
+                "returncode": res.returncode,
+                "final_shared_txt": final_shared,
+                "conflict_events": conflict_events,
+                "stdout": res.stdout,
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": f"Parallel worktree merge conflict auto-regressed and resolved cleanly ({final_shared})",
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+        shutil.rmtree(aux, ignore_errors=True)
+
+
+def run_uat_g02() -> dict[str, Any]:
+    """Launch: Dev (HEAD) vs Launch: Stable (prism-stable-* tag) via .prism/launch.json in live prism-desktop."""
+    ws = make_temp_dir("uat-g02-launch")
+    try:
+        dag = {
+            "project_id": "uat-g02-launch",
+            "project_name": "UAT G02 Launch Dev vs Stable",
+            "domain_profile": "cli_script",
+            "architectural_layers": ["CLI"],
+            "output_layers": ["CLI"],
+            "tickets": [
+                {
+                    "id": "T01",
+                    "title": "Release v1",
+                    "description": "Release v1",
+                    "status": "verified",
+                    "depends_on": [],
+                    "layers_impacted": ["CLI"],
+                    "implementation_state": "vision_e2e",
+                    "model_assignment": {"model": "custom-model", "rationale": "g02", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                }
+            ],
+            "milestones": [
+                {
+                    "id": "m1",
+                    "version": "v1.0.0",
+                    "label": "Stable v1.0.0",
+                    "required_tickets": ["T01"],
+                    "vision_e2e_passed": True,
+                    "stable_git_tag": "prism-stable-v1.0.0",
+                    "standup_review_artifact": None,
+                }
+            ],
+        }
+        launch_json = {
+            "stable": {
+                "command": "cat",
+                "args": ["version.txt"],
+                "cwd": ".",
+                "env": {},
+                "description": "Print stable version",
+            },
+            "experimental": {
+                "command": "cat",
+                "args": ["version.txt"],
+                "cwd": ".",
+                "env": {},
+                "description": "Print dev HEAD version",
+            },
+        }
+        git_init_workspace(
+            ws,
+            {
+                "version.txt": "STABLE_V1.0.0\n",
+                "prism.config.toml": _custom_config(Path("/bin/true")),
+                ".prism/tickets-dag.json": json.dumps(dag, indent=2),
+                ".prism/launch.json": json.dumps(launch_json, indent=2),
+            },
+        )
+        # Tag stable v1.0.0
+        tag_res = run_cmd(["git", "tag", "prism-stable-v1.0.0"], cwd=ws)
+        assert tag_res.returncode == 0
+        # Advance HEAD to DEV_HEAD_V2.0.0
+        (ws / "version.txt").write_text("DEV_HEAD_V2.0.0\n", encoding="utf-8")
+        run_cmd(["git", "add", "version.txt"], cwd=ws)
+        run_cmd(["git", "commit", "-m", "feat: dev head v2"], cwd=ws)
+
+        with TauriDesktopSession(ws) as app:
+            # 1. Launch: Dev (experimental HEAD)
+            dev_res = app.invoke_tauri("launch_workspace_app", {"mode": "experimental", "workspaceRoot": str(ws)})
+            # 2. Launch: Stable (prism-stable-v1.0.0 isolated checkout)
+            stable_res = app.invoke_tauri("launch_workspace_app", {"mode": "stable", "workspaceRoot": str(ws)})
+            # Also exercise the real TitleBar buttons
+            app.click_testid("launch-mode-stable")
+            app.click_testid("launch-app-btn")
+            time.sleep(0.5)
+            shot = app.screenshot_png(write_evidence("UAT-G02", "launch-stable.png", b""))
+
+        assert "DEV_HEAD_V2.0.0" in dev_res.get("stdout", ""), f"Dev launch did not run HEAD: {dev_res}"
+        assert "STABLE_V1.0.0" in stable_res.get("stdout", ""), f"Stable launch did not checkout tag: {stable_res}"
+        assert stable_res.get("git_ref") == "prism-stable-v1.0.0", f"Unexpected git_ref: {stable_res}"
+        # Ensure master working tree remained untouched on DEV_HEAD_V2.0.0
+        assert (ws / "version.txt").read_text(encoding="utf-8").strip() == "DEV_HEAD_V2.0.0"
+
+        ev_path = write_evidence(
+            "UAT-G02",
+            "evidence.json",
+            {
+                "dev_launch": dev_res,
+                "stable_launch": stable_res,
+                "screenshot": str(shot),
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Launch: Dev ran HEAD (DEV_HEAD_V2.0.0) and Launch: Stable checked out prism-stable-v1.0.0 (STABLE_V1.0.0)",
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+SCENARIOS = {
+    "UAT-R01": run_uat_r01,
+    "UAT-R02": run_uat_r02,
+    "UAT-R03": run_uat_r03,
+    "UAT-G01": run_uat_g01,
+    "UAT-G02": run_uat_g02,
+}

@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Shared real-runtime helpers for PRISM UAT Matrix execution.
+
+Every helper executes the real compiled `target/release/prism` CLI and
+`target/release/prism-desktop` Tauri binary (via `tauri-driver` on `Xvfb` + `dbus-run-session`).
+Zero browser-mock fallbacks and zero `PRISM_MOCK_*` flags are ever used.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PRISM_BIN = REPO_ROOT / "target" / "release" / "prism"
+PRISM_DESKTOP_BIN = REPO_ROOT / "target" / "release" / "prism-desktop"
+TAURI_DRIVER_BIN = Path(
+    shutil.which("tauri-driver") or os.path.expanduser("~/.cargo/bin/tauri-driver")
+)
+RESULTS_ROOT = REPO_ROOT / ".prism" / "uat-results"
+
+
+def ensure_binaries_exist() -> None:
+    if not PRISM_BIN.is_file():
+        raise RuntimeError(f"Compiled prism CLI binary not found: {PRISM_BIN}")
+    if not PRISM_DESKTOP_BIN.is_file():
+        raise RuntimeError(f"Compiled prism-desktop binary not found: {PRISM_DESKTOP_BIN}")
+    if not TAURI_DRIVER_BIN.is_file():
+        raise RuntimeError(f"tauri-driver not found: {TAURI_DRIVER_BIN}")
+
+
+def scenario_dir(scenario_id: str) -> Path:
+    d = RESULTS_ROOT / scenario_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def write_evidence(scenario_id: str, filename: str, data: Any) -> Path:
+    p = scenario_dir(scenario_id) / filename
+    if isinstance(data, (dict, list)):
+        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    elif isinstance(data, bytes):
+        p.write_bytes(data)
+    else:
+        p.write_text(str(data), encoding="utf-8")
+    return p
+
+
+def run_cmd(
+    cmd: list[str],
+    cwd: Path | str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: int = 180,
+    stdin_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    merged_env = os.environ.copy()
+    # Explicitly strip any PRISM_MOCK_* env vars to guarantee real-runtime execution
+    for k in list(merged_env.keys()):
+        if k.startswith("PRISM_MOCK"):
+            merged_env.pop(k, None)
+    if env:
+        merged_env.update(env)
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=merged_env,
+        input=stdin_text,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def git_init_workspace(ws: Path, initial_files: dict[str, str] | None = None) -> None:
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / ".prism" / "agents").mkdir(parents=True, exist_ok=True)
+    # Copy real agent specs from prism-starter
+    src_agents = REPO_ROOT / ".prism" / "agents"
+    if src_agents.is_dir():
+        for md in src_agents.glob("*.md"):
+            shutil.copy2(md, ws / ".prism" / "agents" / md.name)
+    if initial_files:
+        for rel, content in initial_files.items():
+            target = ws / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+    # Ensure gitignore excludes .prism/state, .prism/worktrees, .prism/cache
+    gi = ws / ".gitignore"
+    base_ignore = ".prism/state/\n.prism/worktrees/\n.prism/cache/\ntarget/\nnode_modules/\n"
+    if gi.exists():
+        existing = gi.read_text(encoding="utf-8")
+        if ".prism/state/" not in existing:
+            gi.write_text(existing.rstrip() + "\n" + base_ignore, encoding="utf-8")
+    else:
+        gi.write_text(base_ignore, encoding="utf-8")
+
+    run_cmd(["git", "init", "-b", "master"], cwd=ws)
+    run_cmd(["git", "config", "user.email", "prism-uat@local.dev"], cwd=ws)
+    run_cmd(["git", "config", "user.name", "PRISM UAT"], cwd=ws)
+    run_cmd(["git", "add", "-A"], cwd=ws)
+    res = run_cmd(["git", "commit", "-m", "chore: initial UAT workspace"], cwd=ws)
+    if res.returncode != 0:
+        raise RuntimeError(f"git commit failed in {ws}: {res.stderr}")
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def make_temp_dir(prefix: str) -> Path:
+    return Path(tempfile.mkdtemp(prefix=f"prism-uat-{prefix}-"))
+
+
+class TauriDesktopSession:
+    """Drives the real compiled `prism-desktop` binary via `tauri-driver` on `Xvfb` + `dbus-run-session`."""
+
+    def __init__(self, workspace_root: Path, width: int = 1280, height: int = 800):
+        self.workspace_root = workspace_root
+        self.width = width
+        self.height = height
+        self.port = find_free_port()
+        self.native_port = find_free_port()
+        self._proc: subprocess.Popen[str] | None = None
+        self.session_id: str | None = None
+
+    def _wd_req(
+        self, method: str, path: str, body: dict[str, Any] | None = None, timeout: int = 30
+    ) -> dict[str, Any]:
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"WebDriver {method} {path} HTTP {e.code}: {err_body}") from e
+
+    def __enter__(self) -> "TauriDesktopSession":
+        ensure_binaries_exist()
+        env = os.environ.copy()
+        for k in list(env.keys()):
+            if k.startswith("PRISM_MOCK"):
+                env.pop(k, None)
+        env["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
+        env["GIO_USE_VFS"] = "local"
+        env["TAURI_WEBVIEW_AUTOMATION"] = "true"
+        env["TAURI_AUTOMATION"] = "true"
+        env["PRISM_WORKSPACE"] = str(self.workspace_root)
+
+        cmd = [
+            "xvfb-run",
+            "-a",
+            "-s",
+            f"-screen 0 {self.width}x{self.height}x24",
+            "dbus-run-session",
+            "--",
+            str(TAURI_DRIVER_BIN),
+            "--port",
+            str(self.port),
+            "--native-port",
+            str(self.native_port),
+        ]
+        self._proc = subprocess.Popen(
+            cmd,
+            cwd=str(self.workspace_root),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        # Wait for tauri-driver /status
+        deadline = time.time() + 15.0
+        while time.time() < deadline:
+            try:
+                st = self._wd_req("GET", "/status", timeout=2)
+                if st.get("value", {}).get("ready"):
+                    break
+            except Exception:
+                time.sleep(0.2)
+        else:
+            raise RuntimeError("tauri-driver did not become ready in time")
+
+        res = self._wd_req(
+            "POST",
+            "/session",
+            {
+                "capabilities": {
+                    "alwaysMatch": {
+                        "tauri:options": {
+                            "application": str(PRISM_DESKTOP_BIN),
+                        }
+                    }
+                }
+            },
+            timeout=25,
+        )
+        self.session_id = res["value"]["sessionId"]
+
+        # Wait for React + Tauri runtime to mount
+        deadline = time.time() + 15.0
+        while time.time() < deadline:
+            info = self.execute_sync(
+                "return { hasTauri: Boolean(window.__TAURI_INTERNALS__), "
+                "hasRoot: Boolean(document.querySelector('[data-testid=\"facet-title-bar\"]')) };"
+            )
+            if info and info.get("hasTauri") and info.get("hasRoot"):
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError("prism-desktop failed to mount real Tauri UI")
+
+        # Verify we are truly in Tauri runtime (never browser fallback)
+        has_tauri = self.execute_sync("return Boolean(window.__TAURI_INTERNALS__);")
+        if not has_tauri:
+            raise RuntimeError("window.__TAURI_INTERNALS__ is missing; refusing browser mock mode")
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self.session_id:
+            try:
+                self._wd_req("DELETE", f"/session/{self.session_id}", timeout=5)
+            except Exception:
+                pass
+            self.session_id = None
+        if self._proc:
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=5)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+
+    def execute_sync(self, script: str, args: list[Any] | None = None) -> Any:
+        assert self.session_id
+        res = self._wd_req(
+            "POST",
+            f"/session/{self.session_id}/execute/sync",
+            {"script": script, "args": args or []},
+            timeout=30,
+        )
+        return res.get("value")
+
+    def execute_async(self, script: str, args: list[Any] | None = None, timeout: int = 60) -> Any:
+        assert self.session_id
+        self._wd_req(
+            "POST",
+            f"/session/{self.session_id}/timeouts",
+            {"script": timeout * 1000},
+            timeout=10,
+        )
+        res = self._wd_req(
+            "POST",
+            f"/session/{self.session_id}/execute/async",
+            {"script": script, "args": args or []},
+            timeout=timeout + 5,
+        )
+        return res.get("value")
+
+    def invoke_tauri(self, command: str, payload: dict[str, Any] | None = None, timeout: int = 60) -> Any:
+        """Invoke a real Tauri backend command inside the live prism-desktop WebView."""
+        res = self.execute_async(
+            """
+            const cmd = arguments[0];
+            const args = arguments[1] || {};
+            const done = arguments[arguments.length - 1];
+            window.__TAURI_INTERNALS__.invoke(cmd, args)
+              .then((val) => done({ ok: true, value: val }))
+              .catch((err) => done({ ok: false, error: String(err) }));
+            """,
+            [command, payload or {}],
+            timeout=timeout,
+        )
+        if not res or not res.get("ok"):
+            raise RuntimeError(f"Tauri invoke('{command}') failed: {res}")
+        return res["value"]
+
+    def click_testid(self, testid: str, timeout: float = 10.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            ok = self.execute_sync(
+                """
+                const el = document.querySelector(`[data-testid="${arguments[0]}"]`);
+                if (!el) return false;
+                el.scrollIntoView({ block: 'center', inline: 'center' });
+                el.click();
+                return true;
+                """,
+                [testid],
+            )
+            if ok:
+                return
+            time.sleep(0.15)
+        raise RuntimeError(f"Could not find/click data-testid='{testid}' within {timeout}s")
+
+    def wait_for_testid(self, testid: str, timeout: float = 15.0) -> str:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            txt = self.execute_sync(
+                """
+                const el = document.querySelector(`[data-testid="${arguments[0]}"]`);
+                return el ? (el.innerText || el.textContent || el.value || 'PRESENT') : null;
+                """,
+                [testid],
+            )
+            if txt is not None:
+                return str(txt)
+            time.sleep(0.2)
+        raise RuntimeError(f"Timed out waiting for data-testid='{testid}'")
+
+    def set_input_value(self, testid: str, value: str, timeout: float = 10.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            ok = self.execute_sync(
+                """
+                const root = document.querySelector(`[data-testid="${arguments[0]}"]`);
+                if (!root) return false;
+                const el = (root.tagName === 'INPUT' || root.tagName === 'TEXTAREA')
+                  ? root : root.querySelector('input, textarea');
+                if (!el) return false;
+                const proto = el.tagName === 'TEXTAREA'
+                  ? window.HTMLTextAreaElement.prototype
+                  : window.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                setter.call(el, arguments[1]);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+                """,
+                [testid, value],
+            )
+            if ok:
+                return
+            time.sleep(0.15)
+        raise RuntimeError(f"Could not set value on data-testid='{testid}'")
+
+    def screenshot_png(self, dest: Path) -> Path:
+        assert self.session_id
+        import base64
+
+        res = self._wd_req("GET", f"/session/{self.session_id}/screenshot", timeout=15)
+        raw = base64.b64decode(res["value"])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+        return dest

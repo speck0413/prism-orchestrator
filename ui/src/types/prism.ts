@@ -1,0 +1,677 @@
+export type TicketStatus =
+  | 'queued'
+  | 'in_progress'
+  | 'in_qa'
+  | 'verified'
+  | 'blocked'
+  | 'awaiting_human'
+  | 'superseded';
+
+export type Assignee = 'model' | 'human';
+
+export type TestStrategy = 'e2e_only' | 'tdd';
+
+export type LaunchMode = 'stable' | 'experimental';
+
+export type ThemeMode = 'dark+' | 'light';
+
+export type CoreViewTabId = 'kanban' | 'board' | 'gantt' | 'matrix' | 'prd';
+export type ViewTabId = CoreViewTabId | `file:${string}`;
+
+export type TransitionPolicy =
+  | 'back_any_forward_one'
+  | 'next_previous_only'
+  | 'to_any';
+
+export interface StateDefinition {
+  id: string;
+  label: string;
+  agent_spec: string | null;
+  required_commands: string[];
+  model?: string | null;
+  /** Any string; the four legacy names carry default capabilities. */
+  role?: string | null;
+  required_failing_commands?: string[];
+  /** Default: `agent` with an agent spec, else `human_gate`. */
+  kind?: 'agent' | 'commands' | 'human_gate' | null;
+  rework_target?: boolean | null;
+  merge_gate?: boolean | null;
+  scope?: 'ticket' | 'milestone' | null;
+  resumable?: boolean | null;
+  on_fail?: string | null;
+  max_rounds?: number | null;
+  on_exhausted?: 'planner' | 'human' | null;
+  /** For a human gate: what the approver is asked to check. */
+  description?: string | null;
+}
+
+/** A prompt or agent file and how it relates to its factory default. */
+export interface PromptFileStatus {
+  path: string;
+  group: string;
+  purpose: string;
+  status: 'default' | 'modified' | 'missing' | 'custom';
+  unknown_placeholders: string[];
+  signal_missing: boolean;
+}
+
+export interface PromptFileContent {
+  path: string;
+  content: string;
+  default_content: string | null;
+  /** Line diff against the factory default; empty when equal. */
+  diff: string;
+}
+
+export interface Prerequisite {
+  name: string;
+  check: string;
+  install_hint: string;
+}
+
+export interface PrerequisiteStatus extends Prerequisite {
+  present: boolean;
+  detail: string;
+}
+
+/** The "Window" settings: a per-user preference, not part of any project. */
+export interface WindowPrefs {
+  default_width: number;
+  default_height: number;
+  remember_geometry: boolean;
+  reopen_maximized: boolean;
+  last?: { x: number; y: number; width: number; height: number; maximized: boolean } | null;
+}
+
+/** A harness plus a model: what actually runs a dispatch. */
+export interface AgentPair {
+  harness: string;
+  model: string;
+}
+
+/** Where to go when a pair runs out of usage: another pair, or `"none"` (wait). */
+export type FallbackTarget = AgentPair | 'none';
+
+/** `[roles.<role>]`. */
+export interface RoleConfig {
+  harness?: string | null;
+  model?: string | null;
+  fallback?: FallbackTarget | null;
+}
+
+/** One `[[fallbacks]]` row. */
+export interface FallbackRule {
+  harness: string;
+  model: string;
+  to: FallbackTarget;
+}
+
+export interface SingleStateMachineConfig {
+  policy: TransitionPolicy;
+  states: StateDefinition[];
+}
+
+export interface DualStateMachineConfig {
+  planning: SingleStateMachineConfig;
+  implementation: SingleStateMachineConfig;
+}
+
+export interface HarnessConfig {
+  active: string;
+  binary_path: string | null;
+  skills: string[];
+  mcp_servers: string[];
+  /** Claude Code `--permission-mode`; unset means `acceptEdits`. */
+  claude_permission_mode?: string | null;
+  claude_lean?: boolean;
+  claude_tools?: string[];
+}
+
+export interface RunnerConfig {
+  max_steps_per_ticket: number;
+  backoff_secs: number[];
+  thread_budget_chars: number;
+  max_qa_rounds: number;
+  max_replans_per_subject: number;
+  max_budget_usd_per_dispatch?: number | null;
+  session_reuse: 'resume' | 'fresh';
+  resume_max_idle_secs: number;
+  resume_max_context_tokens: number;
+  usage_probe_secs?: number[];
+  max_usage_wait_secs?: number;
+  limit_cross_check?: AgentPair | null;
+  command_timeout_secs?: number | null;
+}
+
+export interface PlanningConfig {
+  default_model: string;
+  default_execution_model: string;
+  generic_prompt_due_diligence: boolean;
+  ui_default_profile: string;
+  test_strategy?: TestStrategy;
+  spec_path?: string;
+}
+
+export interface GitConfig {
+  use_worktrees: boolean;
+  worktree_root: string;
+  stable_tag_prefix: string;
+}
+
+export interface UiConfig {
+  theme: string;
+  chrome_budget_px: number;
+  command_palette_shortcuts: string[];
+  orthogonal_gantt_connectors: boolean;
+}
+
+export interface ModelEndpointConfig {
+  provider: string;
+  display_name: string | null;
+  base_url: string;
+  model: string;
+  family: string | null;
+  api_key_file: string | null;
+  context_window: number | null;
+  max_output: number | null;
+  vision: boolean;
+  reasoning: boolean;
+  tools: boolean;
+}
+
+export interface ModelsConfig {
+  allowed: string[];
+  denied: string[];
+  aliases: Record<string, string>;
+  list_models_command: string[] | null;
+  endpoints: Record<string, ModelEndpointConfig>;
+}
+
+export interface ModelCatalog {
+  harness: string;
+  discovered_models: string[];
+  effective_models: string[];
+  aliases: Record<string, string>;
+  allowed: string[];
+  denied: string[];
+  endpoints: string[];
+  verified: boolean;
+  from_cache: boolean;
+  updated_at_epoch_secs: number;
+  warnings: string[];
+}
+
+export interface ModelCheckReport {
+  requested: string;
+  resolved_model: string;
+  allowed_by_policy: boolean;
+  is_endpoint: boolean;
+  endpoint_name: string | null;
+  base_url: string | null;
+  models_probe_ok: boolean | null;
+  chat_probe_ok: boolean | null;
+  latency_ms: number | null;
+  ok: boolean;
+  verified: boolean;
+  message: string;
+}
+
+export interface StandupReviewConfig {
+  enabled: boolean;
+  tts_engine: string;
+  tts_voice: string;
+  output_dir: string;
+  require_all_milestone_slices: boolean;
+}
+
+export interface PrismConfig {
+  harness: HarnessConfig;
+  planning: PlanningConfig;
+  context_limits: Record<string, number>;
+  git: GitConfig;
+  ui: UiConfig;
+  models: ModelsConfig | null;
+  standup_review: StandupReviewConfig | null;
+  runner?: RunnerConfig | null;
+  roles?: Record<string, RoleConfig>;
+  fallbacks?: FallbackRule[];
+  harnesses?: Record<string, { binary_path?: string | null }>;
+  state_machines: DualStateMachineConfig;
+}
+
+export interface ModelAssignment {
+  model: string;
+  rationale: string;
+  user_override: boolean;
+  context_tokens: number;
+}
+
+export interface ReleaseMilestone {
+  id: string;
+  version: string;
+  label: string;
+  required_tickets: string[];
+  vision_e2e_passed: boolean;
+  stable_git_tag: string | null;
+  standup_review_artifact?: string | null;
+}
+
+export interface Ticket {
+  id: string;
+  title: string;
+  description: string;
+  status: TicketStatus;
+  depends_on: string[];
+  layers_impacted: string[];
+  implementation_state: string;
+  model_assignment: ModelAssignment;
+  worktree_branch: string | null;
+  milestone_id: string | null;
+  assignee?: Assignee;
+  /** At most 3 checks, each verifiable end to end. */
+  acceptance_criteria?: string[];
+  /** Files and directories the slice expects to create or modify. */
+  owned_paths?: string[];
+}
+
+export interface TicketDag {
+  project_id: string;
+  project_name: string;
+  domain_profile?: string;
+  architectural_layers: string[];
+  output_layers: string[];
+  tickets: Ticket[];
+  milestones: ReleaseMilestone[];
+}
+
+export interface QueuedFeedbackItem {
+  id: string;
+  ticket_id: string;
+  message: string;
+  source: string;
+  status: string;
+}
+
+export interface ConfigSummary {
+  active_harness: string;
+  default_planning_model: string;
+  default_execution_model: string;
+  theme: string;
+  chrome_budget_px: number;
+  available_models: string[];
+  model_aliases: Record<string, string>;
+  models_verified: boolean;
+  models_from_cache: boolean;
+  models_updated_at_epoch_secs: number;
+  model_probe_warnings: string[];
+  context_limits: Record<string, number>;
+  standup_review: StandupReviewConfig;
+}
+
+export interface WorkspaceSnapshot {
+  workspace_root: string;
+  dag_path: string;
+  dag: TicketDag;
+  waves: string[][];
+  ready_ticket_ids: string[];
+  launch_mode: LaunchMode;
+  active_stable_tag: string | null;
+  config: ConfigSummary;
+  feedback_queue: QueuedFeedbackItem[];
+}
+
+export interface WorkspaceSummary {
+  workspace_root: string;
+  project_id: string;
+  project_name: string;
+  active_phase: string;
+  verified_tickets: number;
+  total_tickets: number;
+  last_modified_epoch_secs: number;
+  active_harness: string;
+  is_active: boolean;
+}
+
+export interface LaunchTargetConfig {
+  command: string;
+  args: string[];
+  cwd?: string | null;
+  env?: Record<string, string>;
+  description?: string | null;
+}
+
+export interface LaunchConfig {
+  stable: LaunchTargetConfig;
+  experimental: LaunchTargetConfig;
+}
+
+export interface CreateProjectRequest {
+  workspace_root: string;
+  project_id: string;
+  project_name: string;
+  harness: string;
+  planning_model: string;
+  execution_model?: string | null;
+  skills: string[];
+  mcp_servers: string[];
+  generic_prompt_due_diligence: boolean;
+  prd_markdown: string;
+  dag: TicketDag;
+  qa_required_commands?: string[] | null;
+  launch_config?: LaunchConfig | null;
+  test_strategy?: TestStrategy;
+  /** The wizard's explicit "Run without asking me for permission" choice. */
+  run_without_asking?: boolean;
+  e2e_vision_model?: string | null;
+  advisor_model?: string | null;
+  planning_calls?: PlanningCall[];
+}
+
+export interface TokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  cost_micro_usd: number;
+  dispatches: number;
+  estimated: boolean;
+  turns: number;
+}
+
+export interface PlanningCall {
+  label: string;
+  model: string;
+  usage: TokenUsage;
+}
+
+export interface LintFinding {
+  code: string;
+  subject: string;
+  message: string;
+}
+
+export interface EpicSummary {
+  id: string;
+  title: string;
+  scope: string;
+  milestone_id: string;
+  depends_on: string[];
+  ticket_ids: string[];
+}
+
+export interface PlanProgressEvent {
+  message: string;
+  progress: { stage: string; [key: string]: unknown };
+}
+
+export interface GenerateProjectPlanRequest {
+  project_name: string;
+  target_user: string;
+  core_workflows: string;
+  constraints: string;
+  planning_model: string;
+  execution_model: string;
+  discovery_summary?: string | null;
+}
+
+export interface GeneratedProjectPlan {
+  model: string;
+  harness: string;
+  summary: string;
+  prd_markdown: string;
+  dag: TicketDag;
+  qa_required_commands: string[];
+  launch_config: LaunchConfig | null;
+  stack?: string;
+  stack_justification?: string;
+  epics?: EpicSummary[];
+  /** Lint findings still true after the automatic repair round. */
+  warnings?: LintFinding[];
+  planning_calls?: PlanningCall[];
+  setup_commands?: string[];
+  prerequisites?: Prerequisite[];
+}
+
+export interface AgentSpecFile {
+  name: string;
+  relative_path: string;
+  content: string;
+}
+
+export interface WorkspaceFileEntry {
+  relative_path: string;
+  name: string;
+  language: string;
+  size_bytes: number;
+}
+
+export interface WorkspaceFileContent {
+  relative_path: string;
+  language: string;
+  content: string;
+}
+
+export interface GitStatusEntry {
+  code: string;
+  path: string;
+}
+
+export interface GitDiffLine {
+  kind: 'context' | 'removed' | 'added';
+  old_line: number | null;
+  new_line: number | null;
+  content: string;
+}
+
+export interface GitDiffFile {
+  path: string;
+  lines: GitDiffLine[];
+}
+
+export interface GitDiffReport {
+  branch: string;
+  status_entries: GitStatusEntry[];
+  diff_files: GitDiffFile[];
+  stable_tags: string[];
+}
+
+export type RunStatus = 'idle' | 'running' | 'paused' | 'blocked' | 'completed';
+
+export interface EscalationRecord {
+  ticket_id: string;
+  kind: string;
+  target_planning_state: string | null;
+  reason: string;
+  resolved: boolean;
+  resolution_note: string | null;
+}
+
+export interface CommandExecutionLog {
+  command: string;
+  exit_code: number | null;
+  success: boolean;
+  stdout: string;
+  stderr: string;
+}
+
+export interface RunEvent {
+  timestamp_epoch_secs: number;
+  ticket_id: string | null;
+  milestone_id: string | null;
+  event_type: string;
+  state: string | null;
+  model: string | null;
+  command: string | null;
+  exit_code: number | null;
+  tokens: number | null;
+  usage?: TokenUsage | null;
+  estimated?: boolean;
+  session?: { resumed: boolean; idle_secs: number | null; session_id: string | null } | null;
+  /** The pair that ran the dispatch, and whether it was a fallback. */
+  agent?: { harness: string; model: string; fallback: boolean } | null;
+  message: string;
+}
+
+/** An agent pair that is out of usage, and the tickets waiting for it. */
+export interface UsageWait {
+  pair: AgentPair;
+  since_epoch_secs: number;
+  resume_at_epoch_secs: number | null;
+  next_probe_at_epoch_secs: number;
+  reason: string;
+  probes?: number;
+  gave_up?: boolean;
+  tickets?: string[];
+}
+
+export interface TicketUsageWait {
+  harness: string;
+  model: string;
+  since_epoch_secs: number;
+  resume_at_epoch_secs: number | null;
+}
+
+export interface SessionRecord {
+  session_id: string;
+  last_used_epoch_secs: number;
+  dispatches: number;
+  last_context_tokens: number;
+  model: string;
+}
+
+export interface TicketRunState {
+  ticket_id: string;
+  status: TicketStatus;
+  resolved_model: string;
+  worktree_branch: string | null;
+  worktree_path: string | null;
+  context_tokens: number;
+  attempts: number;
+  escalation: EscalationRecord | null;
+  pending_resolution_note?: string | null;
+  last_command_logs?: CommandExecutionLog[];
+  qa_rounds?: number;
+  sessions?: Record<string, SessionRecord>;
+  fail_rounds?: Record<string, number>;
+  /** Set while the ticket is parked at a human gate: the ID of that state. */
+  awaiting_approval?: string | null;
+  /** Set while the ticket waits for an exhausted agent pair. */
+  waiting_for_usage?: TicketUsageWait | null;
+}
+
+export interface RunState {
+  run_id: string;
+  status: RunStatus;
+  dag_path: string;
+  domain_profile: string;
+  max_parallel: number;
+  integration_branch: string;
+  started_at_epoch_secs: number;
+  updated_at_epoch_secs: number;
+  pause_requested: boolean;
+  tickets: Record<string, TicketRunState>;
+  milestones_completed: string[];
+  events: RunEvent[];
+  pending_milestone_replans?: { milestone_id: string; reason: string }[];
+  replan_attempts?: Record<string, number>;
+  usage_by_model?: Record<string, TokenUsage>;
+  usage_by_role?: Record<string, TokenUsage>;
+  /** Ticket ID or `milestone:<id>` -> why the planner handed it to a human. */
+  needs_human?: Record<string, string>;
+  usage_by_harness?: Record<string, TokenUsage>;
+  usage_on_fallback?: TokenUsage;
+  /** Agent pairs that are out of usage right now. */
+  waiting_for_usage?: UsageWait[];
+}
+
+/** Escalation kinds the autonomous planner resolves without a human. */
+export const PLANNER_RESOLVABLE_KINDS = [
+  'escalate_to_planning',
+  'step_cap',
+  'merge_gate_failed',
+  'required_command_failed',
+  'rework_loop',
+  'budget_exceeded',
+];
+
+export type BoardKind =
+  | 'attempt'
+  | 'handoff'
+  | 'review'
+  | 'gate'
+  | 'comment'
+  | 'decision'
+  | 'plan_change';
+
+export interface BoardEntry {
+  id: string;
+  timestamp_epoch_secs: number;
+  /** A ticket ID, `milestone:<id>`, or `general`. */
+  subject: string;
+  kind: BoardKind;
+  author_role: string;
+  author_model?: string | null;
+  state_id?: string | null;
+  body: string;
+  metadata?: Record<string, unknown>;
+  /** Tokens and cost of the dispatch this entry reports, when known. */
+  usage?: TokenUsage | null;
+}
+
+export interface TicketUsage {
+  usage: TokenUsage;
+  fresh_dispatches: number;
+  resumed_dispatches: number;
+}
+
+export interface WorkspaceActivity {
+  active_run_pid: number | null;
+  board: BoardEntry[];
+  usage_by_model: Record<string, TokenUsage>;
+  usage_by_role: Record<string, TokenUsage>;
+  usage_by_harness?: Record<string, TokenUsage>;
+  usage_on_fallback?: TokenUsage;
+  fresh: TokenUsage;
+  resumed: TokenUsage;
+  by_ticket: Record<string, TicketUsage>;
+  pending_requests: number;
+}
+
+/** Result of a request an active run applies asynchronously. */
+export interface ControlResult {
+  /** False: only requested; the active run applies it at its next step. */
+  applied: boolean;
+  run_active: boolean;
+  message: string;
+  state: RunState;
+}
+
+export interface StartRunResult {
+  started: boolean;
+  already_running: boolean;
+  active_pid: number | null;
+  message: string;
+  state: RunState;
+}
+
+export interface LaunchResult {
+  mode: LaunchMode;
+  git_ref: string;
+  checkout_path: string;
+  command_line: string;
+  exit_code: number | null;
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  message: string;
+}
+
+export interface PlanningChatResponse {
+  model: string;
+  harness: string;
+  summary: string;
+  signal: Record<string, unknown> | null;
+  raw_output: string;
+  dispatched_feedback_ids: string[];
+  updated_queue: QueuedFeedbackItem[];
+}

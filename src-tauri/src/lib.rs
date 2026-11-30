@@ -1,0 +1,3883 @@
+use prism_core::config::ModelsConfig;
+use prism_core::plan_gen::{
+    apply_project_setup, write_project_workspace, GeneratedPlan, PlanProgress, PlanRequest,
+    PlanningCall, ProjectFiles, ProjectSetup, ScratchDir, DEFAULT_PLAN_PARALLELISM,
+};
+pub use prism_core::LaunchMode;
+use prism_core::{
+    active_run_pid, assign_ticket as core_assign_ticket, clear_shutdown_request, events_log_path,
+    post_board_comment as core_post_board_comment, read_board, record_event, request_shutdown,
+    resolve_milestone_block, submit_ticket as core_submit_ticket, terminate_all_children,
+    BoardEntry, RunnerError, TestStrategy, TokenUsage,
+};
+use prism_core::{
+    build_tts_adapter, check_model_endpoint as core_check_model_endpoint, default_manifest_path,
+    generate_milestone_review, init_run_state_from_workspace,
+    launch_workspace_app as core_launch_workspace_app, load_run_state, request_pause_run,
+    resolve_model_catalog, resolve_model_catalog_cached_or_configured, resolve_ticket_escalation,
+    save_run_state, validate_model_selection, AgentSignal, CliHarnessAdapter, CliPlaywrightAdapter,
+    CurlHttpProbeClient, HarnessAdapter, HarnessInvocation, LaunchConfig, LaunchResult,
+    ModelCatalog, ModelCheckReport, PrismConfig, RunEvent, RunState, RunStatus, RunnerOptions,
+    ShellCommandRunner, StandupReviewConfig, TicketDag, TicketStatus,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{Emitter, Manager, State};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueuedFeedbackItem {
+    pub id: String,
+    pub ticket_id: String,
+    pub message: String,
+    pub source: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanningChatResponse {
+    pub model: String,
+    pub harness: String,
+    pub summary: String,
+    pub signal: Option<AgentSignal>,
+    pub raw_output: String,
+    pub dispatched_feedback_ids: Vec<String>,
+    pub updated_queue: Vec<QueuedFeedbackItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSummary {
+    pub active_harness: String,
+    pub default_planning_model: String,
+    pub default_execution_model: String,
+    pub theme: String,
+    pub chrome_budget_px: u32,
+    pub available_models: Vec<String>,
+    pub model_aliases: HashMap<String, String>,
+    pub models_verified: bool,
+    pub models_from_cache: bool,
+    pub models_updated_at_epoch_secs: u64,
+    pub model_probe_warnings: Vec<String>,
+    pub context_limits: HashMap<String, usize>,
+    pub standup_review: StandupReviewConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceSnapshot {
+    pub workspace_root: String,
+    pub dag_path: String,
+    pub dag: TicketDag,
+    pub waves: Vec<Vec<String>>,
+    pub ready_ticket_ids: Vec<String>,
+    pub launch_mode: LaunchMode,
+    pub active_stable_tag: Option<String>,
+    pub config: ConfigSummary,
+    pub feedback_queue: Vec<QueuedFeedbackItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceSummary {
+    pub workspace_root: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub active_phase: String,
+    pub verified_tickets: usize,
+    pub total_tickets: usize,
+    pub last_modified_epoch_secs: u64,
+    pub active_harness: String,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProjectRequest {
+    pub workspace_root: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub harness: String,
+    pub planning_model: String,
+    #[serde(default)]
+    pub execution_model: Option<String>,
+    pub skills: Vec<String>,
+    pub mcp_servers: Vec<String>,
+    pub generic_prompt_due_diligence: bool,
+    pub prd_markdown: String,
+    pub dag: TicketDag,
+    #[serde(default)]
+    pub qa_required_commands: Option<Vec<String>>,
+    #[serde(default)]
+    pub launch_config: Option<LaunchConfig>,
+    /// `e2e_only` (default) or `tdd`.
+    #[serde(default)]
+    pub test_strategy: TestStrategy,
+    /// The wizard's explicit "Run without asking me for permission" choice.
+    #[serde(default)]
+    pub run_without_asking: bool,
+    #[serde(default)]
+    pub e2e_vision_model: Option<String>,
+    #[serde(default)]
+    pub advisor_model: Option<String>,
+    /// Planner calls that produced the plan; their token usage is recorded in the new workspace.
+    #[serde(default)]
+    pub planning_calls: Vec<PlanningCall>,
+}
+
+/// The wizard's brief (see [`prism_core::plan_gen::PlanRequest`]).
+pub type GenerateProjectPlanRequest = PlanRequest;
+
+/// The generated plan (see [`prism_core::plan_gen::GeneratedPlan`]).
+pub type GeneratedProjectPlan = GeneratedPlan;
+
+/// Name of the Tauri event carrying [`PlanProgressEvent`]s while a plan is generated.
+pub const PLAN_PROGRESS_EVENT: &str = "plan-progress";
+
+/// One progress step of a plan generation, with a ready-to-show sentence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanProgressEvent {
+    pub message: String,
+    pub progress: PlanProgress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentSpecFile {
+    pub name: String,
+    pub relative_path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceFileEntry {
+    pub relative_path: String,
+    pub name: String,
+    pub language: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceFileContent {
+    pub relative_path: String,
+    pub language: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitStatusEntry {
+    pub code: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitDiffLine {
+    pub kind: String,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitDiffFile {
+    pub path: String,
+    pub lines: Vec<GitDiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitDiffReport {
+    pub branch: String,
+    pub status_entries: Vec<GitStatusEntry>,
+    pub diff_files: Vec<GitDiffFile>,
+    pub stable_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct WorkspaceRuntimeState {
+    launch_mode: LaunchMode,
+    feedback_queue: Vec<QueuedFeedbackItem>,
+}
+
+impl Default for WorkspaceRuntimeState {
+    fn default() -> Self {
+        Self {
+            launch_mode: LaunchMode::Stable,
+            feedback_queue: Vec::new(),
+        }
+    }
+}
+
+pub struct AppState {
+    active_workspace_root: Mutex<PathBuf>,
+    known_workspaces: Mutex<Vec<PathBuf>>,
+    runtime_by_workspace: Mutex<HashMap<PathBuf, WorkspaceRuntimeState>>,
+    pause_flags: Mutex<HashMap<PathBuf, Arc<AtomicBool>>>,
+}
+
+impl AppState {
+    pub fn new(workspace_root: PathBuf) -> Self {
+        let mut runtime_map = HashMap::new();
+        runtime_map.insert(
+            workspace_root.clone(),
+            WorkspaceRuntimeState {
+                launch_mode: LaunchMode::Stable,
+                feedback_queue: Vec::new(),
+            },
+        );
+        Self {
+            active_workspace_root: Mutex::new(workspace_root.clone()),
+            known_workspaces: Mutex::new(vec![workspace_root]),
+            runtime_by_workspace: Mutex::new(runtime_map),
+            pause_flags: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn resolve_root(&self, workspace_root: Option<String>) -> Result<PathBuf, String> {
+        match workspace_root {
+            Some(p) if !p.trim().is_empty() => Ok(PathBuf::from(p.trim())),
+            _ => self
+                .active_workspace_root
+                .lock()
+                .map(|g| g.clone())
+                .map_err(|_| "failed to lock active_workspace_root".to_string()),
+        }
+    }
+
+    fn runtime_snapshot(
+        &self,
+        root: &Path,
+    ) -> Result<(LaunchMode, Vec<QueuedFeedbackItem>), String> {
+        let map = self
+            .runtime_by_workspace
+            .lock()
+            .map_err(|_| "failed to lock runtime_by_workspace".to_string())?;
+        let state = map.get(root).cloned().unwrap_or_default();
+        Ok((state.launch_mode, state.feedback_queue))
+    }
+}
+
+pub fn resolve_workspace_root() -> PathBuf {
+    if let Ok(env_ws) = std::env::var("PRISM_WORKSPACE") {
+        let trimmed = env_ws.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() {
+                return p;
+            }
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if cwd.join(".prism").join("tickets-dag.json").exists() {
+        return cwd;
+    }
+    if let Some(parent) = cwd.parent() {
+        if parent.join(".prism").join("tickets-dag.json").exists() {
+            return parent.to_path_buf();
+        }
+    }
+    cwd
+}
+
+pub fn build_workspace_snapshot(
+    workspace_root: &Path,
+    dag_override: Option<&Path>,
+    launch_mode: LaunchMode,
+    feedback_queue: Vec<QueuedFeedbackItem>,
+) -> Result<WorkspaceSnapshot, String> {
+    let dag_path = match dag_override {
+        Some(p) => p.to_path_buf(),
+        None => workspace_root.join(".prism").join("tickets-dag.json"),
+    };
+
+    let dag = TicketDag::load_from_file(&dag_path).map_err(|e| e.to_string())?;
+    dag.validate().map_err(|e| e.to_string())?;
+    let waves = dag.compute_parallel_waves().map_err(|e| e.to_string())?;
+    let ready_ticket_ids: Vec<String> = dag
+        .ready_tickets()
+        .into_iter()
+        .map(|t| t.id.clone())
+        .collect();
+
+    let active_stable_tag = dag
+        .milestones
+        .iter()
+        .rev()
+        .find(|m| m.vision_e2e_passed && m.stable_git_tag.is_some())
+        .and_then(|m| m.stable_git_tag.clone());
+
+    let config = load_config_summary(workspace_root);
+
+    Ok(WorkspaceSnapshot {
+        workspace_root: workspace_root.display().to_string(),
+        dag_path: dag_path.display().to_string(),
+        dag,
+        waves,
+        ready_ticket_ids,
+        launch_mode,
+        active_stable_tag,
+        config,
+        feedback_queue,
+    })
+}
+
+fn load_config_summary(workspace_root: &Path) -> ConfigSummary {
+    let config_path = workspace_root.join("prism.config.toml");
+    let cfg = PrismConfig::load_from_file(&config_path).unwrap_or_else(|_| default_prism_config());
+    let catalog = resolve_model_catalog_cached_or_configured(workspace_root, &cfg);
+    let standup_review = cfg.standup_review_config();
+
+    ConfigSummary {
+        active_harness: cfg.harness.active,
+        default_planning_model: cfg.planning.default_model,
+        default_execution_model: cfg.planning.default_execution_model,
+        theme: cfg.ui.theme,
+        chrome_budget_px: cfg.ui.chrome_budget_px,
+        available_models: catalog.effective_models,
+        model_aliases: catalog.aliases,
+        models_verified: catalog.verified,
+        models_from_cache: catalog.from_cache,
+        models_updated_at_epoch_secs: catalog.updated_at_epoch_secs,
+        model_probe_warnings: catalog.warnings,
+        context_limits: cfg.context_limits,
+        standup_review,
+    }
+}
+
+fn default_context_limits() -> HashMap<String, usize> {
+    let mut context_limits = HashMap::new();
+    context_limits.insert("default".into(), 100_000);
+    context_limits.insert("claude-haiku".into(), 100_000);
+    context_limits.insert("claude-sonnet".into(), 150_000);
+    context_limits.insert("claude-agent/claude-sonnet-5".into(), 150_000);
+    context_limits.insert("claude-sonnet-5.5".into(), 150_000);
+    context_limits.insert("claude-opus".into(), 150_000);
+    context_limits.insert("gemini-neon".into(), 200_000);
+    context_limits
+}
+
+fn resolve_prism_binary() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let sibling = parent.join("prism");
+            if sibling.is_file() {
+                return sibling;
+            }
+            if let Some(target_dir) = parent.parent() {
+                for profile in ["release", "debug"] {
+                    let cand = target_dir.join(profile).join("prism");
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(found) =
+        prism_core::find_executable_in_path_env("prism", std::env::var_os("PATH").as_deref())
+    {
+        return found;
+    }
+    PathBuf::from("prism")
+}
+
+/// Neutral model defaults: no aliases to anybody's own models and no endpoints. A workspace's
+/// own `prism.config.toml` supplies them.
+fn default_models_config() -> ModelsConfig {
+    ModelsConfig::default()
+}
+
+/// The configuration shown for a workspace that has none yet: the core's neutral starter
+/// configuration (Claude Code, the stronger model for planning, the faster one for execution), nothing machine- or person-specific.
+fn default_prism_config() -> PrismConfig {
+    let mut cfg = prism_core::default_starter_config();
+    cfg.context_limits = default_context_limits();
+    cfg.standup_review = Some(StandupReviewConfig::default());
+    cfg
+}
+
+pub fn summarize_workspace(
+    workspace_root: &Path,
+    is_active: bool,
+) -> Result<WorkspaceSummary, String> {
+    let dag_path = workspace_root.join(".prism").join("tickets-dag.json");
+    let dag = TicketDag::load_from_file(&dag_path).map_err(|e| e.to_string())?;
+    let total_tickets = dag.tickets.len();
+    let verified_tickets = dag.tickets.iter().filter(|t| t.status.is_done()).count();
+
+    let active_phase = if total_tickets > 0 && verified_tickets == total_tickets {
+        "Verified".to_string()
+    } else if dag.tickets.iter().any(|t| t.status == TicketStatus::InQa) {
+        "QA & Verification".to_string()
+    } else if dag
+        .tickets
+        .iter()
+        .any(|t| t.status == TicketStatus::InProgress)
+    {
+        "Implementation".to_string()
+    } else {
+        "Planning".to_string()
+    };
+
+    let last_modified_epoch_secs = std::fs::metadata(&dag_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let cfg = load_config_summary(workspace_root);
+
+    Ok(WorkspaceSummary {
+        workspace_root: workspace_root.display().to_string(),
+        project_id: dag.project_id,
+        project_name: dag.project_name,
+        active_phase,
+        verified_tickets,
+        total_tickets,
+        last_modified_epoch_secs,
+        active_harness: cfg.active_harness,
+        is_active,
+    })
+}
+
+pub fn initialize_project_workspace(
+    req: &CreateProjectRequest,
+) -> Result<WorkspaceSnapshot, String> {
+    initialize_project_workspace_with_template(req, None)
+}
+
+pub fn initialize_project_workspace_with_template(
+    req: &CreateProjectRequest,
+    template_root: Option<&Path>,
+) -> Result<WorkspaceSnapshot, String> {
+    if req.workspace_root.trim().is_empty() {
+        return Err("workspace_root must not be empty".into());
+    }
+    if req.project_name.trim().is_empty() {
+        return Err("project_name must not be empty".into());
+    }
+    req.dag.validate().map_err(|e| e.to_string())?;
+
+    let root = PathBuf::from(req.workspace_root.trim());
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+
+    // Start from the template workspace's configuration (endpoints, context limits, UI), then
+    // apply the wizard's choices; the implementation machine always comes from the test strategy.
+    let mut cfg = template_root
+        .and_then(|t| PrismConfig::load_from_file(t.join("prism.config.toml")).ok())
+        .unwrap_or_else(default_prism_config);
+    cfg.harness.skills = req.skills.clone();
+    cfg.harness.mcp_servers = req.mcp_servers.clone();
+    cfg.planning.generic_prompt_due_diligence = req.generic_prompt_due_diligence;
+    if cfg.models.is_none() {
+        cfg.models = Some(default_models_config());
+    }
+    let execution_model = req
+        .execution_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| cfg.planning.default_execution_model.clone());
+    apply_project_setup(
+        &mut cfg,
+        &ProjectSetup {
+            harness: req.harness.trim().to_string(),
+            planning_model: req.planning_model.trim().to_string(),
+            execution_model,
+            e2e_vision_model: req.e2e_vision_model.clone(),
+            advisor_model: req.advisor_model.clone(),
+            test_strategy: req.test_strategy,
+            run_without_asking: req.run_without_asking,
+        },
+        req.qa_required_commands.as_deref().unwrap_or(&[]),
+    );
+
+    write_project_workspace(
+        &root,
+        &cfg,
+        &ProjectFiles {
+            spec_markdown: &req.prd_markdown,
+            dag: &req.dag,
+            launch_config: req.launch_config.as_ref(),
+            planning_calls: &req.planning_calls,
+            agent_template_root: template_root,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+
+    build_workspace_snapshot(&root, None, LaunchMode::Stable, vec![])
+}
+
+pub fn load_full_prism_config(workspace_root: &Path) -> Result<PrismConfig, String> {
+    let config_path = workspace_root.join("prism.config.toml");
+    if config_path.is_file() {
+        PrismConfig::load_from_file(&config_path).map_err(|e| e.to_string())
+    } else {
+        Ok(default_prism_config())
+    }
+}
+
+pub fn save_full_prism_config(workspace_root: &Path, config: &PrismConfig) -> Result<(), String> {
+    if config.harness.active.trim().is_empty() {
+        return Err("harness.active must not be empty".into());
+    }
+    if config.state_machines.planning.states.is_empty() {
+        return Err("planning state machine must have at least one state".into());
+    }
+    if config.state_machines.implementation.states.is_empty() {
+        return Err("implementation state machine must have at least one state".into());
+    }
+    let config_path = workspace_root.join("prism.config.toml");
+    config.save_to_file(&config_path).map_err(|e| e.to_string())
+}
+
+pub fn read_agent_spec_files(workspace_root: &Path) -> Result<Vec<AgentSpecFile>, String> {
+    let agents_dir = workspace_root.join(".prism").join("agents");
+    if !agents_dir.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut specs = Vec::new();
+    let entries = std::fs::read_dir(&agents_dir).map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let relative_path = format!(".prism/agents/{name}");
+        let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        specs.push(AgentSpecFile {
+            name,
+            relative_path,
+            content,
+        });
+    }
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(specs)
+}
+
+/// Normalised form of a workspace-relative path as the UI shows it.
+fn display_relative(workspace_root: &Path, resolved: &Path, fallback: &str) -> String {
+    workspace_root
+        .canonicalize()
+        .ok()
+        .and_then(|root| resolved.strip_prefix(root).ok().map(Path::to_path_buf))
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| fallback.trim().replace('\\', "/"))
+}
+
+pub fn write_agent_spec_file(
+    workspace_root: &Path,
+    relative_path: &str,
+    content: &str,
+) -> Result<AgentSpecFile, String> {
+    let rel = prism_core::fs_util::safe_relative_path(relative_path)
+        .ok_or_else(|| format!("unsafe path traversal rejected: {relative_path}"))?;
+    let normalized = rel.to_string_lossy().replace('\\', "/");
+    if !normalized.starts_with(".prism/agents/") || !normalized.ends_with(".md") {
+        return Err(format!(
+            "agent spec path must be under .prism/agents/*.md, got '{normalized}'"
+        ));
+    }
+    if content.trim().is_empty() {
+        return Err("agent spec content must not be empty".into());
+    }
+
+    // Symlinks are resolved: a link under `.prism/agents` must not lead out of the workspace.
+    let full_path = prism_core::fs_util::resolve_workspace_path(workspace_root, &normalized, true)?;
+    if let Some(parent) = full_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&full_path, content).map_err(|e| e.to_string())?;
+    let name = full_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok(AgentSpecFile {
+        name,
+        relative_path: normalized,
+        content: content.to_string(),
+    })
+}
+
+fn infer_language(path: &Path) -> String {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "rs" => "rust",
+        "ts" | "tsx" => "typescript",
+        "js" | "jsx" => "javascript",
+        "json" => "json",
+        "toml" => "ini",
+        "md" => "markdown",
+        "css" => "css",
+        "html" => "html",
+        "yml" | "yaml" => "yaml",
+        _ => "plaintext",
+    }
+    .to_string()
+}
+
+pub fn collect_workspace_files(workspace_root: &Path) -> Result<Vec<WorkspaceFileEntry>, String> {
+    const IGNORED_DIRS: &[&str] = &[
+        ".git",
+        "node_modules",
+        "target",
+        "dist",
+        "test-results",
+        "playwright-report",
+    ];
+    const MAX_FILES: usize = 200;
+
+    let mut files = Vec::new();
+    let mut stack = vec![workspace_root.to_path_buf()];
+
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !IGNORED_DIRS.contains(&file_name.as_str()) {
+                    stack.push(path);
+                }
+            } else if path.is_file() {
+                if let Ok(rel) = path.strip_prefix(workspace_root) {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    files.push(WorkspaceFileEntry {
+                        relative_path: rel_str,
+                        name: file_name,
+                        language: infer_language(&path),
+                        size_bytes,
+                    });
+                    if files.len() >= MAX_FILES {
+                        break;
+                    }
+                }
+            }
+        }
+        if files.len() >= MAX_FILES {
+            break;
+        }
+    }
+
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(files)
+}
+
+/// Read a text file of the workspace. The path is resolved through symbolic links and must stay
+/// inside the workspace root.
+pub fn read_workspace_file_safe(
+    workspace_root: &Path,
+    relative_path: &str,
+) -> Result<WorkspaceFileContent, String> {
+    let full_path =
+        prism_core::fs_util::resolve_workspace_path(workspace_root, relative_path, false)?;
+    if !full_path.is_file() {
+        return Err(format!("file not found: {relative_path}"));
+    }
+    let content = std::fs::read_to_string(&full_path).map_err(|e| e.to_string())?;
+    Ok(WorkspaceFileContent {
+        relative_path: display_relative(workspace_root, &full_path, relative_path),
+        language: infer_language(&full_path),
+        content,
+    })
+}
+
+/// Write a text file of the workspace. The path is resolved through symbolic links and must stay
+/// inside the workspace root; `.git/` and `.prism/state/` are never written.
+pub fn write_workspace_file_safe(
+    workspace_root: &Path,
+    relative_path: &str,
+    content: &str,
+) -> Result<WorkspaceFileContent, String> {
+    let full_path =
+        prism_core::fs_util::resolve_workspace_path(workspace_root, relative_path, true)?;
+    if let Some(parent) = full_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&full_path, content).map_err(|e| e.to_string())?;
+    Ok(WorkspaceFileContent {
+        relative_path: display_relative(workspace_root, &full_path, relative_path),
+        language: infer_language(&full_path),
+        content: content.to_string(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StandupReviewNarrationDto {
+    pub ticket_id: String,
+    pub audio_path: String,
+    pub engine: String,
+    pub voice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StandupReviewReportDto {
+    pub milestone_id: String,
+    pub version: String,
+    pub video_path: String,
+    pub review_manifest_path: String,
+    pub covered_tickets: Vec<String>,
+    pub narration_tracks: Vec<StandupReviewNarrationDto>,
+}
+
+pub fn generate_workspace_standup_review(
+    workspace_root: &Path,
+    milestone_id: &str,
+    manifest_override: Option<&str>,
+) -> Result<StandupReviewReportDto, String> {
+    let cfg = load_full_prism_config(workspace_root)?;
+    let standup_cfg = cfg.standup_review_config();
+    let dag_path = workspace_root.join(".prism").join("tickets-dag.json");
+    let mut dag = TicketDag::load_from_file(&dag_path).map_err(|e| e.to_string())?;
+    let version = dag
+        .milestones
+        .iter()
+        .find(|m| m.id == milestone_id)
+        .map(|m| m.version.clone())
+        .unwrap_or_else(|| "v0.1.0".into());
+    let manifest_path = match manifest_override {
+        Some(p) if !p.trim().is_empty() => {
+            let candidate = PathBuf::from(p.trim());
+            if candidate.is_absolute() {
+                candidate
+            } else {
+                workspace_root.join(candidate)
+            }
+        }
+        _ => default_manifest_path(workspace_root, &standup_cfg, milestone_id),
+    };
+    let tts = build_tts_adapter(&standup_cfg.tts_engine).map_err(|e| e.to_string())?;
+    let playwright = CliPlaywrightAdapter::default();
+    let report = generate_milestone_review(
+        workspace_root,
+        &standup_cfg,
+        &dag,
+        milestone_id,
+        &manifest_path,
+        &playwright,
+        tts.as_ref(),
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Goes through the inbox while a run is active: the runner is the only writer of the DAG.
+    prism_core::runner::record_standup_artifact(
+        workspace_root,
+        &dag_path,
+        &mut dag,
+        milestone_id,
+        &report.review_artifact_rel,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(StandupReviewReportDto {
+        milestone_id: report.milestone_id,
+        version,
+        video_path: report.review_artifact_rel,
+        review_manifest_path: report.manifest_path.display().to_string(),
+        covered_tickets: report.covered_tickets,
+        narration_tracks: report
+            .narration_tracks
+            .into_iter()
+            .map(|t| StandupReviewNarrationDto {
+                ticket_id: t.ticket_id,
+                audio_path: t.audio_path,
+                engine: report.tts_engine.clone(),
+                voice: report.tts_voice.clone(),
+            })
+            .collect(),
+    })
+}
+
+fn parse_unified_diff(raw_diff: &str) -> Vec<GitDiffFile> {
+    let mut files: Vec<GitDiffFile> = Vec::new();
+    let mut current: Option<GitDiffFile> = None;
+    let mut old_line: usize = 0;
+    let mut new_line: usize = 0;
+
+    for line in raw_diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(prev) = current.take() {
+                files.push(prev);
+            }
+            let path = rest
+                .split_whitespace()
+                .nth(1)
+                .map(|p| p.trim_start_matches("b/").to_string())
+                .unwrap_or_else(|| rest.to_string());
+            current = Some(GitDiffFile {
+                path,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        if line.starts_with("index ") || line.starts_with("--- ") || line.starts_with("+++ ") {
+            continue;
+        }
+        if line.starts_with("@@ ") {
+            // Parse @@ -old,count +new,count @@
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 3 {
+                old_line = parts[1]
+                    .trim_start_matches('-')
+                    .split(',')
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .unwrap_or(1);
+                new_line = parts[2]
+                    .trim_start_matches('+')
+                    .split(',')
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .unwrap_or(1);
+            }
+            continue;
+        }
+        if let Some(ref mut file) = current {
+            if let Some(added) = line.strip_prefix('+') {
+                file.lines.push(GitDiffLine {
+                    kind: "added".into(),
+                    old_line: None,
+                    new_line: Some(new_line),
+                    content: added.to_string(),
+                });
+                new_line += 1;
+            } else if let Some(removed) = line.strip_prefix('-') {
+                file.lines.push(GitDiffLine {
+                    kind: "removed".into(),
+                    old_line: Some(old_line),
+                    new_line: None,
+                    content: removed.to_string(),
+                });
+                old_line += 1;
+            } else if let Some(ctx) = line.strip_prefix(' ') {
+                file.lines.push(GitDiffLine {
+                    kind: "context".into(),
+                    old_line: Some(old_line),
+                    new_line: Some(new_line),
+                    content: ctx.to_string(),
+                });
+                old_line += 1;
+                new_line += 1;
+            }
+        }
+    }
+
+    if let Some(prev) = current {
+        files.push(prev);
+    }
+    files
+}
+
+pub fn collect_git_diff_report(workspace_root: &Path) -> Result<GitDiffReport, String> {
+    let run_git = |args: &[&str]| -> Result<String, String> {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(workspace_root)
+            .output()
+            .map_err(|e| format!("failed to execute git: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("git {:?} failed: {}", args, stderr.trim()));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    };
+
+    let branch = run_git(&["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "detached".into());
+
+    let status_raw = run_git(&["status", "--porcelain"]).unwrap_or_default();
+    let status_entries: Vec<GitStatusEntry> = status_raw
+        .lines()
+        .filter(|line| line.len() >= 4)
+        .map(|line| GitStatusEntry {
+            code: line[..2].trim().to_string(),
+            path: line[3..].trim().to_string(),
+        })
+        .collect();
+
+    let diff_raw = run_git(&["diff"]).unwrap_or_default();
+    let diff_files = parse_unified_diff(&diff_raw);
+
+    let cfg = load_full_prism_config(workspace_root).unwrap_or_else(|_| default_prism_config());
+    let pattern = format!("{}*", cfg.git.stable_tag_prefix);
+    let tags_raw = run_git(&["tag", "--list", &pattern, "--sort=-creatordate"]).unwrap_or_default();
+    let stable_tags: Vec<String> = tags_raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    Ok(GitDiffReport {
+        branch,
+        status_entries,
+        diff_files,
+        stable_tags,
+    })
+}
+
+pub fn list_workspace_models(workspace_root: &Path, refresh: bool) -> Result<ModelCatalog, String> {
+    list_workspace_models_for_harness(workspace_root, refresh, None)
+}
+
+pub fn list_workspace_models_for_harness(
+    workspace_root: &Path,
+    refresh: bool,
+    harness_override: Option<&str>,
+) -> Result<ModelCatalog, String> {
+    let mut cfg = load_full_prism_config(workspace_root)?;
+    if let Some(h) = harness_override.map(str::trim).filter(|s| !s.is_empty()) {
+        if cfg.harness.active != h {
+            cfg.harness.active = h.to_string();
+            cfg.harness.binary_path = None;
+        }
+    }
+    if !refresh {
+        let cached = resolve_model_catalog_cached_or_configured(workspace_root, &cfg);
+        if cached.from_cache {
+            return Ok(cached);
+        }
+    }
+    let prism_bin = resolve_prism_binary();
+    let adapter = CliHarnessAdapter::from_prism_config_cli_only(&cfg, prism_bin)
+        .map_err(|e| e.to_string())?;
+    let http_client = CurlHttpProbeClient::default();
+    Ok(resolve_model_catalog(
+        workspace_root,
+        &cfg,
+        &adapter,
+        &http_client,
+        refresh,
+    ))
+}
+
+pub fn load_or_init_workspace_run_state(workspace_root: &Path) -> Result<RunState, String> {
+    if let Some(existing) = load_run_state(workspace_root).map_err(|e| e.to_string())? {
+        return Ok(existing);
+    }
+    let cfg = load_full_prism_config(workspace_root)?;
+    let dag_path = workspace_root.join(".prism").join("tickets-dag.json");
+    let dag = TicketDag::load_from_file(&dag_path).map_err(|e| e.to_string())?;
+    init_run_state_from_workspace(workspace_root, &dag, &dag_path, &cfg, 2)
+        .map_err(|e| e.to_string())
+}
+
+pub fn dispatch_workspace_planning_chat(
+    workspace_root: &Path,
+    prompt: &str,
+    queued_items: &[QueuedFeedbackItem],
+    context_kind: Option<&str>,
+) -> Result<PlanningChatResponse, String> {
+    let cfg = load_full_prism_config(workspace_root)?;
+    let dag_path = workspace_root.join(".prism").join("tickets-dag.json");
+    let domain_profile = TicketDag::load_from_file(&dag_path)
+        .ok()
+        .map(|d| d.resolved_domain_profile().to_string())
+        .unwrap_or_else(|| "ui_ux_app".to_string());
+
+    // The planning chat runs as role `planner`: that role's harness and model.
+    let planner = prism_core::planner_agent(&cfg);
+    let planning_model = planner.pair.model.clone();
+
+    let spec_rel = match context_kind {
+        Some("setup_wizard") | Some("discovery") => ".prism/agents/discovery-grill-me.md",
+        _ => ".prism/agents/slice-planner.md",
+    };
+    // Prompt text comes from the workspace's files (`plan/chat.md` and the role instructions).
+    let spec_content =
+        prism_core::prompts::read_agent_spec(workspace_root, spec_rel).unwrap_or_default();
+    let full_prompt = prism_core::prompts::render(
+        workspace_root,
+        "plan/chat",
+        &prism_core::prompts::Data::new()
+            .set("context", context_kind.unwrap_or("kanban_feedback"))
+            .set("domain_profile", domain_profile.clone())
+            .set("model", planning_model.clone())
+            .set("request", prompt.trim())
+            .rows(
+                "feedback",
+                queued_items
+                    .iter()
+                    .map(|item| {
+                        prism_core::prompts::row([
+                            ("ticket", item.ticket_id.clone()),
+                            ("source", item.source.clone()),
+                            ("message", item.message.clone()),
+                        ])
+                    })
+                    .collect(),
+            )
+            .set("agent_spec", spec_content.trim()),
+    );
+
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let adapter = registry
+        .cli_adapter(&planner.pair.harness)
+        .map_err(|e| e.to_string())?;
+    let invocation = HarnessInvocation {
+        working_dir: workspace_root.to_path_buf(),
+        prompt: full_prompt,
+        model: Some(planning_model.clone()),
+        skill_file: None,
+        env: vec![
+            ("PRISM_DOMAIN_PROFILE".into(), domain_profile),
+            ("PRISM_MODEL".into(), planning_model.clone()),
+            ("PRISM_EXECUTION_PHASE".into(), "planning_chat".into()),
+            (
+                "PRISM_WORKSPACE_ROOT".into(),
+                workspace_root.display().to_string(),
+            ),
+        ],
+        resume_session: None,
+    };
+
+    let dispatched_ids: Vec<String> = queued_items.iter().map(|i| i.id.clone()).collect();
+    let harness_name = adapter.name().to_string();
+
+    match adapter.invoke(&invocation) {
+        Ok(out) => {
+            let summary = match &out.signal {
+                AgentSignal::Advance { summary, .. } => summary.clone(),
+                AgentSignal::Regress { reason, .. }
+                | AgentSignal::EscalateToPlanning { reason, .. }
+                | AgentSignal::Blocked { reason, .. } => reason.clone(),
+            };
+            Ok(PlanningChatResponse {
+                model: planning_model,
+                harness: harness_name,
+                summary,
+                signal: Some(out.signal),
+                raw_output: out.stdout,
+                dispatched_feedback_ids: dispatched_ids,
+                updated_queue: Vec::new(),
+            })
+        }
+        Err(err) => Err(format!(
+            "planning chat dispatch on {} ({}) failed: {err}",
+            harness_name, planning_model
+        )),
+    }
+}
+
+pub fn probe_workspace_model_endpoint(
+    workspace_root: &Path,
+    model: &str,
+) -> Result<ModelCheckReport, String> {
+    if model.trim().is_empty() {
+        return Err("model name must not be empty".into());
+    }
+    let cfg = load_full_prism_config(workspace_root)?;
+    let prism_bin = resolve_prism_binary();
+    let adapter = CliHarnessAdapter::from_prism_config_cli_only(&cfg, prism_bin)
+        .map_err(|e| e.to_string())?;
+    let http_client = CurlHttpProbeClient::default();
+    Ok(core_check_model_endpoint(
+        workspace_root,
+        &cfg,
+        model,
+        &adapter,
+        &http_client,
+    ))
+}
+
+pub fn apply_model_override(
+    workspace_root: &Path,
+    ticket_id: &str,
+    new_model: &str,
+    rationale: Option<&str>,
+) -> Result<TicketDag, String> {
+    if new_model.trim().is_empty() {
+        return Err("model name must not be empty".into());
+    }
+
+    let cfg = load_full_prism_config(workspace_root)?;
+    let models_cfg = cfg.models_config();
+    let catalog = resolve_model_catalog_cached_or_configured(workspace_root, &cfg);
+    let resolved_model =
+        validate_model_selection(&models_cfg, &catalog.effective_models, new_model)
+            .map_err(|e| format!("model override rejected: {e}"))?;
+
+    let dag_path = workspace_root.join(".prism").join("tickets-dag.json");
+    let mut dag = TicketDag::load_from_file(&dag_path).map_err(|e| e.to_string())?;
+    if active_run_pid(workspace_root).is_some() {
+        // The active run owns the DAG file: hand the change to it instead of writing here.
+        if !dag.tickets.iter().any(|t| t.id == ticket_id) {
+            return Err(format!("unknown ticket '{ticket_id}'"));
+        }
+        core_assign_ticket(workspace_root, ticket_id, Some(&resolved_model))
+            .map_err(|e| e.to_string())?;
+        return Ok(dag);
+    }
+    let ticket = dag
+        .tickets
+        .iter_mut()
+        .find(|t| t.id == ticket_id)
+        .ok_or_else(|| format!("unknown ticket '{ticket_id}'"))?;
+
+    ticket.model_assignment.model = resolved_model.clone();
+    ticket.model_assignment.user_override = true;
+    if let Some(reason) = rationale {
+        if !reason.trim().is_empty() {
+            ticket.model_assignment.rationale = reason.trim().to_string();
+        }
+    } else {
+        ticket.model_assignment.rationale = format!(
+            "Manually overridden to {} in PRISM Inspector.",
+            resolved_model
+        );
+    }
+
+    dag.validate().map_err(|e| e.to_string())?;
+    dag.save_to_file(&dag_path).map_err(|e| e.to_string())?;
+    Ok(dag)
+}
+
+pub fn apply_standup_review_config(
+    workspace_root: &Path,
+    mut standup_review: StandupReviewConfig,
+) -> Result<StandupReviewConfig, String> {
+    standup_review.tts_engine = standup_review.tts_engine.trim().to_string();
+    standup_review.tts_voice = standup_review.tts_voice.trim().to_string();
+    standup_review.output_dir = standup_review.output_dir.trim().to_string();
+
+    if standup_review.tts_engine.is_empty() {
+        return Err("tts_engine must not be empty".into());
+    }
+    if standup_review.output_dir.is_empty() {
+        return Err("output_dir must not be empty".into());
+    }
+
+    let config_path = workspace_root.join("prism.config.toml");
+    let mut cfg = PrismConfig::load_from_file(&config_path).map_err(|e| e.to_string())?;
+    cfg.standup_review = Some(standup_review.clone());
+    cfg.save_to_file(&config_path).map_err(|e| e.to_string())?;
+    Ok(standup_review)
+}
+
+#[tauri::command]
+fn load_dag_workspace(
+    state: State<'_, AppState>,
+    dag_path: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<WorkspaceSnapshot, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let (mode, queue) = state.runtime_snapshot(&root)?;
+    let path_override = dag_path.map(PathBuf::from);
+    build_workspace_snapshot(&root, path_override.as_deref(), mode, queue)
+}
+
+#[tauri::command]
+fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<WorkspaceSummary>, String> {
+    let active = state
+        .active_workspace_root
+        .lock()
+        .map_err(|_| "failed to lock active_workspace_root".to_string())?
+        .clone();
+    let known = state
+        .known_workspaces
+        .lock()
+        .map_err(|_| "failed to lock known_workspaces".to_string())?
+        .clone();
+    let mut out = Vec::new();
+    for root in known {
+        if let Ok(summary) = summarize_workspace(&root, root == active) {
+            out.push(summary);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn open_workspace(
+    state: State<'_, AppState>,
+    workspace_root: String,
+) -> Result<WorkspaceSnapshot, String> {
+    let root = PathBuf::from(workspace_root.trim());
+    // Opening a PRISM workspace is one of the moments missing prompt and agent files are
+    // written from their factory defaults (existing files are never touched).
+    if root.join("prism.config.toml").is_file() {
+        prism_core::prompts::ensure_files(&root);
+    }
+    let (mode, queue) = state.runtime_snapshot(&root)?;
+    let snapshot = build_workspace_snapshot(&root, None, mode, queue)?;
+    {
+        let mut known = state
+            .known_workspaces
+            .lock()
+            .map_err(|_| "failed to lock known_workspaces".to_string())?;
+        if !known.contains(&root) {
+            known.push(root.clone());
+        }
+    }
+    {
+        let mut active = state
+            .active_workspace_root
+            .lock()
+            .map_err(|_| "failed to lock active_workspace_root".to_string())?;
+        *active = root;
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn create_project_workspace(
+    state: State<'_, AppState>,
+    request: CreateProjectRequest,
+) -> Result<WorkspaceSnapshot, String> {
+    let template_root = state.active_workspace_root.lock().ok().map(|g| g.clone());
+    let snapshot = initialize_project_workspace_with_template(&request, template_root.as_deref())?;
+    let root = PathBuf::from(&snapshot.workspace_root);
+    {
+        let mut known = state
+            .known_workspaces
+            .lock()
+            .map_err(|_| "failed to lock known_workspaces".to_string())?;
+        if !known.contains(&root) {
+            known.push(root.clone());
+        }
+    }
+    {
+        let mut active = state
+            .active_workspace_root
+            .lock()
+            .map_err(|_| "failed to lock active_workspace_root".to_string())?;
+        *active = root;
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn load_full_config(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<PrismConfig, String> {
+    let root = state.resolve_root(workspace_root)?;
+    load_full_prism_config(&root)
+}
+
+#[tauri::command]
+fn save_full_config(
+    state: State<'_, AppState>,
+    config: PrismConfig,
+    workspace_root: Option<String>,
+) -> Result<WorkspaceSnapshot, String> {
+    let root = state.resolve_root(workspace_root)?;
+    save_full_prism_config(&root, &config)?;
+    let (mode, queue) = state.runtime_snapshot(&root)?;
+    build_workspace_snapshot(&root, None, mode, queue)
+}
+
+#[tauri::command]
+fn list_agent_specs(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<Vec<AgentSpecFile>, String> {
+    let root = state.resolve_root(workspace_root)?;
+    read_agent_spec_files(&root)
+}
+
+#[tauri::command]
+fn save_agent_spec(
+    state: State<'_, AppState>,
+    relative_path: String,
+    content: String,
+    workspace_root: Option<String>,
+) -> Result<AgentSpecFile, String> {
+    let root = state.resolve_root(workspace_root)?;
+    write_agent_spec_file(&root, &relative_path, &content)
+}
+
+#[tauri::command]
+fn list_workspace_files(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<Vec<WorkspaceFileEntry>, String> {
+    let root = state.resolve_root(workspace_root)?;
+    collect_workspace_files(&root)
+}
+
+#[tauri::command]
+fn read_workspace_file(
+    state: State<'_, AppState>,
+    relative_path: String,
+    workspace_root: Option<String>,
+) -> Result<WorkspaceFileContent, String> {
+    let root = state.resolve_root(workspace_root)?;
+    read_workspace_file_safe(&root, &relative_path)
+}
+
+#[tauri::command]
+fn write_workspace_file(
+    state: State<'_, AppState>,
+    relative_path: String,
+    content: String,
+    workspace_root: Option<String>,
+) -> Result<WorkspaceFileContent, String> {
+    let root = state.resolve_root(workspace_root)?;
+    write_workspace_file_safe(&root, &relative_path, &content)
+}
+
+#[tauri::command]
+async fn generate_standup_review(
+    state: State<'_, AppState>,
+    milestone_id: String,
+    manifest_path: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<StandupReviewReportDto, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let mid = milestone_id.clone();
+    let mpath = manifest_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        generate_workspace_standup_review(&root, &mid, mpath.as_deref())
+    })
+    .await
+    .map_err(|e| format!("standup review task failed: {e}"))?
+}
+
+#[tauri::command]
+fn get_git_status_and_diff(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<GitDiffReport, String> {
+    let root = state.resolve_root(workspace_root)?;
+    collect_git_diff_report(&root)
+}
+
+#[tauri::command]
+fn override_ticket_model(
+    state: State<'_, AppState>,
+    ticket_id: String,
+    model: String,
+    rationale: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<WorkspaceSnapshot, String> {
+    let root = state.resolve_root(workspace_root)?;
+    apply_model_override(&root, &ticket_id, &model, rationale.as_deref())?;
+    let (mode, queue) = state.runtime_snapshot(&root)?;
+    build_workspace_snapshot(&root, None, mode, queue)
+}
+
+#[tauri::command]
+fn queue_ticket_feedback(
+    state: State<'_, AppState>,
+    ticket_id: String,
+    message: String,
+    source: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<Vec<QueuedFeedbackItem>, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("feedback message must not be empty".into());
+    }
+    let root = state.resolve_root(workspace_root)?;
+    let mut map = state
+        .runtime_by_workspace
+        .lock()
+        .map_err(|_| "failed to lock runtime_by_workspace".to_string())?;
+    let runtime = map.entry(root).or_default();
+    let next_id = format!("fb-{}", runtime.feedback_queue.len() + 1);
+    runtime.feedback_queue.push(QueuedFeedbackItem {
+        id: next_id,
+        ticket_id,
+        message: trimmed.to_string(),
+        source: source.unwrap_or_else(|| "planning_chat".into()),
+        status: "queued".into(),
+    });
+    Ok(runtime.feedback_queue.clone())
+}
+
+#[tauri::command]
+fn update_standup_review_config(
+    state: State<'_, AppState>,
+    standup_review: StandupReviewConfig,
+    workspace_root: Option<String>,
+) -> Result<WorkspaceSnapshot, String> {
+    let root = state.resolve_root(workspace_root)?;
+    apply_standup_review_config(&root, standup_review)?;
+    let (mode, queue) = state.runtime_snapshot(&root)?;
+    build_workspace_snapshot(&root, None, mode, queue)
+}
+
+#[tauri::command]
+fn set_launch_mode(
+    state: State<'_, AppState>,
+    mode: LaunchMode,
+    workspace_root: Option<String>,
+) -> Result<LaunchMode, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let mut map = state
+        .runtime_by_workspace
+        .lock()
+        .map_err(|_| "failed to lock runtime_by_workspace".to_string())?;
+    let runtime = map.entry(root).or_default();
+    runtime.launch_mode = mode;
+    Ok(runtime.launch_mode)
+}
+
+#[tauri::command]
+fn list_available_models(
+    state: State<'_, AppState>,
+    refresh: bool,
+    harness_override: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<ModelCatalog, String> {
+    let root = state.resolve_root(workspace_root)?;
+    list_workspace_models_for_harness(&root, refresh, harness_override.as_deref())
+}
+
+#[tauri::command]
+fn check_model_endpoint(
+    state: State<'_, AppState>,
+    model: String,
+    workspace_root: Option<String>,
+) -> Result<ModelCheckReport, String> {
+    let root = state.resolve_root(workspace_root)?;
+    probe_workspace_model_endpoint(&root, &model)
+}
+
+#[tauri::command]
+fn launch_workspace_app(
+    state: State<'_, AppState>,
+    mode: LaunchMode,
+    workspace_root: Option<String>,
+) -> Result<LaunchResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    {
+        let mut map = state
+            .runtime_by_workspace
+            .lock()
+            .map_err(|_| "failed to lock runtime_by_workspace".to_string())?;
+        map.entry(root.clone()).or_default().launch_mode = mode;
+    }
+    core_launch_workspace_app(&root, mode).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_run_state(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<RunState, String> {
+    let root = state.resolve_root(workspace_root)?;
+    load_or_init_workspace_run_state(&root)
+}
+
+/// Result of asking for a run to start.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartRunResult {
+    /// True when this call started a run; false when one was already active.
+    pub started: bool,
+    pub already_running: bool,
+    /// PID of the process running the orchestrator, when one was already active.
+    pub active_pid: Option<u32>,
+    pub message: String,
+    /// The run state as last persisted. On `started` its status is shown as `running`; the
+    /// runner writes the real state from then on.
+    pub state: RunState,
+}
+
+/// Result of a request that an active run applies asynchronously (through its inbox).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlResult {
+    /// True when the change is already in the files; false when it was only requested and the
+    /// active run will apply it at its next scheduling step.
+    pub applied: bool,
+    pub run_active: bool,
+    pub message: String,
+    pub state: RunState,
+}
+
+/// Stop every agent this process started: nothing may outlive the app.
+pub fn shutdown_agents() -> usize {
+    request_shutdown();
+    terminate_all_children()
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Record why a background run stopped. Never touches the files while another run owns them.
+pub fn record_run_failure(workspace_root: &Path, err: &RunnerError) {
+    if matches!(err, RunnerError::AlreadyRunning { .. }) || active_run_pid(workspace_root).is_some()
+    {
+        // Another process is the single writer of the run state; it reports its own progress.
+        return;
+    }
+    let mut state = match load_or_init_workspace_run_state(workspace_root) {
+        Ok(state) => state,
+        Err(_) => return,
+    };
+    // The run is over: `running` would be a lie. `blocked` tells the user it needs attention.
+    if matches!(state.status, RunStatus::Running | RunStatus::Idle) {
+        state.status = RunStatus::Blocked;
+    }
+    state.pause_requested = false;
+    state.updated_at_epoch_secs = now_secs();
+    let event = RunEvent {
+        config: None,
+        timestamp_epoch_secs: state.updated_at_epoch_secs,
+        ticket_id: None,
+        milestone_id: None,
+        event_type: "error".into(),
+        state: None,
+        model: None,
+        command: None,
+        exit_code: None,
+        tokens: None,
+        usage: None,
+        session: None,
+        estimated: false,
+        agent: None,
+        message: format!("The run stopped with an error: {err}"),
+    };
+    let _ = record_event(workspace_root, &mut state, event);
+    let _ = save_run_state(workspace_root, &state);
+}
+
+/// Start the orchestrator for `root` on a background thread.
+///
+/// Returns "already running" without touching any file when a run is active. Everything that can
+/// fail before the run exists (configuration, harness) fails this call, so the user sees why;
+/// a failure of the run itself is recorded as an `error` event with a truthful status.
+pub fn start_workspace_run(
+    root: &Path,
+    max_parallel: usize,
+    pause_flag: Arc<AtomicBool>,
+) -> Result<StartRunResult, String> {
+    if let Some(pid) = active_run_pid(root) {
+        return Ok(StartRunResult {
+            started: false,
+            already_running: true,
+            active_pid: Some(pid),
+            message: format!("A run is already active for this workspace (process {pid})."),
+            state: load_or_init_workspace_run_state(root)?,
+        });
+    }
+    let cfg = load_full_prism_config(root)
+        .map_err(|e| format!("The run could not start: prism.config.toml is not usable: {e}"))?;
+    // Fail early on a misconfigured active harness; roles may name other harnesses, which the
+    // registry builds on demand.
+    CliHarnessAdapter::from_prism_config(&cfg, resolve_prism_binary())
+        .map_err(|e| format!("The run could not start: {e}"))?;
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let mut state = load_or_init_workspace_run_state(root)?;
+
+    // A shutdown requested for an earlier run (or a closed window) must not stop this one.
+    clear_shutdown_request();
+    pause_flag.store(false, Ordering::SeqCst);
+
+    let bg_root = root.to_path_buf();
+    let max_p = max_parallel.max(1);
+    std::thread::spawn(move || {
+        let opts = RunnerOptions {
+            dag_path: None,
+            config_path: Some(bg_root.join("prism.config.toml")),
+            max_parallel: max_p,
+            pause_flag: Some(pause_flag),
+        };
+        if let Err(err) = prism_core::run_orchestrator_with_registry(
+            &bg_root,
+            &opts,
+            &registry,
+            &ShellCommandRunner,
+        ) {
+            record_run_failure(&bg_root, &err);
+        }
+    });
+
+    // Shown, not written: the runner persists the real state as soon as it holds the run lock.
+    state.status = RunStatus::Running;
+    state.pause_requested = false;
+    state.max_parallel = max_p;
+    Ok(StartRunResult {
+        started: true,
+        already_running: false,
+        active_pid: None,
+        message: match prism_core::doctor(root) {
+            Ok(statuses) if statuses.iter().any(|s| !s.present) => format!(
+                "Run started. Some tools this project needs are not installed; slices that need them wait for you:\n{}",
+                prism_core::describe_missing_prerequisites(&statuses)
+            ),
+            _ => "Run started.".into(),
+        },
+        state,
+    })
+}
+
+#[tauri::command]
+fn start_execution_run(
+    state: State<'_, AppState>,
+    max_parallel: Option<usize>,
+    workspace_root: Option<String>,
+) -> Result<StartRunResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let pause_flag = {
+        let mut flags = state
+            .pause_flags
+            .lock()
+            .map_err(|_| "failed to lock pause_flags".to_string())?;
+        flags
+            .entry(root.clone())
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    };
+    start_workspace_run(&root, max_parallel.unwrap_or(2), pause_flag)
+}
+
+/// Ask for a pause. With an active run this is a request: the run pauses itself once the agent
+/// steps in flight finish.
+pub fn pause_workspace_run(root: &Path) -> Result<ControlResult, String> {
+    let run_active = active_run_pid(root).is_some();
+    let state = request_pause_run(root).map_err(|e| e.to_string())?;
+    Ok(ControlResult {
+        applied: !run_active,
+        run_active,
+        message: if run_active {
+            "Pause requested. The run stops after the agent steps in progress finish.".into()
+        } else {
+            "Paused.".into()
+        },
+        state,
+    })
+}
+
+#[tauri::command]
+fn pause_execution_run(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<ControlResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    if let Ok(flags) = state.pause_flags.lock() {
+        if let Some(flag) = flags.get(&root) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+    pause_workspace_run(&root)
+}
+
+/// Resolve a ticket's escalation. With an active run this is a request applied by the runner.
+pub fn resolve_workspace_escalation(
+    root: &Path,
+    ticket_id: &str,
+    resolution_note: &str,
+    resume_state: Option<&str>,
+) -> Result<ControlResult, String> {
+    let run_active = active_run_pid(root).is_some();
+    let state = resolve_ticket_escalation(root, ticket_id, resolution_note, resume_state, None)
+        .map_err(|e| e.to_string())?;
+    Ok(ControlResult {
+        applied: !run_active,
+        run_active,
+        message: if run_active {
+            format!("Resolution for {ticket_id} sent to the active run; it is applied at its next step.")
+        } else {
+            format!("{ticket_id} is unblocked and queued again.")
+        },
+        state,
+    })
+}
+
+#[tauri::command]
+fn resolve_escalation(
+    state: State<'_, AppState>,
+    ticket_id: String,
+    resolution_note: String,
+    resume_state: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<ControlResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    resolve_workspace_escalation(&root, &ticket_id, &resolution_note, resume_state.as_deref())
+}
+
+/// Resolve a milestone that waits for a human; its end-to-end check is dispatched again.
+pub fn resolve_workspace_milestone(
+    root: &Path,
+    milestone_id: &str,
+    resolution_note: &str,
+) -> Result<ControlResult, String> {
+    let run_active = active_run_pid(root).is_some();
+    resolve_milestone_block(root, milestone_id, resolution_note).map_err(|e| e.to_string())?;
+    Ok(ControlResult {
+        applied: !run_active,
+        run_active,
+        message: if run_active {
+            format!("Resolution for milestone {milestone_id} sent to the active run.")
+        } else {
+            format!("Milestone {milestone_id} is released; its check runs again on the next run.")
+        },
+        state: load_or_init_workspace_run_state(root)?,
+    })
+}
+
+#[tauri::command]
+fn resolve_milestone(
+    state: State<'_, AppState>,
+    milestone_id: String,
+    resolution_note: String,
+    workspace_root: Option<String>,
+) -> Result<ControlResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    resolve_workspace_milestone(&root, &milestone_id, &resolution_note)
+}
+
+/// Assign a ticket to a person (`model` = None) or to a model.
+pub fn assign_workspace_ticket(
+    root: &Path,
+    ticket_id: &str,
+    model: Option<&str>,
+) -> Result<ControlResult, String> {
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    let applied = core_assign_ticket(root, ticket_id, model).map_err(|e| e.to_string())?;
+    let who = model
+        .map(|m| m.to_string())
+        .unwrap_or_else(|| "you".to_string());
+    Ok(ControlResult {
+        applied,
+        run_active: !applied,
+        message: if applied {
+            format!("{ticket_id} is assigned to {who}.")
+        } else {
+            format!("Asked the active run to assign {ticket_id} to {who}; a refusal shows up on the ticket's thread.")
+        },
+        state: load_or_init_workspace_run_state(root)?,
+    })
+}
+
+#[tauri::command]
+fn assign_ticket(
+    state: State<'_, AppState>,
+    ticket_id: String,
+    model: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<ControlResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    assign_workspace_ticket(&root, &ticket_id, model.as_deref())
+}
+
+/// A person approves or rejects a ticket parked at a human gate. A rejection needs a note; the
+/// ticket moves on (or back, per the gate's `on_fail`) when it is next scheduled.
+pub fn decide_workspace_ticket_gate(
+    root: &Path,
+    ticket_id: &str,
+    approved: bool,
+    note: &str,
+) -> Result<ControlResult, String> {
+    if !approved && note.trim().is_empty() {
+        return Err("Say what should change before rejecting.".into());
+    }
+    let applied = prism_core::decide_ticket_gate(root, ticket_id, approved, note)
+        .map_err(|e| e.to_string())?;
+    let verdict = if approved { "approved" } else { "rejected" };
+    Ok(ControlResult {
+        applied,
+        run_active: !applied,
+        message: if applied {
+            format!("{ticket_id} is {verdict}. Start the run to continue.")
+        } else {
+            format!("Your decision on {ticket_id} ({verdict}) was sent to the active run.")
+        },
+        state: load_or_init_workspace_run_state(root)?,
+    })
+}
+
+#[tauri::command]
+fn decide_ticket_gate(
+    state: State<'_, AppState>,
+    ticket_id: String,
+    approved: bool,
+    note: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<ControlResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    decide_workspace_ticket_gate(&root, &ticket_id, approved, note.as_deref().unwrap_or(""))
+}
+
+/// A person hands in their work on a human-assigned ticket; QA, gates and merge follow.
+pub fn submit_workspace_ticket(
+    root: &Path,
+    ticket_id: &str,
+    summary: &str,
+) -> Result<ControlResult, String> {
+    if summary.trim().is_empty() {
+        return Err("Say in a sentence what you changed before submitting.".into());
+    }
+    let applied = core_submit_ticket(root, ticket_id, summary).map_err(|e| e.to_string())?;
+    Ok(ControlResult {
+        applied,
+        run_active: !applied,
+        message: if applied {
+            format!("{ticket_id} is submitted and queued for QA. Start the run to continue.")
+        } else {
+            format!("Submission of {ticket_id} sent to the active run; QA follows.")
+        },
+        state: load_or_init_workspace_run_state(root)?,
+    })
+}
+
+#[tauri::command]
+fn submit_ticket(
+    state: State<'_, AppState>,
+    ticket_id: String,
+    summary: String,
+    workspace_root: Option<String>,
+) -> Result<ControlResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    submit_workspace_ticket(&root, &ticket_id, &summary)
+}
+
+/// Post a comment as the human to a ticket, a milestone (`milestone:<id>`) or `general`.
+pub fn post_workspace_board_comment(
+    root: &Path,
+    subject: &str,
+    body: &str,
+) -> Result<ControlResult, String> {
+    let subject = subject.trim();
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("The comment is empty.".into());
+    }
+    let subject = if subject.is_empty() {
+        prism_core::board::GENERAL_SUBJECT
+    } else {
+        subject
+    };
+    let applied = core_post_board_comment(root, subject, body, "human", None, None)
+        .map_err(|e| e.to_string())?;
+    Ok(ControlResult {
+        applied,
+        run_active: !applied,
+        message: if applied {
+            "Comment posted.".into()
+        } else {
+            "Comment sent to the active run; it appears on the board in a moment.".into()
+        },
+        state: load_or_init_workspace_run_state(root)?,
+    })
+}
+
+#[tauri::command]
+fn post_board_comment(
+    state: State<'_, AppState>,
+    subject: String,
+    body: String,
+    workspace_root: Option<String>,
+) -> Result<ControlResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    post_workspace_board_comment(&root, &subject, &body)
+}
+
+/// A board entry with the token usage of the dispatch it reports, when one can be matched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardEntryView {
+    #[serde(flatten)]
+    pub entry: BoardEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsage>,
+}
+
+/// Token usage of one ticket so far.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TicketUsage {
+    pub usage: TokenUsage,
+    pub fresh_dispatches: u64,
+    pub resumed_dispatches: u64,
+}
+
+/// Everything the Board, the Inspector and the usage panel show that is not in the DAG.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceActivity {
+    /// PID of the process running the orchestrator, if a run is active.
+    pub active_run_pid: Option<u32>,
+    /// Every board entry, oldest first.
+    pub board: Vec<BoardEntryView>,
+    pub usage_by_model: HashMap<String, TokenUsage>,
+    pub usage_by_role: HashMap<String, TokenUsage>,
+    /// Usage per harness that actually ran the dispatches.
+    #[serde(default)]
+    pub usage_by_harness: HashMap<String, TokenUsage>,
+    /// Usage of the dispatches that ran on a fallback pair.
+    #[serde(default)]
+    pub usage_on_fallback: TokenUsage,
+    /// Usage of dispatches that started a new agent session.
+    pub fresh: TokenUsage,
+    /// Usage of dispatches that resumed an earlier agent session.
+    pub resumed: TokenUsage,
+    /// Usage per ticket ID (and `milestone:<id>`).
+    pub by_ticket: HashMap<String, TicketUsage>,
+    /// Requests waiting in the inbox for the active run.
+    pub pending_requests: usize,
+}
+
+fn read_all_events(workspace_root: &Path) -> Vec<RunEvent> {
+    std::fs::read_to_string(events_log_path(workspace_root))
+        .map(|raw| {
+            raw.lines()
+                .filter_map(|line| serde_json::from_str::<RunEvent>(line).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Collect the board, usage totals and per-ticket usage of a workspace (read-only).
+pub fn collect_workspace_activity(workspace_root: &Path) -> WorkspaceActivity {
+    let events = read_all_events(workspace_root);
+    let mut activity = WorkspaceActivity {
+        active_run_pid: active_run_pid(workspace_root),
+        ..WorkspaceActivity::default()
+    };
+    if let Ok(Some(state)) = load_run_state(workspace_root) {
+        activity.usage_by_model = state.usage_by_model;
+        activity.usage_by_role = state.usage_by_role;
+        activity.usage_by_harness = state.usage_by_harness;
+        activity.usage_on_fallback = state.usage_on_fallback;
+    }
+    activity.pending_requests =
+        std::fs::read_to_string(workspace_root.join(prism_core::INBOX_REL_PATH))
+            .map(|raw| raw.lines().filter(|l| !l.trim().is_empty()).count())
+            .unwrap_or(0);
+
+    // (subject, state) -> usage events, oldest first; each is handed to at most one board entry.
+    let mut usage_events: Vec<(String, String, u64, TokenUsage, bool)> = Vec::new();
+    for event in &events {
+        if event.event_type != "usage" {
+            continue;
+        }
+        let Some(usage) = event.usage.clone() else {
+            continue;
+        };
+        let subject = match (&event.ticket_id, &event.milestone_id) {
+            (Some(ticket), _) => ticket.clone(),
+            (None, Some(milestone)) => prism_core::milestone_subject(milestone),
+            (None, None) => prism_core::board::GENERAL_SUBJECT.to_string(),
+        };
+        let resumed = event.session.as_ref().is_some_and(|s| s.resumed);
+        if resumed {
+            activity.resumed.accumulate(&usage);
+        } else {
+            activity.fresh.accumulate(&usage);
+        }
+        let per_ticket = activity.by_ticket.entry(subject.clone()).or_default();
+        per_ticket.usage.accumulate(&usage);
+        if resumed {
+            per_ticket.resumed_dispatches += 1;
+        } else {
+            per_ticket.fresh_dispatches += 1;
+        }
+        usage_events.push((
+            subject,
+            event.state.clone().unwrap_or_default(),
+            event.timestamp_epoch_secs,
+            usage,
+            false,
+        ));
+    }
+
+    let board = read_board(workspace_root).unwrap_or_default();
+    activity.board = board
+        .into_iter()
+        .map(|entry| {
+            // One dispatch produces one `attempt` (or, for the QA verdict, one `review`) entry.
+            let reports_dispatch = matches!(
+                entry.kind,
+                prism_core::BoardKind::Attempt | prism_core::BoardKind::Review
+            );
+            let usage = if reports_dispatch {
+                let state_id = entry.state_id.clone().unwrap_or_default();
+                usage_events
+                    .iter_mut()
+                    .filter(|(subject, state, ts, _, taken)| {
+                        !*taken
+                            && *subject == entry.subject
+                            && (state_id.is_empty() || *state == state_id)
+                            && ts.abs_diff(entry.timestamp_epoch_secs) <= 5
+                    })
+                    .min_by_key(|(_, _, ts, _, _)| ts.abs_diff(entry.timestamp_epoch_secs))
+                    .map(|found| {
+                        found.4 = true;
+                        found.3.clone()
+                    })
+            } else {
+                None
+            };
+            BoardEntryView { entry, usage }
+        })
+        .collect();
+    activity
+}
+
+#[tauri::command]
+fn get_workspace_activity(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<WorkspaceActivity, String> {
+    let root = state.resolve_root(workspace_root)?;
+    Ok(collect_workspace_activity(&root))
+}
+
+/// Generate a project plan with the planning model (see `prism_core::plan_gen`). The planner runs
+/// in an empty scratch directory so it neither reads nor changes the workspace that is open.
+pub fn generate_workspace_project_plan(
+    workspace_root: &Path,
+    req: &GenerateProjectPlanRequest,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+) -> Result<GeneratedProjectPlan, String> {
+    generate_workspace_project_plan_with(workspace_root, req, false, progress)
+}
+
+/// [`generate_workspace_project_plan`]; `resume` continues from the stage results an earlier
+/// attempt for the same request left in the workspace. Prompts are read from the open
+/// workspace's own files, and a usage limit waits or falls back as in a run.
+pub fn generate_workspace_project_plan_with(
+    workspace_root: &Path,
+    req: &GenerateProjectPlanRequest,
+    resume: bool,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+) -> Result<GeneratedProjectPlan, String> {
+    let cfg = load_full_prism_config(workspace_root)?;
+    // Plan generation runs as role `planner`: `[roles.planner]` may name its own harness.
+    let planner = prism_core::planner_agent(&cfg);
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let adapter = registry
+        .cli_adapter(&planner.pair.harness)
+        .map_err(|e| e.to_string())?;
+    let scratch = ScratchDir::create()
+        .map_err(|e| format!("failed to create a scratch directory for the planner: {e}"))?;
+    let stage_dir = workspace_root.join(prism_core::PLAN_STAGE_REL_DIR);
+    prism_core::generate_plan_with(
+        &cfg,
+        adapter.as_ref(),
+        req,
+        scratch.path(),
+        DEFAULT_PLAN_PARALLELISM,
+        progress,
+        &prism_core::PlanOptions {
+            prompt_root: workspace_root,
+            stage_dir: Some(&stage_dir),
+            resume,
+            registry: Some(&registry),
+        },
+    )
+    .map_err(|e| {
+        format!("{e}. What was finished is kept; choose \"Continue\" to pick up from there.")
+    })
+}
+
+#[tauri::command]
+async fn generate_project_plan(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    request: GenerateProjectPlanRequest,
+    resume: Option<bool>,
+    workspace_root: Option<String>,
+) -> Result<GeneratedProjectPlan, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let resume = resume.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        generate_workspace_project_plan_with(&root, &request, resume, &|progress: PlanProgress| {
+            let _ = app.emit(
+                PLAN_PROGRESS_EVENT,
+                PlanProgressEvent {
+                    message: progress.describe(),
+                    progress,
+                },
+            );
+        })
+    })
+    .await
+    .map_err(|e| format!("plan generation task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn dispatch_planning_chat(
+    state: State<'_, AppState>,
+    prompt: String,
+    ticket_ids: Option<Vec<String>>,
+    context_kind: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<PlanningChatResponse, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let is_wizard_context = matches!(
+        context_kind.as_deref(),
+        Some("setup_wizard") | Some("discovery")
+    );
+    let queued_to_send: Vec<QueuedFeedbackItem> = if is_wizard_context {
+        Vec::new()
+    } else {
+        let map = state
+            .runtime_by_workspace
+            .lock()
+            .map_err(|_| "failed to lock runtime_by_workspace".to_string())?;
+        let queue = map
+            .get(&root)
+            .map(|r| r.feedback_queue.clone())
+            .unwrap_or_default();
+        queue
+            .into_iter()
+            .filter(|item| {
+                item.status == "queued"
+                    && match &ticket_ids {
+                        Some(ids) if !ids.is_empty() => ids.contains(&item.ticket_id),
+                        _ => true,
+                    }
+            })
+            .collect()
+    };
+
+    let bg_root = root.clone();
+    let bg_prompt = prompt.clone();
+    let bg_queue = queued_to_send.clone();
+    let bg_ctx = context_kind.clone();
+    let mut response = tauri::async_runtime::spawn_blocking(move || {
+        dispatch_workspace_planning_chat(&bg_root, &bg_prompt, &bg_queue, bg_ctx.as_deref())
+    })
+    .await
+    .map_err(|e| format!("planning chat task failed: {e}"))??;
+
+    let updated_queue = {
+        let mut map = state
+            .runtime_by_workspace
+            .lock()
+            .map_err(|_| "failed to lock runtime_by_workspace".to_string())?;
+        let runtime = map.entry(root).or_default();
+        for item in &mut runtime.feedback_queue {
+            if response.dispatched_feedback_ids.contains(&item.id) {
+                item.status = "dispatched".into();
+            }
+        }
+        runtime.feedback_queue.clone()
+    };
+    response.updated_queue = updated_queue;
+    Ok(response)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prompt and agent files (Settings)
+// ---------------------------------------------------------------------------------------------
+
+/// One prompt or agent file for the Settings editor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptFileContent {
+    pub path: String,
+    pub content: String,
+    /// The factory default, when PRISM has one for this file.
+    pub default_content: Option<String>,
+    /// Line diff against the factory default (`-` default, `+` this workspace); empty when equal.
+    pub diff: String,
+}
+
+fn prompt_file_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel = rel.trim().trim_start_matches("./").replace('\\', "/");
+    let allowed = (rel.starts_with(".prism/prompts/") || rel.starts_with(".prism/agents/"))
+        && rel.ends_with(".md")
+        && !rel.split('/').any(|part| part == ".." || part.is_empty());
+    if !allowed {
+        return Err(format!(
+            "`{rel}` is not a prompt or agent file (.prism/prompts/**.md or .prism/agents/*.md)"
+        ));
+    }
+    Ok(root.join(rel))
+}
+
+/// Every prompt and agent file with its status (`default` | `modified` | `missing` | `custom`).
+pub fn list_workspace_prompt_files(root: &Path) -> Vec<prism_core::prompts::PromptFileStatus> {
+    prism_core::prompts::ensure_files(root);
+    prism_core::prompts::list_files(root)
+}
+
+pub fn read_workspace_prompt_file(root: &Path, rel: &str) -> Result<PromptFileContent, String> {
+    let path = prompt_file_path(root, rel)?;
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    let def = prism_core::prompts::template_def(rel);
+    Ok(PromptFileContent {
+        path: rel.to_string(),
+        diff: def
+            .map(|d| prism_core::prompts::line_diff(d.default, &content))
+            .unwrap_or_default(),
+        default_content: def.map(|d| d.default.to_string()),
+        content,
+    })
+}
+
+pub fn save_workspace_prompt_file(
+    root: &Path,
+    rel: &str,
+    content: &str,
+) -> Result<PromptFileContent, String> {
+    let path = prompt_file_path(root, rel)?;
+    if content.trim().is_empty() {
+        return Err(
+            "An empty file would be replaced by the factory default; restore it instead.".into(),
+        );
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    read_workspace_prompt_file(root, rel)
+}
+
+/// Restore one file (or, with `None`, every file) to its factory default: the only action that
+/// replaces an edited file. Returns the files restored.
+pub fn restore_workspace_prompt_files(
+    root: &Path,
+    rel: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut restored = Vec::new();
+    match rel {
+        Some(rel) => {
+            let def = prism_core::prompts::template_def(rel)
+                .ok_or_else(|| format!("PRISM has no factory default for `{rel}`"))?;
+            prism_core::prompts::restore_default(root, def).map_err(|e| e.to_string())?;
+            restored.push(def.path.to_string());
+        }
+        None => {
+            for def in prism_core::prompts::TEMPLATES {
+                let current = std::fs::read_to_string(root.join(def.path)).ok();
+                if current.as_deref() != Some(def.default) {
+                    prism_core::prompts::restore_default(root, def).map_err(|e| e.to_string())?;
+                    restored.push(def.path.to_string());
+                }
+            }
+        }
+    }
+    Ok(restored)
+}
+
+#[tauri::command]
+fn list_prompt_files(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<Vec<prism_core::prompts::PromptFileStatus>, String> {
+    Ok(list_workspace_prompt_files(
+        &state.resolve_root(workspace_root)?,
+    ))
+}
+
+#[tauri::command]
+fn read_prompt_file(
+    state: State<'_, AppState>,
+    path: String,
+    workspace_root: Option<String>,
+) -> Result<PromptFileContent, String> {
+    read_workspace_prompt_file(&state.resolve_root(workspace_root)?, &path)
+}
+
+#[tauri::command]
+fn save_prompt_file(
+    state: State<'_, AppState>,
+    path: String,
+    content: String,
+    workspace_root: Option<String>,
+) -> Result<PromptFileContent, String> {
+    save_workspace_prompt_file(&state.resolve_root(workspace_root)?, &path, &content)
+}
+
+#[tauri::command]
+fn restore_prompt_files(
+    state: State<'_, AppState>,
+    path: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<Vec<String>, String> {
+    restore_workspace_prompt_files(&state.resolve_root(workspace_root)?, path.as_deref())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prerequisites
+// ---------------------------------------------------------------------------------------------
+
+/// Check the given prerequisites on this computer (the wizard, before a project exists) or, with
+/// `None`, the ones of the open workspace's plan.
+pub fn check_workspace_prerequisites(
+    root: &Path,
+    prerequisites: Option<Vec<prism_core::dag::Prerequisite>>,
+) -> Result<Vec<prism_core::PrerequisiteStatus>, String> {
+    match prerequisites {
+        None => prism_core::doctor(root).map_err(|e| e.to_string()),
+        Some(prerequisites) => {
+            let scratch = ScratchDir::create().map_err(|e| e.to_string())?;
+            let dag = TicketDag {
+                project_id: "check".into(),
+                project_name: "check".into(),
+                project_summary: String::new(),
+                domain_profile: None,
+                architectural_layers: Vec::new(),
+                output_layers: Vec::new(),
+                tickets: Vec::new(),
+                milestones: Vec::new(),
+                setup_commands: Vec::new(),
+                prerequisites,
+                ignore_patterns: Vec::new(),
+                conventions: Default::default(),
+            };
+            Ok(prism_core::check_prerequisites(
+                scratch.path(),
+                &dag,
+                &ShellCommandRunner,
+            ))
+        }
+    }
+}
+
+#[tauri::command]
+async fn check_prerequisites(
+    state: State<'_, AppState>,
+    prerequisites: Option<Vec<prism_core::dag::Prerequisite>>,
+    workspace_root: Option<String>,
+) -> Result<Vec<prism_core::PrerequisiteStatus>, String> {
+    let root = state.resolve_root(workspace_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        check_workspace_prerequisites(&root, prerequisites)
+    })
+    .await
+    .map_err(|e| format!("prerequisite check failed: {e}"))?
+}
+
+// ---------------------------------------------------------------------------------------------
+// Window size and position (a per-user preference, never part of a project)
+// ---------------------------------------------------------------------------------------------
+
+/// Where the window was when it was last closed (logical pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+/// The "Window" settings, kept in the app's own configuration folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPrefs {
+    #[serde(default = "default_window_width")]
+    pub default_width: u32,
+    #[serde(default = "default_window_height")]
+    pub default_height: u32,
+    /// Reopen where and as large as the window was closed.
+    #[serde(default = "yes")]
+    pub remember_geometry: bool,
+    /// Reopen maximised when it was closed maximised.
+    #[serde(default)]
+    pub reopen_maximized: bool,
+    #[serde(default)]
+    pub last: Option<SavedGeometry>,
+}
+
+pub const MIN_WINDOW_WIDTH: u32 = 1024;
+pub const MIN_WINDOW_HEIGHT: u32 = 640;
+
+fn default_window_width() -> u32 {
+    1920
+}
+fn default_window_height() -> u32 {
+    1080
+}
+fn yes() -> bool {
+    true
+}
+
+impl Default for WindowPrefs {
+    fn default() -> Self {
+        Self {
+            default_width: default_window_width(),
+            default_height: default_window_height(),
+            remember_geometry: true,
+            reopen_maximized: false,
+            last: None,
+        }
+    }
+}
+
+/// A monitor's usable area in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Where and how large the window opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+/// Decide the opening geometry.
+///
+/// A remembered geometry is used when it still fits on one of the monitors. Otherwise the window
+/// opens at the default size, centred on the primary monitor; when that monitor's usable area
+/// is no larger than the default size in either direction, it opens at about 85% of the area, so
+/// PRISM never fills the screen on its own. The size never goes below the minimum, and the
+/// window is maximised only when the user asked for that and closed it maximised.
+pub fn initial_window_placement(
+    prefs: &WindowPrefs,
+    monitors: &[ScreenArea],
+    primary: usize,
+) -> WindowPlacement {
+    let fits = |g: &SavedGeometry| {
+        g.width >= MIN_WINDOW_WIDTH
+            && g.height >= MIN_WINDOW_HEIGHT
+            && monitors.iter().any(|m| {
+                g.x >= m.x
+                    && g.y >= m.y
+                    && g.x as i64 + g.width as i64 <= m.x as i64 + m.width as i64
+                    && g.y as i64 + g.height as i64 <= m.y as i64 + m.height as i64
+            })
+    };
+    let maximized = prefs.remember_geometry
+        && prefs.reopen_maximized
+        && prefs.last.is_some_and(|g| g.maximized);
+    if let Some(saved) = prefs.last.filter(|g| prefs.remember_geometry && fits(g)) {
+        return WindowPlacement {
+            x: saved.x,
+            y: saved.y,
+            width: saved.width,
+            height: saved.height,
+            maximized,
+        };
+    }
+    let fallback = ScreenArea {
+        x: 0,
+        y: 0,
+        width: prefs.default_width,
+        height: prefs.default_height,
+    };
+    let screen = monitors
+        .get(primary)
+        .or_else(|| monitors.first())
+        .copied()
+        .unwrap_or(fallback);
+    let wanted_w = prefs.default_width.max(MIN_WINDOW_WIDTH);
+    let wanted_h = prefs.default_height.max(MIN_WINDOW_HEIGHT);
+    let (width, height) = if screen.width <= wanted_w || screen.height <= wanted_h {
+        (
+            (screen.width as u64 * 85 / 100) as u32,
+            (screen.height as u64 * 85 / 100) as u32,
+        )
+    } else {
+        (wanted_w, wanted_h)
+    };
+    // Never below the minimum, never larger than the screen itself.
+    let width = width
+        .max(MIN_WINDOW_WIDTH)
+        .min(screen.width.max(MIN_WINDOW_WIDTH));
+    let height = height
+        .max(MIN_WINDOW_HEIGHT)
+        .min(screen.height.max(MIN_WINDOW_HEIGHT));
+    WindowPlacement {
+        x: screen.x + (screen.width.saturating_sub(width) / 2) as i32,
+        y: screen.y + (screen.height.saturating_sub(height) / 2) as i32,
+        width,
+        height,
+        maximized,
+    }
+}
+
+pub fn load_window_prefs(path: &Path) -> WindowPrefs {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_window_prefs(path: &Path, prefs: &WindowPrefs) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+    std::fs::write(path, format!("{body}\n")).map_err(|e| e.to_string())
+}
+
+fn window_prefs_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("window.json"))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_window_prefs(app: tauri::AppHandle) -> Result<WindowPrefs, String> {
+    Ok(load_window_prefs(&window_prefs_path(&app)?))
+}
+
+#[tauri::command]
+fn set_window_prefs(app: tauri::AppHandle, prefs: WindowPrefs) -> Result<WindowPrefs, String> {
+    let path = window_prefs_path(&app)?;
+    // The remembered geometry is the app's to keep; Settings only changes the choices.
+    let mut next = prefs;
+    next.default_width = next.default_width.max(MIN_WINDOW_WIDTH);
+    next.default_height = next.default_height.max(MIN_WINDOW_HEIGHT);
+    next.last = load_window_prefs(&path).last;
+    save_window_prefs(&path, &next)?;
+    Ok(next)
+}
+
+/// Size, place and show the main window when the app starts.
+fn place_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let prefs = window_prefs_path(app)
+        .map(|p| load_window_prefs(&p))
+        .unwrap_or_default();
+    let area = |m: &tauri::Monitor| {
+        let scale = m.scale_factor().max(0.1);
+        ScreenArea {
+            x: (m.position().x as f64 / scale).round() as i32,
+            y: (m.position().y as f64 / scale).round() as i32,
+            width: (m.size().width as f64 / scale).round() as u32,
+            height: (m.size().height as f64 / scale).round() as u32,
+        }
+    };
+    let monitors = window.available_monitors().unwrap_or_default();
+    let primary_name = window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .and_then(|m| m.name().cloned());
+    let primary = monitors
+        .iter()
+        .position(|m| m.name().cloned() == primary_name)
+        .unwrap_or(0);
+    let areas: Vec<ScreenArea> = monitors.iter().map(area).collect();
+    let placement = initial_window_placement(&prefs, &areas, primary);
+    let _ = window.set_size(tauri::LogicalSize::new(
+        placement.width as f64,
+        placement.height as f64,
+    ));
+    let _ = window.set_position(tauri::LogicalPosition::new(
+        placement.x as f64,
+        placement.y as f64,
+    ));
+    if placement.maximized {
+        let _ = window.maximize();
+    }
+    let _ = window.show();
+}
+
+/// Remember where the window is as it closes.
+fn remember_window_geometry(window: &tauri::Window) {
+    let app = window.app_handle();
+    let Ok(path) = window_prefs_path(app) else {
+        return;
+    };
+    let mut prefs = load_window_prefs(&path);
+    if !prefs.remember_geometry {
+        return;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let maximized = window.is_maximized().unwrap_or(false);
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+        return;
+    };
+    // A maximised window keeps the last normal geometry for the next non-maximised start.
+    let normal = match (maximized, prefs.last) {
+        (true, Some(previous)) => previous,
+        _ => SavedGeometry {
+            x: (position.x as f64 / scale).round() as i32,
+            y: (position.y as f64 / scale).round() as i32,
+            width: (size.width as f64 / scale).round() as u32,
+            height: (size.height as f64 / scale).round() as u32,
+            maximized: false,
+        },
+    };
+    prefs.last = Some(SavedGeometry {
+        maximized,
+        ..normal
+    });
+    let _ = save_window_prefs(&path, &prefs);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let root = resolve_workspace_root();
+    tauri::Builder::default()
+        .manage(AppState::new(root))
+        .invoke_handler(tauri::generate_handler![
+            load_dag_workspace,
+            list_workspaces,
+            open_workspace,
+            create_project_workspace,
+            generate_project_plan,
+            load_full_config,
+            save_full_config,
+            list_agent_specs,
+            save_agent_spec,
+            list_workspace_files,
+            read_workspace_file,
+            write_workspace_file,
+            get_git_status_and_diff,
+            override_ticket_model,
+            list_available_models,
+            check_model_endpoint,
+            queue_ticket_feedback,
+            set_launch_mode,
+            launch_workspace_app,
+            start_execution_run,
+            pause_execution_run,
+            resolve_escalation,
+            resolve_milestone,
+            assign_ticket,
+            submit_ticket,
+            decide_ticket_gate,
+            list_prompt_files,
+            read_prompt_file,
+            save_prompt_file,
+            restore_prompt_files,
+            check_prerequisites,
+            get_window_prefs,
+            set_window_prefs,
+            post_board_comment,
+            get_workspace_activity,
+            get_run_state,
+            dispatch_planning_chat,
+            update_standup_review_config,
+            generate_standup_review
+        ])
+        .setup(|app| {
+            place_main_window(app.handle());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                remember_window_geometry(window);
+            }
+            // Closing the last window ends the app: stop the agents before the process goes.
+            if matches!(event, tauri::WindowEvent::Destroyed)
+                && window.app_handle().webview_windows().len() <= 1
+            {
+                shutdown_agents();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building PRISM Tauri application")
+        .run(|_app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                // No agent outlives the app.
+                shutdown_agents();
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prism_core::{ModelAssignment, ReleaseMilestone, Ticket, TransitionPolicy};
+    use std::time::SystemTime;
+
+    fn temp_workspace(prefix: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "prism-desktop-{prefix}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn loads_sample_acrobat_dag_and_computes_waves() {
+        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace parent")
+            .to_path_buf();
+
+        let snapshot = build_workspace_snapshot(&workspace_root, None, LaunchMode::Stable, vec![])
+            .expect("snapshot loads");
+
+        assert_eq!(snapshot.dag.project_id, "acrobat-reader-clone");
+        assert_eq!(snapshot.waves.len(), 5);
+        assert_eq!(snapshot.waves[0], vec!["T01"]);
+        assert_eq!(snapshot.waves[2], vec!["T03", "T04", "T05"]);
+        assert_eq!(snapshot.ready_ticket_ids, vec!["T05"]);
+        assert_eq!(
+            snapshot.active_stable_tag.as_deref(),
+            Some("prism-stable-v0.1.0")
+        );
+        assert_eq!(snapshot.config.chrome_budget_px, 120);
+    }
+
+    #[test]
+    fn overrides_ticket_model_in_temp_workspace() {
+        let temp_dir = temp_workspace("override");
+        let prism_dir = temp_dir.join(".prism");
+        std::fs::create_dir_all(&prism_dir).unwrap();
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        std::fs::copy(
+            repo_root.join(".prism").join("tickets-dag.json"),
+            prism_dir.join("tickets-dag.json"),
+        )
+        .unwrap();
+
+        let updated = apply_model_override(&temp_dir, "T05", "claude-sonnet", None).unwrap();
+        let t05 = updated.tickets.iter().find(|t| t.id == "T05").unwrap();
+        assert_eq!(t05.model_assignment.model, "claude-sonnet");
+        assert!(t05.model_assignment.user_override);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn updates_standup_review_config_in_prism_config_toml() {
+        let temp_dir = temp_workspace("standup-cfg");
+        let prism_dir = temp_dir.join(".prism");
+        std::fs::create_dir_all(&prism_dir).unwrap();
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        std::fs::copy(
+            repo_root.join("prism.config.toml"),
+            temp_dir.join("prism.config.toml"),
+        )
+        .unwrap();
+        std::fs::copy(
+            repo_root.join(".prism").join("tickets-dag.json"),
+            prism_dir.join("tickets-dag.json"),
+        )
+        .unwrap();
+
+        let next = StandupReviewConfig {
+            enabled: true,
+            tts_engine: "mock".into(),
+            tts_voice: "af_bella".into(),
+            output_dir: ".prism/reviews".into(),
+            require_all_milestone_slices: true,
+        };
+        apply_standup_review_config(&temp_dir, next.clone()).unwrap();
+
+        let snapshot = build_workspace_snapshot(&temp_dir, None, LaunchMode::Stable, vec![])
+            .expect("snapshot reloads");
+        assert_eq!(snapshot.config.standup_review, next);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn full_prism_config_round_trip_persistence() {
+        let temp_dir = temp_workspace("full-config");
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        std::fs::copy(
+            repo_root.join("prism.config.toml"),
+            temp_dir.join("prism.config.toml"),
+        )
+        .unwrap();
+
+        let mut cfg = load_full_prism_config(&temp_dir).unwrap();
+        cfg.harness.active = "claude".into();
+        cfg.harness.skills = vec!["prism-orchestrator-cli".into(), "grill-me".into()];
+        cfg.harness.mcp_servers = vec!["filesystem".into(), "git-audit".into()];
+        cfg.context_limits.insert("claude-opus".into(), 180_000);
+        cfg.state_machines.planning.policy = TransitionPolicy::NextPreviousOnly;
+        cfg.state_machines.implementation.policy = TransitionPolicy::ToAny;
+        cfg.standup_review = Some(StandupReviewConfig {
+            enabled: true,
+            tts_engine: "mock".into(),
+            tts_voice: "af_nova".into(),
+            output_dir: ".prism/reviews-test".into(),
+            require_all_milestone_slices: false,
+        });
+
+        save_full_prism_config(&temp_dir, &cfg).unwrap();
+        let reloaded = load_full_prism_config(&temp_dir).unwrap();
+
+        assert_eq!(reloaded.harness.active, "claude");
+        assert_eq!(
+            reloaded.harness.skills,
+            vec!["prism-orchestrator-cli", "grill-me"]
+        );
+        assert_eq!(
+            reloaded.harness.mcp_servers,
+            vec!["filesystem", "git-audit"]
+        );
+        assert_eq!(reloaded.context_limits.get("claude-opus"), Some(&180_000));
+        assert_eq!(
+            reloaded.state_machines.planning.policy,
+            TransitionPolicy::NextPreviousOnly
+        );
+        assert_eq!(
+            reloaded.state_machines.implementation.policy,
+            TransitionPolicy::ToAny
+        );
+        let standup = reloaded.standup_review.expect("standup preserved");
+        assert!(standup.enabled);
+        assert_eq!(standup.tts_voice, "af_nova");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn reads_and_writes_agent_specs_and_blocks_traversal() {
+        let temp_dir = temp_workspace("agents");
+        let agents_dir = temp_dir.join(".prism").join("agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join("implementer.md"),
+            "# Implementer\nInitial.\n",
+        )
+        .unwrap();
+
+        let specs = read_agent_spec_files(&temp_dir).unwrap();
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].relative_path, ".prism/agents/implementer.md");
+
+        let updated = write_agent_spec_file(
+            &temp_dir,
+            ".prism/agents/implementer.md",
+            "# Implementer\nUpdated spec.\n",
+        )
+        .unwrap();
+        assert!(updated.content.contains("Updated spec."));
+
+        // Reject path traversal outside .prism/agents
+        let err = write_agent_spec_file(&temp_dir, "../escape.md", "# Bad").unwrap_err();
+        assert!(err.contains("traversal") || err.contains(".prism/agents/"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    fn make_req(root: &Path, id: &str, name: &str, harness: &str) -> CreateProjectRequest {
+        CreateProjectRequest {
+            workspace_root: root.display().to_string(),
+            project_id: id.into(),
+            project_name: name.into(),
+            harness: harness.into(),
+            planning_model: "claude-opus".into(),
+            execution_model: None,
+            skills: vec!["prism-orchestrator-cli".into(), "grill-me".into()],
+            mcp_servers: vec!["filesystem".into()],
+            generic_prompt_due_diligence: true,
+            prd_markdown: format!("# PRD — {name}\n\nInitial specification.\n"),
+            qa_required_commands: None,
+            launch_config: None,
+            test_strategy: TestStrategy::default(),
+            run_without_asking: false,
+            e2e_vision_model: None,
+            advisor_model: None,
+            planning_calls: Vec::new(),
+            dag: TicketDag {
+                project_id: id.into(),
+                project_name: name.into(),
+                project_summary: String::new(),
+                domain_profile: Some("ui_ux_app".into()),
+                architectural_layers: vec!["Core".into(), "UI".into()],
+                output_layers: vec!["UI".into()],
+                tickets: vec![Ticket {
+                    id: "S01".into(),
+                    title: format!("{name} bootstrap slice"),
+                    description: "End-to-end vertical slice".into(),
+                    status: TicketStatus::InProgress,
+                    depends_on: vec![],
+                    layers_impacted: vec!["Core".into(), "UI".into()],
+                    implementation_state: "make_it_green".into(),
+                    model_assignment: ModelAssignment {
+                        model: "claude-haiku".into(),
+                        rationale: "Smallest-model-first".into(),
+                        user_override: false,
+                        context_tokens: 18_000,
+                    },
+                    worktree_branch: None,
+                    milestone_id: Some("m1".into()),
+                    assignee: Default::default(),
+                    acceptance_criteria: Vec::new(),
+                    owned_paths: Vec::new(),
+                    gate_commands: Vec::new(),
+                    requires: Vec::new(),
+                }],
+                milestones: vec![ReleaseMilestone {
+                    id: "m1".into(),
+                    version: "v0.1.0".into(),
+                    label: "MVP".into(),
+                    required_tickets: vec!["S01".into()],
+                    vision_e2e_passed: false,
+                    stable_git_tag: None,
+                    standup_review_artifact: None,
+                }],
+                conventions: Default::default(),
+                prerequisites: Vec::new(),
+                ignore_patterns: Vec::new(),
+                setup_commands: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn creates_and_summarizes_isolated_multi_project_workspaces() {
+        let ws_a = temp_workspace("ws-a");
+        let ws_b = temp_workspace("ws-b");
+
+        let snap_a =
+            initialize_project_workspace(&make_req(&ws_a, "proj-a", "Alpha App", "opencode"))
+                .unwrap();
+        let snap_b =
+            initialize_project_workspace(&make_req(&ws_b, "proj-b", "Beta CLI", "claude")).unwrap();
+
+        assert_eq!(snap_a.dag.project_id, "proj-a");
+        assert_eq!(snap_b.dag.project_id, "proj-b");
+        assert_eq!(snap_a.config.active_harness, "opencode");
+        assert_eq!(snap_b.config.active_harness, "claude");
+
+        let sum_a = summarize_workspace(&ws_a, true).unwrap();
+        let sum_b = summarize_workspace(&ws_b, false).unwrap();
+        // A new project always starts queued in the machine's first state, whatever the request held.
+        assert_eq!(sum_a.active_phase, "Planning");
+        assert_eq!(snap_a.dag.tickets[0].status, TicketStatus::Queued);
+        assert_eq!(snap_a.dag.tickets[0].implementation_state, "implement");
+        assert_eq!(sum_a.total_tickets, 1);
+        assert!(sum_a.is_active);
+        assert!(!sum_b.is_active);
+        assert_eq!(sum_b.active_harness, "claude");
+
+        let _ = std::fs::remove_dir_all(&ws_a);
+        let _ = std::fs::remove_dir_all(&ws_b);
+    }
+
+    #[test]
+    fn reads_workspace_files_and_collects_git_diff_and_tags() {
+        let temp_dir = temp_workspace("git-diff");
+
+        let run_git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(&temp_dir)
+                .status()
+                .expect("git command runs");
+            assert!(status.success(), "git {:?} failed", args);
+        };
+
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "prism@example.com"]);
+        run_git(&["config", "user.name", "PRISM Test"]);
+
+        std::fs::create_dir_all(temp_dir.join("src")).unwrap();
+        std::fs::write(
+            temp_dir.join("src/main.rs"),
+            "fn main() {\n    println!(\"v1\");\n}\n",
+        )
+        .unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "initial"]);
+        run_git(&["tag", "prism-stable-v0.1.0"]);
+
+        // Modify file to produce a git status entry and unified diff
+        std::fs::write(
+            temp_dir.join("src/main.rs"),
+            "fn main() {\n    println!(\"v2\");\n}\n",
+        )
+        .unwrap();
+
+        let files = collect_workspace_files(&temp_dir).unwrap();
+        assert!(files.iter().any(|f| f.relative_path == "src/main.rs"));
+
+        let file_content = read_workspace_file_safe(&temp_dir, "src/main.rs").unwrap();
+        assert_eq!(file_content.language, "rust");
+        assert!(file_content.content.contains("v2"));
+
+        // Ensure traversal is blocked
+        assert!(read_workspace_file_safe(&temp_dir, "../etc/passwd").is_err());
+
+        let report = collect_git_diff_report(&temp_dir).unwrap();
+        assert!(report
+            .status_entries
+            .iter()
+            .any(|e| e.path == "src/main.rs"));
+        assert_eq!(report.diff_files.len(), 1);
+        assert_eq!(report.diff_files[0].path, "src/main.rs");
+        assert!(report.diff_files[0]
+            .lines
+            .iter()
+            .any(|l| l.kind == "removed" && l.content.contains("v1")));
+        assert!(report.diff_files[0]
+            .lines
+            .iter()
+            .any(|l| l.kind == "added" && l.content.contains("v2")));
+        assert_eq!(report.stable_tags, vec!["prism-stable-v0.1.0".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn enforces_effective_model_policy_in_apply_model_override_and_snapshot() {
+        let temp_dir = temp_workspace("model-policy");
+        let prism_dir = temp_dir.join(".prism");
+        std::fs::create_dir_all(&prism_dir).unwrap();
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        std::fs::copy(
+            repo_root.join("prism.config.toml"),
+            temp_dir.join("prism.config.toml"),
+        )
+        .unwrap();
+        std::fs::copy(
+            repo_root.join(".prism").join("tickets-dag.json"),
+            prism_dir.join("tickets-dag.json"),
+        )
+        .unwrap();
+
+        // Configure strict allowlist + denylist in prism.config.toml
+        let mut cfg = load_full_prism_config(&temp_dir).unwrap();
+        let mut models = cfg.models_config();
+        models.allowed = vec![
+            "claude-sonnet-5.5".into(),
+            "inkling-2-mini".into(),
+            "claude-haiku".into(),
+        ];
+        models.denied = vec!["claude-haiku".into()];
+        cfg.models = Some(models);
+        save_full_prism_config(&temp_dir, &cfg).unwrap();
+
+        // Snapshot exposes only (discovered ∩ allowed) − denied
+        let snapshot = build_workspace_snapshot(&temp_dir, None, LaunchMode::Stable, vec![])
+            .expect("snapshot loads");
+        assert_eq!(
+            snapshot.config.available_models,
+            vec![
+                "claude-sonnet-5.5".to_string(),
+                "inkling-2-mini".to_string()
+            ]
+        );
+        assert_eq!(
+            snapshot
+                .config
+                .model_aliases
+                .get("fast")
+                .map(String::as_str),
+            Some("inkling-2-mini")
+        );
+
+        // Denied model rejected with clear error
+        let denied_err = apply_model_override(&temp_dir, "T05", "claude-haiku", None).unwrap_err();
+        assert!(
+            denied_err.contains("denied") || denied_err.contains("rejected"),
+            "unexpected error: {denied_err}"
+        );
+
+        // Out-of-allowlist model rejected
+        let not_allowed_err =
+            apply_model_override(&temp_dir, "T05", "claude-opus", None).unwrap_err();
+        assert!(
+            not_allowed_err.contains("not permitted") || not_allowed_err.contains("rejected"),
+            "unexpected error: {not_allowed_err}"
+        );
+
+        // Logical tier alias ("fast") resolves cleanly to allowed endpoint model ("inkling-2-mini")
+        let updated = apply_model_override(&temp_dir, "T05", "fast", None).unwrap();
+        let t05 = updated.tickets.iter().find(|t| t.id == "T05").unwrap();
+        assert_eq!(t05.model_assignment.model, "inkling-2-mini");
+        assert!(t05.model_assignment.user_override);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+}
+
+#[cfg(test)]
+mod phase3_tests {
+    use super::*;
+    use prism_core::{
+        append_board_entry, shutdown_requested, BoardKind, ModelAssignment, ReleaseMilestone,
+        RunLock, StateRole, Ticket,
+    };
+
+    fn temp_workspace(prefix: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "prism-desktop-p3-{prefix}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn ticket(id: &str, status: TicketStatus) -> Ticket {
+        Ticket {
+            id: id.into(),
+            title: format!("Slice {id}"),
+            description: "A slice".into(),
+            status,
+            depends_on: vec![],
+            layers_impacted: vec!["Core".into(), "UI".into()],
+            implementation_state: "make_it_red".into(),
+            model_assignment: ModelAssignment {
+                model: "small-model".into(),
+                rationale: "fast".into(),
+                user_override: false,
+                context_tokens: 0,
+            },
+            worktree_branch: None,
+            milestone_id: Some("m1".into()),
+            assignee: Default::default(),
+            acceptance_criteria: vec!["It works".into()],
+            owned_paths: vec![format!("src/{id}")],
+            gate_commands: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    fn request(root: &Path, harness: &str) -> CreateProjectRequest {
+        CreateProjectRequest {
+            workspace_root: root.display().to_string(),
+            project_id: "p3".into(),
+            project_name: "Phase 3".into(),
+            harness: harness.into(),
+            planning_model: "big-model".into(),
+            execution_model: Some("small-model".into()),
+            skills: vec![],
+            mcp_servers: vec![],
+            generic_prompt_due_diligence: true,
+            prd_markdown: "# Spec\n".into(),
+            qa_required_commands: Some(vec!["run-checks".into(), "run-e2e".into()]),
+            launch_config: None,
+            test_strategy: TestStrategy::E2eOnly,
+            run_without_asking: true,
+            e2e_vision_model: None,
+            advisor_model: None,
+            planning_calls: vec![PlanningCall {
+                label: "outline".into(),
+                model: "big-model".into(),
+                usage: TokenUsage {
+                    input_tokens: 900,
+                    output_tokens: 100,
+                    dispatches: 1,
+                    ..TokenUsage::default()
+                },
+            }],
+            dag: TicketDag {
+                project_id: "p3".into(),
+                project_name: "Phase 3".into(),
+                project_summary: String::new(),
+                domain_profile: Some("cli_script".into()),
+                architectural_layers: vec!["Core".into(), "UI".into()],
+                output_layers: vec!["UI".into()],
+                tickets: vec![
+                    ticket("T01", TicketStatus::Verified),
+                    ticket("T02", TicketStatus::InProgress),
+                ],
+                milestones: vec![ReleaseMilestone {
+                    id: "m1".into(),
+                    version: "v0.1.0".into(),
+                    label: "MVP".into(),
+                    required_tickets: vec!["T01".into(), "T02".into()],
+                    vision_e2e_passed: false,
+                    stable_git_tag: None,
+                    standup_review_artifact: None,
+                }],
+                conventions: Default::default(),
+                prerequisites: Vec::new(),
+                ignore_patterns: Vec::new(),
+                setup_commands: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn project_creation_writes_an_unattended_ready_workspace() {
+        let template = temp_workspace("template");
+        let ws = temp_workspace("create");
+        // A template workspace with an outdated milestone verifier and a custom extra spec.
+        std::fs::create_dir_all(template.join(".prism/agents")).unwrap();
+        std::fs::write(
+            template.join(".prism/agents/vision-e2e.md"),
+            "# Old\nregress to make_it_green; 120 px chrome budget\n",
+        )
+        .unwrap();
+        std::fs::write(template.join(".prism/agents/my-extra.md"), "# Extra\n").unwrap();
+
+        let snapshot =
+            initialize_project_workspace_with_template(&request(&ws, "claude"), Some(&template))
+                .unwrap();
+        // Never the request's states or statuses: always queued in the machine's first state.
+        assert!(snapshot
+            .dag
+            .tickets
+            .iter()
+            .all(|t| t.status == TicketStatus::Queued && t.implementation_state == "implement"));
+
+        let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
+        assert_eq!(cfg.harness.active, "claude");
+        assert_eq!(
+            cfg.harness.claude_permission_mode.as_deref(),
+            Some("bypassPermissions")
+        );
+        assert_eq!(cfg.planning.test_strategy, TestStrategy::E2eOnly);
+        let states = &cfg.state_machines.implementation.states;
+        assert_eq!(states[0].id, "implement");
+        let qa = states.iter().find(|s| s.has_role(StateRole::Qa)).unwrap();
+        assert_eq!(qa.model.as_deref(), Some("planning"));
+        assert_eq!(qa.required_commands, vec!["run-checks", "run-e2e"]);
+        let aliases = cfg.models_config().aliases;
+        assert_eq!(
+            aliases.get("planning").map(String::as_str),
+            Some("big-model")
+        );
+        assert_eq!(aliases.get("fast").map(String::as_str), Some("small-model"));
+        assert_eq!(
+            aliases.get("e2e_vision").map(String::as_str),
+            Some("big-model")
+        );
+        assert!(cfg.runner.is_some());
+        cfg.validate(&ws).expect("agent specs are in place");
+
+        let verifier = std::fs::read_to_string(ws.join(".prism/agents/vision-e2e.md")).unwrap();
+        assert!(verifier.contains("release verifier"), "{verifier}");
+        assert!(!verifier.contains("make_it_green") && !verifier.contains("120"));
+        assert!(ws.join(".prism/agents/e2e-implementer.md").is_file());
+        assert!(ws.join(".prism/agents/my-extra.md").is_file());
+
+        // The planner's tokens are in the new workspace's usage.
+        let activity = collect_workspace_activity(&ws);
+        assert_eq!(activity.usage_by_role["planner"].total_tokens(), 1000);
+        assert_eq!(activity.usage_by_model["big-model"].dispatches, 1);
+
+        // `acceptEdits` when the user did not allow unattended commands; tdd starts in its first state.
+        let ws2 = temp_workspace("create-tdd");
+        let mut req = request(&ws2, "claude");
+        req.run_without_asking = false;
+        req.test_strategy = TestStrategy::Tdd;
+        let snapshot = initialize_project_workspace(&req).unwrap();
+        assert!(snapshot
+            .dag
+            .tickets
+            .iter()
+            .all(|t| t.implementation_state == "make_it_red"));
+        let cfg = PrismConfig::load_from_file(ws2.join("prism.config.toml")).unwrap();
+        assert_eq!(
+            cfg.harness.claude_permission_mode.as_deref(),
+            Some("acceptEdits")
+        );
+        for dir in [template, ws, ws2] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn summarize_counts_superseded_tickets_as_done() {
+        let ws = temp_workspace("summary");
+        initialize_project_workspace(&request(&ws, "claude")).unwrap();
+        let dag_path = ws.join(".prism/tickets-dag.json");
+        let mut dag = TicketDag::load_from_file(&dag_path).unwrap();
+        dag.tickets[0].status = TicketStatus::Superseded;
+        dag.tickets[1].status = TicketStatus::Verified;
+        dag.save_to_file(&dag_path).unwrap();
+        let summary = summarize_workspace(&ws, true).unwrap();
+        assert_eq!(summary.verified_tickets, 2);
+        assert_eq!(summary.active_phase, "Verified");
+        let _ = std::fs::remove_dir_all(ws);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_commands_refuse_symlink_escapes_and_protected_directories() {
+        let base = temp_workspace("paths");
+        let ws = base.join("ws");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(ws.join(".prism/agents")).unwrap();
+        std::fs::create_dir_all(ws.join(".prism/state")).unwrap();
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join(".prism/agents/out")).unwrap();
+        std::os::unix::fs::symlink(outside.join("spec.md"), ws.join(".prism/agents/evil.md"))
+            .unwrap();
+
+        // Ordinary files work, including ones in new directories.
+        let written = write_workspace_file_safe(&ws, "src/new/main.txt", "hello").unwrap();
+        assert_eq!(written.relative_path, "src/new/main.txt");
+        assert_eq!(
+            read_workspace_file_safe(&ws, "src/new/main.txt")
+                .unwrap()
+                .content,
+            "hello"
+        );
+
+        // Through a symlink that leaves the workspace: refused for writes and reads.
+        let err = write_workspace_file_safe(&ws, "link/pwned.txt", "x").unwrap_err();
+        assert!(err.contains("outside the workspace"), "{err}");
+        assert!(!outside.join("pwned.txt").exists());
+        assert!(read_workspace_file_safe(&ws, "link/secret.txt").is_err());
+        assert!(write_workspace_file_safe(&ws, "../outside/pwned.txt", "x").is_err());
+        assert!(write_workspace_file_safe(&ws, "/tmp/pwned.txt", "x").is_err());
+
+        // git's data and PRISM's run state are never written by the editor.
+        assert!(write_workspace_file_safe(&ws, ".git/config", "x").is_err());
+        assert!(write_workspace_file_safe(&ws, ".git/hooks/pre-commit", "x").is_err());
+        assert!(write_workspace_file_safe(&ws, ".prism/state/run-state.json", "{}").is_err());
+        assert!(!ws.join(".git/config").exists());
+        assert!(write_workspace_file_safe(&ws, ".prism/launch.json", "{}").is_ok());
+
+        // Agent specs: same containment check.
+        assert!(write_agent_spec_file(&ws, ".prism/agents/ok.md", "# ok").is_ok());
+        assert!(write_agent_spec_file(&ws, ".prism/agents/out/spec.md", "# bad").is_err());
+        assert!(write_agent_spec_file(&ws, ".prism/agents/evil.md", "# bad").is_err());
+        assert!(!outside.join("spec.md").exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn start_reports_already_running_without_touching_state() {
+        let ws = temp_workspace("already");
+        initialize_project_workspace(&request(&ws, "claude")).unwrap();
+        let state_path = ws.join(".prism/state/run-state.json");
+        let before = std::fs::read(&state_path).unwrap();
+
+        // This test process holds the run lock: a run is active.
+        let lock = RunLock::acquire(&ws).unwrap();
+        let result = start_workspace_run(&ws, 2, Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(!result.started);
+        assert!(result.already_running);
+        assert_eq!(result.active_pid, Some(std::process::id()));
+        assert!(result.message.contains("already active"));
+        assert_ne!(result.state.status, RunStatus::Running);
+        assert_eq!(
+            std::fs::read(&state_path).unwrap(),
+            before,
+            "state untouched"
+        );
+
+        // A failure report is never written over an active run either.
+        record_run_failure(&ws, &RunnerError::InvalidMaxParallel);
+        record_run_failure(&ws, &RunnerError::AlreadyRunning { pid: 1 });
+        assert_eq!(std::fs::read(&state_path).unwrap(), before);
+
+        // Pause, resolve, assign and comments are requests while a run is active.
+        let paused = pause_workspace_run(&ws).unwrap();
+        assert!(!paused.applied && paused.run_active);
+        assert!(paused.message.contains("requested"));
+        let assigned = assign_workspace_ticket(&ws, "T01", None).unwrap();
+        assert!(!assigned.applied);
+        let comment = post_workspace_board_comment(&ws, "T01", "please keep it small").unwrap();
+        assert!(!comment.applied);
+        let milestone = resolve_workspace_milestone(&ws, "m1", "go on").unwrap();
+        assert!(!milestone.applied);
+        assert_eq!(std::fs::read(&state_path).unwrap(), before);
+        let activity = collect_workspace_activity(&ws);
+        assert_eq!(activity.active_run_pid, Some(std::process::id()));
+        assert_eq!(activity.pending_requests, 4);
+        assert!(activity.board.is_empty(), "the comment waits in the inbox");
+        drop(lock);
+
+        // With no run active the same commands apply at once.
+        assert!(
+            post_workspace_board_comment(&ws, "", "hello everyone")
+                .unwrap()
+                .applied
+        );
+        let activity = collect_workspace_activity(&ws);
+        assert_eq!(activity.board.len(), 1);
+        assert_eq!(activity.board[0].entry.subject, "general");
+        assert_eq!(activity.board[0].entry.author_role, "human");
+        let assigned = assign_workspace_ticket(&ws, "T01", None).unwrap();
+        assert!(assigned.applied, "{}", assigned.message);
+        let dag = TicketDag::load_from_file(ws.join(".prism/tickets-dag.json")).unwrap();
+        assert_eq!(dag.tickets[0].assignee, prism_core::Assignee::Human);
+        assert!(post_workspace_board_comment(&ws, "T01", "  ").is_err());
+        assert!(submit_workspace_ticket(&ws, "T01", " ").is_err());
+        let _ = std::fs::remove_dir_all(ws);
+    }
+
+    #[test]
+    fn start_failures_are_reported_and_never_leave_the_status_running() {
+        // 1. Unusable configuration: the call fails with the reason and writes nothing.
+        let broken = temp_workspace("broken-config");
+        std::fs::write(broken.join("prism.config.toml"), "this is = not [valid").unwrap();
+        let err = start_workspace_run(&broken, 2, Arc::new(AtomicBool::new(false))).unwrap_err();
+        assert!(err.contains("could not start"), "{err}");
+        assert!(!broken.join(".prism/state").exists());
+
+        // 2. Unknown harness: same.
+        let ws = temp_workspace("bad-harness");
+        initialize_project_workspace(&request(&ws, "claude")).unwrap();
+        let cfg_path = ws.join("prism.config.toml");
+        let mut cfg = PrismConfig::load_from_file(&cfg_path).unwrap();
+        cfg.harness.active = "custom".into();
+        cfg.harness.binary_path = Some("/bin/false".into());
+        cfg.save_to_file(&cfg_path).unwrap();
+
+        // 3. The run itself fails (the DAG on disk is invalid): an error event is recorded and the
+        //    status is truthful. A shutdown requested earlier (window closed) is cleared first.
+        let dag_path = ws.join(".prism/tickets-dag.json");
+        let mut dag = TicketDag::load_from_file(&dag_path).unwrap();
+        let state_before = load_or_init_workspace_run_state(&ws).unwrap();
+        dag.tickets[1].depends_on = vec!["T99".into()];
+        dag.save_to_file(&dag_path).unwrap();
+        save_run_state(&ws, &state_before).unwrap();
+
+        assert_eq!(shutdown_agents(), 0);
+        assert!(shutdown_requested());
+        let pause = Arc::new(AtomicBool::new(true));
+        let result = start_workspace_run(&ws, 2, pause.clone()).unwrap();
+        assert!(result.started && !result.already_running);
+        assert_eq!(result.state.status, RunStatus::Running);
+        assert!(
+            !shutdown_requested(),
+            "a new run clears an old shutdown request"
+        );
+        assert!(!pause.load(Ordering::SeqCst));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let final_state = loop {
+            let state = load_run_state(&ws).unwrap().unwrap();
+            if state.events.iter().any(|e| e.event_type == "error") {
+                break state;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no error event recorded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_eq!(final_state.status, RunStatus::Blocked);
+        let error = final_state
+            .events
+            .iter()
+            .find(|e| e.event_type == "error")
+            .unwrap();
+        assert!(
+            error.message.contains("The run stopped with an error"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("T99"), "{}", error.message);
+        assert!(active_run_pid(&ws).is_none());
+        let log = std::fs::read_to_string(events_log_path(&ws)).unwrap();
+        assert!(log.contains("The run stopped with an error"));
+        for dir in [broken, ws] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn activity_matches_dispatch_usage_to_board_entries_and_sums_per_ticket() {
+        let ws = temp_workspace("activity");
+        initialize_project_workspace(&request(&ws, "claude")).unwrap();
+        let mut state = load_or_init_workspace_run_state(&ws).unwrap();
+        let usage = |tokens: u64| TokenUsage {
+            input_tokens: tokens,
+            dispatches: 1,
+            cost_micro_usd: tokens,
+            ..TokenUsage::default()
+        };
+        let mut push = |ticket: &str, state_id: &str, tokens: u64, resumed: bool| {
+            let event = RunEvent {
+                config: None,
+                timestamp_epoch_secs: now_secs(),
+                ticket_id: Some(ticket.into()),
+                milestone_id: None,
+                event_type: "usage".into(),
+                state: Some(state_id.into()),
+                model: Some("small-model".into()),
+                command: None,
+                exit_code: None,
+                tokens: Some(tokens as usize),
+                usage: Some(usage(tokens)),
+                estimated: false,
+                session: Some(prism_core::SessionUse {
+                    resumed,
+                    idle_secs: resumed.then_some(10),
+                    session_id: Some("s".into()),
+                }),
+                agent: None,
+                message: "used".into(),
+            };
+            record_event(&ws, &mut state, event).unwrap();
+        };
+        push("T01", "implement", 5000, false);
+        push("T01", "perform_qa", 700, false);
+        push("T01", "implement", 300, true);
+        push("T02", "implement", 40, false);
+
+        let post = |subject: &str, kind: BoardKind, role: &str, state_id: &str| {
+            append_board_entry(
+                &ws,
+                BoardEntry::new(subject, kind, role, "did things").state(state_id),
+            )
+            .unwrap();
+        };
+        post("T01", BoardKind::Attempt, "implement", "implement");
+        post("T01", BoardKind::Gate, "orchestrator", "perform_qa");
+        post("T01", BoardKind::Review, "qa", "perform_qa");
+        post("T01", BoardKind::Attempt, "implement", "implement");
+        post("T02", BoardKind::Comment, "human", "");
+
+        let activity = collect_workspace_activity(&ws);
+        let tokens: Vec<Option<u64>> = activity
+            .board
+            .iter()
+            .map(|e| e.usage.as_ref().map(TokenUsage::total_tokens))
+            .collect();
+        // Each dispatch's usage goes to exactly one entry; gates and comments carry none.
+        assert_eq!(tokens[1], None);
+        assert_eq!(tokens[2], Some(700));
+        assert_eq!(tokens[4], None);
+        let mut attempts = vec![tokens[0].unwrap(), tokens[3].unwrap()];
+        attempts.sort_unstable();
+        assert_eq!(attempts, vec![300, 5000]);
+
+        let t01 = &activity.by_ticket["T01"];
+        assert_eq!(t01.usage.total_tokens(), 6000);
+        assert_eq!((t01.fresh_dispatches, t01.resumed_dispatches), (2, 1));
+        assert_eq!(activity.by_ticket["T02"].usage.total_tokens(), 40);
+        assert_eq!(activity.resumed.dispatches, 1);
+        // The planner call recorded at creation is a fresh dispatch as well.
+        assert_eq!(activity.fresh.dispatches, 4);
+        assert_eq!(activity.active_run_pid, None);
+        let json = serde_json::to_value(&activity.board[2]).unwrap();
+        assert_eq!(
+            json["kind"], "review",
+            "entry fields are flattened for the UI"
+        );
+        assert_eq!(json["usage"]["input_tokens"], 700);
+        let _ = std::fs::remove_dir_all(ws);
+    }
+
+    /// A temp workspace with the repo's config and sample DAG.
+    fn phase4_workspace(prefix: &str) -> PathBuf {
+        let ws = temp_workspace(prefix);
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        std::fs::create_dir_all(ws.join(".prism")).unwrap();
+        std::fs::copy(
+            repo_root.join(".prism").join("tickets-dag.json"),
+            ws.join(".prism").join("tickets-dag.json"),
+        )
+        .unwrap();
+        std::fs::copy(
+            repo_root.join("prism.config.toml"),
+            ws.join("prism.config.toml"),
+        )
+        .unwrap();
+        ws
+    }
+
+    #[test]
+    fn gate_decisions_reach_the_core_and_a_rejection_needs_a_note() {
+        let ws = phase4_workspace("gate");
+        // Park T05 at a human gate, as the runner does.
+        let mut state = load_or_init_workspace_run_state(&ws).unwrap();
+        {
+            let ts = state.tickets.get_mut("T05").unwrap();
+            let current = ts.state_machine.current_index;
+            ts.state_machine.states[current].kind = Some(prism_core::StepKind::HumanGate);
+            ts.status = TicketStatus::AwaitingHuman;
+            ts.awaiting_approval = Some(ts.state_machine.states[current].id.clone());
+        }
+        save_run_state(&ws, &state).unwrap();
+
+        let err = decide_workspace_ticket_gate(&ws, "T05", false, "  ").unwrap_err();
+        assert!(err.contains("what should change"), "{err}");
+        // A ticket that is not at a gate is refused by the core, with its reason.
+        let err = decide_workspace_ticket_gate(&ws, "T06", true, "").unwrap_err();
+        assert!(err.contains("not waiting for approval"), "{err}");
+
+        let result = decide_workspace_ticket_gate(&ws, "T05", true, "fine").unwrap();
+        assert!(result.applied && !result.run_active);
+        assert!(result.message.contains("approved"));
+        let ts = &result.state.tickets["T05"];
+        assert_eq!(ts.status, TicketStatus::InProgress);
+        assert!(ts.awaiting_approval.is_none());
+        let decision = ts
+            .gate_decision
+            .as_ref()
+            .expect("the runner acts on it next");
+        assert!(decision.approved);
+        assert_eq!(decision.note, "fine");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn settings_round_trip_roles_and_fallbacks_and_activity_reports_harness_usage() {
+        let ws = phase4_workspace("agents");
+        // What the Settings screen sends: the whole config as JSON, "wait" spelled "none".
+        let mut json = serde_json::to_value(load_full_prism_config(&ws).unwrap()).unwrap();
+        json["roles"] = serde_json::json!({
+            "implement": { "harness": "claude", "model": "claude-haiku-5-5", "fallback": null },
+            "qa": { "harness": "claude", "model": "claude-sonnet-5", "fallback": "none" },
+            "planner": {
+                "harness": null,
+                "model": "planning",
+                "fallback": { "harness": "opencode", "model": "inkling-2-mini" }
+            }
+        });
+        json["fallbacks"] = serde_json::json!([
+            {
+                "harness": "claude",
+                "model": "claude-haiku-5-5",
+                "to": { "harness": "opencode", "model": "claude-agent/claude-haiku-5-5" }
+            },
+            { "harness": "opencode", "model": "claude-agent/claude-haiku-5-5", "to": "none" }
+        ]);
+        let config: PrismConfig = serde_json::from_value(json).unwrap();
+        save_full_prism_config(&ws, &config).unwrap();
+
+        let saved = load_full_prism_config(&ws).unwrap();
+        assert_eq!(saved.roles, config.roles);
+        assert_eq!(saved.fallbacks, config.fallbacks);
+        assert_eq!(
+            saved.roles["qa"].fallback,
+            Some(prism_core::FallbackTarget::None)
+        );
+        assert!(saved.roles["planner"].harness.is_none());
+        let text = std::fs::read_to_string(ws.join("prism.config.toml")).unwrap();
+        assert!(text.contains("[roles.implement]") && text.contains("[[fallbacks]]"));
+        // Back to the UI the same way.
+        let back = serde_json::to_value(&saved).unwrap();
+        assert_eq!(back["roles"]["qa"]["fallback"], "none");
+        assert_eq!(back["fallbacks"][1]["to"], "none");
+        assert_eq!(back["fallbacks"][0]["to"]["harness"], "opencode");
+
+        // Activity carries the per-harness totals and the fallback share for the usage panel.
+        let mut state = load_or_init_workspace_run_state(&ws).unwrap();
+        let usage = TokenUsage {
+            input_tokens: 900,
+            output_tokens: 100,
+            dispatches: 1,
+            ..TokenUsage::default()
+        };
+        state.usage_by_model.insert("m".into(), usage.clone());
+        state
+            .usage_by_harness
+            .insert("opencode".into(), usage.clone());
+        state.usage_on_fallback = usage.clone();
+        save_run_state(&ws, &state).unwrap();
+        let activity = collect_workspace_activity(&ws);
+        assert_eq!(activity.usage_by_harness["opencode"], usage);
+        assert_eq!(activity.usage_on_fallback.dispatches, 1);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn the_window_opens_at_the_default_size_centred_and_never_fills_the_screen_by_itself() {
+        let prefs = WindowPrefs::default();
+        assert_eq!((prefs.default_width, prefs.default_height), (1920, 1080));
+        assert!(prefs.remember_geometry && !prefs.reopen_maximized);
+        let screen = |w, h| ScreenArea {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+
+        // Larger screens: the default size, centred.
+        for (w, h) in [(2560, 1440), (3840, 2160)] {
+            let p = initial_window_placement(&prefs, &[screen(w, h)], 0);
+            assert_eq!((p.width, p.height), (1920, 1080));
+            assert_eq!(
+                (p.x, p.y),
+                (((w - 1920) / 2) as i32, ((h - 1080) / 2) as i32)
+            );
+            assert!(!p.maximized);
+        }
+        // A 1920x1080 screen or smaller: about 85% of it, with a margin all round.
+        let p = initial_window_placement(&prefs, &[screen(1920, 1080)], 0);
+        assert_eq!((p.width, p.height), (1632, 918));
+        assert_eq!((p.x, p.y), (144, 81));
+        let p = initial_window_placement(&prefs, &[screen(1366, 768)], 0);
+        assert_eq!((p.width, p.height), (1161, 652));
+        // Never below the minimum, never maximised on its own.
+        let p = initial_window_placement(&prefs, &[screen(1100, 700)], 0);
+        assert_eq!((p.width, p.height), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT));
+        assert!(!p.maximized);
+        // The primary monitor is used, wherever it sits.
+        let second = ScreenArea {
+            x: 2560,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        };
+        let p = initial_window_placement(&prefs, &[screen(2560, 1440), second], 1);
+        assert_eq!((p.x, p.y), (2560 + 960, 540));
+
+        // A remembered geometry is used while it fits on a monitor...
+        let saved = SavedGeometry {
+            x: 3000,
+            y: 100,
+            width: 1400,
+            height: 900,
+            maximized: true,
+        };
+        let remembered = WindowPrefs {
+            last: Some(saved),
+            ..WindowPrefs::default()
+        };
+        let p = initial_window_placement(&remembered, &[screen(2560, 1440), second], 0);
+        assert_eq!((p.x, p.y, p.width, p.height), (3000, 100, 1400, 900));
+        assert!(
+            !p.maximized,
+            "closing maximised does not reopen maximised unless asked"
+        );
+        // ...falls back to the default, centred, when that monitor is gone...
+        let p = initial_window_placement(&remembered, &[screen(2560, 1440)], 0);
+        assert_eq!((p.x, p.y, p.width, p.height), (320, 180, 1920, 1080));
+        // ...and is ignored when the user turned remembering off.
+        let forget = WindowPrefs {
+            remember_geometry: false,
+            ..remembered.clone()
+        };
+        let p = initial_window_placement(&forget, &[screen(2560, 1440), second], 0);
+        assert_eq!((p.width, p.height), (1920, 1080));
+        // Reopen maximised only when asked and it was closed maximised.
+        let asked = WindowPrefs {
+            reopen_maximized: true,
+            ..remembered
+        };
+        assert!(initial_window_placement(&asked, &[screen(2560, 1440), second], 0).maximized);
+
+        // The preference file is the app's own, and Settings never loses the remembered place.
+        let dir = temp_workspace("window-prefs");
+        let path = dir.join("nested").join("window.json");
+        assert_eq!(load_window_prefs(&path), WindowPrefs::default());
+        save_window_prefs(&path, &asked).unwrap();
+        assert_eq!(load_window_prefs(&path), asked);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompt_files_are_listed_edited_diffed_and_restored_only_on_request() {
+        let ws = phase4_workspace("prompt-files");
+        let files = list_workspace_prompt_files(&ws);
+        let frame = ".prism/prompts/slice/frame.md";
+        let status = |files: &[prism_core::prompts::PromptFileStatus], path: &str| {
+            files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap()
+                .status
+                .clone()
+        };
+        assert_eq!(status(&files, frame), "default");
+        assert!(files.iter().any(|f| f.group == "agents"));
+        assert!(files.iter().any(|f| f.group == "notes"));
+
+        let original = read_workspace_prompt_file(&ws, frame).unwrap();
+        assert!(original.diff.is_empty());
+        assert_eq!(
+            original.default_content.as_deref(),
+            Some(original.content.as_str())
+        );
+        let edited = original.content.replace("\ntask:\n", "\n# Our task\n");
+        let saved = save_workspace_prompt_file(&ws, frame, &edited).unwrap();
+        assert!(saved.diff.contains("+ # Our task") && saved.diff.contains("- task:"));
+        assert_eq!(status(&list_workspace_prompt_files(&ws), frame), "modified");
+        // Listing (which populates what is missing) never touches an edited file.
+        assert_eq!(std::fs::read_to_string(ws.join(frame)).unwrap(), edited);
+
+        assert!(save_workspace_prompt_file(&ws, frame, "  ").is_err());
+        assert!(save_workspace_prompt_file(&ws, "../outside.md", "x").is_err());
+        assert!(read_workspace_prompt_file(&ws, "prism.config.toml").is_err());
+        assert!(read_workspace_prompt_file(&ws, ".prism/prompts/../../etc/x.md").is_err());
+
+        assert_eq!(
+            restore_workspace_prompt_files(&ws, Some(frame)).unwrap(),
+            vec![frame.to_string()]
+        );
+        assert_eq!(status(&list_workspace_prompt_files(&ws), frame), "default");
+        save_workspace_prompt_file(&ws, frame, &edited).unwrap();
+        save_workspace_prompt_file(&ws, ".prism/prompts/shared/rules.md", "mine\n").unwrap();
+        let restored = restore_workspace_prompt_files(&ws, None).unwrap();
+        assert!(restored.contains(&frame.to_string()));
+        assert!(restored.contains(&".prism/prompts/shared/rules.md".to_string()));
+        assert!(restore_workspace_prompt_files(&ws, Some(".prism/agents/mine.md")).is_err());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn the_default_configuration_names_nobodys_own_models_or_machines() {
+        let text = serde_json::to_string(&default_prism_config()).unwrap();
+        for personal in ["ts.net", "tailnet", "inkling", "dev-harness", "http"] {
+            assert!(
+                !text.to_lowercase().contains(personal),
+                "default config still contains `{personal}`:\n{text}"
+            );
+        }
+        assert!(default_models_config().endpoints.is_empty());
+        assert!(default_models_config().aliases.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_project_defaults_to_claude_with_the_stronger_and_faster_models() {
+        let cfg = default_prism_config();
+        assert_eq!(cfg.harness.active, "claude");
+        assert_eq!(cfg.planning.default_model, "claude-sonnet-5-5");
+        assert_eq!(cfg.planning.default_execution_model, "claude-haiku-5-5");
+        // The browser preview mirrors these in one TypeScript file; keep it in step.
+        let ts = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src/api/starterDefaults.ts"),
+        )
+        .unwrap();
+        for value in [
+            prism_core::STARTER_HARNESS,
+            prism_core::STARTER_PLANNING_MODEL,
+            prism_core::STARTER_EXECUTION_MODEL,
+        ] {
+            assert!(
+                ts.contains(&format!("'{value}'")),
+                "starterDefaults.ts lacks {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn prerequisites_are_checked_before_a_project_exists() {
+        let ws = temp_workspace("prereq");
+        let statuses = check_workspace_prerequisites(
+            &ws,
+            Some(vec![
+                prism_core::dag::Prerequisite {
+                    name: "shell".into(),
+                    check: "true".into(),
+                    install_hint: String::new(),
+                },
+                prism_core::dag::Prerequisite {
+                    name: "unobtainium".into(),
+                    check: "false".into(),
+                    install_hint: "Get it from the vendor.".into(),
+                },
+            ]),
+        )
+        .unwrap();
+        assert!(statuses[0].present && !statuses[1].present);
+        assert!(prism_core::describe_missing_prerequisites(&statuses)
+            .contains("unobtainium is not installed. Get it from the vendor."));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+}

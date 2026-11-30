@@ -1,0 +1,1 @@
+QA sent {{ticket.id}} back {{rounds}} times without it passing (limit {{max_rounds}}); another round was not dispatched. Last review: {{last_failure}}

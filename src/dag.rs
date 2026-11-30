@@ -1,0 +1,685 @@
+use crate::config::ModelsConfig;
+use crate::harness::validate_model_selection;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use thiserror::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketStatus {
+    Queued,
+    InProgress,
+    InQa,
+    Verified,
+    Blocked,
+    /// A human-assigned ticket whose worktree is ready and waits for `prism ticket submit`. Not
+    /// terminal and not blocked: the run carries on with other tickets.
+    AwaitingHuman,
+    /// Retired by the planner: split into replacement tickets. Terminal; never scheduled, and it
+    /// never blocks a dependent or a milestone.
+    Superseded,
+}
+
+impl TicketStatus {
+    /// True for a ticket that needs no further work (`verified` or `superseded`).
+    pub fn is_done(&self) -> bool {
+        matches!(self, TicketStatus::Verified | TicketStatus::Superseded)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TicketStatus::Queued => "queued",
+            TicketStatus::InProgress => "in_progress",
+            TicketStatus::InQa => "in_qa",
+            TicketStatus::Verified => "verified",
+            TicketStatus::Blocked => "blocked",
+            TicketStatus::AwaitingHuman => "awaiting_human",
+            TicketStatus::Superseded => "superseded",
+        }
+    }
+}
+
+/// Who does a ticket's implementation work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Assignee {
+    /// The model in the ticket's `model_assignment` (the default).
+    #[default]
+    Model,
+    /// A person: PRISM prepares the worktree and waits for `prism ticket submit`; QA, the required
+    /// commands, the merge gate and the merge still run as for any ticket.
+    Human,
+}
+
+impl Assignee {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Assignee::Model => "model",
+            Assignee::Human => "human",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelAssignment {
+    /// Assigned model identifier (defaults to smallest capable, e.g., "claude-haiku").
+    pub model: String,
+    /// Human-readable explanation shown on Kanban card hover.
+    pub rationale: String,
+    /// True if manually reassigned by the user (e.g., promoting a project skeleton to Sonnet).
+    #[serde(default)]
+    pub user_override: bool,
+    /// Estimated or actual active context tokens for this slice.
+    #[serde(default)]
+    pub context_tokens: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseMilestone {
+    pub id: String,
+    pub version: String,
+    pub label: String,
+    /// Ticket IDs that must reach Verified before this user-usable release lands.
+    pub required_tickets: Vec<String>,
+    /// True once Vision E2E / E2E gates pass and the commit is tagged for Stable Launch mode.
+    #[serde(default)]
+    pub vision_e2e_passed: bool,
+    pub stable_git_tag: Option<String>,
+    /// Optional path to the generated automated stand-up review reel artifact.
+    #[serde(default)]
+    pub standup_review_artifact: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ticket {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub status: TicketStatus,
+    /// IDs of tickets that must be Verified before this ticket can start.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// Architectural layers impacted by this thin vertical slice (for the Separation of Concerns Matrix).
+    /// Must include the output/UI/contract layer (never purely horizontal).
+    pub layers_impacted: Vec<String>,
+    /// Current state ID inside the Implementation State Machine.
+    pub implementation_state: String,
+    pub model_assignment: ModelAssignment,
+    /// Isolated git worktree branch name (e.g., "prism/slice-02-tile-renderer").
+    pub worktree_branch: Option<String>,
+    /// Optional milestone ID this ticket contributes to.
+    pub milestone_id: Option<String>,
+    /// Who implements the ticket: the assigned model (default) or a human.
+    #[serde(default)]
+    pub assignee: Assignee,
+    /// What must be true for the slice to be done (at most 3), each verifiable by an end-to-end
+    /// test through the real user-facing surface.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_criteria: Vec<String>,
+    /// Files and directories the slice expects to create or modify, so slices that run in
+    /// parallel do not collide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned_paths: Vec<String>,
+    /// Checks this slice owns (planner-written). When present they replace the merge-gate
+    /// state's `required_commands` for this ticket's review step; the full gate still runs
+    /// before the merge and at the milestone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gate_commands: Vec<String>,
+    /// Names of [`TicketDag::prerequisites`] this slice cannot be built without. While one is
+    /// missing on this computer the ticket waits for the person instead of failing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+}
+
+/// A tool that must already be installed on the computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prerequisite {
+    pub name: String,
+    /// Command that exits 0 when the tool is present.
+    #[serde(default)]
+    pub check: String,
+    /// One plain sentence telling a non-developer how to get it.
+    #[serde(default)]
+    pub install_hint: String,
+}
+
+/// The layout the plan fixed once for the whole project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conventions {
+    #[serde(default)]
+    pub source_roots: Vec<String>,
+    #[serde(default)]
+    pub module_naming: String,
+    #[serde(default)]
+    pub test_location: String,
+    #[serde(default)]
+    pub test_naming: String,
+    #[serde(default)]
+    pub entry_points: Vec<String>,
+    /// Files many slices touch; tickets that own one must be ordered by dependency.
+    #[serde(default)]
+    pub shared_files: Vec<String>,
+}
+
+impl Conventions {
+    pub fn is_empty(&self) -> bool {
+        self == &Conventions::default()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TicketDag {
+    pub project_id: String,
+    pub project_name: String,
+    /// What the product is and who it is for (at most two sentences), written by the planner and
+    /// given to every agent. Older plans have none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_summary: String,
+    /// Workspace domain profile: "ui_ux_app" | "cli_script" | "tui_app" | "library_full_repo" | "library_spec_only".
+    #[serde(default)]
+    pub domain_profile: Option<String>,
+    /// Ordered high-level architectural layers (columns in the Vertical Slices Matrix).
+    /// Example: ["Database / FS", "PDF Parser", "Core Logic", "UI / Interaction"].
+    pub architectural_layers: Vec<String>,
+    /// The designated output/interaction layer name(s) that every vertical slice should reach.
+    pub output_layers: Vec<String>,
+    pub tickets: Vec<Ticket>,
+    #[serde(default)]
+    pub milestones: Vec<ReleaseMilestone>,
+    /// Idempotent, project-local commands PRISM runs once in every new worktree before its first
+    /// dispatch and in the milestone checkout (install project dependencies, generate code).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_commands: Vec<String>,
+    /// Tools that must already be installed (`prism doctor` checks them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<Prerequisite>,
+    /// Build output, caches and bytecode of the chosen stack, written into the project's
+    /// `.gitignore` next to PRISM's own entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_patterns: Vec<String>,
+    /// The layout convention the plan fixed.
+    #[serde(default, skip_serializing_if = "Conventions::is_empty")]
+    pub conventions: Conventions,
+}
+
+#[derive(Debug, Error)]
+pub enum DagLoadError {
+    #[error("failed to read ticket DAG file '{path}': {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse ticket DAG JSON '{path}': {source}")]
+    Parse {
+        path: String,
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum DagError {
+    #[error("architectural_layers must not be empty")]
+    EmptyArchitecturalLayers,
+    #[error("output_layers must not be empty")]
+    EmptyOutputLayers,
+    #[error("output layer '{0}' is not listed in architectural_layers")]
+    UnknownOutputLayer(String),
+    #[error("duplicate ticket id '{0}'")]
+    DuplicateTicketId(String),
+    #[error("ticket '{ticket}' depends on unknown ticket '{dependency}'")]
+    UnknownDependency { ticket: String, dependency: String },
+    #[error("cycle detected in ticket DAG involving '{0}'")]
+    CycleDetected(String),
+    #[error("ticket '{ticket}' references unknown architectural layer '{layer}'")]
+    UnknownLayer { ticket: String, layer: String },
+    #[error("ticket '{0}' is purely horizontal (does not reach any designated output layer)")]
+    NotVerticalSlice(String),
+    #[error("ticket '{ticket}' uses disallowed or unavailable model '{model}': {reason}")]
+    DisallowedModel {
+        ticket: String,
+        model: String,
+        reason: String,
+    },
+}
+
+impl TicketDag {
+    /// The project summary agents are given: the planner's, or the project name for plans that
+    /// have none.
+    pub fn summary_for_prompts(&self) -> &str {
+        let summary = self.project_summary.trim();
+        if summary.is_empty() {
+            self.project_name.trim()
+        } else {
+            summary
+        }
+    }
+
+    /// Resolve the workspace `domain_profile` with `"ui_ux_app"` as the default.
+    pub fn resolved_domain_profile(&self) -> &str {
+        self.domain_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("ui_ux_app")
+    }
+
+    /// Atomically save a TicketDag JSON file to disk with pretty formatting.
+    pub fn save_to_file(&self, path: impl AsRef<Path>) -> Result<(), DagLoadError> {
+        let path_ref = path.as_ref();
+        let display = path_ref.display().to_string();
+        let serialized =
+            serde_json::to_string_pretty(self).map_err(|source| DagLoadError::Parse {
+                path: display.clone(),
+                source,
+            })?;
+        // Temp file + rename: a concurrent reader never sees a truncated or half-written DAG.
+        crate::fs_util::atomic_write(path_ref, format!("{serialized}\n").as_bytes()).map_err(
+            |source| DagLoadError::Io {
+                path: display,
+                source,
+            },
+        )
+    }
+
+    /// Load a TicketDag JSON file from disk.
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, DagLoadError> {
+        let path_ref = path.as_ref();
+        let display = path_ref.display().to_string();
+        let raw = std::fs::read_to_string(path_ref).map_err(|source| DagLoadError::Io {
+            path: display.clone(),
+            source,
+        })?;
+        serde_json::from_str(&raw).map_err(|source| DagLoadError::Parse {
+            path: display,
+            source,
+        })
+    }
+
+    /// Programmatic structural validation: checks layers, IDs, dependencies, acyclicity, and vertical-slice invariant.
+    pub fn validate(&self) -> Result<(), DagError> {
+        if self.architectural_layers.is_empty() {
+            return Err(DagError::EmptyArchitecturalLayers);
+        }
+        if self.output_layers.is_empty() {
+            return Err(DagError::EmptyOutputLayers);
+        }
+
+        let mut by_id: HashMap<&str, &Ticket> = HashMap::new();
+        let known_layers: HashSet<&str> = self
+            .architectural_layers
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
+        let output_layers: HashSet<&str> = self.output_layers.iter().map(|s| s.as_str()).collect();
+
+        for output_layer in &self.output_layers {
+            if !known_layers.contains(output_layer.as_str()) {
+                return Err(DagError::UnknownOutputLayer(output_layer.clone()));
+            }
+        }
+
+        for t in &self.tickets {
+            if by_id.insert(t.id.as_str(), t).is_some() {
+                return Err(DagError::DuplicateTicketId(t.id.clone()));
+            }
+            for layer in &t.layers_impacted {
+                if !known_layers.contains(layer.as_str()) {
+                    return Err(DagError::UnknownLayer {
+                        ticket: t.id.clone(),
+                        layer: layer.clone(),
+                    });
+                }
+            }
+            if !t
+                .layers_impacted
+                .iter()
+                .any(|l| output_layers.contains(l.as_str()))
+            {
+                return Err(DagError::NotVerticalSlice(t.id.clone()));
+            }
+        }
+
+        for t in &self.tickets {
+            for dep in &t.depends_on {
+                if !by_id.contains_key(dep.as_str()) {
+                    return Err(DagError::UnknownDependency {
+                        ticket: t.id.clone(),
+                        dependency: dep.clone(),
+                    });
+                }
+            }
+        }
+
+        // Cycle check via topological wave computation
+        self.compute_parallel_waves()?;
+        Ok(())
+    }
+
+    /// Programmatic structural validation PLUS deterministic `[models]` policy enforcement.
+    /// Rejects any ticket whose model (after logical tier alias resolution) is denied, not
+    /// allowed by `[models].allowed`, or absent from the effective selectable model pool.
+    pub fn validate_with_policy(
+        &self,
+        models_config: &ModelsConfig,
+        discovered_or_effective_models: &[String],
+    ) -> Result<(), DagError> {
+        self.validate()?;
+        let effective_pool = models_config.compute_effective_pool(discovered_or_effective_models);
+        for ticket in &self.tickets {
+            if let Err(err) = validate_model_selection(
+                models_config,
+                &effective_pool,
+                crate::config::split_harness_model(&ticket.model_assignment.model).1,
+            ) {
+                return Err(DagError::DisallowedModel {
+                    ticket: ticket.id.clone(),
+                    model: ticket.model_assignment.model.clone(),
+                    reason: err.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns all Queued tickets whose dependencies are all Verified (safe to spawn in parallel
+    /// worktrees). A `superseded` dependency never blocks: its replacements carry the work.
+    pub fn ready_tickets(&self) -> Vec<&Ticket> {
+        let verified: HashSet<&str> = self
+            .tickets
+            .iter()
+            .filter(|t| t.status.is_done())
+            .map(|t| t.id.as_str())
+            .collect();
+
+        self.tickets
+            .iter()
+            .filter(|t| {
+                t.status == TicketStatus::Queued
+                    && t.depends_on.iter().all(|d| verified.contains(d.as_str()))
+            })
+            .collect()
+    }
+
+    /// Groups tickets into execution waves (Wave 0, Wave 1, ...) for the Gantt / Dependency Timeline view.
+    pub fn compute_parallel_waves(&self) -> Result<Vec<Vec<String>>, DagError> {
+        let mut in_degree: HashMap<&str, usize> = HashMap::new();
+        let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+
+        for t in &self.tickets {
+            in_degree.insert(t.id.as_str(), t.depends_on.len());
+            for dep in &t.depends_on {
+                dependents
+                    .entry(dep.as_str())
+                    .or_default()
+                    .push(t.id.as_str());
+            }
+        }
+
+        let mut waves: Vec<Vec<String>> = Vec::new();
+        let mut processed = 0usize;
+
+        while processed < self.tickets.len() {
+            let mut current_wave: Vec<&str> = in_degree
+                .iter()
+                .filter(|(_, &deg)| deg == 0)
+                .map(|(&id, _)| id)
+                .collect();
+            current_wave.sort_unstable();
+
+            if current_wave.is_empty() {
+                let stuck = in_degree
+                    .keys()
+                    .next()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                return Err(DagError::CycleDetected(stuck));
+            }
+
+            for &id in &current_wave {
+                in_degree.remove(id);
+                if let Some(children) = dependents.get(id) {
+                    for &child in children {
+                        if let Some(deg) = in_degree.get_mut(child) {
+                            *deg -= 1;
+                        }
+                    }
+                }
+            }
+
+            processed += current_wave.len();
+            waves.push(current_wave.into_iter().map(String::from).collect());
+        }
+
+        Ok(waves)
+    }
+
+    /// True when every ticket is `verified` or `superseded`.
+    pub fn all_tickets_done(&self) -> bool {
+        self.tickets.iter().all(|t| t.status.is_done())
+    }
+
+    /// True when every milestone that has required tickets has passed its end-to-end check.
+    pub fn all_milestones_passed(&self) -> bool {
+        self.milestones
+            .iter()
+            .all(|m| m.required_tickets.is_empty() || m.vision_e2e_passed)
+    }
+
+    /// True when all of a milestone's required tickets are done and at least one is `verified`.
+    pub fn milestone_ready_for_e2e(&self, milestone: &ReleaseMilestone) -> bool {
+        let status_of = |id: &str| self.tickets.iter().find(|t| t.id == id).map(|t| t.status);
+        !milestone.required_tickets.is_empty()
+            && milestone
+                .required_tickets
+                .iter()
+                .all(|id| status_of(id).is_some_and(|s| s.is_done()))
+            && milestone
+                .required_tickets
+                .iter()
+                .any(|id| status_of(id) == Some(TicketStatus::Verified))
+    }
+
+    /// Deterministic git worktree branch name for a ticket.
+    pub fn worktree_branch_for(ticket_id: &str) -> String {
+        let clean: String = ticket_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        format!("prism/wt-{clean}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_ticket(id: &str, deps: Vec<&str>, layers: Vec<&str>, status: TicketStatus) -> Ticket {
+        Ticket {
+            id: id.into(),
+            title: format!("Ticket {id}"),
+            description: "Thin vertical slice".into(),
+            status,
+            depends_on: deps.into_iter().map(String::from).collect(),
+            layers_impacted: layers.into_iter().map(String::from).collect(),
+            implementation_state: "make_it_red".into(),
+            model_assignment: ModelAssignment {
+                model: "claude-haiku".into(),
+                rationale: "Small bounded slice".into(),
+                user_override: false,
+                context_tokens: 32_000,
+            },
+            worktree_branch: Some(TicketDag::worktree_branch_for(id)),
+            milestone_id: Some("v0.2".into()),
+            assignee: Assignee::Model,
+            acceptance_criteria: Vec::new(),
+            owned_paths: Vec::new(),
+            gate_commands: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn computes_parallel_waves_and_ready_tickets() {
+        let dag = TicketDag {
+            project_id: "acrobat-clone".into(),
+            project_name: "Acrobat Reader Clone".into(),
+            project_summary: String::new(),
+            domain_profile: Some("ui_ux_app".into()),
+            architectural_layers: vec!["FS".into(), "Parser".into(), "UI".into()],
+            output_layers: vec!["UI".into()],
+            tickets: vec![
+                sample_ticket("T01", vec![], vec!["FS", "UI"], TicketStatus::Verified),
+                sample_ticket(
+                    "T02",
+                    vec!["T01"],
+                    vec!["FS", "Parser", "UI"],
+                    TicketStatus::Queued,
+                ),
+                sample_ticket(
+                    "T03",
+                    vec!["T01"],
+                    vec!["Parser", "UI"],
+                    TicketStatus::Queued,
+                ),
+                sample_ticket("T04", vec!["T02", "T03"], vec!["UI"], TicketStatus::Queued),
+            ],
+            milestones: vec![],
+            conventions: Default::default(),
+            prerequisites: Vec::new(),
+            ignore_patterns: Vec::new(),
+            setup_commands: Vec::new(),
+        };
+
+        dag.validate().unwrap();
+        let waves = dag.compute_parallel_waves().unwrap();
+        assert_eq!(
+            waves,
+            vec![
+                vec!["T01".to_string()],
+                vec!["T02".to_string(), "T03".to_string()],
+                vec!["T04".to_string()],
+            ]
+        );
+
+        let ready_ids: Vec<&str> = dag.ready_tickets().iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ready_ids, vec!["T02", "T03"]);
+    }
+
+    #[test]
+    fn rejects_horizontal_only_ticket() {
+        let dag = TicketDag {
+            project_id: "p".into(),
+            project_name: "P".into(),
+            project_summary: String::new(),
+            domain_profile: None,
+            architectural_layers: vec!["DB".into(), "UI".into()],
+            output_layers: vec!["UI".into()],
+            tickets: vec![sample_ticket(
+                "T01",
+                vec![],
+                vec!["DB"],
+                TicketStatus::Queued,
+            )],
+            milestones: vec![],
+            conventions: Default::default(),
+            prerequisites: Vec::new(),
+            ignore_patterns: Vec::new(),
+            setup_commands: Vec::new(),
+        };
+
+        assert_eq!(
+            dag.validate().unwrap_err(),
+            DagError::NotVerticalSlice("T01".into())
+        );
+    }
+
+    #[test]
+    fn rejects_empty_or_unknown_output_layers() {
+        let empty_out = TicketDag {
+            project_id: "p".into(),
+            project_name: "P".into(),
+            project_summary: String::new(),
+            domain_profile: None,
+            architectural_layers: vec!["DB".into(), "UI".into()],
+            output_layers: vec![],
+            tickets: vec![],
+            milestones: vec![],
+            conventions: Default::default(),
+            prerequisites: Vec::new(),
+            ignore_patterns: Vec::new(),
+            setup_commands: Vec::new(),
+        };
+        assert_eq!(
+            empty_out.validate().unwrap_err(),
+            DagError::EmptyOutputLayers
+        );
+
+        let unknown_out = TicketDag {
+            project_id: "p".into(),
+            project_name: "P".into(),
+            project_summary: String::new(),
+            domain_profile: None,
+            architectural_layers: vec!["DB".into(), "UI".into()],
+            output_layers: vec!["CLI".into()],
+            tickets: vec![],
+            milestones: vec![],
+            conventions: Default::default(),
+            prerequisites: Vec::new(),
+            ignore_patterns: Vec::new(),
+            setup_commands: Vec::new(),
+        };
+        assert_eq!(
+            unknown_out.validate().unwrap_err(),
+            DagError::UnknownOutputLayer("CLI".into())
+        );
+    }
+
+    #[test]
+    fn rejects_cycle() {
+        let dag = TicketDag {
+            project_id: "p".into(),
+            project_name: "P".into(),
+            project_summary: String::new(),
+            domain_profile: None,
+            architectural_layers: vec!["UI".into()],
+            output_layers: vec!["UI".into()],
+            tickets: vec![
+                sample_ticket("T01", vec!["T02"], vec!["UI"], TicketStatus::Queued),
+                sample_ticket("T02", vec!["T01"], vec!["UI"], TicketStatus::Queued),
+            ],
+            milestones: vec![],
+            conventions: Default::default(),
+            prerequisites: Vec::new(),
+            ignore_patterns: Vec::new(),
+            setup_commands: Vec::new(),
+        };
+        assert!(matches!(
+            dag.validate().unwrap_err(),
+            DagError::CycleDetected(_)
+        ));
+    }
+
+    #[test]
+    fn project_summary_falls_back_to_the_project_name_for_older_plans() {
+        let old: TicketDag = serde_json::from_str(
+            r#"{"project_id":"p","project_name":"Old Plan","architectural_layers":[],"output_layers":[],"tickets":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.summary_for_prompts(), "Old Plan");
+        let mut new = old.clone();
+        new.project_summary = "  Counts lines for developers.  ".into();
+        assert_eq!(new.summary_for_prompts(), "Counts lines for developers.");
+        assert!(!serde_json::to_string(&old)
+            .unwrap()
+            .contains("project_summary"));
+    }
+}

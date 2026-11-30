@@ -1,0 +1,41 @@
+import { expect, test } from '@playwright/test';
+
+// The wizard must never swap the intended model for another one, and must say which models will
+// plan/review and which will build before the project is created.
+test.describe('Wizard model pickers keep the intended model', () => {
+  test('faster-model picker shows claude-haiku-5-5 even when discovery lacks it; review step summarises models', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/');
+    await expect(page.getByTestId('facet-shell')).toBeVisible();
+
+    // Discovery (the allowed list) does not contain the starter faster model.
+    await page.getByTestId('activity-settings-btn').click();
+    await page.getByTestId('settings-models-allowed').fill('claude-sonnet-5-5, inkling-2-mini');
+    await page.getByTestId('settings-alias-fast').fill('claude-haiku-5-5');
+    await page.getByTestId('settings-save-all-btn').click();
+    await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
+    await page.getByRole('button', { name: 'Close' }).click();
+
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('command-palette-input').fill('Setup Wizard');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
+    await page.getByTestId('wizard-project-name').fill('Recipe Box');
+    await page.getByTestId('wizard-next-btn').click();
+
+    const faster = page.getByTestId('wizard-execution-model-select');
+    await expect(faster).toContainText('claude-haiku-5-5');
+    await expect(faster).toContainText('not detected');
+
+    // Walk to the review step.
+    for (let i = 0; i < 6; i++) {
+      if ((await page.getByTestId('wizard-model-summary').count()) > 0) break;
+      await page.getByTestId('wizard-next-btn').click();
+    }
+    const summary = page.getByTestId('wizard-model-summary');
+    await expect(summary).toContainText('Planned and reviewed by');
+    await expect(summary).toContainText('Built by claude-haiku-5-5');
+  });
+});

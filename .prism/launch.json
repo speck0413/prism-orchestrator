@@ -1,0 +1,20 @@
+{
+  "stable": {
+    "command": "sh",
+    "args": [
+      "-c",
+      "echo \"PRISM Stable Launch: ref=$PRISM_LAUNCH_REF cwd=$(pwd)\""
+    ],
+    "cwd": ".",
+    "description": "Launch latest verified prism-stable-* git tag in an isolated checkout"
+  },
+  "experimental": {
+    "command": "sh",
+    "args": [
+      "-c",
+      "echo \"PRISM Experimental Launch: ref=$PRISM_LAUNCH_REF cwd=$(pwd)\""
+    ],
+    "cwd": ".",
+    "description": "Launch live HEAD working tree build"
+  }
+}

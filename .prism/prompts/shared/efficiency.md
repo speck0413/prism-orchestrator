@@ -1,0 +1,5 @@
+- Use the file tools (read, edit, search, glob), not `cat`/`sed`/`grep` in the shell — cheaper, with bounded output.
+- Run tests with the quietest reporter piped through `tail` (e.g. `-n 40`) — a full passing log costs tokens on every later turn.
+- Read the ticket thread above before re-reading files — it records what was tried, reviewed and changed.
+- Do not re-run a gate that already passed unless you changed code since — it wastes time and tokens.
+- Stop and emit your signal as soon as the acceptance criteria are met — extra work costs tokens and risks regressions.

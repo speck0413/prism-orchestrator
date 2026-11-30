@@ -1,0 +1,1 @@
+HUMAN REVIEW: '{{gate.label}}' was rejected by a human: {{#if note}}{{note}}{{else}}(no note){{/if}}

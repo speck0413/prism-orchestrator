@@ -1,0 +1,1494 @@
+use crate::state_machine::{
+    StateDefinition, StateMachine, StepKind, TestStrategy, TransitionPolicy,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config file: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("failed to parse prism.config.toml: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("failed to serialize prism.config.toml: {0}")]
+    Serialize(#[from] toml::ser::Error),
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ConfigValidationError {
+    #[error("state machine '{machine}' has no states configured")]
+    EmptyStates { machine: String },
+    #[error("state machine '{machine}' contains an empty state id")]
+    EmptyStateId { machine: String },
+    #[error("duplicate state id '{state_id}' in '{machine}' state machine")]
+    DuplicateStateId { machine: String, state_id: String },
+    #[error("agent spec '{path}' for state '{machine}.{state_id}' does not exist")]
+    MissingAgentSpec {
+        machine: String,
+        state_id: String,
+        path: String,
+    },
+    #[error("agent spec '{path}' for state '{machine}.{state_id}' is empty or unreadable")]
+    InvalidAgentSpec {
+        machine: String,
+        state_id: String,
+        path: String,
+    },
+    #[error("agents directory '{path}' is missing or unreadable")]
+    MissingAgentsDir { path: String },
+    #[error("agent spec file '{path}' is empty or unreadable")]
+    UnreadableAgentFile { path: String },
+    #[error(
+        "state machine '{machine}' has no rework target: merge conflicts, merge-gate failures and review failures need a state to return to (add `rework_target = true` or `role = \"implement\"` to the state that writes the code, or name it 'make_it_green')"
+    )]
+    MissingImplementRole { machine: String },
+    #[error(
+        "state machine '{machine}' has no ticket-scope agent or commands step, so no ticket could ever be worked on"
+    )]
+    NoWorkStep { machine: String },
+    #[error(
+        "state '{machine}.{state_id}' has scope 'milestone' but is not the last state; at most one milestone-scope state is allowed and it must come last"
+    )]
+    MisplacedMilestoneState { machine: String, state_id: String },
+    #[error("state '{machine}.{state_id}' has on_fail = '{target}', which is {problem}")]
+    InvalidOnFail {
+        machine: String,
+        state_id: String,
+        target: String,
+        problem: String,
+    },
+    #[error("state '{machine}.{state_id}' is a commands step without required_commands or required_failing_commands")]
+    EmptyCommandsStep { machine: String, state_id: String },
+    #[error("{origin} names unknown harness '{harness}' (expected opencode, pi, claude, antigravity, codex or custom)")]
+    UnknownHarness { origin: String, harness: String },
+    #[error("{origin} has an empty harness or model")]
+    IncompleteAgentPair { origin: String },
+    #[error("fallbacks form a cycle: {chain}")]
+    FallbackCycle { chain: String },
+    #[error("[[fallbacks]] lists {harness}/{model} more than once")]
+    DuplicateFallback { harness: String, model: String },
+    #[error(
+        "{origin} names model '{model}', which the [models] policy does not permit ({reason})"
+    )]
+    ModelNotPermitted {
+        origin: String,
+        model: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationReport {
+    pub active_harness: String,
+    pub planning_states: usize,
+    pub implementation_states: usize,
+    pub verified_agent_specs: Vec<String>,
+    pub additional_agent_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrismConfig {
+    pub harness: HarnessConfig,
+    pub planning: PlanningConfig,
+    pub context_limits: HashMap<String, usize>,
+    pub git: GitConfig,
+    pub ui: UiConfig,
+    #[serde(default)]
+    pub models: Option<ModelsConfig>,
+    #[serde(default)]
+    pub standup_review: Option<StandupReviewConfig>,
+    /// Optional `[runner]` tuning (step cap, provider back-off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<RunnerConfig>,
+    /// Optional `[roles.<role>]`: the agent (harness + model) that runs every state with that
+    /// role, and what to use when it runs out of usage. Roles without an entry behave as before
+    /// (`[harness].active` plus the state's or ticket's model).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub roles: HashMap<String, RoleConfig>,
+    /// Optional `[[fallbacks]]`: a flat one-to-one table from an agent pair to the pair used while
+    /// the first is out of usage (`to = "none"` = wait).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<FallbackRule>,
+    /// Optional `[harnesses.<kind>]`: per-harness settings for runs that use several harnesses.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub harnesses: HashMap<String, HarnessOverride>,
+    pub state_machines: DualStateMachineConfig,
+}
+
+/// A harness plus a model: what actually runs a dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AgentPair {
+    pub harness: String,
+    pub model: String,
+}
+
+impl AgentPair {
+    pub fn new(harness: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            harness: harness.into(),
+            model: model.into(),
+        }
+    }
+
+    /// `harness/model`, for messages.
+    pub fn label(&self) -> String {
+        format!("{} / {}", self.harness, self.model)
+    }
+}
+
+/// Where to go when an agent pair runs out of usage: another pair, or `"none"` (wait).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FallbackTarget {
+    /// Wait for the pair to become available again (`"none"`; `"wait"` is accepted too).
+    None,
+    Pair(AgentPair),
+}
+
+impl Serialize for FallbackTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            FallbackTarget::None => serializer.serialize_str("none"),
+            FallbackTarget::Pair(pair) => pair.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FallbackTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Word(String),
+            Pair(AgentPair),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Pair(pair) => Ok(FallbackTarget::Pair(pair)),
+            Raw::Word(word) => match word.trim().to_ascii_lowercase().as_str() {
+                "none" | "wait" => Ok(FallbackTarget::None),
+                other => Err(serde::de::Error::custom(format!(
+                    "a fallback is `{{ harness = \"...\", model = \"...\" }}` or \"none\", not \"{other}\""
+                ))),
+            },
+        }
+    }
+}
+
+/// `[roles.<role>]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleConfig {
+    /// Harness that runs this role. Unset = `[harness].active`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Model (ID or `[models.aliases]` alias) that runs this role. Unset = the state's `model`,
+    /// else the ticket's model, as without a role entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// What this role uses when its pair runs out: a pair, or `"none"` to wait. Wins over
+    /// `[[fallbacks]]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<FallbackTarget>,
+}
+
+/// One `[[fallbacks]]` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FallbackRule {
+    pub harness: String,
+    pub model: String,
+    pub to: FallbackTarget,
+}
+
+/// `[harnesses.<kind>]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessOverride {
+    /// Explicit binary for this harness. For the active harness `[harness].binary_path` is used
+    /// when this is unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
+}
+
+/// Canonical harness name (`agy` is `antigravity`; case and whitespace ignored).
+pub fn normalize_harness_name(name: &str) -> String {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "agy" => "antigravity".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Harness names a `harness:model` prefix, `[roles]` and `[[fallbacks]]` may use.
+pub const KNOWN_HARNESSES: [&str; 6] =
+    ["opencode", "pi", "claude", "antigravity", "codex", "custom"];
+
+/// Split a ticket model assignment written as `harness:model` into its parts. Anything whose
+/// prefix is not a known harness name is a plain model (model IDs may contain colons).
+pub fn split_harness_model(assignment: &str) -> (Option<String>, &str) {
+    let trimmed = assignment.trim();
+    if let Some((prefix, rest)) = trimmed.split_once(':') {
+        let harness = normalize_harness_name(prefix);
+        if KNOWN_HARNESSES.contains(&harness.as_str()) && !rest.trim().is_empty() {
+            return (Some(harness), rest.trim());
+        }
+    }
+    (None, trimmed)
+}
+
+/// Default `[runner].usage_probe_secs`.
+pub const DEFAULT_USAGE_PROBE_SECS: [u64; 3] = [300, 900, 1800];
+
+/// Default `[runner].max_usage_wait_secs` (48 hours).
+pub const DEFAULT_MAX_USAGE_WAIT_SECS: u64 = 172_800;
+
+fn default_usage_probe_secs() -> Vec<u64> {
+    DEFAULT_USAGE_PROBE_SECS.to_vec()
+}
+
+fn default_max_usage_wait_secs() -> u64 {
+    DEFAULT_MAX_USAGE_WAIT_SECS
+}
+
+/// Default state-machine dispatches per ticket in one run before it escalates with `step_cap`.
+pub const DEFAULT_MAX_STEPS_PER_TICKET: usize = 16;
+
+/// Default waits (seconds) between retries when the model provider is unavailable.
+pub const DEFAULT_BACKOFF_SECS: [u64; 3] = [30, 120, 480];
+
+/// Default character budget for the board sections injected into each agent prompt.
+pub const DEFAULT_THREAD_BUDGET_CHARS: usize = 6000;
+
+/// Default number of QA regressions of one ticket before it escalates with `rework_loop`.
+pub const DEFAULT_MAX_QA_ROUNDS: u32 = 3;
+
+/// Tools passed to Claude Code with `--tools` unless `[harness].claude_tools` overrides them.
+pub const DEFAULT_CLAUDE_TOOLS: [&str; 6] = ["Bash", "Edit", "Read", "Write", "Glob", "Grep"];
+
+/// Requirements document mentioned in agent prompts when `[planning].spec_path` is unset.
+pub const DEFAULT_SPEC_PATH: &str = "docs/PRD.md";
+
+/// `[runner]` section: limits that keep an unattended run from stopping needlessly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunnerConfig {
+    /// Agent dispatches allowed per ticket in one run. Harness retries, provider back-off retries,
+    /// merge-conflict requeues and merge-gate regressions do not count against it.
+    #[serde(default = "default_max_steps_per_ticket")]
+    pub max_steps_per_ticket: usize,
+    /// Waits (seconds) between retries when the harness fails because the provider is rate limited,
+    /// overloaded, out of quota or has an expired login. One retry per entry; then the ticket blocks
+    /// with escalation kind `harness_unavailable`.
+    #[serde(default = "default_backoff_secs")]
+    pub backoff_secs: Vec<u64>,
+    /// Hard character budget for the board sections (`Ticket thread`, `Parent handoffs`,
+    /// `In progress elsewhere`) injected into each agent prompt.
+    #[serde(default = "default_thread_budget_chars")]
+    pub thread_budget_chars: usize,
+    /// QA regressions of one ticket before it escalates with kind `rework_loop` instead of being
+    /// dispatched for another round. 0 disables the limit.
+    #[serde(default = "default_max_qa_rounds")]
+    pub max_qa_rounds: u32,
+    /// Autonomous planner interventions allowed per ticket or milestone before it is left for a
+    /// human. 0 disables the planner pass.
+    #[serde(default = "default_max_replans_per_subject")]
+    pub max_replans_per_subject: u32,
+    /// When set, passed to Claude Code as `--max-budget-usd` for every dispatch. A dispatch stopped
+    /// by the budget escalates with kind `budget_exceeded` (planner-resolvable, like the step cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_budget_usd_per_dispatch: Option<f64>,
+    /// `"resume"` (default): when the same role is dispatched again for a ticket, continue that
+    /// agent's harness session with a short delta prompt. `"fresh"`: always start a new agent.
+    #[serde(default)]
+    pub session_reuse: SessionReuse,
+    /// A session idle for longer than this starts fresh (default 3300, just under the 1-hour
+    /// prompt cache: after that a resume re-reads the whole history at full price).
+    #[serde(default = "default_resume_max_idle_secs")]
+    pub resume_max_idle_secs: u64,
+    /// A session whose last dispatch reported more context than this starts fresh, so an
+    /// oversized history is not re-read on every turn.
+    #[serde(default = "default_resume_max_context_tokens")]
+    pub resume_max_context_tokens: u64,
+    /// Seconds between availability probes of an agent pair that ran out of usage without saying
+    /// when it resets. One probe per entry; the last value repeats.
+    #[serde(default = "default_usage_probe_secs")]
+    pub usage_probe_secs: Vec<u64>,
+    /// Longest total wait for one exhausted pair. Past it the tickets waiting on that pair block
+    /// for a human with kind `harness_unavailable`. 0 = never wait.
+    #[serde(default = "default_max_usage_wait_secs")]
+    pub max_usage_wait_secs: u64,
+    /// When set, the moment a dispatch hits a usage limit one tiny prompt is sent through this
+    /// pair and the capture records whether it has a separate or a shared allowance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_cross_check: Option<AgentPair>,
+    /// Timeout (seconds) of one gate, setup or prerequisite command. Unset = 300. The
+    /// `PRISM_CMD_TIMEOUT_SECS` environment variable overrides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_timeout_secs: Option<u64>,
+}
+
+/// `[runner].session_reuse`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionReuse {
+    #[default]
+    Resume,
+    Fresh,
+}
+
+/// Default `[runner].resume_max_idle_secs`.
+pub const DEFAULT_RESUME_MAX_IDLE_SECS: u64 = 3300;
+
+/// Default `[runner].resume_max_context_tokens`.
+pub const DEFAULT_RESUME_MAX_CONTEXT_TOKENS: u64 = 150_000;
+
+fn default_resume_max_idle_secs() -> u64 {
+    DEFAULT_RESUME_MAX_IDLE_SECS
+}
+
+fn default_resume_max_context_tokens() -> u64 {
+    DEFAULT_RESUME_MAX_CONTEXT_TOKENS
+}
+
+impl Default for RunnerConfig {
+    fn default() -> Self {
+        Self {
+            max_steps_per_ticket: DEFAULT_MAX_STEPS_PER_TICKET,
+            backoff_secs: DEFAULT_BACKOFF_SECS.to_vec(),
+            thread_budget_chars: DEFAULT_THREAD_BUDGET_CHARS,
+            max_qa_rounds: DEFAULT_MAX_QA_ROUNDS,
+            max_replans_per_subject: crate::runner::MAX_REPLANS_PER_SUBJECT,
+            max_budget_usd_per_dispatch: None,
+            session_reuse: SessionReuse::Resume,
+            resume_max_idle_secs: DEFAULT_RESUME_MAX_IDLE_SECS,
+            resume_max_context_tokens: DEFAULT_RESUME_MAX_CONTEXT_TOKENS,
+            usage_probe_secs: DEFAULT_USAGE_PROBE_SECS.to_vec(),
+            max_usage_wait_secs: DEFAULT_MAX_USAGE_WAIT_SECS,
+            limit_cross_check: None,
+            command_timeout_secs: None,
+        }
+    }
+}
+
+fn default_max_steps_per_ticket() -> usize {
+    DEFAULT_MAX_STEPS_PER_TICKET
+}
+
+fn default_backoff_secs() -> Vec<u64> {
+    DEFAULT_BACKOFF_SECS.to_vec()
+}
+
+fn default_thread_budget_chars() -> usize {
+    DEFAULT_THREAD_BUDGET_CHARS
+}
+
+fn default_max_qa_rounds() -> u32 {
+    DEFAULT_MAX_QA_ROUNDS
+}
+
+fn default_max_replans_per_subject() -> u32 {
+    crate::runner::MAX_REPLANS_PER_SUBJECT
+}
+
+fn default_claude_tools() -> Vec<String> {
+    DEFAULT_CLAUDE_TOOLS.iter().map(|t| t.to_string()).collect()
+}
+
+fn default_spec_path() -> String {
+    DEFAULT_SPEC_PATH.to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEndpointConfig {
+    #[serde(default = "default_endpoint_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub family: Option<String>,
+    #[serde(default)]
+    pub api_key_file: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<usize>,
+    #[serde(default)]
+    pub max_output: Option<usize>,
+    #[serde(default)]
+    pub vision: bool,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default)]
+    pub tools: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelsConfig {
+    /// Allowed model IDs. Empty permits all discovered/configured models.
+    #[serde(default)]
+    pub allowed: Vec<String>,
+    /// Explicitly denied model IDs (applied after allowlist).
+    #[serde(default)]
+    pub denied: Vec<String>,
+    /// Logical tier aliases (e.g., `planning`, `fast`, `balanced`, `reasoning`, `e2e_vision`).
+    #[serde(default)]
+    pub aliases: HashMap<String, String>,
+    /// Optional custom CLI command tokens to discover models for custom harnesses.
+    #[serde(default)]
+    pub list_models_command: Option<Vec<String>>,
+    /// Optional advisor model for supported harnesses (e.g. Claude Code `--advisor <model>`).
+    /// Also falls back to `[models.aliases].advisor` when unset.
+    #[serde(default)]
+    pub advisor_model: Option<String>,
+    /// Configured OpenAI-compatible or custom model endpoints.
+    #[serde(default)]
+    pub endpoints: HashMap<String, ModelEndpointConfig>,
+}
+
+impl ModelsConfig {
+    /// Resolve a logical tier alias (e.g., `"fast"` -> `"inkling-2-mini"`) deterministically,
+    /// guarding against cyclic alias definitions.
+    pub fn resolve_alias(&self, model_or_alias: &str) -> String {
+        let mut current = model_or_alias.trim().to_string();
+        if current.is_empty() {
+            return current;
+        }
+        let mut visited = HashSet::new();
+        for _ in 0..8 {
+            if !visited.insert(current.clone()) {
+                break;
+            }
+            match self.aliases.get(&current) {
+                Some(next) if !next.trim().is_empty() => {
+                    current = next.trim().to_string();
+                }
+                _ => break,
+            }
+        }
+        current
+    }
+
+    /// Resolve the configured advisor model (explicit `[models].advisor_model` or `[models.aliases].advisor`).
+    pub fn resolve_advisor_model(&self) -> Option<String> {
+        let raw = self
+            .advisor_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.aliases
+                    .get("advisor")
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })?;
+        let resolved = self.resolve_alias(raw);
+        if resolved.is_empty() {
+            None
+        } else {
+            Some(resolved)
+        }
+    }
+
+    /// Look up a configured endpoint by alias, endpoint key, or endpoint model ID.
+    pub fn resolve_endpoint(&self, model_or_alias: &str) -> Option<(&str, &ModelEndpointConfig)> {
+        let trimmed = model_or_alias.trim();
+        let resolved = self.resolve_alias(trimmed);
+        if let Some((k, ep)) = self.endpoints.get_key_value(resolved.as_str()) {
+            return Some((k.as_str(), ep));
+        }
+        if let Some((k, ep)) = self.endpoints.get_key_value(trimmed) {
+            return Some((k.as_str(), ep));
+        }
+        self.endpoints
+            .iter()
+            .find(|(_, ep)| ep.model.trim() == resolved || ep.model.trim() == trimmed)
+            .map(|(k, ep)| (k.as_str(), ep))
+    }
+
+    /// Deterministically compute the effective selectable model pool:
+    /// `(discovered ∩ allowed) − denied` (where an empty `allowed` permits all `discovered`).
+    pub fn compute_effective_pool(&self, discovered: &[String]) -> Vec<String> {
+        let mut allowed_set: HashSet<String> = HashSet::new();
+        for item in &self.allowed {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                allowed_set.insert(trimmed.to_string());
+                let resolved = self.resolve_alias(trimmed);
+                if !resolved.is_empty() {
+                    allowed_set.insert(resolved);
+                }
+            }
+        }
+
+        let mut denied_set: HashSet<String> = HashSet::new();
+        for item in &self.denied {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                denied_set.insert(trimmed.to_string());
+                let resolved = self.resolve_alias(trimmed);
+                if !resolved.is_empty() {
+                    denied_set.insert(resolved);
+                }
+            }
+        }
+
+        let enforce_allowlist = !allowed_set.is_empty();
+        let mut seen = HashSet::new();
+        let mut pool = Vec::new();
+
+        for raw in discovered {
+            let model = raw.trim();
+            if model.is_empty() {
+                continue;
+            }
+            let resolved = self.resolve_alias(model);
+            if resolved.is_empty() {
+                continue;
+            }
+            if enforce_allowlist && !allowed_set.contains(&resolved) && !allowed_set.contains(model)
+            {
+                continue;
+            }
+            if denied_set.contains(&resolved) || denied_set.contains(model) {
+                continue;
+            }
+            if seen.insert(resolved.clone()) {
+                pool.push(resolved);
+            }
+        }
+
+        pool.sort();
+        pool
+    }
+
+    /// Return true if a requested model or alias is explicitly denied by policy.
+    pub fn is_explicitly_denied(&self, model_or_alias: &str) -> bool {
+        let trimmed = model_or_alias.trim();
+        let resolved = self.resolve_alias(trimmed);
+        self.denied.iter().any(|d| {
+            let dt = d.trim();
+            let dr = self.resolve_alias(dt);
+            dt == trimmed || dt == resolved || dr == trimmed || dr == resolved
+        })
+    }
+
+    /// Return true if a requested model or alias satisfies the allowlist (empty allowlist permits all).
+    pub fn is_in_allowlist(&self, model_or_alias: &str) -> bool {
+        let non_empty_allowed: Vec<&str> = self
+            .allowed
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if non_empty_allowed.is_empty() {
+            return true;
+        }
+        let trimmed = model_or_alias.trim();
+        let resolved = self.resolve_alias(trimmed);
+        non_empty_allowed.iter().any(|a| {
+            let ar = self.resolve_alias(a);
+            *a == trimmed || *a == resolved || ar == trimmed || ar == resolved
+        })
+    }
+
+    /// Return all alias entries whose resolved target is present in `effective_pool`.
+    pub fn active_aliases(&self, effective_pool: &[String]) -> HashMap<String, String> {
+        let pool_set: HashSet<&str> = effective_pool.iter().map(String::as_str).collect();
+        let mut out = HashMap::new();
+        for alias in self.aliases.keys() {
+            let trimmed = alias.trim();
+            if trimmed.is_empty() || self.is_explicitly_denied(trimmed) {
+                continue;
+            }
+            let resolved = self.resolve_alias(trimmed);
+            if pool_set.contains(resolved.as_str()) {
+                out.insert(trimmed.to_string(), resolved);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandupReviewConfig {
+    /// Opt-in flag for automated milestone stand-up review reels (default: false).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Pluggable TTS narration engine (default: "kokoro"; "mock" supported for tests).
+    #[serde(default = "default_tts_engine")]
+    pub tts_engine: String,
+    /// Voice identifier passed to the configured TTS engine (default: "af_heart").
+    #[serde(default = "default_tts_voice")]
+    pub tts_voice: String,
+    /// Directory where milestone review artifacts and manifests are written.
+    #[serde(default = "default_review_output_dir")]
+    pub output_dir: String,
+    /// Enforce that every ticket in the milestone's `required_tickets` is covered.
+    #[serde(default = "default_true")]
+    pub require_all_milestone_slices: bool,
+}
+
+impl Default for StandupReviewConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            tts_engine: default_tts_engine(),
+            tts_voice: default_tts_voice(),
+            output_dir: default_review_output_dir(),
+            require_all_milestone_slices: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HarnessConfig {
+    /// Active harness: "opencode" | "pi" | "claude" | "antigravity" | "codex" | custom
+    pub active: String,
+    /// Optional explicit binary path override.
+    pub binary_path: Option<String>,
+    /// Enabled project-scoped Skills.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// Registered MCP server identifiers.
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+    /// Claude Code `--permission-mode` value. Unset means `acceptEdits`; fully unattended runs need
+    /// `bypassPermissions` (the agent may then run any command without asking).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_permission_mode: Option<String>,
+    /// Claude Code only: launch without user-level MCP servers, slash commands and user settings
+    /// (`--strict-mcp-config --disable-slash-commands --setting-sources project`). Measured fixed
+    /// overhead per message drops from ~29k to ~8.7k tokens together with `claude_tools`.
+    #[serde(default = "default_true")]
+    pub claude_lean: bool,
+    /// Claude Code only: tools passed as `--tools <comma-joined>`. Empty = do not pass the flag.
+    #[serde(default = "default_claude_tools")]
+    pub claude_tools: Vec<String>,
+}
+
+impl HarnessConfig {
+    /// A `[harness]` section for `active` with every other key at its default.
+    pub fn for_harness(active: impl Into<String>) -> Self {
+        Self {
+            active: active.into(),
+            binary_path: None,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            claude_permission_mode: None,
+            claude_lean: true,
+            claude_tools: default_claude_tools(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanningConfig {
+    /// Default model for Discovery, Spec, and right-hand Planning Chat.
+    pub default_model: String,
+    /// Default smallest model for vertical-slice execution tickets.
+    pub default_execution_model: String,
+    /// Enforce deeper scope deconstruction for broad prompts (e.g., "clone Microsoft Office").
+    #[serde(default = "default_true")]
+    pub generic_prompt_due_diligence: bool,
+    /// Default UI preference automatically injected when unspecified.
+    pub ui_default_profile: String,
+    /// `"e2e_only"` (default: implement -> qa -> milestone E2E, end-to-end/integration tests only)
+    /// or `"tdd"` (failing tests first). Selects the implementation machine PRISM generates when
+    /// `[state_machines.implementation]` lists no states, and the one new projects are created with.
+    #[serde(default)]
+    pub test_strategy: TestStrategy,
+    /// Requirements document agents are pointed at (mentioned in prompts only when it exists).
+    #[serde(default = "default_spec_path")]
+    pub spec_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitConfig {
+    #[serde(default = "default_true")]
+    pub use_worktrees: bool,
+    pub worktree_root: String,
+    pub stable_tag_prefix: String,
+    /// Commands PRISM runs itself in a slice worktree after merging the integration branch into it and
+    /// before merging the slice back. Empty means "reuse the `perform_qa` state's `required_commands`".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_gate_commands: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiConfig {
+    /// "light" | "dark+"
+    pub theme: String,
+    pub chrome_budget_px: u32,
+    pub command_palette_shortcuts: Vec<String>,
+    pub orthogonal_gantt_connectors: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DualStateMachineConfig {
+    pub planning: SingleStateMachineConfig,
+    /// When this section is missing or lists no states, the default machine for
+    /// `[planning].test_strategy` is used (see [`PrismConfig::apply_test_strategy_default`]).
+    #[serde(default)]
+    pub implementation: SingleStateMachineConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SingleStateMachineConfig {
+    #[serde(default)]
+    pub policy: TransitionPolicy,
+    #[serde(default)]
+    pub states: Vec<StateDefinition>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_endpoint_provider() -> String {
+    "openai_compatible".to_string()
+}
+
+fn default_tts_engine() -> String {
+    "kokoro".to_string()
+}
+
+fn default_tts_voice() -> String {
+    "af_heart".to_string()
+}
+
+fn default_review_output_dir() -> String {
+    ".prism/reviews".to_string()
+}
+
+impl PrismConfig {
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path)?;
+        let mut cfg: Self = toml::from_str(&raw)?;
+        cfg.apply_test_strategy_default();
+        Ok(cfg)
+    }
+
+    /// Fill an implementation machine that lists no states with the default machine for
+    /// `[planning].test_strategy`. Explicitly configured states are never touched.
+    pub fn apply_test_strategy_default(&mut self) {
+        if self.state_machines.implementation.states.is_empty() {
+            let machine = StateMachine::default_implementation_for(self.planning.test_strategy);
+            self.state_machines.implementation = SingleStateMachineConfig {
+                policy: machine.policy,
+                states: machine.states,
+            };
+        }
+    }
+
+    pub fn save_to_file(&self, path: impl AsRef<Path>) -> Result<(), ConfigError> {
+        let serialized = toml::to_string_pretty(self)?;
+        std::fs::write(path, serialized)?;
+        Ok(())
+    }
+
+    /// Return the configured `[models]` section or permissive defaults.
+    pub fn models_config(&self) -> ModelsConfig {
+        self.models.clone().unwrap_or_default()
+    }
+
+    /// Resolve a logical tier alias (e.g., `"planning"`, `"fast"`) via `[models.aliases]`.
+    pub fn resolve_model_alias(&self, model_or_alias: &str) -> String {
+        self.models_config().resolve_alias(model_or_alias)
+    }
+
+    /// Collect all configured concrete model identifiers as an offline/fallback candidate pool.
+    pub fn configured_fallback_models(&self) -> Vec<String> {
+        let models_cfg = self.models_config();
+        let mut set = HashSet::new();
+
+        for key in self.context_limits.keys() {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() && trimmed != "default" {
+                set.insert(models_cfg.resolve_alias(trimmed));
+            }
+        }
+        for key in [
+            &self.planning.default_model,
+            &self.planning.default_execution_model,
+        ] {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                set.insert(models_cfg.resolve_alias(trimmed));
+            }
+        }
+        for (ep_key, ep) in &models_cfg.endpoints {
+            if !ep_key.trim().is_empty() {
+                set.insert(ep_key.trim().to_string());
+            }
+            if !ep.model.trim().is_empty() {
+                set.insert(ep.model.trim().to_string());
+            }
+        }
+        for target in models_cfg.aliases.values() {
+            let resolved = models_cfg.resolve_alias(target);
+            if !resolved.is_empty() {
+                set.insert(resolved);
+            }
+        }
+
+        let mut list: Vec<String> = set.into_iter().collect();
+        list.sort();
+        list
+    }
+
+    /// Return the configured `[runner]` section or its defaults (a zero step cap is treated as 1;
+    /// a per-dispatch budget that is not a positive number is ignored).
+    pub fn runner_config(&self) -> RunnerConfig {
+        let mut cfg = self.runner.clone().unwrap_or_default();
+        cfg.max_steps_per_ticket = cfg.max_steps_per_ticket.max(1);
+        cfg.max_budget_usd_per_dispatch = cfg
+            .max_budget_usd_per_dispatch
+            .filter(|b| b.is_finite() && *b > 0.0);
+        cfg
+    }
+
+    /// Binary configured for `harness`: `[harnesses.<kind>].binary_path`, else `[harness].binary_path`
+    /// when `harness` is the active one.
+    pub fn harness_binary_path(&self, harness: &str) -> Option<String> {
+        let wanted = normalize_harness_name(harness);
+        let clean = |p: &Option<String>| {
+            p.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        self.harnesses
+            .iter()
+            .find(|(name, _)| normalize_harness_name(name) == wanted)
+            .and_then(|(_, o)| clean(&o.binary_path))
+            .or_else(|| {
+                (normalize_harness_name(&self.harness.active) == wanted)
+                    .then(|| clean(&self.harness.binary_path))
+                    .flatten()
+            })
+    }
+
+    /// `[roles.<role>]`, when configured.
+    pub fn role_config(&self, role: &str) -> Option<&RoleConfig> {
+        self.roles.get(role.trim())
+    }
+
+    /// Canonical form of a pair for comparisons: harness name normalised, model alias resolved.
+    pub fn canonical_pair(&self, pair: &AgentPair) -> AgentPair {
+        AgentPair {
+            harness: normalize_harness_name(&pair.harness),
+            model: self.resolve_model_alias(&pair.model),
+        }
+    }
+
+    /// The `[[fallbacks]]` row for `pair`, if any.
+    pub fn fallback_rule_for(&self, pair: &AgentPair) -> Option<&FallbackTarget> {
+        let wanted = self.canonical_pair(pair);
+        self.fallbacks
+            .iter()
+            .find(|rule| {
+                self.canonical_pair(&AgentPair::new(rule.harness.clone(), rule.model.clone()))
+                    == wanted
+            })
+            .map(|rule| &rule.to)
+    }
+
+    /// Validate `[roles]`, `[[fallbacks]]` and `[runner].limit_cross_check`: known harnesses,
+    /// complete pairs, no duplicate rows and no fallback cycles.
+    fn validate_agents(&self, errors: &mut Vec<ConfigValidationError>) {
+        let check_harness =
+            |origin: String, harness: &str, errors: &mut Vec<ConfigValidationError>| {
+                let name = normalize_harness_name(harness);
+                if name.is_empty() {
+                    errors.push(ConfigValidationError::IncompleteAgentPair { origin });
+                } else if !KNOWN_HARNESSES.contains(&name.as_str()) {
+                    errors.push(ConfigValidationError::UnknownHarness {
+                        origin,
+                        harness: harness.trim().to_string(),
+                    });
+                }
+            };
+        let check_pair =
+            |origin: String, pair: &AgentPair, errors: &mut Vec<ConfigValidationError>| {
+                if pair.model.trim().is_empty() {
+                    errors.push(ConfigValidationError::IncompleteAgentPair {
+                        origin: origin.clone(),
+                    });
+                }
+                check_harness(origin, &pair.harness, errors);
+            };
+
+        let mut role_names: Vec<&String> = self.roles.keys().collect();
+        role_names.sort();
+        for name in role_names {
+            let role = &self.roles[name];
+            if let Some(harness) = role.harness.as_deref() {
+                check_harness(format!("[roles.{name}]"), harness, errors);
+            }
+            if let Some(FallbackTarget::Pair(pair)) = &role.fallback {
+                check_pair(format!("[roles.{name}].fallback"), pair, errors);
+            }
+        }
+        let mut seen: HashSet<AgentPair> = HashSet::new();
+        for rule in &self.fallbacks {
+            let from = AgentPair::new(rule.harness.clone(), rule.model.clone());
+            check_pair(
+                format!("[[fallbacks]] {}/{}", rule.harness, rule.model),
+                &from,
+                errors,
+            );
+            if let FallbackTarget::Pair(to) = &rule.to {
+                check_pair(
+                    format!("[[fallbacks]] {}/{} `to`", rule.harness, rule.model),
+                    to,
+                    errors,
+                );
+            }
+            if !seen.insert(self.canonical_pair(&from)) {
+                errors.push(ConfigValidationError::DuplicateFallback {
+                    harness: rule.harness.clone(),
+                    model: rule.model.clone(),
+                });
+            }
+        }
+        if let Some(pair) = self
+            .runner
+            .as_ref()
+            .and_then(|r| r.limit_cross_check.as_ref())
+        {
+            check_pair("[runner].limit_cross_check".to_string(), pair, errors);
+        }
+
+        // Every model a role or a fallback names must pass the [models] allow/deny policy.
+        let models_cfg = self.models_config();
+        let mut named: Vec<(String, String)> = Vec::new();
+        let mut role_names: Vec<&String> = self.roles.keys().collect();
+        role_names.sort();
+        for name in role_names {
+            let role = &self.roles[name];
+            if let Some(model) = role.model.as_deref() {
+                named.push((format!("[roles.{name}]"), model.to_string()));
+            }
+            if let Some(FallbackTarget::Pair(pair)) = &role.fallback {
+                named.push((format!("[roles.{name}].fallback"), pair.model.clone()));
+            }
+        }
+        for rule in &self.fallbacks {
+            let origin = format!("[[fallbacks]] {}/{}", rule.harness, rule.model);
+            named.push((origin.clone(), rule.model.clone()));
+            if let FallbackTarget::Pair(to) = &rule.to {
+                named.push((format!("{origin} `to`"), to.model.clone()));
+            }
+        }
+        if let Some(pair) = self
+            .runner
+            .as_ref()
+            .and_then(|r| r.limit_cross_check.as_ref())
+        {
+            named.push(("[runner].limit_cross_check".to_string(), pair.model.clone()));
+        }
+        for (origin, model) in named {
+            let model = model.trim();
+            if model.is_empty() {
+                continue;
+            }
+            let reason = if models_cfg.is_explicitly_denied(model) {
+                Some("it is in [models].denied")
+            } else if !models_cfg.is_in_allowlist(model) {
+                Some("it is not in [models].allowed")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                errors.push(ConfigValidationError::ModelNotPermitted {
+                    origin,
+                    model: model.to_string(),
+                    reason: reason.to_string(),
+                });
+            }
+        }
+
+        // Cycles: follow the table from every row; a role's own fallback is one more first hop.
+        let mut starts: Vec<(Option<AgentPair>, AgentPair)> = self
+            .fallbacks
+            .iter()
+            .map(|rule| {
+                (
+                    None,
+                    AgentPair::new(rule.harness.clone(), rule.model.clone()),
+                )
+            })
+            .collect();
+        let mut role_names: Vec<&String> = self.roles.keys().collect();
+        role_names.sort();
+        for name in role_names {
+            let role = &self.roles[name];
+            if let (Some(model), Some(FallbackTarget::Pair(to))) = (&role.model, &role.fallback) {
+                let harness = role
+                    .harness
+                    .clone()
+                    .unwrap_or_else(|| self.harness.active.clone());
+                starts.push((Some(AgentPair::new(harness, model.clone())), to.clone()));
+            }
+        }
+        let mut reported: HashSet<String> = HashSet::new();
+        for (origin, first) in starts {
+            let mut chain: Vec<AgentPair> = Vec::new();
+            if let Some(origin) = origin {
+                chain.push(self.canonical_pair(&origin));
+            }
+            let mut current = self.canonical_pair(&first);
+            loop {
+                if chain.contains(&current) {
+                    chain.push(current);
+                    let text = chain
+                        .iter()
+                        .map(|p| format!("{}/{}", p.harness, p.model))
+                        .collect::<Vec<_>>()
+                        .join(" -> ");
+                    let mut key: Vec<String> = chain
+                        .iter()
+                        .map(|p| format!("{}/{}", p.harness, p.model))
+                        .collect();
+                    key.sort();
+                    key.dedup();
+                    if reported.insert(key.join("|")) {
+                        errors.push(ConfigValidationError::FallbackCycle { chain: text });
+                    }
+                    break;
+                }
+                chain.push(current.clone());
+                match self.fallback_rule_for(&current) {
+                    Some(FallbackTarget::Pair(next)) => current = self.canonical_pair(next),
+                    _ => break,
+                }
+            }
+        }
+    }
+
+    /// Return the configured `[standup_review]` section or opt-in defaults.
+    pub fn standup_review_config(&self) -> StandupReviewConfig {
+        self.standup_review.clone().unwrap_or_default()
+    }
+
+    /// Look up the configured context ceiling for a model or alias (falling back to endpoint
+    /// `context_window`, `"default"`, or 100k).
+    pub fn context_limit_for(&self, model_key: &str) -> usize {
+        if let Some(&limit) = self.context_limits.get(model_key) {
+            return limit;
+        }
+        let models_cfg = self.models_config();
+        let resolved = models_cfg.resolve_alias(model_key);
+        if let Some(&limit) = self.context_limits.get(&resolved) {
+            return limit;
+        }
+        if let Some((_, ep)) = models_cfg.resolve_endpoint(model_key) {
+            if let Some(window) = ep.context_window {
+                return window;
+            }
+        }
+        self.context_limits
+            .get("default")
+            .copied()
+            .unwrap_or(100_000)
+    }
+
+    /// Programmatically validate state machine definitions and all referenced `.prism/agents/*.md` files.
+    pub fn validate(
+        &self,
+        workspace_root: impl AsRef<Path>,
+    ) -> Result<ValidationReport, Vec<ConfigValidationError>> {
+        let root = workspace_root.as_ref();
+        let mut errors = Vec::new();
+        let mut verified_agent_specs = Vec::new();
+        let mut referenced_canonical = HashSet::new();
+
+        validate_machine(
+            "planning",
+            &self.state_machines.planning,
+            root,
+            &mut verified_agent_specs,
+            &mut referenced_canonical,
+            &mut errors,
+        );
+        validate_machine(
+            "implementation",
+            &self.state_machines.implementation,
+            root,
+            &mut verified_agent_specs,
+            &mut referenced_canonical,
+            &mut errors,
+        );
+        validate_implementation_flow(&self.state_machines.implementation.states, &mut errors);
+        self.validate_agents(&mut errors);
+
+        let agents_dir = root.join(".prism").join("agents");
+        let mut additional_agent_files = Vec::new();
+        match std::fs::read_dir(&agents_dir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                        continue;
+                    }
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    match std::fs::read_to_string(&path) {
+                        Ok(content) if !content.trim().is_empty() => {
+                            let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+                            if !referenced_canonical.contains(&canonical) {
+                                additional_agent_files.push(rel);
+                            }
+                        }
+                        _ => errors.push(ConfigValidationError::UnreadableAgentFile { path: rel }),
+                    }
+                }
+            }
+            Err(_) => {
+                errors.push(ConfigValidationError::MissingAgentsDir {
+                    path: ".prism/agents".into(),
+                });
+            }
+        }
+
+        additional_agent_files.sort();
+
+        if errors.is_empty() {
+            Ok(ValidationReport {
+                active_harness: self.harness.active.clone(),
+                planning_states: self.state_machines.planning.states.len(),
+                implementation_states: self.state_machines.implementation.states.len(),
+                verified_agent_specs,
+                additional_agent_files,
+            })
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+/// The constraints the runner really needs from the implementation machine, whatever its states
+/// are called.
+fn validate_implementation_flow(
+    states: &[StateDefinition],
+    errors: &mut Vec<ConfigValidationError>,
+) {
+    if states.is_empty() {
+        return;
+    }
+    let machine = "implementation".to_string();
+    // Merge conflicts and merge-gate failures always need somewhere to send the ticket.
+    if !states
+        .iter()
+        .any(|s| !s.is_milestone_scope() && s.is_rework_target())
+    {
+        errors.push(ConfigValidationError::MissingImplementRole {
+            machine: machine.clone(),
+        });
+    }
+    if !states.iter().any(|s| {
+        !s.is_milestone_scope() && matches!(s.step_kind(), StepKind::Agent | StepKind::Commands)
+    }) {
+        errors.push(ConfigValidationError::NoWorkStep {
+            machine: machine.clone(),
+        });
+    }
+    for (idx, state) in states.iter().enumerate() {
+        if state.is_milestone_scope() && idx + 1 != states.len() {
+            errors.push(ConfigValidationError::MisplacedMilestoneState {
+                machine: machine.clone(),
+                state_id: state.id.clone(),
+            });
+        }
+        if state.is_milestone_scope() {
+            continue;
+        }
+        if state.step_kind() == StepKind::Commands
+            && state.required_commands.is_empty()
+            && state.required_failing_commands.is_empty()
+        {
+            errors.push(ConfigValidationError::EmptyCommandsStep {
+                machine: machine.clone(),
+                state_id: state.id.clone(),
+            });
+        }
+        let explicit = state
+            .on_fail
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        if let Some(target) = explicit {
+            let problem = match states.iter().find(|s| s.id == target) {
+                None => Some("not a state of this machine"),
+                Some(_) if target == state.id => Some("the state itself"),
+                Some(t) if t.is_milestone_scope() => Some("a milestone-scope state"),
+                Some(_) => None,
+            };
+            if let Some(problem) = problem {
+                errors.push(ConfigValidationError::InvalidOnFail {
+                    machine: machine.clone(),
+                    state_id: state.id.clone(),
+                    target: target.to_string(),
+                    problem: problem.to_string(),
+                });
+            }
+        }
+    }
+}
+
+fn validate_machine(
+    machine_name: &str,
+    machine: &SingleStateMachineConfig,
+    root: &Path,
+    verified_agent_specs: &mut Vec<String>,
+    referenced_canonical: &mut HashSet<std::path::PathBuf>,
+    errors: &mut Vec<ConfigValidationError>,
+) {
+    if machine.states.is_empty() {
+        errors.push(ConfigValidationError::EmptyStates {
+            machine: machine_name.to_string(),
+        });
+        return;
+    }
+
+    let mut seen_ids = HashSet::new();
+    for state in &machine.states {
+        if state.id.trim().is_empty() {
+            errors.push(ConfigValidationError::EmptyStateId {
+                machine: machine_name.to_string(),
+            });
+            continue;
+        }
+        if !seen_ids.insert(state.id.as_str()) {
+            errors.push(ConfigValidationError::DuplicateStateId {
+                machine: machine_name.to_string(),
+                state_id: state.id.clone(),
+            });
+        }
+        if let Some(ref spec_path) = state.agent_spec {
+            let full_path = root.join(spec_path);
+            if !full_path.is_file() {
+                errors.push(ConfigValidationError::MissingAgentSpec {
+                    machine: machine_name.to_string(),
+                    state_id: state.id.clone(),
+                    path: spec_path.clone(),
+                });
+                continue;
+            }
+            match std::fs::read_to_string(&full_path) {
+                Ok(content) if !content.trim().is_empty() => {
+                    verified_agent_specs.push(spec_path.clone());
+                    let canonical = std::fs::canonicalize(&full_path).unwrap_or(full_path);
+                    referenced_canonical.insert(canonical);
+                }
+                _ => {
+                    errors.push(ConfigValidationError::InvalidAgentSpec {
+                        machine: machine_name.to_string(),
+                        state_id: state.id.clone(),
+                        path: spec_path.clone(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(prefix: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("prism-cfg-{prefix}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sample_config() -> PrismConfig {
+        toml::from_str(
+            r#"
+[harness]
+active = "opencode"
+
+[planning]
+default_model = "claude-opus"
+default_execution_model = "claude-haiku"
+ui_default_profile = "facet-mui-vscode-dense"
+
+[context_limits]
+default = 100000
+
+[git]
+use_worktrees = true
+worktree_root = ".prism/worktrees"
+stable_tag_prefix = "prism-stable-"
+
+[ui]
+theme = "dark+"
+chrome_budget_px = 120
+command_palette_shortcuts = ["Ctrl+P"]
+orthogonal_gantt_connectors = true
+
+[state_machines.planning]
+policy = "back_any_forward_one"
+
+[[state_machines.planning.states]]
+id = "discovery"
+label = "Discovery"
+agent_spec = ".prism/agents/discovery.md"
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "make_it_green"
+label = "Make it green"
+agent_spec = ".prism/agents/implementer.md"
+"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn validate_passes_with_present_non_empty_specs() {
+        let dir = temp_dir("valid");
+        let agents = dir.join(".prism/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("discovery.md"), "# Discovery\n").unwrap();
+        std::fs::write(agents.join("implementer.md"), "# Implementer\n").unwrap();
+        std::fs::write(agents.join("extra.md"), "# Extra\n").unwrap();
+
+        let report = sample_config().validate(&dir).unwrap();
+        assert_eq!(report.active_harness, "opencode");
+        assert_eq!(report.planning_states, 1);
+        assert_eq!(report.implementation_states, 1);
+        assert_eq!(report.verified_agent_specs.len(), 2);
+        assert_eq!(
+            report.additional_agent_files,
+            vec![".prism/agents/extra.md".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_reports_missing_and_empty_specs_and_duplicate_ids() {
+        let dir = temp_dir("invalid");
+        let agents = dir.join(".prism/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("discovery.md"), "   \n").unwrap();
+
+        let mut cfg = sample_config();
+        cfg.state_machines.planning.states.push(StateDefinition {
+            id: "discovery".into(),
+            label: "Duplicate".into(),
+            ..StateDefinition::default()
+        });
+
+        let errs = cfg.validate(&dir).unwrap_err();
+        assert!(errs.contains(&ConfigValidationError::DuplicateStateId {
+            machine: "planning".into(),
+            state_id: "discovery".into(),
+        }));
+        assert!(errs.contains(&ConfigValidationError::InvalidAgentSpec {
+            machine: "planning".into(),
+            state_id: "discovery".into(),
+            path: ".prism/agents/discovery.md".into(),
+        }));
+        assert!(errs.contains(&ConfigValidationError::MissingAgentSpec {
+            machine: "implementation".into(),
+            state_id: "make_it_green".into(),
+            path: ".prism/agents/implementer.md".into(),
+        }));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standup_review_defaults_when_omitted_and_parses_when_present() {
+        let cfg = sample_config();
+        assert!(cfg.standup_review.is_none());
+        let defaults = cfg.standup_review_config();
+        assert!(!defaults.enabled);
+        assert_eq!(defaults.tts_engine, "kokoro");
+        assert_eq!(defaults.output_dir, ".prism/reviews");
+        assert!(defaults.require_all_milestone_slices);
+
+        let dir = temp_dir("standup-roundtrip");
+        let cfg_path = dir.join("prism.config.toml");
+        let mut updated = cfg;
+        updated.standup_review = Some(StandupReviewConfig {
+            enabled: true,
+            tts_engine: "mock".into(),
+            tts_voice: "af_bella".into(),
+            output_dir: ".prism/custom-reviews".into(),
+            require_all_milestone_slices: true,
+        });
+        updated.save_to_file(&cfg_path).unwrap();
+
+        let reloaded = PrismConfig::load_from_file(&cfg_path).unwrap();
+        let review = reloaded.standup_review.expect("standup_review section");
+        assert!(review.enabled);
+        assert_eq!(review.tts_engine, "mock");
+        assert_eq!(review.tts_voice, "af_bella");
+        assert_eq!(review.output_dir, ".prism/custom-reviews");
+        assert!(review.require_all_milestone_slices);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_reports_implementation_machine_without_implement_role() {
+        let dir = temp_dir("no-implement-role");
+        let agents = dir.join(".prism/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("discovery.md"), "# Discovery\n").unwrap();
+        std::fs::write(agents.join("implementer.md"), "# Implementer\n").unwrap();
+
+        let mut cfg = sample_config();
+        cfg.state_machines.implementation.states[0].id = "build".into();
+        let errs = cfg.validate(&dir).unwrap_err();
+        assert!(errs.contains(&ConfigValidationError::MissingImplementRole {
+            machine: "implementation".into(),
+        }));
+
+        // An explicit role on a custom ID satisfies the check.
+        cfg.state_machines.implementation.states[0].role =
+            Some(crate::state_machine::StateRole::Implement);
+        cfg.validate(&dir)
+            .expect("explicit implement role validates");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runner_and_permission_mode_sections_default_and_parse() {
+        let cfg = sample_config();
+        assert!(cfg.runner.is_none());
+        assert_eq!(cfg.runner_config().max_steps_per_ticket, 16);
+        assert_eq!(cfg.runner_config().backoff_secs, vec![30, 120, 480]);
+        assert!(cfg.harness.claude_permission_mode.is_none());
+
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let with_sections = format!(
+            "{}\n[runner]\nmax_steps_per_ticket = 5\nbackoff_secs = [1, 2]\n",
+            raw.replace(
+                "active = \"opencode\"",
+                "active = \"opencode\"\nclaude_permission_mode = \"bypassPermissions\""
+            )
+        );
+        let parsed: PrismConfig = toml::from_str(&with_sections).unwrap();
+        assert_eq!(parsed.runner_config().max_steps_per_ticket, 5);
+        assert_eq!(parsed.runner_config().backoff_secs, vec![1, 2]);
+        assert_eq!(
+            parsed.harness.claude_permission_mode.as_deref(),
+            Some("bypassPermissions")
+        );
+    }
+}

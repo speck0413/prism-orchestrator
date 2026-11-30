@@ -1,0 +1,3169 @@
+//! Project plan generation: from a plain-language brief to a specification, a ticket DAG, gate
+//! and launch commands, and an unattended-ready workspace.
+//!
+//! Generation is hierarchical so it scales past one model response:
+//!
+//! 1. **Outline** (one planner call): the specification, the stack the planner chose (with its
+//!    justification), the gate and launch commands for that stack, the architectural layers, the
+//!    milestones and an outline of capability areas ("epics").
+//! 2. **Decomposition** (one planner call per epic, bounded parallelism): each epic becomes thin
+//!    slices sized for a small model.
+//! 3. **Merge** (Rust): globally unique ticket IDs, cross-epic dependencies resolved by epic
+//!    reference, full DAG validation and a deterministic lint.
+//!
+//! Nothing here is specific to a kind of project or a technology, and no slice count is fixed:
+//! the planner sizes the outline from the brief and Rust only enforces the per-slice budget.
+
+use crate::agents::{
+    capture_usage_limit, choose_agent, probe_delay_secs, probe_pair, usage_limit_from_error,
+    AgentChoice, HarnessRegistry, ResolvedAgent, SingleAdapterRegistry, PHASE_USAGE_PROBE,
+};
+use crate::config::AgentPair;
+use crate::config::{PrismConfig, RunnerConfig, SingleStateMachineConfig};
+use crate::dag::{
+    Assignee, Conventions, DagError, ModelAssignment, Prerequisite, ReleaseMilestone, Ticket,
+    TicketDag, TicketStatus,
+};
+use crate::harness::{HarnessAdapter, HarnessInvocation, TokenUsage};
+use crate::launcher::{LaunchConfig, LAUNCH_CONFIG_REL_PATH};
+use crate::prompts::Data as PromptData;
+use crate::runner::{
+    active_run_pid, init_run_state_from_workspace, load_run_state, planner_agent,
+    record_planner_usage_on, save_run_state,
+};
+use crate::state_machine::{StateMachine, StateRole, TestStrategy};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use thiserror::Error;
+
+/// Most acceptance criteria one slice may carry.
+pub const MAX_ACCEPTANCE_CRITERIA: usize = 3;
+
+/// Most slices one milestone may hold before the lint reports it.
+pub const MAX_SLICES_PER_MILESTONE: usize = 12;
+
+/// Epic decomposition calls that run at the same time unless the caller says otherwise.
+pub const DEFAULT_PLAN_PARALLELISM: usize = 4;
+
+/// Characters of the specification repeated in every epic prompt.
+const SPEC_EXCERPT_CHARS: usize = 16_000;
+
+/// Claude Code permission mode for fully unattended runs.
+pub const PERMISSION_MODE_UNATTENDED: &str = "bypassPermissions";
+
+/// Claude Code permission mode when the user did not allow unattended commands.
+pub const PERMISSION_MODE_EDITS_ONLY: &str = "acceptEdits";
+
+/// What the user told the wizard (or `prism plan generate`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRequest {
+    pub project_name: String,
+    /// Who the product is for and the problem it solves.
+    pub target_user: String,
+    /// What it must do.
+    pub core_workflows: String,
+    /// Constraints and non-goals.
+    pub constraints: String,
+    /// Model (ID or alias) that plans. Empty uses the `planning` role model.
+    #[serde(default)]
+    pub planning_model: String,
+    /// Model (ID or alias) assigned to the slices. Empty uses the `fast` alias, then
+    /// `[planning].default_execution_model`.
+    #[serde(default)]
+    pub execution_model: String,
+    #[serde(default)]
+    pub discovery_summary: Option<String>,
+}
+
+/// Progress of a plan generation, reported to the caller as it happens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum PlanProgress {
+    /// The outline call was dispatched.
+    OutlineStarted { model: String },
+    /// The outline is in: how much work there is.
+    OutlineReady { epics: usize, milestones: usize },
+    /// One epic is being decomposed (`index` counts from 1).
+    EpicStarted {
+        index: usize,
+        total: usize,
+        epic_id: String,
+        title: String,
+    },
+    /// A planner call failed or returned unusable output and is tried once more.
+    Retry { subject: String, reason: String },
+    /// The lint found problems and the planner is asked once to repair them.
+    Repair { subject: String, findings: usize },
+    /// One epic is decomposed (`completed` of `total` are done so far).
+    EpicDone {
+        completed: usize,
+        total: usize,
+        epic_id: String,
+        slices: usize,
+    },
+    /// A stage result kept from an earlier attempt was reused.
+    Resumed { what: String },
+    /// Every usable pair is out of usage; generation waits and continues by itself.
+    WaitingForUsage {
+        harness: String,
+        model: String,
+        until_epoch_secs: u64,
+    },
+    /// Everything is merged and validated.
+    Merged {
+        slices: usize,
+        milestones: usize,
+        warnings: usize,
+    },
+}
+
+impl PlanProgress {
+    /// One plain sentence for a progress line.
+    pub fn describe(&self) -> String {
+        match self {
+            PlanProgress::OutlineStarted { model } => {
+                format!("Writing the specification and outline with {model}")
+            }
+            PlanProgress::OutlineReady { epics, milestones } => {
+                format!("Outline ready: {epics} capability area(s) in {milestones} milestone(s)")
+            }
+            PlanProgress::EpicStarted {
+                index,
+                total,
+                title,
+                ..
+            } => format!("Outline ready, decomposing area {index} of {total}: {title}"),
+            PlanProgress::Retry { subject, reason } => {
+                format!("Trying {subject} once more: {reason}")
+            }
+            PlanProgress::Repair { subject, findings } => {
+                format!("Asking the planner to fix {findings} problem(s) in {subject}")
+            }
+            PlanProgress::EpicDone {
+                completed,
+                total,
+                slices,
+                ..
+            } => format!("Decomposed {completed} of {total} areas (+{slices} slices)"),
+            PlanProgress::Resumed { what } => {
+                format!("Kept from the earlier attempt: {what}")
+            }
+            PlanProgress::WaitingForUsage {
+                harness,
+                model,
+                until_epoch_secs,
+            } => format!(
+                "Waiting for usage: {harness} / {model} is out of usage; checking again at {}",
+                crate::runner::format_epoch_utc(*until_epoch_secs)
+            ),
+            PlanProgress::Merged {
+                slices,
+                milestones,
+                warnings,
+            } => format!(
+                "Plan merged: {slices} slice(s) in {milestones} milestone(s), {warnings} warning(s)"
+            ),
+        }
+    }
+}
+
+/// One deterministic lint finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LintFinding {
+    /// `too_many_acceptance_criteria` | `no_acceptance_criteria` | `no_owned_paths` |
+    /// `overlapping_owned_paths` | `milestone_too_large` | `missing_gate_commands` |
+    /// `missing_launch_commands` | `missing_stack_justification` | `unknown_dependency` |
+    /// `dependency_cycle` | `unknown_layer` | `not_vertical` | `unknown_milestone` | `no_slices` |
+    /// `repair_rejected` | `shared_file_not_owned` | `shared_file_unordered`
+    pub code: String,
+    /// A ticket ID, epic ID, milestone ID, or `plan`.
+    pub subject: String,
+    pub message: String,
+}
+
+/// The wording of a lint finding: `plan/lint-messages.md`, by code.
+fn lint_text(key: &str, pairs: &[(&str, String)]) -> String {
+    crate::prompts::phrase_scoped("plan/lint-messages", key, pairs)
+}
+
+impl LintFinding {
+    fn new(code: &str, subject: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            subject: subject.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Token usage of one planner call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanningCall {
+    /// `outline`, `epic:<id>`, `merge`, with a `(repair)` suffix on repair calls.
+    pub label: String,
+    pub model: String,
+    pub usage: TokenUsage,
+}
+
+/// One capability area of the outline and the tickets it became.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicSummary {
+    pub id: String,
+    pub title: String,
+    pub scope: String,
+    pub milestone_id: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub ticket_ids: Vec<String>,
+}
+
+/// A generated plan, ready to be reviewed and written with [`write_project_workspace`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedPlan {
+    /// Model that planned.
+    pub model: String,
+    pub harness: String,
+    pub summary: String,
+    /// The specification (Markdown), including the stack and why it was chosen.
+    pub prd_markdown: String,
+    /// The stack the planner chose, in one line.
+    #[serde(default)]
+    pub stack: String,
+    #[serde(default)]
+    pub stack_justification: String,
+    pub dag: TicketDag,
+    /// Gate commands for the chosen stack (the QA state's `required_commands`).
+    #[serde(default)]
+    pub qa_required_commands: Vec<String>,
+    #[serde(default)]
+    pub launch_config: Option<LaunchConfig>,
+    #[serde(default)]
+    pub epics: Vec<EpicSummary>,
+    /// Lint findings that are still true after the automatic repair round.
+    #[serde(default)]
+    pub warnings: Vec<LintFinding>,
+    /// Token usage of every planner call that produced this plan.
+    #[serde(default)]
+    pub planning_calls: Vec<PlanningCall>,
+    /// What prepares a fresh checkout (also in `dag.setup_commands`).
+    #[serde(default)]
+    pub setup_commands: Vec<String>,
+    /// Tools that must already be installed (also in `dag.prerequisites`).
+    #[serde(default)]
+    pub prerequisites: Vec<Prerequisite>,
+    #[serde(default)]
+    pub conventions: Conventions,
+}
+
+#[derive(Debug, Error)]
+pub enum PlanGenError {
+    #[error("the project brief is empty: describe what the product must do")]
+    EmptyBrief,
+    #[error("planning the outline failed twice: {0}")]
+    Outline(String),
+    #[error("{} capability area(s) could not be planned after one retry each: {}", .0.len(), .0.join("; "))]
+    Epics(Vec<String>),
+    #[error("the merged plan is not a valid ticket DAG: {0}")]
+    Dag(#[from] DagError),
+    #[error(
+        "a PRISM run is active in this workspace (pid {0}); stop it before writing a new plan"
+    )]
+    RunActive(u32),
+    #[error("{context}: {source}")]
+    Io {
+        context: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Other(String),
+}
+
+fn io_err(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> PlanGenError {
+    let context = context.into();
+    move |source| PlanGenError::Io { context, source }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Planner wire formats
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct OutlineMilestone {
+    id: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct OutlineEpic {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    milestone_id: String,
+    #[serde(default)]
+    depends_on: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct Outline {
+    #[serde(default, alias = "prd_markdown")]
+    spec_markdown: String,
+    #[serde(default)]
+    stack: String,
+    #[serde(default)]
+    stack_justification: String,
+    #[serde(default)]
+    project_id: String,
+    /// What the product is and who it is for, in at most two sentences.
+    #[serde(default)]
+    project_summary: String,
+    #[serde(default)]
+    domain_profile: String,
+    #[serde(default)]
+    architectural_layers: Vec<String>,
+    #[serde(default)]
+    output_layers: Vec<String>,
+    #[serde(default)]
+    gate_commands: Vec<String>,
+    /// The layout every capability area follows.
+    #[serde(default)]
+    conventions: Conventions,
+    #[serde(default)]
+    setup_commands: Vec<String>,
+    #[serde(default)]
+    prerequisites: Vec<Prerequisite>,
+    /// `.gitignore` patterns for the stack's build output, caches and bytecode.
+    #[serde(default)]
+    ignore_patterns: Vec<String>,
+    #[serde(default)]
+    launch_config: Option<LaunchConfig>,
+    #[serde(default)]
+    milestones: Vec<OutlineMilestone>,
+    #[serde(default)]
+    epics: Vec<OutlineEpic>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct SliceSpec {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    acceptance_criteria: Vec<String>,
+    #[serde(default)]
+    owned_paths: Vec<String>,
+    /// Why the slice touches no files (the only excuse for empty `owned_paths`).
+    #[serde(default)]
+    no_owned_paths_reason: Option<String>,
+    #[serde(default)]
+    layers_impacted: Vec<String>,
+    /// Keys of slices in the same epic, or `epic:<id>` for another capability area.
+    #[serde(default)]
+    depends_on: Vec<String>,
+    /// Checks this slice owns (optional; for every slice or for none).
+    #[serde(default)]
+    gate_commands: Vec<String>,
+    /// Prerequisite names this slice cannot be built without.
+    #[serde(default)]
+    requires: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct EpicSlices {
+    #[serde(default)]
+    slices: Vec<SliceSpec>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct MergePatchDependency {
+    ticket: String,
+    depends_on: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct MergePatchMilestone {
+    id: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    tickets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct MergePatch {
+    #[serde(default)]
+    add_dependencies: Vec<MergePatchDependency>,
+    #[serde(default)]
+    milestones: Vec<MergePatchMilestone>,
+}
+
+fn clean(items: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+        .collect()
+}
+
+/// Last JSON object in `text` that has `key` (planner replies wrap the JSON in prose and fences,
+/// and end with a signal object).
+fn extract_json_with_key(text: &str, key: &str) -> Option<serde_json::Value> {
+    let mut best = None;
+    let mut skip_until = 0usize;
+    for (idx, byte) in text.bytes().enumerate() {
+        if byte != b'{' || idx < skip_until {
+            continue;
+        }
+        let mut stream =
+            serde_json::Deserializer::from_str(&text[idx..]).into_iter::<serde_json::Value>();
+        if let Some(Ok(value)) = stream.next() {
+            if value.get(key).is_some() {
+                // Objects nested inside this one are not candidates.
+                skip_until = idx + stream.byte_offset();
+                best = Some(value);
+            }
+        }
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prompts
+// ---------------------------------------------------------------------------------------------
+
+/// What every plan prompt is rendered against: the workspace whose templates and planner
+/// markdown are read from disk.
+#[derive(Debug, Clone)]
+pub struct PromptSource {
+    pub root: PathBuf,
+    /// The workspace's planner markdown (see [`crate::runner::planner_guidance`]).
+    pub guidance: String,
+}
+
+impl PromptSource {
+    pub fn load(root: &Path, config: &PrismConfig) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            guidance: crate::runner::planner_guidance(root, config),
+        }
+    }
+}
+
+fn brief_data(req: &PlanRequest) -> PromptData {
+    PromptData::new()
+        .set("project_name", req.project_name.trim())
+        .set("target_user", req.target_user.trim())
+        .set("core_workflows", req.core_workflows.trim())
+        .set("constraints", req.constraints.trim())
+        .opt("discovery", req.discovery_summary.as_deref().map(str::trim))
+}
+
+fn finding_rows(findings: &[LintFinding]) -> Vec<crate::prompts::Row> {
+    findings
+        .iter()
+        .map(|f| {
+            crate::prompts::row([
+                ("code", f.code.clone()),
+                ("subject", f.subject.clone()),
+                ("message", f.message.clone()),
+            ])
+        })
+        .collect()
+}
+
+fn conventions_data(data: PromptData, conv: &Conventions) -> PromptData {
+    data.set("conv.source_roots", conv.source_roots.join(", "))
+        .set("conv.module_naming", conv.module_naming.trim())
+        .set("conv.test_location", conv.test_location.trim())
+        .set("conv.test_naming", conv.test_naming.trim())
+        .set("conv.entry_points", conv.entry_points.join(", "))
+        .set("conv.shared_files", conv.shared_files.join(", "))
+}
+
+/// Stage 1 prompt (`plan/outline.md`): specification, stack, conventions, commands, layers,
+/// milestones and the outline of capability areas. `repair` adds the lint findings and the
+/// previous answer.
+pub fn render_outline_prompt(
+    source: &PromptSource,
+    req: &PlanRequest,
+    repair: Option<(&[LintFinding], &str)>,
+) -> String {
+    let (findings, previous) = repair.unwrap_or((&[], ""));
+    let data = brief_data(req)
+        .set("planner_guidance", source.guidance.clone())
+        .rows("findings", finding_rows(findings))
+        .set("previous_json", previous);
+    crate::prompts::render(&source.root, "plan/outline", &data)
+}
+
+/// Stage 2 prompt (`plan/area.md`): decompose one capability area into slices.
+fn render_epic_prompt(
+    source: &PromptSource,
+    req: &PlanRequest,
+    outline: &Outline,
+    epic_index: usize,
+    repair: Option<(&[LintFinding], &str)>,
+) -> String {
+    let epic = &outline.epics[epic_index];
+    let spec = outline.spec_markdown.trim();
+    let truncated = spec.chars().count() > SPEC_EXCERPT_CHARS;
+    let (findings, previous) = repair.unwrap_or((&[], ""));
+    let areas = outline
+        .epics
+        .iter()
+        .enumerate()
+        .map(|(idx, other)| {
+            crate::prompts::row([
+                ("id", other.id.clone()),
+                (
+                    "yours",
+                    if idx == epic_index { "true" } else { "" }.to_string(),
+                ),
+                ("milestone", other.milestone_id.clone()),
+                ("title", other.title.trim().to_string()),
+            ])
+        })
+        .collect();
+    let data = conventions_data(brief_data(req), &outline.conventions)
+        .set(
+            "project.summary",
+            if outline.project_summary.trim().is_empty() {
+                req.project_name.trim()
+            } else {
+                outline.project_summary.trim()
+            },
+        )
+        .set("stack", outline.stack.trim())
+        .set("domain_profile", outline.domain_profile.clone())
+        .set("layers", outline.architectural_layers.join(" | "))
+        .set("output_layers", outline.output_layers.join(" | "))
+        .set(
+            "gate_commands",
+            outline
+                .gate_commands
+                .iter()
+                .map(|c| format!("`{c}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+        .set(
+            "prerequisites",
+            outline
+                .prerequisites
+                .iter()
+                .map(|p| p.name.trim().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+        .set(
+            "spec",
+            spec.chars().take(SPEC_EXCERPT_CHARS).collect::<String>(),
+        )
+        .flag("spec_truncated", truncated)
+        .rows("areas", areas)
+        .set("area.id", epic.id.clone())
+        .set("area.title", epic.title.trim())
+        .set("area.scope", epic.scope.trim())
+        .set("area.depends_on", epic.depends_on.join(", "))
+        .flag("is_first", epic_index == 0)
+        .set("planner_guidance", source.guidance.clone())
+        .rows("findings", finding_rows(findings))
+        .set("previous_json", previous);
+    crate::prompts::render(&source.root, "plan/area", &data)
+}
+
+/// Merge-repair prompt (`plan/merge-repair.md`): problems that only exist once all capability
+/// areas are merged.
+fn render_merge_repair_prompt(
+    source: &PromptSource,
+    dag: &TicketDag,
+    epics: &[EpicSummary],
+    findings: &[LintFinding],
+) -> String {
+    let epic_of: HashMap<&str, &str> = epics
+        .iter()
+        .flat_map(|e| {
+            e.ticket_ids
+                .iter()
+                .map(move |t| (t.as_str(), e.id.as_str()))
+        })
+        .collect();
+    let dash = |items: &[String]| {
+        if items.is_empty() {
+            "-".to_string()
+        } else {
+            items.join(", ")
+        }
+    };
+    let data = PromptData::new()
+        .rows("findings", finding_rows(findings))
+        .rows(
+            "milestones",
+            dag.milestones
+                .iter()
+                .map(|m| {
+                    crate::prompts::row([
+                        ("id", m.id.clone()),
+                        ("version", m.version.clone()),
+                        ("label", m.label.clone()),
+                        ("count", m.required_tickets.len().to_string()),
+                    ])
+                })
+                .collect(),
+        )
+        .rows(
+            "slices",
+            dag.tickets
+                .iter()
+                .map(|t| {
+                    crate::prompts::row([
+                        ("id", t.id.clone()),
+                        (
+                            "area",
+                            epic_of
+                                .get(t.id.as_str())
+                                .copied()
+                                .unwrap_or("?")
+                                .to_string(),
+                        ),
+                        (
+                            "milestone",
+                            t.milestone_id.clone().unwrap_or_else(|| "-".to_string()),
+                        ),
+                        ("title", t.title.clone()),
+                        ("owns", dash(&t.owned_paths)),
+                        ("depends_on", dash(&t.depends_on)),
+                    ])
+                })
+                .collect(),
+        )
+        .set("max_slices", MAX_SLICES_PER_MILESTONE.to_string());
+    crate::prompts::render(&source.root, "plan/merge-repair", &data)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lint
+// ---------------------------------------------------------------------------------------------
+
+fn normalize_path(path: &str) -> String {
+    let mut p = path.trim().replace('\\', "/");
+    while let Some(rest) = p.strip_prefix("./") {
+        p = rest.to_string();
+    }
+    while p.len() > 1 && p.ends_with('/') {
+        p.pop();
+    }
+    // A glob owns everything under its fixed prefix.
+    if let Some(star) = p.find('*') {
+        p.truncate(star);
+        while p.ends_with('/') {
+            p.pop();
+        }
+    }
+    p
+}
+
+/// True when two owned paths are the same file or one contains the other.
+/// True when `path` is `root` or lies under it (`.` is the project's top level: everything).
+pub fn path_under(root: &str, path: &str) -> bool {
+    let (root, path) = (normalize_path(root), normalize_path(path));
+    root.is_empty() || root == "." || path == root || path.starts_with(&format!("{root}/"))
+}
+
+pub fn paths_overlap(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize_path(a), normalize_path(b));
+    if a.is_empty() || b.is_empty() || a == "." || b == "." {
+        // The workspace root contains everything.
+        return true;
+    }
+    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+}
+
+fn first_overlap<'a>(a: &'a [String], b: &'a [String]) -> Option<(&'a str, &'a str)> {
+    for pa in a {
+        for pb in b {
+            if paths_overlap(pa, pb) {
+                return Some((pa.as_str(), pb.as_str()));
+            }
+        }
+    }
+    None
+}
+
+/// Shared hot-spot files (`conventions.shared_files`) that a slice's text names but its
+/// `owned_paths` do not cover.
+fn unowned_shared_files(conv: &Conventions, texts: &[&str], owned_paths: &[String]) -> Vec<String> {
+    conv.shared_files
+        .iter()
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty())
+        .filter(|f| texts.iter().any(|t| t.contains(f.as_str())))
+        .filter(|f| !owned_paths.iter().any(|o| path_under(o, f)))
+        .collect()
+}
+
+/// Whether `from` depends on `to`, directly or through other tickets.
+fn depends_path(dag: &TicketDag, from: &str, to: &str) -> bool {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut stack = vec![from];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(t) = dag.tickets.iter().find(|t| t.id == id) {
+            for d in &t.depends_on {
+                if d == to {
+                    return true;
+                }
+                stack.push(d.as_str());
+            }
+        }
+    }
+    false
+}
+
+fn lint_criteria_and_paths(
+    id: &str,
+    criteria: &[String],
+    owned_paths: &[String],
+    paths_not_applicable: bool,
+    out: &mut Vec<LintFinding>,
+) {
+    if criteria.len() > MAX_ACCEPTANCE_CRITERIA {
+        out.push(LintFinding::new(
+            "too_many_acceptance_criteria",
+            id,
+            lint_text(
+                "too_many_acceptance_criteria",
+                &[
+                    ("a0", criteria.len().to_string()),
+                    (
+                        "MAX_ACCEPTANCE_CRITERIA",
+                        MAX_ACCEPTANCE_CRITERIA.to_string(),
+                    ),
+                ],
+            ),
+        ));
+    }
+    if criteria.is_empty() {
+        out.push(LintFinding::new(
+            "no_acceptance_criteria",
+            id,
+            lint_text("no_acceptance_criteria", &[]),
+        ));
+    }
+    if owned_paths.is_empty() && !paths_not_applicable {
+        out.push(LintFinding::new(
+            "no_owned_paths",
+            id,
+            lint_text("no_owned_paths", &[]),
+        ));
+    }
+}
+
+/// Deterministic lint of a whole plan. `paths_not_applicable` holds the tickets that genuinely
+/// touch no files (the planner said why).
+pub fn lint_plan(
+    dag: &TicketDag,
+    gate_commands: &[String],
+    paths_not_applicable: &HashSet<String>,
+) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    if dag.tickets.iter().any(|t| !t.gate_commands.is_empty()) {
+        for ticket in dag.tickets.iter().filter(|t| t.gate_commands.is_empty()) {
+            out.push(LintFinding::new(
+                "missing_slice_gate",
+                ticket.id.clone(),
+                lint_text("missing_slice_gate", &[]),
+            ));
+        }
+    }
+    for ticket in &dag.tickets {
+        lint_criteria_and_paths(
+            &ticket.id,
+            &ticket.acceptance_criteria,
+            &ticket.owned_paths,
+            paths_not_applicable.contains(&ticket.id),
+            &mut out,
+        );
+    }
+    // Tickets in the same wave have no dependency path between them: they can run together.
+    if let Ok(waves) = dag.compute_parallel_waves() {
+        let by_id: HashMap<&str, &Ticket> =
+            dag.tickets.iter().map(|t| (t.id.as_str(), t)).collect();
+        for wave in &waves {
+            for (i, a) in wave.iter().enumerate() {
+                for b in &wave[i + 1..] {
+                    let (Some(ta), Some(tb)) = (by_id.get(a.as_str()), by_id.get(b.as_str()))
+                    else {
+                        continue;
+                    };
+                    if let Some((pa, pb)) = first_overlap(&ta.owned_paths, &tb.owned_paths) {
+                        out.push(LintFinding::new(
+                            "overlapping_owned_paths",
+                            format!("{a}+{b}"),
+                            lint_text(
+                                "overlapping_owned_paths",
+                                &[
+                                    ("a", a.to_string()),
+                                    ("b", b.to_string()),
+                                    ("pa", pa.to_string()),
+                                    (
+                                        "a0",
+                                        if pa == pb {
+                                            String::new()
+                                        } else {
+                                            format!(" / `{pb}`")
+                                        }
+                                        .to_string(),
+                                    ),
+                                ],
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for ticket in &dag.tickets {
+        let mut texts: Vec<&str> = vec![ticket.title.as_str(), ticket.description.as_str()];
+        texts.extend(ticket.acceptance_criteria.iter().map(String::as_str));
+        for file in unowned_shared_files(&dag.conventions, &texts, &ticket.owned_paths) {
+            out.push(LintFinding::new(
+                "shared_file_not_owned",
+                ticket.id.clone(),
+                lint_text("shared_file_not_owned", &[("path", file)]),
+            ));
+        }
+    }
+    for file in dag
+        .conventions
+        .shared_files
+        .iter()
+        .map(|f| f.trim())
+        .filter(|f| !f.is_empty())
+    {
+        let owners: Vec<&Ticket> = dag
+            .tickets
+            .iter()
+            .filter(|t| t.owned_paths.iter().any(|o| path_under(o, file)))
+            .collect();
+        for (i, a) in owners.iter().enumerate() {
+            for b in &owners[i + 1..] {
+                if !depends_path(dag, &a.id, &b.id) && !depends_path(dag, &b.id, &a.id) {
+                    out.push(LintFinding::new(
+                        "shared_file_unordered",
+                        format!("{}+{}", a.id, b.id),
+                        lint_text(
+                            "shared_file_unordered",
+                            &[
+                                ("a", a.id.clone()),
+                                ("b", b.id.clone()),
+                                ("path", file.to_string()),
+                            ],
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    for milestone in &dag.milestones {
+        if milestone.required_tickets.len() > MAX_SLICES_PER_MILESTONE {
+            out.push(LintFinding::new(
+                "milestone_too_large",
+                milestone.id.clone(),
+                lint_text(
+                    "milestone_too_large",
+                    &[
+                        ("a0", milestone.id.to_string()),
+                        ("a1", milestone.required_tickets.len().to_string()),
+                        (
+                            "MAX_SLICES_PER_MILESTONE",
+                            MAX_SLICES_PER_MILESTONE.to_string(),
+                        ),
+                    ],
+                ),
+            ));
+        }
+    }
+    if gate_commands.iter().all(|c| c.trim().is_empty()) {
+        out.push(LintFinding::new(
+            "missing_gate_commands",
+            "plan",
+            lint_text("missing_gate_commands", &[]),
+        ));
+    }
+    out
+}
+
+fn lint_outline(outline: &Outline) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    if outline
+        .conventions
+        .source_roots
+        .iter()
+        .all(|r| r.trim().is_empty())
+    {
+        out.push(LintFinding::new(
+            "no_source_roots",
+            "plan",
+            lint_text("no_source_roots", &[]),
+        ));
+    }
+    for (idx, prerequisite) in outline.prerequisites.iter().enumerate() {
+        if prerequisite.name.trim().is_empty() || prerequisite.check.trim().is_empty() {
+            out.push(LintFinding::new(
+                "incomplete_prerequisite",
+                format!("prerequisites[{idx}]"),
+                lint_text("incomplete_prerequisite", &[]),
+            ));
+        }
+    }
+    if outline.gate_commands.iter().all(|c| c.trim().is_empty()) {
+        out.push(LintFinding::new(
+            "missing_gate_commands",
+            "plan",
+            lint_text("missing_gate_commands.2", &[]),
+        ));
+    }
+    let launch_ok = outline.launch_config.as_ref().is_some_and(|l| {
+        !l.stable.command.trim().is_empty() && !l.experimental.command.trim().is_empty()
+    });
+    if !launch_ok {
+        out.push(LintFinding::new(
+            "missing_launch_commands",
+            "plan",
+            lint_text("missing_launch_commands", &[]),
+        ));
+    }
+    if outline.stack_justification.trim().is_empty() {
+        out.push(LintFinding::new(
+            "missing_stack_justification",
+            "plan",
+            lint_text("missing_stack_justification", &[]),
+        ));
+    }
+    let milestone_ids: HashSet<&str> = outline.milestones.iter().map(|m| m.id.as_str()).collect();
+    let epic_ids: HashSet<&str> = outline.epics.iter().map(|e| e.id.as_str()).collect();
+    for epic in &outline.epics {
+        if !milestone_ids.contains(epic.milestone_id.as_str()) {
+            out.push(LintFinding::new(
+                "unknown_milestone",
+                epic.id.clone(),
+                lint_text(
+                    "unknown_milestone",
+                    &[
+                        ("a0", epic.id.to_string()),
+                        ("a1", epic.milestone_id.to_string()),
+                    ],
+                ),
+            ));
+        }
+        for dep in &epic.depends_on {
+            if dep == &epic.id || !epic_ids.contains(dep.as_str()) {
+                out.push(LintFinding::new(
+                    "unknown_dependency",
+                    epic.id.clone(),
+                    lint_text(
+                        "unknown_dependency",
+                        &[("a0", epic.id.to_string()), ("dep", dep.to_string())],
+                    ),
+                ));
+            }
+        }
+    }
+    if epic_cycle(&outline.epics).is_some() {
+        out.push(LintFinding::new(
+            "dependency_cycle",
+            "plan",
+            lint_text("dependency_cycle", &[]),
+        ));
+    }
+    out
+}
+
+/// An epic that is part of a dependency cycle, if any.
+fn epic_cycle(epics: &[OutlineEpic]) -> Option<String> {
+    let ids: HashSet<&str> = epics.iter().map(|e| e.id.as_str()).collect();
+    let mut remaining: HashMap<&str, HashSet<&str>> = epics
+        .iter()
+        .map(|e| {
+            (
+                e.id.as_str(),
+                e.depends_on
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|d| ids.contains(d) && *d != e.id)
+                    .collect(),
+            )
+        })
+        .collect();
+    loop {
+        let ready: Vec<&str> = remaining
+            .iter()
+            .filter(|(_, deps)| deps.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        if ready.is_empty() {
+            let mut left: Vec<&str> = remaining.keys().copied().collect();
+            left.sort_unstable();
+            return left.first().map(|s| s.to_string());
+        }
+        for id in &ready {
+            remaining.remove(id);
+        }
+        for deps in remaining.values_mut() {
+            for id in &ready {
+                deps.remove(id);
+            }
+        }
+        if remaining.is_empty() {
+            return None;
+        }
+    }
+}
+
+fn split_epic_ref(dep: &str) -> Option<&str> {
+    let trimmed = dep.trim();
+    trimmed
+        .strip_prefix("epic:")
+        .or_else(|| trimmed.strip_prefix("EPIC:"))
+        .map(str::trim)
+}
+
+/// In-epic slice keys in dependency order, or `None` when they form a cycle.
+fn slice_waves(slices: &[SliceSpec]) -> Option<Vec<Vec<usize>>> {
+    let index: HashMap<&str, usize> = slices
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.key.as_str(), i))
+        .collect();
+    let mut deps: Vec<HashSet<usize>> = slices
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            s.depends_on
+                .iter()
+                .filter(|d| split_epic_ref(d).is_none())
+                .filter_map(|d| index.get(d.trim()).copied())
+                .filter(|&j| j != i)
+                .collect()
+        })
+        .collect();
+    let mut done = vec![false; slices.len()];
+    let mut waves = Vec::new();
+    while done.iter().any(|d| !d) {
+        let wave: Vec<usize> = (0..slices.len())
+            .filter(|&i| !done[i] && deps[i].is_empty())
+            .collect();
+        if wave.is_empty() {
+            return None;
+        }
+        for &i in &wave {
+            done[i] = true;
+        }
+        for dep in deps.iter_mut() {
+            for i in &wave {
+                dep.remove(i);
+            }
+        }
+        waves.push(wave);
+    }
+    Some(waves)
+}
+
+fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    if slices.is_empty() {
+        out.push(LintFinding::new(
+            "no_slices",
+            epic.id.clone(),
+            lint_text("no_slices", &[]),
+        ));
+        return out;
+    }
+    let label = |slice: &SliceSpec| format!("{}/{}", epic.id, slice.key);
+    let keys: HashSet<&str> = slices.iter().map(|s| s.key.as_str()).collect();
+    let layers: HashSet<&str> = outline
+        .architectural_layers
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let outputs: HashSet<&str> = outline.output_layers.iter().map(String::as_str).collect();
+    let allowed_epics: HashSet<&str> = epic.depends_on.iter().map(String::as_str).collect();
+    let roots: Vec<&str> = outline
+        .conventions
+        .source_roots
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .collect();
+    let known_prerequisites: HashSet<&str> = outline
+        .prerequisites
+        .iter()
+        .map(|p| p.name.trim())
+        .collect();
+    let with_gate = slices
+        .iter()
+        .filter(|s| !clean(&s.gate_commands).is_empty())
+        .count();
+    for slice in slices {
+        let mut texts: Vec<&str> = vec![slice.title.as_str(), slice.description.as_str()];
+        texts.extend(slice.acceptance_criteria.iter().map(String::as_str));
+        for file in unowned_shared_files(&outline.conventions, &texts, &clean(&slice.owned_paths)) {
+            out.push(LintFinding::new(
+                "shared_file_not_owned",
+                label(slice),
+                lint_text("shared_file_not_owned", &[("path", file)]),
+            ));
+        }
+    }
+    for slice in slices {
+        for path in clean(&slice.owned_paths) {
+            if !roots.is_empty() && !roots.iter().any(|root| path_under(root, &path)) {
+                out.push(LintFinding::new(
+                    "path_outside_roots",
+                    label(slice),
+                    lint_text(
+                        "path_outside_roots",
+                        &[
+                            ("path", path.to_string()),
+                            ("a0", roots.join(", ").to_string()),
+                        ],
+                    ),
+                ));
+            }
+        }
+        if with_gate > 0 && clean(&slice.gate_commands).is_empty() {
+            out.push(LintFinding::new(
+                "missing_slice_gate",
+                label(slice),
+                lint_text("missing_slice_gate.2", &[]),
+            ));
+        }
+        for name in clean(&slice.requires) {
+            if !known_prerequisites.contains(name.as_str()) {
+                out.push(LintFinding::new(
+                    "unknown_prerequisite",
+                    label(slice),
+                    lint_text(
+                        "unknown_prerequisite",
+                        &[
+                            ("name", name.to_string()),
+                            (
+                                "a0",
+                                outline
+                                    .prerequisites
+                                    .iter()
+                                    .map(|p| p.name.trim())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                                    .to_string(),
+                            ),
+                        ],
+                    ),
+                ));
+            }
+        }
+        lint_criteria_and_paths(
+            &label(slice),
+            &slice.acceptance_criteria,
+            &slice.owned_paths,
+            slice
+                .no_owned_paths_reason
+                .as_deref()
+                .is_some_and(|r| !r.trim().is_empty()),
+            &mut out,
+        );
+        for layer in &slice.layers_impacted {
+            if !layers.contains(layer.as_str()) {
+                out.push(LintFinding::new(
+                    "unknown_layer",
+                    label(slice),
+                    lint_text(
+                        "unknown_layer",
+                        &[
+                            ("layer", layer.to_string()),
+                            ("a0", outline.architectural_layers.join(" | ").to_string()),
+                        ],
+                    ),
+                ));
+            }
+        }
+        if !slice
+            .layers_impacted
+            .iter()
+            .any(|l| outputs.contains(l.as_str()))
+        {
+            out.push(LintFinding::new(
+                "not_vertical",
+                label(slice),
+                lint_text(
+                    "not_vertical",
+                    &[("a0", outline.output_layers.join(" | ").to_string())],
+                ),
+            ));
+        }
+        for dep in &slice.depends_on {
+            match split_epic_ref(dep) {
+                Some(other) => {
+                    if !allowed_epics.contains(other) {
+                        out.push(LintFinding::new(
+                            "unknown_dependency",
+                            label(slice),
+                            lint_text(
+                                "unknown_dependency.2",
+                                &[
+                                    ("other", other.to_string()),
+                                    (
+                                        "a0",
+                                        if epic.depends_on.is_empty() {
+                                            "(none)".to_string()
+                                        } else {
+                                            epic.depends_on.join(", ")
+                                        }
+                                        .to_string(),
+                                    ),
+                                ],
+                            ),
+                        ));
+                    }
+                }
+                None => {
+                    if dep.trim() == slice.key || !keys.contains(dep.trim()) {
+                        out.push(LintFinding::new(
+                            "unknown_dependency",
+                            label(slice),
+                            lint_text("unknown_dependency.3", &[("dep", dep.to_string())]),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    match slice_waves(slices) {
+        None => out.push(LintFinding::new(
+            "dependency_cycle",
+            epic.id.clone(),
+            lint_text("dependency_cycle.2", &[]),
+        )),
+        Some(waves) => {
+            for wave in waves {
+                for (i, &a) in wave.iter().enumerate() {
+                    for &b in &wave[i + 1..] {
+                        if let Some((pa, _)) =
+                            first_overlap(&slices[a].owned_paths, &slices[b].owned_paths)
+                        {
+                            out.push(LintFinding::new(
+                                "overlapping_owned_paths",
+                                format!("{}+{}", label(&slices[a]), label(&slices[b])),
+                                lint_text(
+                                    "overlapping_owned_paths.2",
+                                    &[
+                                        ("a0", slices[a].key.to_string()),
+                                        ("a1", slices[b].key.to_string()),
+                                        ("pa", pa.to_string()),
+                                    ],
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if slices.len() > MAX_SLICES_PER_MILESTONE {
+        out.push(LintFinding::new(
+            "milestone_too_large",
+            epic.id.clone(),
+            lint_text(
+                "milestone_too_large.2",
+                &[
+                    ("a0", slices.len().to_string()),
+                    (
+                        "MAX_SLICES_PER_MILESTONE",
+                        MAX_SLICES_PER_MILESTONE.to_string(),
+                    ),
+                ],
+            ),
+        ));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Planner calls
+// ---------------------------------------------------------------------------------------------
+
+/// A pair that is out of usage during plan generation.
+struct PlanWait {
+    pair: AgentPair,
+    since: u64,
+    resume_at: Option<u64>,
+    next_probe: u64,
+    probes: u32,
+}
+
+struct Caller<'a> {
+    config: &'a PrismConfig,
+    registry: &'a dyn HarnessRegistry,
+    /// Role `planner` with the model this plan uses.
+    agent: ResolvedAgent,
+    /// Workspace whose prompt templates are read (probe prompts, captures).
+    prompt_root: &'a Path,
+    working_dir: &'a Path,
+    calls: Mutex<Vec<PlanningCall>>,
+    exhausted: Mutex<Vec<PlanWait>>,
+    progress: &'a (dyn Fn(PlanProgress) + Sync),
+}
+
+fn epoch_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+impl Caller<'_> {
+    fn record(&self, label: &str, model: &str, usage: TokenUsage) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(PlanningCall {
+                label: label.to_string(),
+                model: model.to_string(),
+                usage,
+            });
+    }
+
+    /// The pair to call now, or the wait entry of the pair everything hangs on.
+    fn choose(&self) -> Result<(AgentPair, bool), (AgentPair, u64)> {
+        let exhausted = self.exhausted.lock().unwrap_or_else(|e| e.into_inner());
+        let is_out = |pair: &AgentPair| exhausted.iter().any(|w| &w.pair == pair);
+        match choose_agent(self.config, &self.agent, &is_out) {
+            AgentChoice::Run { pair, fallback } => Ok((pair, fallback)),
+            AgentChoice::Wait { waiting_on } => {
+                let wake = exhausted.iter().map(|w| w.next_probe).min().unwrap_or(0);
+                Err((waiting_on, wake))
+            }
+        }
+    }
+
+    /// Everything is out of usage: sleep until the earliest resume or probe time, probe what is
+    /// due and release what recovered. Errors when the longest allowed wait has passed or PRISM
+    /// is shutting down.
+    fn wait_for_usage(&self, waiting_on: &AgentPair, wake: u64) -> Result<(), String> {
+        let runner_cfg = self.config.runner_config();
+        (self.progress)(PlanProgress::WaitingForUsage {
+            harness: waiting_on.harness.clone(),
+            model: waiting_on.model.clone(),
+            until_epoch_secs: wake,
+        });
+        while epoch_now() < wake {
+            if crate::process_util::shutdown_requested() {
+                return Err("interrupted while waiting for usage".to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let due: Vec<AgentPair> = {
+            let mut exhausted = self.exhausted.lock().unwrap_or_else(|e| e.into_inner());
+            let now = epoch_now();
+            let due = exhausted
+                .iter()
+                .filter(|w| now >= w.next_probe)
+                .map(|w| w.pair.clone())
+                .collect();
+            // Claim the probes: several capability areas wait at the same time.
+            for wait in exhausted.iter_mut().filter(|w| now >= w.next_probe) {
+                wait.next_probe = now + 60;
+            }
+            due
+        };
+        for pair in due {
+            let probe = probe_pair(self.registry, self.prompt_root, &pair, PHASE_USAGE_PROBE);
+            if let Some(usage) = probe.usage.clone() {
+                self.record("usage probe", &pair.model, usage);
+            }
+            let mut exhausted = self.exhausted.lock().unwrap_or_else(|e| e.into_inner());
+            let now = epoch_now();
+            if probe.succeeded() {
+                exhausted.retain(|w| w.pair != pair);
+                continue;
+            }
+            if let Some(wait) = exhausted.iter_mut().find(|w| w.pair == pair) {
+                wait.probes += 1;
+                wait.resume_at = probe.resume_at_epoch_secs.or(wait.resume_at);
+                wait.next_probe = wait.resume_at.filter(|at| *at > now).unwrap_or_else(|| {
+                    now + probe_delay_secs(&runner_cfg.usage_probe_secs, wait.probes).max(1)
+                });
+                if now.saturating_sub(wait.since) >= runner_cfg.max_usage_wait_secs {
+                    return Err(format!(
+                        "{} has been out of usage for longer than [runner].max_usage_wait_secs = {}; the stages finished so far are kept, continue later with --resume",
+                        pair.label(),
+                        runner_cfg.max_usage_wait_secs
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One planner dispatch; returns the reply text. Usage is recorded for every dispatch that
+    /// produced output. A usage limit is handled as in a run: the pair is marked out of usage,
+    /// the role's fallback pair takes over, or the call waits until usage is back.
+    fn call(&self, label: &str, prompt: String) -> Result<String, String> {
+        let runner_cfg = self.config.runner_config();
+        loop {
+            let (pair, _fallback) = match self.choose() {
+                Ok(choice) => choice,
+                Err((waiting_on, wake)) => {
+                    self.wait_for_usage(&waiting_on, wake)?;
+                    continue;
+                }
+            };
+            let adapter = self
+                .registry
+                .adapter(&pair.harness)
+                .map_err(|e| e.to_string())?;
+            let invocation = HarnessInvocation {
+                working_dir: self.working_dir.to_path_buf(),
+                prompt: prompt.clone(),
+                model: Some(pair.model.clone()),
+                skill_file: None,
+                env: vec![
+                    ("PRISM_MODEL".into(), pair.model.clone()),
+                    ("PRISM_HARNESS".into(), pair.harness.clone()),
+                    ("PRISM_STATE_ID".into(), crate::runner::PLANNER_ROLE.into()),
+                    ("PRISM_EXECUTION_PHASE".into(), "plan_generation".into()),
+                    ("PRISM_PLAN_STEP".into(), label.to_string()),
+                    (
+                        "PRISM_WORKSPACE_ROOT".into(),
+                        self.prompt_root.display().to_string(),
+                    ),
+                ],
+                resume_session: None,
+            };
+            match adapter.invoke(&invocation) {
+                Ok(output) => {
+                    let usage = match &output.usage {
+                        Some(reported) => TokenUsage {
+                            dispatches: 1,
+                            estimated: false,
+                            ..reported.clone()
+                        },
+                        None => TokenUsage::estimate(&invocation.prompt, &output.stdout),
+                    };
+                    self.record(label, &pair.model, usage);
+                    return Ok(output.stdout);
+                }
+                Err(err) => {
+                    let now = epoch_now();
+                    let Some(limit) = usage_limit_from_error(&err, now) else {
+                        return Err(err.to_string());
+                    };
+                    if crate::process_util::shutdown_requested() {
+                        return Err(err.to_string());
+                    }
+                    let newly = {
+                        let mut exhausted =
+                            self.exhausted.lock().unwrap_or_else(|e| e.into_inner());
+                        if exhausted.iter().any(|w| w.pair == pair) {
+                            false
+                        } else {
+                            exhausted.push(PlanWait {
+                                pair: pair.clone(),
+                                since: now,
+                                resume_at: limit.resume_at_epoch_secs,
+                                next_probe: limit
+                                    .resume_at_epoch_secs
+                                    .filter(|at| *at > now)
+                                    .unwrap_or_else(|| {
+                                        now + probe_delay_secs(&runner_cfg.usage_probe_secs, 0)
+                                    }),
+                                probes: 0,
+                            });
+                            true
+                        }
+                    };
+                    if newly {
+                        let outcome = capture_usage_limit(
+                            self.prompt_root,
+                            self.config,
+                            self.registry,
+                            &pair,
+                            Some(crate::runner::PLANNER_ROLE),
+                            Some(label),
+                            &err,
+                            &limit,
+                        );
+                        if let Some(usage) = outcome.cross_check.and_then(|p| p.usage) {
+                            self.record("limit cross-check", &pair.model, usage);
+                        }
+                    }
+                    if runner_cfg.max_usage_wait_secs == 0 {
+                        // Never wait: only a fallback can save the call.
+                        if self.choose().is_err() {
+                            return Err(err.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Dispatch and parse; a failed call or unusable output is tried once more.
+    fn call_parsed<T>(
+        &self,
+        label: &str,
+        prompt: &str,
+        parse: impl Fn(&str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut last = String::new();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                (self.progress)(PlanProgress::Retry {
+                    subject: label.to_string(),
+                    reason: last.clone(),
+                });
+            }
+            match self
+                .call(label, prompt.to_string())
+                .and_then(|text| parse(&text))
+            {
+                Ok(value) => return Ok(value),
+                Err(err) => last = err,
+            }
+        }
+        Err(last)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stage results on disk (resume)
+// ---------------------------------------------------------------------------------------------
+
+/// Workspace-relative folder where plan generation keeps its stage results.
+pub const PLAN_STAGE_REL_DIR: &str = ".prism/state/plan-gen";
+
+fn stage_slug(id: &str) -> String {
+    id.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn save_stage<T: Serialize>(dir: Option<&Path>, name: &str, value: &T) {
+    let Some(dir) = dir else { return };
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let body = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
+        crate::fs_util::atomic_write(&dir.join(name), body.as_bytes())
+    };
+    if let Err(err) = write() {
+        eprintln!("prism: could not keep the plan stage {name}: {err}");
+    }
+}
+
+fn load_stage<T: serde::de::DeserializeOwned>(dir: Option<&Path>, name: &str) -> Option<T> {
+    let raw = std::fs::read_to_string(dir?.join(name)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Options of [`generate_plan_with`].
+pub struct PlanOptions<'a> {
+    /// Workspace whose `.prism/prompts` templates and planner markdown are read. Missing files
+    /// are populated from the factory defaults there.
+    pub prompt_root: &'a Path,
+    /// Where stage results (the outline, each capability area) are kept as generation proceeds.
+    pub stage_dir: Option<&'a Path>,
+    /// Continue from the stage results in `stage_dir` when they belong to the same request.
+    pub resume: bool,
+    /// Adapters for the planner's pair and its fallbacks; `None` uses the adapter passed to
+    /// [`generate_plan_with`] for every harness.
+    pub registry: Option<&'a dyn HarnessRegistry>,
+}
+
+fn parse_outline(text: &str) -> Result<Outline, String> {
+    let value = extract_json_with_key(text, "epics")
+        .ok_or_else(|| "the reply holds no JSON object with an `epics` list".to_string())?;
+    let mut outline: Outline =
+        serde_json::from_value(value).map_err(|e| format!("the outline JSON is invalid: {e}"))?;
+    outline.architectural_layers = clean(&outline.architectural_layers);
+    outline.output_layers = clean(&outline.output_layers);
+    outline.gate_commands = clean(&outline.gate_commands);
+    for epic in &mut outline.epics {
+        epic.id = epic.id.trim().to_string();
+        epic.milestone_id = epic.milestone_id.trim().to_string();
+        epic.depends_on = clean(&epic.depends_on);
+    }
+    for milestone in &mut outline.milestones {
+        milestone.id = milestone.id.trim().to_string();
+    }
+    if outline.spec_markdown.trim().is_empty() {
+        return Err("`spec_markdown` is empty".into());
+    }
+    if outline.epics.is_empty() {
+        return Err("`epics` is empty".into());
+    }
+    let mut seen = HashSet::new();
+    for epic in &outline.epics {
+        if epic.id.is_empty() || !seen.insert(epic.id.clone()) {
+            return Err(format!(
+                "epic IDs must be unique and non-empty (`{}`)",
+                epic.id
+            ));
+        }
+    }
+    if outline.architectural_layers.is_empty() {
+        return Err("`architectural_layers` is empty".into());
+    }
+    if outline.output_layers.is_empty()
+        || !outline
+            .output_layers
+            .iter()
+            .all(|l| outline.architectural_layers.contains(l))
+    {
+        return Err("`output_layers` must be a non-empty subset of `architectural_layers`".into());
+    }
+    Ok(outline)
+}
+
+fn parse_epic_slices(text: &str) -> Result<Vec<SliceSpec>, String> {
+    let value = extract_json_with_key(text, "slices")
+        .ok_or_else(|| "the reply holds no JSON object with a `slices` list".to_string())?;
+    let parsed: EpicSlices =
+        serde_json::from_value(value).map_err(|e| format!("the slices JSON is invalid: {e}"))?;
+    let mut slices = parsed.slices;
+    let mut seen = HashSet::new();
+    for (idx, slice) in slices.iter_mut().enumerate() {
+        slice.key = slice.key.trim().to_string();
+        if slice.key.is_empty() || !seen.insert(slice.key.clone()) {
+            // Keys only have to be unique inside the epic; Rust assigns the real IDs.
+            slice.key = format!("slice-{}", idx + 1);
+            seen.insert(slice.key.clone());
+        }
+        slice.title = slice.title.trim().to_string();
+        slice.acceptance_criteria = clean(&slice.acceptance_criteria);
+        slice.owned_paths = clean(&slice.owned_paths);
+        slice.layers_impacted = clean(&slice.layers_impacted);
+        slice.depends_on = clean(&slice.depends_on);
+        if slice.title.is_empty() {
+            return Err(format!("slice `{}` has no title", slice.key));
+        }
+    }
+    Ok(slices)
+}
+
+/// Make an outline usable whatever the repair round left: unknown references are dropped, every
+/// epic has a milestone, and every later epic builds on the walking skeleton.
+fn normalize_outline(outline: &mut Outline, warnings: &mut Vec<LintFinding>) {
+    if outline.milestones.is_empty() {
+        outline.milestones.push(OutlineMilestone {
+            id: "m1".into(),
+            version: "v0.1.0".into(),
+            label: "First release".into(),
+        });
+    }
+    let mut seen = HashSet::new();
+    outline
+        .milestones
+        .retain(|m| !m.id.is_empty() && seen.insert(m.id.clone()));
+    for (idx, milestone) in outline.milestones.iter_mut().enumerate() {
+        if milestone.version.trim().is_empty() {
+            milestone.version = format!("v0.{}.0", idx + 1);
+        }
+        if milestone.label.trim().is_empty() {
+            milestone.label = milestone.id.clone();
+        }
+    }
+    let milestone_ids: HashSet<String> = outline.milestones.iter().map(|m| m.id.clone()).collect();
+    let epic_ids: HashSet<String> = outline.epics.iter().map(|e| e.id.clone()).collect();
+    let first_epic = outline.epics[0].id.clone();
+    let mut previous_milestone = outline.milestones[0].id.clone();
+    for epic in &mut outline.epics {
+        if !milestone_ids.contains(&epic.milestone_id) {
+            epic.milestone_id = previous_milestone.clone();
+        }
+        previous_milestone = epic.milestone_id.clone();
+        let own = epic.id.clone();
+        epic.depends_on
+            .retain(|d| d != &own && epic_ids.contains(d));
+    }
+    if epic_cycle(&outline.epics).is_some() {
+        // Keep only dependencies on earlier epics: always acyclic.
+        let order: HashMap<String, usize> = outline
+            .epics
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.clone(), i))
+            .collect();
+        for (idx, epic) in outline.epics.iter_mut().enumerate() {
+            epic.depends_on
+                .retain(|d| order.get(d).is_some_and(|&j| j < idx));
+        }
+        warnings.push(LintFinding::new(
+            "dependency_cycle",
+            "plan",
+            lint_text("dependency_cycle.3", &[]),
+        ));
+    }
+    outline.epics[0].depends_on.clear();
+    for epic in outline.epics.iter_mut().skip(1) {
+        if epic.depends_on.is_empty() {
+            epic.depends_on.push(first_epic.clone());
+        }
+    }
+    if outline.domain_profile.trim().is_empty() {
+        outline.domain_profile = "ui_ux_app".into();
+    }
+}
+
+/// Make an epic's slices mergeable whatever the repair round left.
+fn normalize_slices(outline: &Outline, epic: &OutlineEpic, slices: &mut [SliceSpec]) {
+    let keys: HashSet<String> = slices.iter().map(|s| s.key.clone()).collect();
+    let allowed: HashSet<&str> = epic.depends_on.iter().map(String::as_str).collect();
+    for slice in slices.iter_mut() {
+        slice
+            .layers_impacted
+            .retain(|l| outline.architectural_layers.contains(l));
+        if !slice
+            .layers_impacted
+            .iter()
+            .any(|l| outline.output_layers.contains(l))
+        {
+            slice.layers_impacted.push(outline.output_layers[0].clone());
+        }
+        let own = slice.key.clone();
+        slice.depends_on.retain(|d| match split_epic_ref(d) {
+            Some(other) => allowed.contains(other),
+            None => d != &own && keys.contains(d),
+        });
+    }
+    if slice_waves(slices).is_none() {
+        let order: HashMap<String, usize> = slices
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.key.clone(), i))
+            .collect();
+        for (idx, slice) in slices.iter_mut().enumerate() {
+            slice
+                .depends_on
+                .retain(|d| split_epic_ref(d).is_some() || order.get(d).is_some_and(|&j| j < idx));
+        }
+    }
+}
+
+fn slugify(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "new-project".into()
+    } else {
+        trimmed
+    }
+}
+
+struct Merged {
+    dag: TicketDag,
+    epics: Vec<EpicSummary>,
+    paths_not_applicable: HashSet<String>,
+}
+
+/// Assign global ticket IDs, resolve dependencies and build the DAG.
+fn merge_plan(
+    req: &PlanRequest,
+    outline: &Outline,
+    per_epic: &[Vec<SliceSpec>],
+    execution_model: &str,
+) -> Merged {
+    let total: usize = per_epic.iter().map(Vec::len).sum();
+    let width = total.to_string().len().max(2);
+    let mut next = 0usize;
+    let mut ids: Vec<Vec<String>> = Vec::with_capacity(per_epic.len());
+    for slices in per_epic {
+        ids.push(
+            slices
+                .iter()
+                .map(|_| {
+                    next += 1;
+                    format!("T{next:0width$}")
+                })
+                .collect(),
+        );
+    }
+    let epic_index: HashMap<&str, usize> = outline
+        .epics
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.as_str(), i))
+        .collect();
+    // An epic is finished when its leaf slices (those no other slice of the epic depends on) are.
+    let leaves: Vec<Vec<String>> = per_epic
+        .iter()
+        .enumerate()
+        .map(|(e, slices)| {
+            let depended: HashSet<&str> = slices
+                .iter()
+                .flat_map(|s| s.depends_on.iter().map(String::as_str))
+                .collect();
+            slices
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !depended.contains(s.key.as_str()))
+                .map(|(i, _)| ids[e][i].clone())
+                .collect()
+        })
+        .collect();
+
+    let mut tickets = Vec::with_capacity(total);
+    let mut paths_not_applicable = HashSet::new();
+    let mut epics = Vec::with_capacity(outline.epics.len());
+    for (e, epic) in outline.epics.iter().enumerate() {
+        let slices = &per_epic[e];
+        let key_to_id: HashMap<&str, &str> = slices
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.key.as_str(), ids[e][i].as_str()))
+            .collect();
+        for (i, slice) in slices.iter().enumerate() {
+            let mut depends_on: Vec<String> = Vec::new();
+            let mut push = |id: &str| {
+                if !depends_on.iter().any(|d| d == id) {
+                    depends_on.push(id.to_string());
+                }
+            };
+            for dep in &slice.depends_on {
+                match split_epic_ref(dep) {
+                    Some(other) => {
+                        if let Some(&o) = epic_index.get(other) {
+                            for leaf in &leaves[o] {
+                                push(leaf);
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(id) = key_to_id.get(dep.as_str()) {
+                            push(id);
+                        }
+                    }
+                }
+            }
+            // A root slice that names no dependency at all inherits its epic's: the outline's
+            // ordering of capability areas always holds.
+            if slice.depends_on.is_empty() {
+                for other in &epic.depends_on {
+                    if let Some(&o) = epic_index.get(other.as_str()) {
+                        for leaf in &leaves[o] {
+                            push(leaf);
+                        }
+                    }
+                }
+            }
+            let id = ids[e][i].clone();
+            if slice.owned_paths.is_empty()
+                && slice
+                    .no_owned_paths_reason
+                    .as_deref()
+                    .is_some_and(|r| !r.trim().is_empty())
+            {
+                paths_not_applicable.insert(id.clone());
+            }
+            tickets.push(Ticket {
+                id: id.clone(),
+                title: slice.title.clone(),
+                description: slice.description.trim().to_string(),
+                status: TicketStatus::Queued,
+                depends_on,
+                layers_impacted: slice.layers_impacted.clone(),
+                // Set to the implementation machine's first state when the project is written.
+                implementation_state: String::new(),
+                model_assignment: ModelAssignment {
+                    model: execution_model.to_string(),
+                    rationale: format!(
+                        "Slice sized for the fast model; part of {} ({}).",
+                        epic.id,
+                        epic.title.trim()
+                    ),
+                    user_override: false,
+                    context_tokens: 0,
+                },
+                worktree_branch: Some(TicketDag::worktree_branch_for(&id)),
+                milestone_id: Some(epic.milestone_id.clone()),
+                assignee: Assignee::Model,
+                acceptance_criteria: slice.acceptance_criteria.clone(),
+                owned_paths: slice.owned_paths.clone(),
+                gate_commands: clean(&slice.gate_commands),
+                requires: clean(&slice.requires),
+            });
+        }
+        epics.push(EpicSummary {
+            id: epic.id.clone(),
+            title: epic.title.trim().to_string(),
+            scope: epic.scope.trim().to_string(),
+            milestone_id: epic.milestone_id.clone(),
+            depends_on: epic.depends_on.clone(),
+            ticket_ids: ids[e].clone(),
+        });
+    }
+
+    let milestones = outline
+        .milestones
+        .iter()
+        .map(|m| ReleaseMilestone {
+            id: m.id.clone(),
+            version: m.version.clone(),
+            label: m.label.clone(),
+            required_tickets: tickets
+                .iter()
+                .filter(|t| t.milestone_id.as_deref() == Some(m.id.as_str()))
+                .map(|t| t.id.clone())
+                .collect(),
+            vision_e2e_passed: false,
+            stable_git_tag: None,
+            standup_review_artifact: None,
+        })
+        .filter(|m| !m.required_tickets.is_empty())
+        .collect();
+
+    let project_name = if req.project_name.trim().is_empty() {
+        "Untitled Project".to_string()
+    } else {
+        req.project_name.trim().to_string()
+    };
+    Merged {
+        dag: TicketDag {
+            project_id: if outline.project_id.trim().is_empty() {
+                slugify(&project_name)
+            } else {
+                slugify(&outline.project_id)
+            },
+            project_name,
+            project_summary: outline.project_summary.trim().to_string(),
+            domain_profile: Some(outline.domain_profile.trim().to_string()),
+            architectural_layers: outline.architectural_layers.clone(),
+            output_layers: outline.output_layers.clone(),
+            tickets,
+            milestones,
+            conventions: outline.conventions.clone(),
+            prerequisites: outline
+                .prerequisites
+                .iter()
+                .filter(|p| !p.name.trim().is_empty())
+                .cloned()
+                .collect(),
+            setup_commands: clean(&outline.setup_commands),
+            ignore_patterns: clean_ignore_patterns(&outline.ignore_patterns),
+        },
+        epics,
+        paths_not_applicable,
+    }
+}
+
+/// Apply a merge-repair patch. Each part is taken only when it leaves a valid plan.
+fn apply_merge_patch(dag: &mut TicketDag, patch: MergePatch, warnings: &mut Vec<LintFinding>) {
+    for dep in patch.add_dependencies {
+        let (ticket, on) = (
+            dep.ticket.trim().to_string(),
+            dep.depends_on.trim().to_string(),
+        );
+        let known = |id: &str| dag.tickets.iter().any(|t| t.id == id);
+        if ticket == on || !known(&ticket) || !known(&on) {
+            warnings.push(LintFinding::new(
+                "repair_rejected",
+                ticket.clone(),
+                lint_text(
+                    "repair_rejected",
+                    &[("ticket", ticket.to_string()), ("on", on.to_string())],
+                ),
+            ));
+            continue;
+        }
+        let mut candidate = dag.clone();
+        if let Some(t) = candidate.tickets.iter_mut().find(|t| t.id == ticket) {
+            if !t.depends_on.contains(&on) {
+                t.depends_on.push(on.clone());
+            }
+        }
+        if candidate.compute_parallel_waves().is_ok() {
+            *dag = candidate;
+        } else {
+            warnings.push(LintFinding::new(
+                "repair_rejected",
+                ticket.clone(),
+                lint_text(
+                    "repair_rejected.2",
+                    &[("ticket", ticket.to_string()), ("on", on.to_string())],
+                ),
+            ));
+        }
+    }
+    if patch.milestones.is_empty() {
+        return;
+    }
+    let all: HashSet<&str> = dag.tickets.iter().map(|t| t.id.as_str()).collect();
+    let mut assigned: HashMap<String, String> = HashMap::new();
+    let mut ids = HashSet::new();
+    let mut valid = true;
+    for milestone in &patch.milestones {
+        if milestone.id.trim().is_empty() || !ids.insert(milestone.id.trim().to_string()) {
+            valid = false;
+        }
+        for ticket in &milestone.tickets {
+            if !all.contains(ticket.trim())
+                || assigned
+                    .insert(ticket.trim().to_string(), milestone.id.trim().to_string())
+                    .is_some()
+            {
+                valid = false;
+            }
+        }
+    }
+    if !valid || assigned.len() != all.len() {
+        warnings.push(LintFinding::new(
+            "repair_rejected",
+            "plan",
+            lint_text("repair_rejected.3", &[]),
+        ));
+        return;
+    }
+    for ticket in &mut dag.tickets {
+        ticket.milestone_id = assigned.get(&ticket.id).cloned();
+    }
+    dag.milestones = patch
+        .milestones
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| !m.tickets.is_empty())
+        .map(|(idx, m)| ReleaseMilestone {
+            id: m.id.trim().to_string(),
+            version: if m.version.trim().is_empty() {
+                format!("v0.{}.0", idx + 1)
+            } else {
+                m.version.trim().to_string()
+            },
+            label: if m.label.trim().is_empty() {
+                m.id.trim().to_string()
+            } else {
+                m.label.trim().to_string()
+            },
+            required_tickets: dag
+                .tickets
+                .iter()
+                .filter(|t| t.milestone_id.as_deref() == Some(m.id.trim()))
+                .map(|t| t.id.clone())
+                .collect(),
+            vision_e2e_passed: false,
+            stable_git_tag: None,
+            standup_review_artifact: None,
+        })
+        .collect();
+}
+
+/// Model the planner calls run on and the model assigned to the slices.
+pub fn resolve_plan_models(config: &PrismConfig, req: &PlanRequest) -> (String, String) {
+    let planning = if req.planning_model.trim().is_empty() {
+        // Role `planner`: `[roles.planner].model`, else the `planning` alias.
+        crate::runner::planner_agent(config).pair.model
+    } else {
+        config.resolve_model_alias(req.planning_model.trim())
+    };
+    let execution = if req.execution_model.trim().is_empty() {
+        let fast = config.resolve_model_alias("fast");
+        if fast == "fast" || fast.trim().is_empty() {
+            config.resolve_model_alias(&config.planning.default_execution_model)
+        } else {
+            fast
+        }
+    } else {
+        config.resolve_model_alias(req.execution_model.trim())
+    };
+    (planning, execution)
+}
+
+/// Generate a plan for `req` with the planning model.
+///
+/// `working_dir` is where the planner CLI runs (an empty scratch directory is best: the planner
+/// must not read or change an unrelated project). `max_parallel` bounds the concurrent epic
+/// decomposition calls. `progress` is called from worker threads as stages complete. Prompt
+/// templates are read from (and, when missing, populated in) `working_dir`; callers with a
+/// workspace use [`generate_plan_with`].
+pub fn generate_plan<A>(
+    config: &PrismConfig,
+    adapter: &A,
+    req: &PlanRequest,
+    working_dir: &Path,
+    max_parallel: usize,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+) -> Result<GeneratedPlan, PlanGenError>
+where
+    A: HarnessAdapter + Sync,
+{
+    generate_plan_with(
+        config,
+        adapter,
+        req,
+        working_dir,
+        max_parallel,
+        progress,
+        &PlanOptions {
+            prompt_root: working_dir,
+            stage_dir: None,
+            resume: false,
+            registry: None,
+        },
+    )
+}
+
+/// [`generate_plan`] with the workspace whose prompts are used, stage results kept on disk so a
+/// failed capability area does not lose the plan, and usage limits handled as in a run.
+pub fn generate_plan_with<A>(
+    config: &PrismConfig,
+    adapter: &A,
+    req: &PlanRequest,
+    working_dir: &Path,
+    max_parallel: usize,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    options: &PlanOptions<'_>,
+) -> Result<GeneratedPlan, PlanGenError>
+where
+    A: HarnessAdapter + Sync,
+{
+    if req.core_workflows.trim().is_empty() && req.target_user.trim().is_empty() {
+        return Err(PlanGenError::EmptyBrief);
+    }
+    crate::prompts::ensure_files(options.prompt_root);
+    // Lint findings are worded by the workspace's `plan/lint-messages.md` (this thread and the
+    // area workers below).
+    crate::prompts::with_root(options.prompt_root, || {
+        generate_plan_scoped(
+            config,
+            adapter,
+            req,
+            working_dir,
+            max_parallel,
+            progress,
+            options,
+        )
+    })
+}
+
+fn generate_plan_scoped<A>(
+    config: &PrismConfig,
+    adapter: &A,
+    req: &PlanRequest,
+    working_dir: &Path,
+    max_parallel: usize,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    options: &PlanOptions<'_>,
+) -> Result<GeneratedPlan, PlanGenError>
+where
+    A: HarnessAdapter + Sync,
+{
+    let source = PromptSource::load(options.prompt_root, config);
+    let (planning_model, execution_model) = resolve_plan_models(config, req);
+    let single = SingleAdapterRegistry(adapter);
+    let registry: &dyn HarnessRegistry = options.registry.unwrap_or(&single);
+    let mut agent = crate::runner::planner_agent(config);
+    agent.pair.model = planning_model.clone();
+    let caller = Caller {
+        config,
+        registry,
+        agent,
+        prompt_root: options.prompt_root,
+        working_dir,
+        calls: Mutex::new(Vec::new()),
+        exhausted: Mutex::new(Vec::new()),
+        progress,
+    };
+    // Stage results on disk belong to one request; another request starts over.
+    let stage_dir = options.stage_dir;
+    let same_request = options.resume
+        && load_stage::<PlanRequest>(stage_dir, "request.json").as_ref() == Some(req);
+    if !same_request {
+        if let Some(dir) = stage_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        save_stage(stage_dir, "request.json", req);
+    }
+    let resumed_outline: Option<Outline> = same_request
+        .then(|| load_stage(stage_dir, "outline.json"))
+        .flatten();
+    let mut warnings: Vec<LintFinding> = Vec::new();
+
+    // Stage 1: specification and outline (reused when resuming).
+    let mut outline = match resumed_outline {
+        Some(outline) => {
+            progress(PlanProgress::Resumed {
+                what: "outline".into(),
+            });
+            outline
+        }
+        None => {
+            progress(PlanProgress::OutlineStarted {
+                model: planning_model.clone(),
+            });
+            let outline_prompt = render_outline_prompt(&source, req, None);
+            let mut outline = caller
+                .call_parsed("outline", &outline_prompt, parse_outline)
+                .map_err(PlanGenError::Outline)?;
+            let findings = lint_outline(&outline);
+            if !findings.is_empty() {
+                progress(PlanProgress::Repair {
+                    subject: "the outline".into(),
+                    findings: findings.len(),
+                });
+                let previous = serde_json::to_string_pretty(&outline).unwrap_or_default();
+                let repair_prompt =
+                    render_outline_prompt(&source, req, Some((&findings, &previous)));
+                // One repair round; an unusable repair keeps the first answer.
+                if let Ok(repaired) = caller
+                    .call("outline (repair)", repair_prompt)
+                    .and_then(|text| parse_outline(&text))
+                {
+                    outline = repaired;
+                }
+                warnings.extend(lint_outline(&outline));
+            }
+            save_stage(stage_dir, "outline.json", &outline);
+            outline
+        }
+    };
+    normalize_outline(&mut outline, &mut warnings);
+    progress(PlanProgress::OutlineReady {
+        epics: outline.epics.len(),
+        milestones: outline.milestones.len(),
+    });
+
+    // Stage 2: one planner call per epic, bounded parallelism.
+    let total = outline.epics.len();
+    let next = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
+    type EpicResult = Result<(Vec<SliceSpec>, Vec<LintFinding>), String>;
+    let results: Mutex<Vec<Option<EpicResult>>> = Mutex::new((0..total).map(|_| None).collect());
+    let workers = max_parallel.clamp(1, total.max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                crate::prompts::with_root(options.prompt_root, || loop {
+                    let idx = next.fetch_add(1, Ordering::SeqCst);
+                    if idx >= total || crate::process_util::shutdown_requested() {
+                        break;
+                    }
+                    let epic = &outline.epics[idx];
+                    progress(PlanProgress::EpicStarted {
+                        index: idx + 1,
+                        total,
+                        epic_id: epic.id.clone(),
+                        title: epic.title.trim().to_string(),
+                    });
+                    let label = format!("epic:{}", epic.id);
+                    let stage_file = format!("area-{}.json", stage_slug(&epic.id));
+                    // A capability area that was already decomposed for this request is reused.
+                    if let Some(slices) = same_request
+                        .then(|| load_stage::<Vec<SliceSpec>>(stage_dir, &stage_file))
+                        .flatten()
+                        .filter(|slices| !slices.is_empty())
+                    {
+                        progress(PlanProgress::Resumed {
+                            what: format!("area {}", epic.id),
+                        });
+                        completed.fetch_add(1, Ordering::SeqCst);
+                        results.lock().unwrap_or_else(|e| e.into_inner())[idx] =
+                            Some(Ok((slices, Vec::new())));
+                        continue;
+                    }
+                    let prompt = render_epic_prompt(&source, req, &outline, idx, None);
+                    let result: EpicResult = caller
+                        .call_parsed(&label, &prompt, parse_epic_slices)
+                        .map(|mut slices| {
+                            let findings = lint_epic(&outline, epic, &slices);
+                            let mut remaining = Vec::new();
+                            if !findings.is_empty() {
+                                progress(PlanProgress::Repair {
+                                    subject: format!("area {}", epic.id),
+                                    findings: findings.len(),
+                                });
+                                let previous = serde_json::to_string_pretty(&EpicSlices {
+                                    slices: slices.clone(),
+                                })
+                                .unwrap_or_default();
+                                let repair_prompt = render_epic_prompt(
+                                    &source,
+                                    req,
+                                    &outline,
+                                    idx,
+                                    Some((&findings, &previous)),
+                                );
+                                if let Ok(repaired) = caller
+                                    .call(&format!("{label} (repair)"), repair_prompt)
+                                    .and_then(|text| parse_epic_slices(&text))
+                                {
+                                    if !repaired.is_empty() {
+                                        slices = repaired;
+                                    }
+                                }
+                                // Structural leftovers are fixed deterministically below; they
+                                // are still reported.
+                                remaining = lint_epic(&outline, epic, &slices)
+                                    .into_iter()
+                                    .filter(|f| {
+                                        matches!(
+                                            f.code.as_str(),
+                                            "unknown_layer"
+                                                | "not_vertical"
+                                                | "unknown_dependency"
+                                                | "dependency_cycle"
+                                                | "no_slices"
+                                        )
+                                    })
+                                    .collect();
+                            }
+                            normalize_slices(&outline, epic, &mut slices);
+                            (slices, remaining)
+                        })
+                        .and_then(|(slices, remaining)| {
+                            if slices.is_empty() {
+                                Err("the planner returned no slices".to_string())
+                            } else {
+                                Ok((slices, remaining))
+                            }
+                        });
+                    let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Ok((slices, _)) = &result {
+                        save_stage(stage_dir, &stage_file, slices);
+                        progress(PlanProgress::EpicDone {
+                            completed: done,
+                            total,
+                            epic_id: epic.id.clone(),
+                            slices: slices.len(),
+                        });
+                    }
+                    results.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(result);
+                })
+            });
+        }
+    });
+
+    let mut per_epic: Vec<Vec<SliceSpec>> = Vec::with_capacity(total);
+    let mut failed: Vec<String> = Vec::new();
+    for (idx, result) in results
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .enumerate()
+    {
+        let epic = &outline.epics[idx];
+        match result {
+            Some(Ok((slices, remaining))) => {
+                warnings.extend(remaining);
+                per_epic.push(slices);
+            }
+            Some(Err(err)) => {
+                failed.push(format!("{} ({}): {err}", epic.id, epic.title.trim()));
+                per_epic.push(Vec::new());
+            }
+            None => {
+                failed.push(format!("{} ({}): interrupted", epic.id, epic.title.trim()));
+                per_epic.push(Vec::new());
+            }
+        }
+    }
+    if !failed.is_empty() {
+        return Err(PlanGenError::Epics(failed));
+    }
+
+    // Stage 3: merge, validate, lint, one repair round for what only shows after the merge.
+    let Merged {
+        mut dag,
+        epics,
+        paths_not_applicable,
+    } = merge_plan(req, &outline, &per_epic, &execution_model);
+    dag.validate()?;
+    let findings = lint_plan(&dag, &outline.gate_commands, &paths_not_applicable);
+    let repairable: Vec<LintFinding> = findings
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.code.as_str(),
+                "overlapping_owned_paths"
+                    | "milestone_too_large"
+                    | "shared_file_unordered"
+                    | "shared_file_not_owned"
+            )
+        })
+        .cloned()
+        .collect();
+    if !repairable.is_empty() {
+        progress(PlanProgress::Repair {
+            subject: "the merged plan".into(),
+            findings: repairable.len(),
+        });
+        let prompt = render_merge_repair_prompt(&source, &dag, &epics, &repairable);
+        match caller.call("merge (repair)", prompt).and_then(|text| {
+            let value = extract_json_with_key(&text, "add_dependencies")
+                .or_else(|| extract_json_with_key(&text, "milestones"))
+                .ok_or_else(|| "the reply holds no repair JSON".to_string())?;
+            serde_json::from_value::<MergePatch>(value).map_err(|e| e.to_string())
+        }) {
+            Ok(patch) => apply_merge_patch(&mut dag, patch, &mut warnings),
+            Err(err) => warnings.push(LintFinding::new(
+                "repair_rejected",
+                "plan",
+                lint_text("repair_rejected.4", &[("err", err.to_string())]),
+            )),
+        }
+        dag.validate()?;
+    }
+    for finding in lint_plan(&dag, &outline.gate_commands, &paths_not_applicable) {
+        if !warnings.contains(&finding) {
+            warnings.push(finding);
+        }
+    }
+
+    // The specification always states the stack and why.
+    let mut spec = outline.spec_markdown.trim().to_string();
+    let has_stack_section = spec.lines().any(|line| {
+        line.trim_start().starts_with('#') && line.to_ascii_lowercase().contains("stack")
+    });
+    if !has_stack_section
+        && !(outline.stack.trim().is_empty() && outline.stack_justification.trim().is_empty())
+    {
+        spec.push_str(
+            crate::prompts::render(
+                &source.root,
+                "plan/spec-stack",
+                &PromptData::new()
+                    .set("stack", outline.stack.trim())
+                    .set("stack_justification", outline.stack_justification.trim()),
+            )
+            .trim_end(),
+        );
+    }
+    // ... and the layout every capability area was given.
+    let has_conventions_section = spec.lines().any(|line| {
+        line.trim_start().starts_with('#') && line.to_ascii_lowercase().contains("convention")
+    });
+    if !has_conventions_section && !outline.conventions.is_empty() {
+        spec.push_str(
+            crate::prompts::render(
+                &source.root,
+                "plan/spec-conventions",
+                &conventions_data(PromptData::new(), &outline.conventions),
+            )
+            .trim_end(),
+        );
+    }
+    spec.push('\n');
+
+    progress(PlanProgress::Merged {
+        slices: dag.tickets.len(),
+        milestones: dag.milestones.len(),
+        warnings: warnings.len(),
+    });
+    let summary = format!(
+        "Planned {} slice(s) in {} milestone(s) from {} capability area(s){}.",
+        dag.tickets.len(),
+        dag.milestones.len(),
+        epics.len(),
+        if warnings.is_empty() {
+            String::new()
+        } else {
+            format!(", with {} warning(s)", warnings.len())
+        }
+    );
+    let planning_calls = caller.calls.into_inner().unwrap_or_else(|e| e.into_inner());
+    Ok(GeneratedPlan {
+        model: planning_model,
+        harness: adapter.name().to_string(),
+        setup_commands: dag.setup_commands.clone(),
+        prerequisites: dag.prerequisites.clone(),
+        conventions: dag.conventions.clone(),
+        summary,
+        prd_markdown: spec,
+        stack: outline.stack.trim().to_string(),
+        stack_justification: outline.stack_justification.trim().to_string(),
+        dag,
+        qa_required_commands: outline.gate_commands.clone(),
+        launch_config: outline.launch_config.clone(),
+        epics,
+        warnings,
+        planning_calls,
+    })
+}
+
+/// A fresh, empty directory for planner calls (removed by [`ScratchDir`]'s drop).
+pub struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    pub fn create() -> std::io::Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("prism-plan-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing an unattended-ready workspace
+// ---------------------------------------------------------------------------------------------
+
+/// The choices a new project is created with (the wizard's answers).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSetup {
+    pub harness: String,
+    /// The stronger model: plans, reviews (QA) and resolves problems.
+    pub planning_model: String,
+    /// The faster model: builds the slices.
+    pub execution_model: String,
+    /// Model for the milestone end-to-end check. `None` uses the planning model.
+    #[serde(default)]
+    pub e2e_vision_model: Option<String>,
+    /// Optional advisor model (`[models.aliases].advisor`).
+    #[serde(default)]
+    pub advisor_model: Option<String>,
+    #[serde(default)]
+    pub test_strategy: TestStrategy,
+    /// True: agents run commands without asking (`claude_permission_mode = "bypassPermissions"`).
+    /// False: `acceptEdits` (agents cannot run tests unattended).
+    #[serde(default)]
+    pub run_without_asking: bool,
+}
+
+/// Agent specifications every new workspace gets (the ones the default machines reference).
+const BUILTIN_AGENT_SPECS: &[(&str, &str)] = &[
+    (
+        "discovery-grill-me.md",
+        include_str!("../.prism/agents/discovery-grill-me.md"),
+    ),
+    (
+        "spec-architect.md",
+        include_str!("../.prism/agents/spec-architect.md"),
+    ),
+    (
+        "slice-planner.md",
+        include_str!("../.prism/agents/slice-planner.md"),
+    ),
+    (
+        "e2e-implementer.md",
+        include_str!("../.prism/agents/e2e-implementer.md"),
+    ),
+    (
+        "e2e-qa-reviewer.md",
+        include_str!("../.prism/agents/e2e-qa-reviewer.md"),
+    ),
+    (
+        "vision-e2e.md",
+        include_str!("../.prism/agents/vision-e2e.md"),
+    ),
+    (
+        "tdd-author.md",
+        include_str!("../.prism/agents/tdd-author.md"),
+    ),
+    (
+        "implementer.md",
+        include_str!("../.prism/agents/implementer.md"),
+    ),
+    (
+        "qa-style-reviewer.md",
+        include_str!("../.prism/agents/qa-style-reviewer.md"),
+    ),
+];
+
+/// Built-in specifications a template workspace never overrides in a new project.
+const CORE_AGENT_SPECS: &[&str] = &["e2e-implementer.md", "e2e-qa-reviewer.md", "vision-e2e.md"];
+
+/// PRISM's own runtime entries; always written.
+const PRISM_GITIGNORE: &str = "\
+# PRISM runtime & worktree isolation
+.prism/worktrees/
+.prism/state/
+.prism/cache/
+.prism/skills/
+";
+
+/// Used when the planner names no patterns for its stack.
+const FALLBACK_STACK_IGNORES: &[&str] = &[
+    "node_modules/",
+    "dist/",
+    "target/",
+    "__pycache__/",
+    "*.pyc",
+    ".venv/",
+    "*.tsbuildinfo",
+];
+
+const MEDIA_GITIGNORE: &str = "# Generated test & media artifacts
+playwright-output/
+playwright-report/
+test-results/
+*.webm
+*.wav
+";
+
+fn clean_ignore_patterns(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in raw {
+        let p = p.trim();
+        if p.is_empty() || p.starts_with('#') || p.contains('\n') || p.starts_with('!') {
+            continue;
+        }
+        if !out.iter().any(|x| x == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// PRISM's runtime entries, the stack's patterns (the planner's, else a generic fallback) and
+/// the generated test and media artifacts.
+fn render_gitignore(patterns: &[String]) -> String {
+    let stack: Vec<String> = if patterns.is_empty() {
+        FALLBACK_STACK_IGNORES
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        patterns.to_vec()
+    };
+    format!(
+        "{PRISM_GITIGNORE}\n# Build output, caches and dependencies of the stack\n{}\n\n{MEDIA_GITIGNORE}",
+        stack.join("\n")
+    )
+}
+
+/// Turn `config` into the configuration of a new unattended-ready project: the implementation
+/// machine of the chosen test strategy, QA pinned to the planning model with the planner's gate
+/// commands, the model aliases, `[runner]` defaults and the explicit permission choice.
+pub fn apply_project_setup(
+    config: &mut PrismConfig,
+    setup: &ProjectSetup,
+    gate_commands: &[String],
+) {
+    config.harness.active = setup.harness.trim().to_string();
+    config.harness.claude_permission_mode = Some(
+        if setup.run_without_asking {
+            PERMISSION_MODE_UNATTENDED
+        } else {
+            PERMISSION_MODE_EDITS_ONLY
+        }
+        .to_string(),
+    );
+
+    let mut models = config.models_config();
+    // Resolve through the template's aliases first so an alias never points at itself.
+    let planning = models.resolve_alias(setup.planning_model.trim());
+    let execution = models.resolve_alias(setup.execution_model.trim());
+    let mut set_alias = |alias: &str, target: &str| {
+        if !target.is_empty() && target != alias {
+            models.aliases.insert(alias.to_string(), target.to_string());
+        }
+    };
+    set_alias("planning", &planning);
+    set_alias("fast", &execution);
+    let vision = setup
+        .e2e_vision_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| config.resolve_model_alias(m))
+        .unwrap_or_else(|| planning.clone());
+    set_alias("e2e_vision", &vision);
+    match setup
+        .advisor_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        Some(advisor) => {
+            let advisor = config.resolve_model_alias(advisor);
+            set_alias("advisor", &advisor);
+        }
+        None => {
+            models.aliases.remove("advisor");
+        }
+    }
+    config.models = Some(models);
+    if !planning.is_empty() {
+        config.planning.default_model = planning;
+    }
+    if !execution.is_empty() {
+        config.planning.default_execution_model = execution;
+    }
+
+    config.planning.test_strategy = setup.test_strategy;
+    let machine = StateMachine::default_implementation_for(setup.test_strategy);
+    let mut states = machine.states;
+    for state in &mut states {
+        if state.has_role(StateRole::Qa) {
+            state.model = Some("planning".to_string());
+            state.required_commands = clean(gate_commands);
+        }
+    }
+    config.state_machines.implementation = SingleStateMachineConfig {
+        policy: machine.policy,
+        states,
+    };
+    // Roles name a harness plus a model: the planner, QA and the milestone check run on the
+    // planning model, the implementer (and the test author) on the execution model. A fallback a
+    // template already configured for a role is kept.
+    let harness = config.harness.active.clone();
+    let execution = config.planning.default_execution_model.clone();
+    let planning = config.planning.default_model.clone();
+    let mut set_role = |role: &str, model: &str| {
+        if model.trim().is_empty() {
+            return;
+        }
+        let entry = config.roles.entry(role.to_string()).or_default();
+        entry.harness = Some(harness.clone());
+        entry.model = Some(model.to_string());
+    };
+    set_role(crate::runner::PLANNER_ROLE, &planning);
+    set_role(StateRole::Implement.as_str(), &execution);
+    if setup.test_strategy == TestStrategy::Tdd {
+        set_role(StateRole::TestAuthor.as_str(), &execution);
+    }
+    set_role(StateRole::Qa.as_str(), &planning);
+    set_role(StateRole::MilestoneE2e.as_str(), &vision);
+    if setup.test_strategy != TestStrategy::Tdd {
+        config.roles.remove(StateRole::TestAuthor.as_str());
+    }
+    if config.runner.is_none() {
+        config.runner = Some(RunnerConfig::default());
+    }
+}
+
+/// Everything [`write_project_workspace`] puts on disk.
+pub struct ProjectFiles<'a> {
+    pub spec_markdown: &'a str,
+    pub dag: &'a TicketDag,
+    pub launch_config: Option<&'a LaunchConfig>,
+    /// Planner calls whose usage is recorded into the workspace (role `planner`).
+    pub planning_calls: &'a [PlanningCall],
+    /// A workspace whose `.prism/agents/*.md` are copied first (the built-in ones fill the gaps).
+    pub agent_template_root: Option<&'a Path>,
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Result<String, PlanGenError> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(io_err(format!("failed to run git {args:?}")))?;
+    if !out.status.success() {
+        return Err(PlanGenError::Other(format!(
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Write a project workspace: configuration, specification, ticket DAG (every ticket queued in
+/// the machine's first state), launch config, agent specifications, `.gitignore`, the planner's
+/// token usage and, for a new directory, a git repository with an initial commit.
+///
+/// Returns the DAG as written.
+pub fn write_project_workspace(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    files: &ProjectFiles<'_>,
+) -> Result<TicketDag, PlanGenError> {
+    if let Some(pid) = active_run_pid(workspace_root) {
+        return Err(PlanGenError::RunActive(pid));
+    }
+    let first_state = config
+        .state_machines
+        .implementation
+        .states
+        .first()
+        .map(|s| s.id.clone())
+        .ok_or_else(|| {
+            PlanGenError::Other("the implementation state machine has no states".into())
+        })?;
+    let mut dag = files.dag.clone();
+    for ticket in &mut dag.tickets {
+        ticket.status = TicketStatus::Queued;
+        ticket.implementation_state = first_state.clone();
+        if ticket.model_assignment.model.trim().is_empty() {
+            ticket.model_assignment.model = config.planning.default_execution_model.clone();
+        }
+        if ticket.worktree_branch.is_none() {
+            ticket.worktree_branch = Some(TicketDag::worktree_branch_for(&ticket.id));
+        }
+    }
+    dag.validate()?;
+
+    let prism_dir = workspace_root.join(".prism");
+    let agents_dir = prism_dir.join("agents");
+    std::fs::create_dir_all(&agents_dir).map_err(io_err("failed to create .prism/agents"))?;
+
+    let config_path = workspace_root.join("prism.config.toml");
+    config
+        .save_to_file(&config_path)
+        .map_err(|e| PlanGenError::Other(format!("failed to write prism.config.toml: {e}")))?;
+
+    let dag_path = prism_dir.join("tickets-dag.json");
+    dag.save_to_file(&dag_path)
+        .map_err(|e| PlanGenError::Other(e.to_string()))?;
+
+    let spec_rel = crate::fs_util::safe_relative_path(&config.planning.spec_path)
+        .unwrap_or_else(|| PathBuf::from(crate::config::DEFAULT_SPEC_PATH));
+    let spec_path = workspace_root.join(spec_rel);
+    if let Some(parent) = spec_path.parent() {
+        std::fs::create_dir_all(parent).map_err(io_err("failed to create the spec directory"))?;
+    }
+    std::fs::write(&spec_path, files.spec_markdown)
+        .map_err(io_err("failed to write the specification"))?;
+
+    if let Some(launch) = files.launch_config {
+        let json =
+            serde_json::to_string_pretty(launch).map_err(|e| PlanGenError::Other(e.to_string()))?;
+        std::fs::write(
+            workspace_root.join(LAUNCH_CONFIG_REL_PATH),
+            format!("{json}\n"),
+        )
+        .map_err(io_err("failed to write .prism/launch.json"))?;
+    }
+
+    // Prompt templates: the template workspace's own (edited) files first, then the factory
+    // default for every file that is still missing. Creating a workspace is one of the moments
+    // defaults are written; nothing that exists is replaced.
+    if let Some(template) = files.agent_template_root {
+        let mut stack = vec![template.join(crate::prompts::PROMPTS_REL_DIR)];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                    if let Ok(rel) = path.strip_prefix(template) {
+                        let dest = workspace_root.join(rel);
+                        if !dest.exists() {
+                            if let Some(parent) = dest.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let _ = std::fs::copy(&path, &dest);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The end-to-end flow's own specifications always come from PRISM: a template workspace may
+    // hold older, project-specific versions of them.
+    for (name, content) in BUILTIN_AGENT_SPECS {
+        // ...but a file that already exists in this workspace is the user's and is kept.
+        if CORE_AGENT_SPECS.contains(name) && !agents_dir.join(name).exists() {
+            std::fs::write(agents_dir.join(name), content)
+                .map_err(io_err(format!("failed to write {name}")))?;
+        }
+    }
+    if let Some(template) = files.agent_template_root {
+        if let Ok(entries) = std::fs::read_dir(template.join(".prism").join("agents")) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                    continue;
+                }
+                if let Some(name) = path.file_name() {
+                    let dest = agents_dir.join(name);
+                    if !dest.exists() {
+                        let _ = std::fs::copy(&path, &dest);
+                    }
+                }
+            }
+        }
+    }
+    for (name, content) in BUILTIN_AGENT_SPECS {
+        let dest = agents_dir.join(name);
+        if !dest.exists() {
+            std::fs::write(&dest, content).map_err(io_err(format!("failed to write {name}")))?;
+        }
+    }
+    crate::prompts::ensure_files(workspace_root);
+
+    let gitignore = workspace_root.join(".gitignore");
+    if !gitignore.exists() {
+        std::fs::write(&gitignore, render_gitignore(&files.dag.ignore_patterns))
+            .map_err(io_err("failed to write .gitignore"))?;
+    }
+
+    if !workspace_root.join(".git").exists() {
+        run_git(workspace_root, &["init"])?;
+        let has_name = run_git(workspace_root, &["config", "user.name"])
+            .map(|out| !out.trim().is_empty())
+            .unwrap_or(false);
+        if !has_name {
+            run_git(
+                workspace_root,
+                &["config", "user.name", "PRISM Orchestrator"],
+            )?;
+            run_git(workspace_root, &["config", "user.email", "prism@local.dev"])?;
+        }
+        run_git(workspace_root, &["add", "-A"])?;
+        run_git(
+            workspace_root,
+            &["commit", "-m", "chore(prism): initialize project workspace"],
+        )?;
+    }
+
+    // A new plan starts a new run: stale run state of an earlier plan would not match the DAG.
+    let stale = load_run_state(workspace_root)
+        .ok()
+        .flatten()
+        .is_some_and(|rs| {
+            rs.tickets.len() != dag.tickets.len()
+                || dag.tickets.iter().any(|t| !rs.tickets.contains_key(&t.id))
+        });
+    if stale {
+        let _ = std::fs::remove_file(crate::runner::run_state_path(workspace_root));
+    }
+    if !files.planning_calls.is_empty() {
+        let mut state = match load_run_state(workspace_root).ok().flatten() {
+            Some(existing) => existing,
+            None => init_run_state_from_workspace(workspace_root, &dag, &dag_path, config, 2)
+                .map_err(|e| PlanGenError::Other(e.to_string()))?,
+        };
+        // Plan generation ran as role `planner`, on that role's harness.
+        let planner_harness = planner_agent(config).pair.harness;
+        for call in files.planning_calls {
+            record_planner_usage_on(
+                workspace_root,
+                &mut state,
+                Some(&planner_harness),
+                &call.model,
+                &format!("plan {}", call.label),
+                &call.usage,
+            )
+            .map_err(|e| PlanGenError::Other(e.to_string()))?;
+        }
+        save_run_state(workspace_root, &state).map_err(|e| PlanGenError::Other(e.to_string()))?;
+    }
+    Ok(dag)
+}
+
+/// Planner token usage per model, summed over `calls`.
+pub fn planning_usage_by_model(calls: &[PlanningCall]) -> BTreeMap<String, TokenUsage> {
+    let mut out: BTreeMap<String, TokenUsage> = BTreeMap::new();
+    for call in calls {
+        out.entry(call.model.clone())
+            .or_default()
+            .accumulate(&call.usage);
+    }
+    out
+}
+
+/// The harness a fresh project starts with.
+pub const STARTER_HARNESS: &str = "claude";
+/// The stronger (planning) model a fresh project starts with.
+pub const STARTER_PLANNING_MODEL: &str = "claude-sonnet-5-5";
+/// The faster (execution) model a fresh project starts with.
+pub const STARTER_EXECUTION_MODEL: &str = "claude-haiku-5-5";
+
+/// The configuration a fresh project starts with: Claude Code, the stronger model for planning and
+/// the faster one for execution. The desktop app and the CLI both start from this.
+pub fn default_starter_config() -> PrismConfig {
+    starter_config(
+        STARTER_HARNESS,
+        STARTER_PLANNING_MODEL,
+        STARTER_EXECUTION_MODEL,
+    )
+}
+
+/// A neutral configuration for a project that has no template to start from: the default planning
+/// machine, the implementation machine of the default test strategy, no endpoints.
+pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str) -> PrismConfig {
+    let planning_sm = StateMachine::default_planning();
+    let strategy = TestStrategy::default();
+    let impl_sm = StateMachine::default_implementation_for(strategy);
+    let mut context_limits = HashMap::new();
+    context_limits.insert("default".to_string(), 100_000);
+    PrismConfig {
+        harness: crate::config::HarnessConfig::for_harness(harness),
+        planning: crate::config::PlanningConfig {
+            default_model: planning_model.to_string(),
+            default_execution_model: execution_model.to_string(),
+            generic_prompt_due_diligence: true,
+            ui_default_profile: "facet-mui-vscode-dense".into(),
+            test_strategy: strategy,
+            spec_path: crate::config::DEFAULT_SPEC_PATH.into(),
+        },
+        context_limits,
+        git: crate::config::GitConfig {
+            use_worktrees: true,
+            worktree_root: ".prism/worktrees".into(),
+            stable_tag_prefix: "prism-stable-".into(),
+            merge_gate_commands: Vec::new(),
+        },
+        ui: crate::config::UiConfig {
+            theme: "dark+".into(),
+            chrome_budget_px: 120,
+            command_palette_shortcuts: vec!["Ctrl+P".into(), "Ctrl+K".into()],
+            orthogonal_gantt_connectors: true,
+        },
+        models: Some(crate::config::ModelsConfig::default()),
+        standup_review: None,
+        runner: Some(RunnerConfig::default()),
+        roles: HashMap::new(),
+        fallbacks: Vec::new(),
+        harnesses: HashMap::new(),
+        state_machines: crate::config::DualStateMachineConfig {
+            planning: SingleStateMachineConfig {
+                policy: planning_sm.policy,
+                states: planning_sm.states,
+            },
+            implementation: SingleStateMachineConfig {
+                policy: impl_sm.policy,
+                states: impl_sm.states,
+            },
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_files_must_be_owned_by_the_slices_that_touch_them_and_ordered() {
+        use crate::dag::{Assignee, ModelAssignment, Ticket, TicketStatus};
+        let ticket = |id: &str, deps: &[&str], desc: &str, owned: &[&str]| Ticket {
+            id: id.into(),
+            title: format!("Ticket {id}"),
+            description: desc.into(),
+            status: TicketStatus::Queued,
+            depends_on: deps.iter().map(|d| d.to_string()).collect(),
+            layers_impacted: vec![],
+            implementation_state: "implement".into(),
+            model_assignment: ModelAssignment {
+                model: "m".into(),
+                rationale: String::new(),
+                user_override: false,
+                context_tokens: 1000,
+            },
+            worktree_branch: None,
+            milestone_id: None,
+            assignee: Assignee::Model,
+            acceptance_criteria: vec!["works".into()],
+            owned_paths: owned.iter().map(|o| o.to_string()).collect(),
+            gate_commands: vec!["gate".into()],
+            requires: vec![],
+        };
+        let mut dag = TicketDag {
+            project_id: "p".into(),
+            project_name: "p".into(),
+            project_summary: String::new(),
+            domain_profile: None,
+            architectural_layers: vec![],
+            output_layers: vec![],
+            tickets: vec![
+                ticket("A", &[], "wires app/main.x", &["app/main.x"]),
+                ticket("B", &[], "edits app/main.x too", &["app/main.x"]),
+                ticket("C", &["A"], "also edits app/main.x", &["app/main.x"]),
+                ticket("D", &[], "extends app/main.x", &["app/other.x"]),
+            ],
+            milestones: vec![],
+            conventions: Conventions {
+                shared_files: vec!["app/main.x".into()],
+                ..Default::default()
+            },
+            prerequisites: vec![],
+            ignore_patterns: vec![],
+            setup_commands: vec![],
+        };
+        let findings = lint_plan(&dag, &["gate".to_string()], &HashSet::new());
+        let codes: Vec<(&str, &str)> = findings
+            .iter()
+            .filter(|f| f.code.starts_with("shared_file"))
+            .map(|f| (f.code.as_str(), f.subject.as_str()))
+            .collect();
+        assert!(
+            codes.contains(&("shared_file_unordered", "A+B")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&("shared_file_unordered", "B+C")),
+            "{codes:?}"
+        );
+        assert!(
+            !codes.contains(&("shared_file_unordered", "A+C")),
+            "A reaches C"
+        );
+        assert!(codes.contains(&("shared_file_not_owned", "D")), "{codes:?}");
+        assert!(findings.iter().any(|f| f.message.contains("app/main.x")));
+        // Ordering B after A and C, and owning the file in D, clears every finding.
+        dag.tickets[1].depends_on = vec!["C".into()];
+        dag.tickets[3].owned_paths.push("app/".into());
+        dag.tickets[3].depends_on = vec!["B".into()];
+        let after = lint_plan(&dag, &["gate".to_string()], &HashSet::new());
+        assert!(
+            !after.iter().any(|f| f.code.starts_with("shared_file")),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn owned_paths_overlap_when_equal_or_nested() {
+        assert!(paths_overlap("src/app.rs", "./src/app.rs"));
+        assert!(paths_overlap("src/ui/", "src/ui/button.rs"));
+        assert!(paths_overlap("src/ui/**", "src/ui/button.rs"));
+        assert!(paths_overlap(".", "anything"));
+        assert!(!paths_overlap("src/ui", "src/uix/button.rs"));
+        assert!(!paths_overlap("src/a.rs", "src/b.rs"));
+    }
+
+    #[test]
+    fn extracts_the_last_object_with_the_key_and_ignores_the_signal() {
+        let text = "intro {\"x\": 1}\n```json\n{\"slices\": [{\"key\": \"a\", \"title\": \"A {brace}\"}]}\n```\n{\"signal\": \"advance\", \"summary\": \"s\"}";
+        let value = extract_json_with_key(text, "slices").unwrap();
+        assert_eq!(value["slices"][0]["key"], "a");
+        assert!(extract_json_with_key(text, "epics").is_none());
+    }
+
+    #[test]
+    fn epic_cycles_are_detected() {
+        let epic = |id: &str, deps: &[&str]| OutlineEpic {
+            id: id.into(),
+            depends_on: deps.iter().map(|d| d.to_string()).collect(),
+            ..Default::default()
+        };
+        assert!(epic_cycle(&[epic("A", &[]), epic("B", &["A"])]).is_none());
+        assert!(epic_cycle(&[epic("A", &["B"]), epic("B", &["A"])]).is_some());
+    }
+}

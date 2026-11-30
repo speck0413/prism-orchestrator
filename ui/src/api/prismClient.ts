@@ -1,0 +1,2200 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import {
+  STARTER_EXECUTION_MODEL,
+  STARTER_HARNESS,
+  STARTER_PLANNING_MODEL,
+} from './starterDefaults';
+import sampleDagJson from '../../../.prism/tickets-dag.json';
+import type {
+  AgentSpecFile,
+  ControlResult,
+  CreateProjectRequest,
+  GeneratedProjectPlan,
+  GenerateProjectPlanRequest,
+  GitDiffReport,
+  LaunchMode,
+  LaunchResult,
+  ModelCatalog,
+  ModelCheckReport,
+  ModelsConfig,
+  PlanningChatResponse,
+  PlanProgressEvent,
+  PrismConfig,
+  QueuedFeedbackItem,
+  RunState,
+  StandupReviewConfig,
+  StartRunResult,
+  TicketDag,
+  TicketRunState,
+  WorkspaceActivity,
+  WorkspaceFileContent,
+  WorkspaceFileEntry,
+  WorkspaceSnapshot,
+  WorkspaceSummary,
+  PromptFileStatus,
+  PromptFileContent,
+  Prerequisite,
+  PrerequisiteStatus,
+  WindowPrefs,
+} from '../types/prism';
+
+/** True inside the PRISM desktop app; false in the browser preview used by the Playwright suite. */
+export function isDesktopRuntime(): boolean {
+  return isTauriRuntime();
+}
+
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>)
+  );
+}
+
+/**
+ * Mirrors prism-core's TicketDag::compute_parallel_waves() for browser/Playwright mode.
+ */
+export function computeParallelWaves(dag: TicketDag): string[][] {
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+
+  for (const t of dag.tickets) {
+    inDegree.set(t.id, t.depends_on.length);
+    for (const dep of t.depends_on) {
+      const list = dependents.get(dep) ?? [];
+      list.push(t.id);
+      dependents.set(dep, list);
+    }
+  }
+
+  const waves: string[][] = [];
+  let processed = 0;
+
+  while (processed < dag.tickets.length) {
+    const currentWave: string[] = [];
+    for (const [id, deg] of inDegree.entries()) {
+      if (deg === 0) currentWave.push(id);
+    }
+    currentWave.sort();
+    if (currentWave.length === 0) {
+      throw new Error('Cycle detected in ticket DAG');
+    }
+
+    for (const id of currentWave) {
+      inDegree.delete(id);
+      for (const child of dependents.get(id) ?? []) {
+        const deg = inDegree.get(child);
+        if (deg !== undefined) {
+          inDegree.set(child, deg - 1);
+        }
+      }
+    }
+
+    processed += currentWave.length;
+    waves.push(currentWave);
+  }
+
+  return waves;
+}
+
+function computeReadyTicketIds(dag: TicketDag): string[] {
+  const verified = new Set(
+    dag.tickets.filter((t) => t.status === 'verified').map((t) => t.id),
+  );
+  return dag.tickets
+    .filter(
+      (t) =>
+        t.status === 'queued' && t.depends_on.every((dep) => verified.has(dep)),
+    )
+    .map((t) => t.id);
+}
+
+function createDefaultModelsConfig(): ModelsConfig {
+  return {
+    allowed: [],
+    denied: [],
+    aliases: {
+      planning: 'claude-agent/claude-sonnet-5',
+      fast: 'inkling-2-mini',
+      e2e_vision: 'claude-agent/claude-sonnet-5',
+    },
+    list_models_command: null,
+    endpoints: {
+      'inkling-2-mini': {
+        provider: 'openai_compatible',
+        display_name: 'Inkling 2 Mini (Tailnet)',
+        base_url: 'https://local-llm.example:18753/v1',
+        model: 'inkling-2-mini',
+        family: 'inkling',
+        api_key_file: '~/.config/prism/local-llm-key',
+        context_window: 131072,
+        max_output: 32768,
+        vision: true,
+        reasoning: true,
+        tools: true,
+      },
+    },
+  };
+}
+
+export function resolveModelAlias(
+  modelsCfg: ModelsConfig | null | undefined,
+  modelOrAlias: string,
+): string {
+  let current = modelOrAlias.trim();
+  if (!current || !modelsCfg) return current;
+  const visited = new Set<string>();
+  for (let i = 0; i < 8; i++) {
+    if (visited.has(current)) break;
+    visited.add(current);
+    const next = modelsCfg.aliases[current]?.trim();
+    if (!next) break;
+    current = next;
+  }
+  return current;
+}
+
+export function computeEffectiveModelPool(
+  modelsCfg: ModelsConfig | null | undefined,
+  discovered: string[],
+): string[] {
+  const cfg = modelsCfg ?? {
+    allowed: [],
+    denied: [],
+    aliases: {},
+    list_models_command: null,
+    endpoints: {},
+  };
+
+  const allowedSet = new Set<string>();
+  for (const item of cfg.allowed) {
+    const trimmed = item.trim();
+    if (trimmed) {
+      allowedSet.add(trimmed);
+      const resolved = resolveModelAlias(cfg, trimmed);
+      if (resolved) allowedSet.add(resolved);
+    }
+  }
+
+  const deniedSet = new Set<string>();
+  for (const item of cfg.denied) {
+    const trimmed = item.trim();
+    if (trimmed) {
+      deniedSet.add(trimmed);
+      const resolved = resolveModelAlias(cfg, trimmed);
+      if (resolved) deniedSet.add(resolved);
+    }
+  }
+
+  const enforceAllowlist = allowedSet.size > 0;
+  const pool = new Set<string>();
+  for (const raw of discovered) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const resolved = resolveModelAlias(cfg, trimmed);
+    if (!resolved) continue;
+    if (enforceAllowlist && !allowedSet.has(resolved) && !allowedSet.has(trimmed)) {
+      continue;
+    }
+    if (deniedSet.has(resolved) || deniedSet.has(trimmed)) {
+      continue;
+    }
+    pool.add(resolved);
+  }
+  return [...pool].sort();
+}
+
+function computeActiveAliases(
+  modelsCfg: ModelsConfig | null | undefined,
+  effectivePool: string[],
+): Record<string, string> {
+  if (!modelsCfg) return {};
+  const poolSet = new Set(effectivePool);
+  const deniedSet = new Set(
+    modelsCfg.denied.flatMap((d) => {
+      const t = d.trim();
+      return t ? [t, resolveModelAlias(modelsCfg, t)] : [];
+    }),
+  );
+  const active: Record<string, string> = {};
+  for (const [alias, target] of Object.entries(modelsCfg.aliases)) {
+    const a = alias.trim();
+    if (!a || !target.trim() || deniedSet.has(a)) continue;
+    const resolved = resolveModelAlias(modelsCfg, a);
+    if (poolSet.has(resolved) && !deniedSet.has(resolved)) {
+      active[a] = resolved;
+    }
+  }
+  return active;
+}
+
+function configuredFallbackModels(config: PrismConfig): string[] {
+  const modelsCfg = config.models ?? createDefaultModelsConfig();
+  const set = new Set<string>();
+  for (const k of Object.keys(config.context_limits)) {
+    if (k !== 'default' && k.trim()) {
+      set.add(resolveModelAlias(modelsCfg, k));
+    }
+  }
+  if (config.planning.default_model.trim()) {
+    set.add(resolveModelAlias(modelsCfg, config.planning.default_model));
+  }
+  if (config.planning.default_execution_model.trim()) {
+    set.add(resolveModelAlias(modelsCfg, config.planning.default_execution_model));
+  }
+  for (const [epKey, ep] of Object.entries(modelsCfg.endpoints)) {
+    if (epKey.trim()) set.add(epKey.trim());
+    if (ep.model.trim()) set.add(ep.model.trim());
+  }
+  for (const target of Object.values(modelsCfg.aliases)) {
+    const resolved = resolveModelAlias(modelsCfg, target);
+    if (resolved) set.add(resolved);
+  }
+  return [...set].sort();
+}
+
+function createDefaultConfig(overrides?: Partial<PrismConfig>): PrismConfig {
+  const base: PrismConfig = {
+    harness: {
+      active: 'opencode',
+      binary_path: null,
+      skills: [
+        'prism-orchestrator-cli',
+        'grill-me',
+        'to-spec',
+        'to-tickets',
+      ],
+      mcp_servers: ['filesystem', 'git-audit', 'playwright-e2e'],
+    },
+    planning: {
+      default_model: 'claude-opus',
+      default_execution_model: 'claude-haiku',
+      generic_prompt_due_diligence: true,
+      ui_default_profile: 'facet-mui-vscode-dense',
+    },
+    context_limits: {
+      default: 100000,
+      'claude-haiku': 100000,
+      'claude-sonnet': 150000,
+      'claude-agent/claude-sonnet-5': 150000,
+      'claude-sonnet-5.5': 150000,
+      'claude-opus': 150000,
+      'gemini-neon': 200000,
+      'inkling-2-mini': 90000,
+      'local-qwen': 64000,
+    },
+    git: {
+      use_worktrees: true,
+      worktree_root: '.prism/worktrees',
+      stable_tag_prefix: 'prism-stable-',
+    },
+    ui: {
+      theme: 'dark+',
+      chrome_budget_px: 120,
+      command_palette_shortcuts: ['Ctrl+P', 'Ctrl+K'],
+      orthogonal_gantt_connectors: true,
+    },
+    models: createDefaultModelsConfig(),
+    standup_review: {
+      enabled: false,
+      tts_engine: 'kokoro',
+      tts_voice: 'af_heart',
+      output_dir: '.prism/reviews',
+      require_all_milestone_slices: true,
+    },
+    state_machines: {
+      planning: {
+        policy: 'back_any_forward_one',
+        states: [
+          {
+            id: 'discovery',
+            label: 'Discovery (Grill me)',
+            agent_spec: '.prism/agents/discovery-grill-me.md',
+            required_commands: [],
+          },
+          {
+            id: 'spec_prd',
+            label: 'Specification & PRD',
+            agent_spec: '.prism/agents/spec-architect.md',
+            required_commands: [],
+          },
+          {
+            id: 'decomposition',
+            label: 'Vertical slice decomposition',
+            agent_spec: '.prism/agents/slice-planner.md',
+            required_commands: [],
+          },
+          {
+            id: 'user_approval',
+            label: 'User approval / Ready',
+            agent_spec: null,
+            required_commands: [],
+          },
+        ],
+      },
+      implementation: {
+        policy: 'back_any_forward_one',
+        states: [
+          {
+            id: 'make_it_red',
+            label: 'Make it red (TDD)',
+            agent_spec: '.prism/agents/tdd-author.md',
+            required_commands: [],
+          },
+          {
+            id: 'make_it_green',
+            label: 'Make it green',
+            agent_spec: '.prism/agents/implementer.md',
+            required_commands: [],
+          },
+          {
+            id: 'perform_qa',
+            label: 'Perform QA (Red-team + Linters)',
+            agent_spec: '.prism/agents/qa-style-reviewer.md',
+            required_commands: ['cargo clippy -- -D warnings', 'cargo test'],
+          },
+          {
+            id: 'vision_e2e',
+            label: 'Vision E2E & Stable release',
+            agent_spec: '.prism/agents/vision-e2e.md',
+            required_commands: [],
+          },
+        ],
+      },
+    },
+  };
+  return { ...base, ...overrides };
+}
+
+function defaultAgentSpecs(): AgentSpecFile[] {
+  return [
+    {
+      name: 'discovery-grill-me.md',
+      relative_path: '.prism/agents/discovery-grill-me.md',
+      content:
+        '# Discovery (Grill Me)\n\nAsk focused batch questions to deconstruct scope, constraints, and non-goals before drafting the PRD.\n',
+    },
+    {
+      name: 'implementer.md',
+      relative_path: '.prism/agents/implementer.md',
+      content:
+        '# Implementer\n\nImplement the minimal vertical slice to turn TDD assertions green while preserving strict Rust/UI boundaries.\n',
+    },
+    {
+      name: 'qa-style-reviewer.md',
+      relative_path: '.prism/agents/qa-style-reviewer.md',
+      content:
+        '# QA & Style Reviewer\n\nAudit diffs against linters, WCAG 2.1 AA focus rings, and <= 120 px vertical chrome invariants.\n',
+    },
+    {
+      name: 'vision-e2e.md',
+      relative_path: '.prism/agents/vision-e2e.md',
+      content:
+        '# Vision E2E\n\nRun Playwright visual and functional assertions before tagging prism-stable-*.\n',
+    },
+  ];
+}
+
+interface BrowserModelCacheState {
+  discovered_models: string[];
+  verified: boolean;
+  from_cache: boolean;
+  updated_at_epoch_secs: number;
+  warnings: string[];
+}
+
+interface BrowserWorkspaceRecord {
+  workspace_root: string;
+  dag: TicketDag;
+  config: PrismConfig;
+  model_cache: BrowserModelCacheState;
+  launch_mode: LaunchMode;
+  feedback_queue: QueuedFeedbackItem[];
+  agent_specs: AgentSpecFile[];
+  files: Record<string, WorkspaceFileContent>;
+  git_report: GitDiffReport;
+  run_state: RunState;
+  last_modified_epoch_secs: number;
+  is_open: boolean;
+}
+
+function createInitialRunState(dag: TicketDag, config: PrismConfig): RunState {
+  const now = Math.floor(Date.now() / 1000);
+  const tickets: Record<string, TicketRunState> = {};
+  for (const t of dag.tickets) {
+    tickets[t.id] = {
+      ticket_id: t.id,
+      status: t.status,
+      resolved_model: resolveModelAlias(config.models, t.model_assignment.model),
+      worktree_branch: t.worktree_branch,
+      worktree_path: t.worktree_branch ? `.prism/worktrees/${t.id.toLowerCase()}` : null,
+      context_tokens: t.model_assignment.context_tokens,
+      attempts: t.status === 'queued' ? 0 : 1,
+      escalation:
+        t.status === 'blocked'
+          ? {
+              ticket_id: t.id,
+              kind: 'escalate_to_planning',
+              target_planning_state: 'spec_prd',
+              reason:
+                'Missing incremental PDF annotation flattening contract in docs/PRD.md; confirm whether existing digital signatures should be invalidated.',
+              resolved: false,
+              resolution_note: null,
+            }
+          : null,
+      pending_resolution_note: null,
+      last_command_logs: [],
+    };
+  }
+  return {
+    run_id: `run-${now}`,
+    status: dag.tickets.some((t) => t.status === 'blocked') ? 'blocked' : 'idle',
+    dag_path: '.prism/tickets-dag.json',
+    domain_profile: dag.domain_profile ?? 'ui_ux_app',
+    max_parallel: 2,
+    integration_branch: 'master',
+    started_at_epoch_secs: now - 30,
+    updated_at_epoch_secs: now,
+    pause_requested: false,
+    tickets,
+    milestones_completed: dag.milestones
+      .filter((m) => m.vision_e2e_passed)
+      .map((m) => m.id),
+    events: [
+      {
+        timestamp_epoch_secs: now - 20,
+        ticket_id: 'T03',
+        milestone_id: 'm1-core-viewer',
+        event_type: 'command_exit',
+        state: 'perform_qa',
+        model: 'claude-sonnet',
+        command: 'cargo clippy -- -D warnings',
+        exit_code: 0,
+        tokens: 61800,
+        message: 'required_command `cargo clippy -- -D warnings` passed (exit 0)',
+      },
+      {
+        timestamp_epoch_secs: now - 10,
+        ticket_id: 'T07',
+        milestone_id: 'm3-annotations-export',
+        event_type: 'escalation',
+        state: 'make_it_red',
+        model: 'claude-opus',
+        command: null,
+        exit_code: null,
+        tokens: 81000,
+        message:
+          'Escalated to planning::spec_prd: Missing incremental PDF annotation flattening contract.',
+      },
+    ],
+  };
+}
+
+function createInitialModelCache(config: PrismConfig): BrowserModelCacheState {
+  return {
+    discovered_models: configuredFallbackModels(config),
+    verified: false,
+    from_cache: true,
+    updated_at_epoch_secs: Math.floor(Date.now() / 1000) - 60,
+    warnings: [],
+  };
+}
+
+const SECONDARY_DAG: TicketDag = {
+  project_id: 'prism-telemetry-cli',
+  project_name: 'PRISM Telemetry CLI',
+  domain_profile: 'cli-observability',
+  architectural_layers: ['Collector', 'Storage', 'CLI Output'],
+  output_layers: ['CLI Output'],
+  tickets: [
+    {
+      id: 'P01',
+      title: 'Structured JSONL event collector & CLI tail',
+      description: 'Stream structured harness telemetry events to stdout.',
+      status: 'verified',
+      depends_on: [],
+      layers_impacted: ['Collector', 'CLI Output'],
+      implementation_state: 'vision_e2e',
+      model_assignment: {
+        model: 'claude-haiku',
+        rationale: 'Compact CLI vertical slice.',
+        user_override: false,
+        context_tokens: 24500,
+      },
+      worktree_branch: 'prism/P01',
+      milestone_id: 'm1-telemetry',
+    },
+    {
+      id: 'P02',
+      title: 'SQLite ring buffer & context token summary command',
+      description: 'Persist token histograms and print summary table.',
+      status: 'in_progress',
+      depends_on: ['P01'],
+      layers_impacted: ['Storage', 'CLI Output'],
+      implementation_state: 'make_it_green',
+      model_assignment: {
+        model: 'claude-sonnet',
+        rationale: 'Handles SQLite WAL indexing and summary formatting.',
+        user_override: false,
+        context_tokens: 68200,
+      },
+      worktree_branch: 'prism/P02',
+      milestone_id: 'm1-telemetry',
+    },
+  ],
+  milestones: [
+    {
+      id: 'm1-telemetry',
+      version: 'v0.1.0',
+      label: 'Telemetry Core',
+      required_tickets: ['P01', 'P02'],
+      vision_e2e_passed: false,
+      stable_git_tag: null,
+      standup_review_artifact: null,
+    },
+  ],
+};
+
+function makeDefaultFiles(projectName: string, dag: TicketDag): Record<string, WorkspaceFileContent> {
+  return {
+    'src/lib.rs': {
+      relative_path: 'src/lib.rs',
+      language: 'rust',
+      content: `// ${projectName} — Deterministic Rust core\npub fn workspace_project() -> &'static str {\n    "${dag.project_id}"\n}\n`,
+    },
+    'prism.config.toml': {
+      relative_path: 'prism.config.toml',
+      language: 'ini',
+      content: `[harness]\nactive = "opencode"\n\n[planning]\ndefault_model = "claude-opus"\n`,
+    },
+    '.prism/tickets-dag.json': {
+      relative_path: '.prism/tickets-dag.json',
+      language: 'json',
+      content: JSON.stringify(dag, null, 2),
+    },
+    'docs/PRD.md': {
+      relative_path: 'docs/PRD.md',
+      language: 'markdown',
+      content: `# PRD — ${projectName}\n\n## Overview\nVertical-slice orchestrated workspace.\n`,
+    },
+  };
+}
+
+const primaryWorkspaceRoot = '/workspace/prism-starter';
+const secondaryWorkspaceRoot = '/workspace/prism-telemetry-cli';
+
+const primaryDefaultConfig = createDefaultConfig();
+const secondaryDefaultConfig = createDefaultConfig({
+  harness: {
+    active: 'claude',
+    binary_path: null,
+    skills: ['prism-orchestrator-cli', 'to-tickets'],
+    mcp_servers: ['filesystem', 'git-audit'],
+  },
+  planning: {
+    default_model: 'claude-sonnet',
+    default_execution_model: 'claude-haiku',
+    generic_prompt_due_diligence: true,
+    ui_default_profile: 'facet-mui-vscode-dense',
+  },
+});
+
+const browserWorkspaces = new Map<string, BrowserWorkspaceRecord>([
+  [
+    primaryWorkspaceRoot,
+    {
+      workspace_root: primaryWorkspaceRoot,
+      dag: structuredClone(sampleDagJson as TicketDag),
+      config: primaryDefaultConfig,
+      model_cache: createInitialModelCache(primaryDefaultConfig),
+      launch_mode: 'stable',
+      feedback_queue: [
+        {
+          id: 'fb-1',
+          ticket_id: 'T03',
+          message:
+            'Verify HiDPI tile sharpness at 200% zoom before marking Vision E2E green.',
+          source: 'planning_chat',
+          status: 'queued',
+        },
+      ],
+      agent_specs: defaultAgentSpecs(),
+      files: makeDefaultFiles('Acrobat Reader Clone', sampleDagJson as TicketDag),
+      git_report: {
+        branch: 'master',
+        status_entries: [
+          { code: 'M', path: 'src/lib.rs' },
+          { code: 'M', path: 'prism.config.toml' },
+        ],
+        diff_files: [
+          {
+            path: 'src/lib.rs',
+            lines: [
+              { kind: 'context', old_line: 1, new_line: 1, content: 'pub mod config;' },
+              { kind: 'removed', old_line: 2, new_line: null, content: 'pub mod legacy_runner;' },
+              { kind: 'added', old_line: null, new_line: 2, content: 'pub mod harness;' },
+              { kind: 'added', old_line: null, new_line: 3, content: 'pub mod worktree;' },
+              { kind: 'context', old_line: 3, new_line: 4, content: 'pub mod state_machine;' },
+            ],
+          },
+        ],
+        stable_tags: ['prism-stable-v0.1.0'],
+      },
+      last_modified_epoch_secs: Math.floor(Date.now() / 1000) - 180,
+      run_state: createInitialRunState(
+        structuredClone(sampleDagJson as TicketDag),
+        primaryDefaultConfig,
+      ),
+      is_open: true,
+    },
+  ],
+  [
+    secondaryWorkspaceRoot,
+    {
+      workspace_root: secondaryWorkspaceRoot,
+      dag: structuredClone(SECONDARY_DAG),
+      config: secondaryDefaultConfig,
+      model_cache: createInitialModelCache(secondaryDefaultConfig),
+      launch_mode: 'experimental',
+      feedback_queue: [],
+      agent_specs: defaultAgentSpecs(),
+      files: makeDefaultFiles('PRISM Telemetry CLI', SECONDARY_DAG),
+      git_report: {
+        branch: 'prism/P02',
+        status_entries: [{ code: 'M', path: 'src/lib.rs' }],
+        diff_files: [
+          {
+            path: 'src/lib.rs',
+            lines: [
+              { kind: 'context', old_line: 1, new_line: 1, content: 'pub fn collect_events() {}' },
+              { kind: 'added', old_line: null, new_line: 2, content: 'pub fn summarize_tokens() -> usize { 68200 }' },
+            ],
+          },
+        ],
+        stable_tags: [],
+      },
+      run_state: createInitialRunState(structuredClone(SECONDARY_DAG), secondaryDefaultConfig),
+      last_modified_epoch_secs: Math.floor(Date.now() / 1000) - 3600,
+      is_open: false,
+    },
+  ],
+]);
+
+let activeBrowserWorkspaceRoot = primaryWorkspaceRoot;
+
+/** Browser preview only: `?preview=phase4` shows a usage wait, a human gate and fallback usage. */
+function previewScenario(): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get('preview');
+  } catch {
+    return null;
+  }
+}
+
+/** `phase5` is `phase4` plus a waiting milestone check and a filled board. */
+function previewHas(scenario: 'phase4' | 'phase5'): boolean {
+  const current = previewScenario();
+  return current === scenario || (scenario === 'phase4' && current === 'phase5');
+}
+
+if (!isTauriRuntime() && previewHas('phase4')) {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    const now = Math.floor(Date.now() / 1000);
+    const pair = { harness: 'claude', model: 'claude-haiku-5-5' };
+    const waiting = record.run_state.tickets['T05'];
+    if (waiting) {
+      waiting.waiting_for_usage = {
+        ...pair,
+        since_epoch_secs: now - 600,
+        resume_at_epoch_secs: now + 3600,
+      };
+    }
+    record.run_state.waiting_for_usage = [
+      {
+        pair,
+        since_epoch_secs: now - 600,
+        resume_at_epoch_secs: now + 3600,
+        next_probe_at_epoch_secs: now + 3600,
+        reason: "You've hit your 5-hour limit · resets 6:50am (America/Chicago)",
+        probes: 0,
+        gave_up: false,
+        tickets: previewHas('phase5') ? ['T05', 'milestone:m2-search'] : ['T05'],
+      },
+    ];
+    const gated = record.dag.tickets.find((t) => t.id === 'T06');
+    const gatedState = record.run_state.tickets['T06'];
+    if (gated && gatedState) {
+      gated.status = 'awaiting_human';
+      gated.implementation_state = 'review';
+      gatedState.status = 'awaiting_human';
+      gatedState.awaiting_approval = 'review';
+    }
+    record.config = {
+      ...record.config,
+      roles: {
+        implement: { harness: 'claude', model: 'claude-haiku-5-5' },
+        qa: { harness: 'claude', model: 'claude-sonnet-5', fallback: 'none' },
+      },
+      fallbacks: [
+        {
+          harness: 'claude',
+          model: 'claude-haiku-5-5',
+          to: { harness: 'opencode', model: 'claude-agent/claude-haiku-5-5' },
+        },
+      ],
+    };
+  }
+}
+
+function getBrowserWorkspace(workspaceRoot?: string): BrowserWorkspaceRecord {
+  const key = workspaceRoot && browserWorkspaces.has(workspaceRoot)
+    ? workspaceRoot
+    : activeBrowserWorkspaceRoot;
+  const record = browserWorkspaces.get(key);
+  if (!record) {
+    throw new Error(`Unknown workspace: ${key}`);
+  }
+  return record;
+}
+
+function buildBrowserModelCatalog(record: BrowserWorkspaceRecord): ModelCatalog {
+  const modelsCfg = record.config.models ?? createDefaultModelsConfig();
+  const discovered =
+    record.model_cache.discovered_models.length > 0
+      ? record.model_cache.discovered_models
+      : configuredFallbackModels(record.config);
+  const effective_models = computeEffectiveModelPool(modelsCfg, discovered);
+  return {
+    harness: record.config.harness.active,
+    discovered_models: [...discovered],
+    effective_models,
+    aliases: computeActiveAliases(modelsCfg, effective_models),
+    allowed: [...modelsCfg.allowed],
+    denied: [...modelsCfg.denied],
+    endpoints: Object.keys(modelsCfg.endpoints).sort(),
+    verified: record.model_cache.verified,
+    from_cache: record.model_cache.from_cache,
+    updated_at_epoch_secs: record.model_cache.updated_at_epoch_secs,
+    warnings: [...record.model_cache.warnings],
+  };
+}
+
+function buildBrowserSnapshot(record: BrowserWorkspaceRecord): WorkspaceSnapshot {
+  const waves = computeParallelWaves(record.dag);
+  const readyTicketIds = computeReadyTicketIds(record.dag);
+  const stableMilestone = [...record.dag.milestones]
+    .reverse()
+    .find((m) => m.vision_e2e_passed && m.stable_git_tag);
+  const catalog = buildBrowserModelCatalog(record);
+
+  return {
+    workspace_root: record.workspace_root,
+    dag_path: '.prism/tickets-dag.json',
+    dag: structuredClone(record.dag),
+    waves,
+    ready_ticket_ids: readyTicketIds,
+    launch_mode: record.launch_mode,
+    active_stable_tag: stableMilestone?.stable_git_tag ?? null,
+    config: {
+      active_harness: record.config.harness.active,
+      default_planning_model: record.config.planning.default_model,
+      default_execution_model: record.config.planning.default_execution_model,
+      theme: record.config.ui.theme,
+      chrome_budget_px: record.config.ui.chrome_budget_px,
+      available_models: catalog.effective_models,
+      model_aliases: catalog.aliases,
+      models_verified: catalog.verified,
+      models_from_cache: catalog.from_cache,
+      models_updated_at_epoch_secs: catalog.updated_at_epoch_secs,
+      model_probe_warnings: catalog.warnings,
+      context_limits: structuredClone(record.config.context_limits),
+      standup_review: structuredClone(
+        record.config.standup_review ?? {
+          enabled: false,
+          tts_engine: 'kokoro',
+          tts_voice: 'af_heart',
+          output_dir: '.prism/reviews',
+          require_all_milestone_slices: true,
+        },
+      ),
+    },
+    feedback_queue: structuredClone(record.feedback_queue),
+  };
+}
+
+function summarizeBrowserWorkspace(record: BrowserWorkspaceRecord): WorkspaceSummary {
+  const total = record.dag.tickets.length;
+  const verified = record.dag.tickets.filter((t) => t.status === 'verified').length;
+  let active_phase = 'Planning';
+  if (total > 0 && verified === total) {
+    active_phase = 'Verified';
+  } else if (record.dag.tickets.some((t) => t.status === 'in_qa')) {
+    active_phase = 'QA & Verification';
+  } else if (record.dag.tickets.some((t) => t.status === 'in_progress')) {
+    active_phase = 'Implementation';
+  }
+  return {
+    workspace_root: record.workspace_root,
+    project_id: record.dag.project_id,
+    project_name: record.dag.project_name,
+    active_phase,
+    verified_tickets: verified,
+    total_tickets: total,
+    last_modified_epoch_secs: record.last_modified_epoch_secs,
+    active_harness: record.config.harness.active,
+    is_active: record.workspace_root === activeBrowserWorkspaceRoot,
+  };
+}
+
+export async function loadDagWorkspace(
+  dagPath?: string,
+  workspaceRoot?: string,
+): Promise<WorkspaceSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSnapshot>('load_dag_workspace', {
+      dagPath: dagPath ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  return buildBrowserSnapshot(getBrowserWorkspace(workspaceRoot));
+}
+
+export async function listWorkspaces(): Promise<WorkspaceSummary[]> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSummary[]>('list_workspaces');
+  }
+  return [...browserWorkspaces.values()].map(summarizeBrowserWorkspace);
+}
+
+export async function listOpenWorkspaces(): Promise<WorkspaceSummary[]> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSummary[]>('list_workspaces');
+  }
+  return [...browserWorkspaces.values()]
+    .filter((w) => w.is_open)
+    .map(summarizeBrowserWorkspace);
+}
+
+/**
+ * Browser preview only: folders named `...no-project...` have no ticket DAG and folders named
+ * `...broken-project...` have an invalid one, with the same messages the desktop app reports.
+ */
+function previewFolderProblem(workspaceRoot: string): string | null {
+  const dagFile = `${workspaceRoot.replace(/\/+$/, '')}/.prism/tickets-dag.json`;
+  if (workspaceRoot.includes('no-project')) {
+    return `failed to read ticket DAG file '${dagFile}': No such file or directory (os error 2)`;
+  }
+  if (workspaceRoot.includes('broken-project')) {
+    return `failed to parse ticket DAG file '${dagFile}': expected value at line 1 column 1`;
+  }
+  return null;
+}
+
+/** The configuration a folder with no project yet starts from: the core's Claude-first starter. */
+function createStarterConfig(): PrismConfig {
+  const cfg = createDefaultConfig();
+  cfg.harness.active = STARTER_HARNESS;
+  cfg.planning.default_model = STARTER_PLANNING_MODEL;
+  cfg.planning.default_execution_model = STARTER_EXECUTION_MODEL;
+  cfg.models = { ...createDefaultModelsConfig(), aliases: {}, endpoints: {} };
+  cfg.context_limits = { default: 100000 };
+  return cfg;
+}
+
+export async function openWorkspace(workspaceRoot: string): Promise<WorkspaceSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSnapshot>('open_workspace', { workspaceRoot });
+  }
+  const problem = previewFolderProblem(workspaceRoot);
+  if (problem) throw new Error(problem);
+  const existing = browserWorkspaces.get(workspaceRoot);
+  if (existing) {
+    existing.is_open = true;
+    activeBrowserWorkspaceRoot = workspaceRoot;
+    return buildBrowserSnapshot(existing);
+  }
+  // Allow opening an arbitrary local folder path in browser preview mode
+  const slug = workspaceRoot
+    .split('/')
+    .filter(Boolean)
+    .pop()
+    ?.toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-') || 'local-project';
+  const name = slug
+    .split('-')
+    .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
+    .join(' ');
+  const dag: TicketDag = {
+    project_id: slug,
+    project_name: name,
+    architectural_layers: ['Core', 'UI'],
+    output_layers: ['UI'],
+    tickets: [
+      {
+        id: 'T01',
+        title: `${name} initial vertical slice`,
+        description: 'Bootstrap project skeleton and smoke test.',
+        status: 'queued',
+        depends_on: [],
+        layers_impacted: ['Core', 'UI'],
+        implementation_state: 'make_it_red',
+        model_assignment: {
+          model: 'claude-haiku',
+          rationale: 'Smallest-model-first default.',
+          user_override: false,
+          context_tokens: 12000,
+        },
+        worktree_branch: null,
+        milestone_id: 'm1',
+      },
+    ],
+    milestones: [
+      {
+        id: 'm1',
+        version: 'v0.1.0',
+        label: 'Initial Slice',
+        required_tickets: ['T01'],
+        vision_e2e_passed: false,
+        stable_git_tag: null,
+      },
+    ],
+  };
+  const newCfg = createDefaultConfig();
+  const record: BrowserWorkspaceRecord = {
+    workspace_root: workspaceRoot,
+    dag,
+    config: newCfg,
+    model_cache: createInitialModelCache(newCfg),
+    launch_mode: 'stable',
+    feedback_queue: [],
+    agent_specs: defaultAgentSpecs(),
+    files: makeDefaultFiles(name, dag),
+    git_report: {
+      branch: 'main',
+      status_entries: [],
+      diff_files: [],
+      stable_tags: [],
+    },
+    run_state: createInitialRunState(dag, newCfg),
+    last_modified_epoch_secs: Math.floor(Date.now() / 1000),
+    is_open: true,
+  };
+  browserWorkspaces.set(workspaceRoot, record);
+  activeBrowserWorkspaceRoot = workspaceRoot;
+  return buildBrowserSnapshot(record);
+}
+
+export async function createProjectWorkspace(
+  request: CreateProjectRequest,
+): Promise<WorkspaceSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSnapshot>('create_project_workspace', { request });
+  }
+  const cfg = createDefaultConfig();
+  cfg.harness.active = request.harness;
+  cfg.harness.skills = [...request.skills];
+  cfg.harness.mcp_servers = [...request.mcp_servers];
+  cfg.planning.default_model = request.planning_model;
+  cfg.planning.generic_prompt_due_diligence = request.generic_prompt_due_diligence;
+
+  const files = makeDefaultFiles(request.project_name, request.dag);
+  files['docs/PRD.md'] = {
+    relative_path: 'docs/PRD.md',
+    language: 'markdown',
+    content: request.prd_markdown,
+  };
+
+  const record: BrowserWorkspaceRecord = {
+    workspace_root: request.workspace_root,
+    dag: structuredClone(request.dag),
+    config: cfg,
+    model_cache: createInitialModelCache(cfg),
+    launch_mode: 'stable',
+    feedback_queue: [],
+    agent_specs: defaultAgentSpecs(),
+    files,
+    git_report: {
+      branch: 'main',
+      status_entries: [
+        { code: 'A', path: 'prism.config.toml' },
+        { code: 'A', path: '.prism/tickets-dag.json' },
+        { code: 'A', path: 'docs/PRD.md' },
+      ],
+      diff_files: [],
+      stable_tags: [],
+    },
+    run_state: createInitialRunState(structuredClone(request.dag), cfg),
+    last_modified_epoch_secs: Math.floor(Date.now() / 1000),
+    is_open: true,
+  };
+  browserWorkspaces.set(request.workspace_root, record);
+  activeBrowserWorkspaceRoot = request.workspace_root;
+  return buildBrowserSnapshot(record);
+}
+
+export async function loadFullConfig(workspaceRoot?: string): Promise<PrismConfig> {
+  if (isTauriRuntime()) {
+    return invoke<PrismConfig>('load_full_config', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  if (workspaceRoot && previewFolderProblem(workspaceRoot)) return createStarterConfig();
+  return structuredClone(getBrowserWorkspace(workspaceRoot).config);
+}
+
+export async function saveFullConfig(
+  config: PrismConfig,
+  workspaceRoot?: string,
+): Promise<WorkspaceSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSnapshot>('save_full_config', {
+      config,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  record.config = structuredClone(config);
+  const configured = configuredFallbackModels(record.config);
+  record.model_cache = {
+    ...record.model_cache,
+    discovered_models: [
+      ...new Set([...record.model_cache.discovered_models, ...configured]),
+    ].sort(),
+  };
+  record.last_modified_epoch_secs = Math.floor(Date.now() / 1000);
+  return buildBrowserSnapshot(record);
+}
+
+export async function listAgentSpecs(workspaceRoot?: string): Promise<AgentSpecFile[]> {
+  if (isTauriRuntime()) {
+    return invoke<AgentSpecFile[]>('list_agent_specs', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  return structuredClone(getBrowserWorkspace(workspaceRoot).agent_specs);
+}
+
+export async function saveAgentSpec(
+  relativePath: string,
+  content: string,
+  workspaceRoot?: string,
+): Promise<AgentSpecFile> {
+  if (isTauriRuntime()) {
+    return invoke<AgentSpecFile>('save_agent_spec', {
+      relativePath,
+      content,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const existing = record.agent_specs.find((s) => s.relative_path === relativePath);
+  if (existing) {
+    existing.content = content;
+    return structuredClone(existing);
+  }
+  const name = relativePath.split('/').pop() ?? relativePath;
+  const created: AgentSpecFile = { name, relative_path: relativePath, content };
+  record.agent_specs.push(created);
+  return structuredClone(created);
+}
+
+export async function listWorkspaceFiles(
+  workspaceRoot?: string,
+): Promise<WorkspaceFileEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceFileEntry[]>('list_workspace_files', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  return Object.values(record.files).map((f) => ({
+    relative_path: f.relative_path,
+    name: f.relative_path.split('/').pop() ?? f.relative_path,
+    language: f.language,
+    size_bytes: f.content.length,
+  }));
+}
+
+export async function readWorkspaceFile(
+  relativePath: string,
+  workspaceRoot?: string,
+): Promise<WorkspaceFileContent> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceFileContent>('read_workspace_file', {
+      relativePath,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const file = record.files[relativePath];
+  if (!file) {
+    throw new Error(`File not found: ${relativePath}`);
+  }
+  return structuredClone(file);
+}
+
+export async function writeWorkspaceFile(
+  relativePath: string,
+  content: string,
+  workspaceRoot?: string,
+): Promise<WorkspaceFileContent> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceFileContent>('write_workspace_file', {
+      relativePath,
+      content,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const existing = record.files[relativePath];
+  const updated: WorkspaceFileContent = {
+    relative_path: relativePath,
+    language: existing?.language ?? 'plaintext',
+    content,
+  };
+  record.files[relativePath] = updated;
+  return structuredClone(updated);
+}
+
+export async function getGitStatusAndDiff(
+  workspaceRoot?: string,
+): Promise<GitDiffReport> {
+  if (isTauriRuntime()) {
+    return invoke<GitDiffReport>('get_git_status_and_diff', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  return structuredClone(getBrowserWorkspace(workspaceRoot).git_report);
+}
+
+export async function overrideTicketModel(
+  ticketId: string,
+  model: string,
+  rationale?: string,
+  workspaceRoot?: string,
+): Promise<WorkspaceSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSnapshot>('override_ticket_model', {
+      ticketId,
+      model,
+      rationale: rationale ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+
+  const record = getBrowserWorkspace(workspaceRoot);
+  const modelsCfg = record.config.models ?? createDefaultModelsConfig();
+  const catalog = buildBrowserModelCatalog(record);
+  const resolved = resolveModelAlias(modelsCfg, model);
+  if (!resolved) {
+    throw new Error('model name must not be empty');
+  }
+  if (!catalog.effective_models.includes(resolved)) {
+    throw new Error(
+      `model override rejected: '${model}' (resolved: '${resolved}') is disallowed or unavailable in effective pool`,
+    );
+  }
+  const target = record.dag.tickets.find((t) => t.id === ticketId);
+  if (!target) {
+    throw new Error(`Unknown ticket '${ticketId}'`);
+  }
+  target.model_assignment = {
+    ...target.model_assignment,
+    model: resolved,
+    user_override: true,
+    rationale:
+      rationale && rationale.trim().length > 0
+        ? rationale.trim()
+        : `Manually overridden to ${resolved} in PRISM Inspector.`,
+  };
+  return buildBrowserSnapshot(record);
+}
+
+export async function listAvailableModels(
+  refresh = false,
+  workspaceRoot?: string,
+  harnessOverride?: string,
+): Promise<ModelCatalog> {
+  if (isTauriRuntime()) {
+    return invoke<ModelCatalog>('list_available_models', {
+      refresh,
+      harnessOverride: harnessOverride ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  if (workspaceRoot && previewFolderProblem(workspaceRoot)) {
+    const models = [STARTER_PLANNING_MODEL, STARTER_EXECUTION_MODEL];
+    return {
+      harness: STARTER_HARNESS,
+      discovered_models: models,
+      effective_models: models,
+      aliases: {},
+      allowed: [],
+      denied: [],
+      endpoints: [],
+      verified: false,
+      from_cache: false,
+      updated_at_epoch_secs: Math.floor(Date.now() / 1000),
+      warnings: [],
+    };
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const activeHarness = harnessOverride?.trim() || record.config.harness.active;
+  if (refresh) {
+    const harnessSpecific =
+      activeHarness === 'antigravity' || activeHarness === 'agy'
+        ? [
+            'gemini-4-neon-high',
+            'gemini-4-carbon-medium',
+            'gemini-4-argon-medium',
+            'inkling-2-mini',
+          ]
+        : activeHarness === 'claude'
+          ? ['haiku', 'opus', 'sonnet', 'claude-sonnet-5-5', 'inkling-2-mini']
+          : [
+              'claude-agent/claude-sonnet-5',
+              'claude-haiku',
+              'claude-sonnet',
+              'claude-sonnet-5.5',
+              'claude-opus',
+              'gemini-neon',
+              'inkling-2-mini',
+              'local-qwen',
+            ];
+    const discovered = [
+      ...new Set([...configuredFallbackModels(record.config), ...harnessSpecific]),
+    ].sort();
+    record.model_cache = {
+      discovered_models: discovered,
+      verified: true,
+      from_cache: false,
+      updated_at_epoch_secs: Math.floor(Date.now() / 1000),
+      warnings: [],
+    };
+  }
+  const catalog = buildBrowserModelCatalog(record);
+  return { ...catalog, harness: activeHarness };
+}
+
+export async function checkModelEndpoint(
+  model: string,
+  workspaceRoot?: string,
+): Promise<ModelCheckReport> {
+  if (isTauriRuntime()) {
+    return invoke<ModelCheckReport>('check_model_endpoint', {
+      model,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const modelsCfg = record.config.models ?? createDefaultModelsConfig();
+  const catalog = buildBrowserModelCatalog(record);
+  const requested = model.trim();
+  const resolved = resolveModelAlias(modelsCfg, requested);
+  const allowedByPolicy = catalog.effective_models.includes(resolved);
+  const endpointEntry = Object.entries(modelsCfg.endpoints).find(
+    ([key, ep]) => key === resolved || key === requested || ep.model === resolved,
+  );
+
+  if (endpointEntry) {
+    const [epName, ep] = endpointEntry;
+    return {
+      requested,
+      resolved_model: resolved,
+      allowed_by_policy: allowedByPolicy,
+      is_endpoint: true,
+      endpoint_name: epName,
+      base_url: ep.base_url,
+      models_probe_ok: allowedByPolicy,
+      chat_probe_ok: allowedByPolicy,
+      latency_ms: 42,
+      ok: allowedByPolicy,
+      verified: allowedByPolicy,
+      message: allowedByPolicy
+        ? `/v1/models OK; /v1/chat/completions liveness OK (enable_thinking: false)`
+        : `model '${resolved}' is disallowed by [models] policy`,
+    };
+  }
+
+  return {
+    requested,
+    resolved_model: resolved,
+    allowed_by_policy: allowedByPolicy,
+    is_endpoint: false,
+    endpoint_name: null,
+    base_url: null,
+    models_probe_ok: null,
+    chat_probe_ok: null,
+    latency_ms: null,
+    ok: allowedByPolicy,
+    verified: catalog.verified && allowedByPolicy,
+    message: allowedByPolicy
+      ? `model '${resolved}' is available on harness '${catalog.harness}'`
+      : `model '${resolved}' is unavailable or disallowed by [models] policy`,
+  };
+}
+
+export async function queueTicketFeedback(
+  ticketId: string,
+  message: string,
+  source = 'planning_chat',
+  workspaceRoot?: string,
+): Promise<QueuedFeedbackItem[]> {
+  if (isTauriRuntime()) {
+    return invoke<QueuedFeedbackItem[]>('queue_ticket_feedback', {
+      ticketId,
+      message,
+      source,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+
+  const record = getBrowserWorkspace(workspaceRoot);
+  const trimmed = message.trim();
+  if (!trimmed) {
+    throw new Error('Feedback message must not be empty');
+  }
+  const next: QueuedFeedbackItem = {
+    id: `fb-${record.feedback_queue.length + 1}`,
+    ticket_id: ticketId,
+    message: trimmed,
+    source,
+    status: 'queued',
+  };
+  record.feedback_queue = [...record.feedback_queue, next];
+  return structuredClone(record.feedback_queue);
+}
+
+export async function setLaunchMode(
+  mode: LaunchMode,
+  workspaceRoot?: string,
+): Promise<LaunchMode> {
+  if (isTauriRuntime()) {
+    return invoke<LaunchMode>('set_launch_mode', {
+      mode,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  record.launch_mode = mode;
+  return record.launch_mode;
+}
+
+export async function updateStandupReviewConfig(
+  standupReview: StandupReviewConfig,
+  workspaceRoot?: string,
+): Promise<WorkspaceSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSnapshot>('update_standup_review_config', {
+      standupReview,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  record.config.standup_review = {
+    enabled: Boolean(standupReview.enabled),
+    tts_engine: standupReview.tts_engine.trim() || 'kokoro',
+    tts_voice: standupReview.tts_voice.trim() || 'af_heart',
+    output_dir: standupReview.output_dir.trim() || '.prism/reviews',
+    require_all_milestone_slices: Boolean(
+      standupReview.require_all_milestone_slices,
+    ),
+  };
+  return buildBrowserSnapshot(record);
+}
+
+export interface ReviewGenerationReport {
+  milestone_id: string;
+  version: string;
+  video_path: string;
+  review_manifest_path: string;
+  covered_tickets: string[];
+  narration_tracks: Array<{
+    ticket_id: string;
+    audio_path: string;
+    engine: string;
+    voice: string;
+  }>;
+}
+
+export async function generateStandupReview(
+  milestoneId: string,
+  manifestPath?: string,
+  workspaceRoot?: string,
+): Promise<ReviewGenerationReport> {
+  if (isTauriRuntime()) {
+    return invoke<ReviewGenerationReport>('generate_standup_review', {
+      milestoneId,
+      manifestPath: manifestPath ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  throw new Error('Stand-up review generation requires the compiled prism-desktop Tauri backend.');
+}
+
+export async function launchWorkspaceApp(
+  mode: LaunchMode,
+  workspaceRoot?: string,
+): Promise<LaunchResult> {
+  if (isTauriRuntime()) {
+    return invoke<LaunchResult>('launch_workspace_app', {
+      mode,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  record.launch_mode = mode;
+  const stableTag =
+    record.git_report.stable_tags[0] ??
+    [...record.dag.milestones]
+      .reverse()
+      .find((m) => m.vision_e2e_passed && m.stable_git_tag)?.stable_git_tag ??
+    'prism-stable-v0.1.0';
+  const gitRef = mode === 'stable' ? stableTag : `HEAD (${record.git_report.branch})`;
+  const checkoutPath =
+    mode === 'stable'
+      ? `${record.workspace_root}/.prism/worktrees/launch-stable-${stableTag.replace(/[^a-z0-9]/gi, '-').toLowerCase()}`
+      : record.workspace_root;
+  const commandLine =
+    mode === 'stable'
+      ? `sh -c 'echo "PRISM Stable Launch: ref=${gitRef}"'`
+      : `sh -c 'echo "PRISM Experimental Launch: ref=${gitRef}"'`;
+  const stdout =
+    mode === 'stable'
+      ? `PRISM Stable Launch: ref=${gitRef} cwd=${checkoutPath}`
+      : `PRISM Experimental Launch: ref=${gitRef} cwd=${checkoutPath}`;
+
+  const now = Math.floor(Date.now() / 1000);
+  record.run_state.events = [
+    ...record.run_state.events,
+    {
+      timestamp_epoch_secs: now,
+      ticket_id: null,
+      milestone_id: null,
+      event_type: 'info',
+      state: null,
+      model: null,
+      command: commandLine,
+      exit_code: 0,
+      tokens: null,
+      message: `Launched ${mode === 'stable' ? 'Stable' : 'Experimental'} (${gitRef}) — exit 0`,
+    },
+  ];
+  record.run_state.updated_at_epoch_secs = now;
+
+  return {
+    mode,
+    git_ref: gitRef,
+    checkout_path: checkoutPath,
+    command_line: commandLine,
+    exit_code: 0,
+    ok: true,
+    stdout,
+    stderr: '',
+    message: `Launched ${mode === 'stable' ? 'Stable' : 'Experimental'} (${gitRef}) via \`${commandLine}\` — exit 0`,
+  };
+}
+
+export async function getRunState(workspaceRoot?: string): Promise<RunState> {
+  if (isTauriRuntime()) {
+    return invoke<RunState>('get_run_state', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  return structuredClone(record.run_state);
+}
+
+export async function startExecutionRun(
+  maxParallel = 2,
+  workspaceRoot?: string,
+): Promise<StartRunResult> {
+  if (isTauriRuntime()) {
+    return invoke<StartRunResult>('start_execution_run', {
+      maxParallel,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const now = Math.floor(Date.now() / 1000);
+  record.run_state.status = 'running';
+  record.run_state.pause_requested = false;
+  record.run_state.max_parallel = Math.max(1, maxParallel);
+  record.run_state.updated_at_epoch_secs = now;
+
+  // Deterministically advance the first ready ticket one step in browser preview mode
+  const readyIds = computeReadyTicketIds(record.dag);
+  const targetId = readyIds[0];
+  if (targetId) {
+    const ticket = record.dag.tickets.find((t) => t.id === targetId);
+    if (ticket) {
+      const fromState = ticket.implementation_state;
+      const nextState =
+        fromState === 'make_it_red'
+          ? 'make_it_green'
+          : fromState === 'make_it_green'
+            ? 'perform_qa'
+            : fromState;
+      ticket.status = nextState === 'perform_qa' ? 'in_qa' : 'in_progress';
+      ticket.implementation_state = nextState;
+      ticket.model_assignment.context_tokens += 2400;
+
+      const resolvedModel = resolveModelAlias(
+        record.config.models,
+        ticket.model_assignment.model,
+      );
+      record.run_state.tickets[ticket.id] = {
+        ...(record.run_state.tickets[ticket.id] ?? {
+          ticket_id: ticket.id,
+          status: ticket.status,
+          resolved_model: resolvedModel,
+          worktree_branch: ticket.worktree_branch,
+          worktree_path: `.prism/worktrees/${ticket.id.toLowerCase()}`,
+          context_tokens: ticket.model_assignment.context_tokens,
+          attempts: 0,
+          escalation: null,
+        }),
+        status: ticket.status,
+        resolved_model: resolvedModel,
+        context_tokens: ticket.model_assignment.context_tokens,
+        attempts: (record.run_state.tickets[ticket.id]?.attempts ?? 0) + 1,
+      };
+      record.run_state.events = [
+        ...record.run_state.events,
+        {
+          timestamp_epoch_secs: now,
+          ticket_id: ticket.id,
+          milestone_id: ticket.milestone_id,
+          event_type: 'state_transition',
+          state: nextState,
+          model: resolvedModel,
+          command: null,
+          exit_code: null,
+          tokens: ticket.model_assignment.context_tokens,
+          message: `${fromState} -> ${nextState}: Slice ${ticket.id} advanced in isolated worktree (${record.run_state.domain_profile}).`,
+        },
+        {
+          timestamp_epoch_secs: now,
+          ticket_id: ticket.id,
+          milestone_id: ticket.milestone_id,
+          event_type: 'command_exit',
+          state: nextState,
+          model: resolvedModel,
+          command: 'cargo test',
+          exit_code: 0,
+          tokens: ticket.model_assignment.context_tokens,
+          message: 'required_command `cargo test` passed (exit 0)',
+        },
+      ];
+    }
+  } else {
+    record.run_state.events = [
+      ...record.run_state.events,
+      {
+        timestamp_epoch_secs: now,
+        ticket_id: null,
+        milestone_id: null,
+        event_type: 'info',
+        state: null,
+        model: null,
+        command: null,
+        exit_code: null,
+        tokens: null,
+        message: `Execution run active (max_parallel=${record.run_state.max_parallel}).`,
+      },
+    ];
+  }
+
+  return {
+    started: true,
+    already_running: false,
+    active_pid: null,
+    message: 'Run started.',
+    state: structuredClone(record.run_state),
+  };
+}
+
+export async function pauseExecutionRun(workspaceRoot?: string): Promise<ControlResult> {
+  if (isTauriRuntime()) {
+    return invoke<ControlResult>('pause_execution_run', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const now = Math.floor(Date.now() / 1000);
+  record.run_state.pause_requested = true;
+  record.run_state.status = 'paused';
+  record.run_state.updated_at_epoch_secs = now;
+  record.run_state.events = [
+    ...record.run_state.events,
+    {
+      timestamp_epoch_secs: now,
+      ticket_id: null,
+      milestone_id: null,
+      event_type: 'info',
+      state: null,
+      model: null,
+      command: null,
+      exit_code: null,
+      tokens: null,
+      message: 'Pause requested by user; active wave halted cleanly.',
+    },
+  ];
+  return browserControlResult(record, 'Paused.');
+}
+
+/** Browser preview: changes apply at once, there is never a separate run process. */
+function browserControlResult(record: BrowserWorkspaceRecord, message: string): ControlResult {
+  return {
+    applied: true,
+    run_active: false,
+    message,
+    state: structuredClone(record.run_state),
+  };
+}
+
+function emptyUsage() {
+  return {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    cost_micro_usd: 0,
+    dispatches: 0,
+    estimated: false,
+    turns: 0,
+  };
+}
+
+const DESKTOP_ONLY = 'This needs the PRISM desktop app; the browser preview has no workspace to change.';
+
+/** Board entries, token usage and whether a run is active (desktop app only). */
+export async function getWorkspaceActivity(workspaceRoot?: string): Promise<WorkspaceActivity> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceActivity>('get_workspace_activity', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  if (previewHas('phase4')) {
+    const now = Math.floor(Date.now() / 1000);
+    const long =
+      'The export step now writes the annotations in one pass and keeps the page order stable; the three end-to-end tests cover an empty document, a document with one page and a document with two hundred pages. '.repeat(
+        4,
+      );
+    const board: WorkspaceActivity['board'] = previewHas('phase5')
+      ? ['attempt', 'review', 'gate', 'handoff'].map((kind, idx) => ({
+          id: `preview-${idx}`,
+          timestamp_epoch_secs: now - 60 * (4 - idx),
+          subject: 'T04',
+          kind: kind as WorkspaceActivity['board'][number]['kind'],
+          author_role: idx % 2 === 0 ? 'implement' : 'qa',
+          author_model: 'claude-haiku-5-5',
+          state_id: 'make_it_green',
+          body: long,
+          metadata: {},
+        }))
+      : [];
+    // Cost per input token differs by tool, so a share of cost is not a share of tokens.
+    const used = (dispatches: number, input: number, microPerToken = 10) => ({
+      ...emptyUsage(),
+      dispatches,
+      input_tokens: input,
+      output_tokens: Math.round(input / 10),
+      cost_micro_usd: input * microPerToken,
+    });
+    return {
+      active_run_pid: null,
+      board,
+      usage_by_model: {
+        'claude-haiku-5-5': used(6, 60000),
+        'claude-agent/claude-haiku-5-5': used(2, 20000, 5),
+      },
+      usage_by_role: { implement: used(5, 50000), qa: used(3, 30000) },
+      usage_by_harness: { claude: used(6, 60000), opencode: used(2, 20000, 5) },
+      usage_on_fallback: used(2, 20000, 5),
+      fresh: used(8, 80000),
+      resumed: emptyUsage(),
+      by_ticket: {},
+      pending_requests: 0,
+    };
+  }
+  return {
+    active_run_pid: null,
+    board: [],
+    usage_by_model: {},
+    usage_by_role: {},
+    fresh: emptyUsage(),
+    resumed: emptyUsage(),
+    by_ticket: {},
+    pending_requests: 0,
+  };
+}
+
+/** Post a comment as the human to a ticket, `milestone:<id>` or `general`. */
+export async function postBoardComment(
+  subject: string,
+  body: string,
+  workspaceRoot?: string,
+): Promise<ControlResult> {
+  if (isTauriRuntime()) {
+    return invoke<ControlResult>('post_board_comment', {
+      subject,
+      body,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  throw new Error(DESKTOP_ONLY);
+}
+
+/** Assign a ticket to a model, or to the human when `model` is null. */
+export async function assignTicket(
+  ticketId: string,
+  model: string | null,
+  workspaceRoot?: string,
+): Promise<ControlResult> {
+  if (isTauriRuntime()) {
+    return invoke<ControlResult>('assign_ticket', {
+      ticketId,
+      model,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  throw new Error(DESKTOP_ONLY);
+}
+
+/** Hand in the human's work on a human-assigned ticket. */
+export async function submitTicket(
+  ticketId: string,
+  summary: string,
+  workspaceRoot?: string,
+): Promise<ControlResult> {
+  if (isTauriRuntime()) {
+    return invoke<ControlResult>('submit_ticket', {
+      ticketId,
+      summary,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  throw new Error(DESKTOP_ONLY);
+}
+
+/** Approve or reject a ticket parked at a human gate. A rejection needs a note. */
+export async function decideTicketGate(
+  ticketId: string,
+  approved: boolean,
+  note: string,
+  workspaceRoot?: string,
+): Promise<ControlResult> {
+  if (isTauriRuntime()) {
+    return invoke<ControlResult>('decide_ticket_gate', {
+      ticketId,
+      approved,
+      note,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  // Browser preview: record the decision on the sample data so the screen can be tried.
+  const record = getBrowserWorkspace(workspaceRoot);
+  const ts = record.run_state.tickets[ticketId];
+  const ticket = record.dag.tickets.find((t) => t.id === ticketId);
+  if (!ts || !ticket || !ts.awaiting_approval) {
+    throw new Error(`${ticketId} is not waiting for approval.`);
+  }
+  ts.awaiting_approval = null;
+  ts.status = 'in_progress';
+  ticket.status = 'in_progress';
+  return browserControlResult(
+    record,
+    `${ticketId} is ${approved ? 'approved' : 'rejected'}. Start the run to continue.`,
+  );
+}
+
+/** Release a milestone that waits for a human; its end-to-end check runs again. */
+export async function resolveMilestone(
+  milestoneId: string,
+  resolutionNote: string,
+  workspaceRoot?: string,
+): Promise<ControlResult> {
+  if (isTauriRuntime()) {
+    return invoke<ControlResult>('resolve_milestone', {
+      milestoneId,
+      resolutionNote,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  throw new Error(DESKTOP_ONLY);
+}
+
+/** Subscribe to plan-generation progress; returns the unsubscribe function. */
+export async function onPlanProgress(
+  handler: (event: PlanProgressEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listen<PlanProgressEvent>('plan-progress', (event) => handler(event.payload));
+  }
+  return () => undefined;
+}
+
+export async function resolveEscalation(
+  ticketId: string,
+  resolutionNote: string,
+  resumeState?: string,
+  workspaceRoot?: string,
+): Promise<ControlResult> {
+  if (isTauriRuntime()) {
+    return invoke<ControlResult>('resolve_escalation', {
+      ticketId,
+      resolutionNote,
+      resumeState: resumeState ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const now = Math.floor(Date.now() / 1000);
+  const note = resolutionNote.trim() || 'Approved by user in Inspector.';
+  const ticket = record.dag.tickets.find((t) => t.id === ticketId);
+  if (!ticket) {
+    throw new Error(`Unknown ticket '${ticketId}'`);
+  }
+  ticket.status = 'queued';
+  if (resumeState?.trim()) {
+    ticket.implementation_state = resumeState.trim();
+  }
+  const ts = record.run_state.tickets[ticketId];
+  if (ts) {
+    ts.status = 'queued';
+    if (ts.escalation) {
+      ts.escalation = {
+        ...ts.escalation,
+        resolved: true,
+        resolution_note: note,
+      };
+    }
+    ts.pending_resolution_note = note;
+  }
+  if (record.run_state.status === 'blocked') {
+    record.run_state.status = 'paused';
+  }
+  record.run_state.updated_at_epoch_secs = now;
+  record.run_state.events = [
+    ...record.run_state.events,
+    {
+      timestamp_epoch_secs: now,
+      ticket_id: ticketId,
+      milestone_id: ticket.milestone_id,
+      event_type: 'escalation',
+      state: ticket.implementation_state,
+      model: null,
+      command: null,
+      exit_code: null,
+      tokens: ticket.model_assignment.context_tokens,
+      message: `Escalation resolved for ${ticketId}: ${note}`,
+    },
+  ];
+  return browserControlResult(record, `${ticketId} is unblocked and queued again.`);
+}
+
+export async function dispatchPlanningChat(
+  prompt: string,
+  ticketIds?: string[],
+  contextKind?: string,
+  workspaceRoot?: string,
+): Promise<PlanningChatResponse> {
+  if (isTauriRuntime()) {
+    return invoke<PlanningChatResponse>('dispatch_planning_chat', {
+      prompt,
+      ticketIds: ticketIds ?? null,
+      contextKind: contextKind ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const modelsCfg = record.config.models ?? createDefaultModelsConfig();
+  const planningModel =
+    resolveModelAlias(modelsCfg, 'planning') ||
+    resolveModelAlias(modelsCfg, record.config.planning.default_model);
+
+  const queued = record.feedback_queue.filter(
+    (item) =>
+      item.status === 'queued' &&
+      (!ticketIds || ticketIds.length === 0 || ticketIds.includes(item.ticket_id)),
+  );
+  const dispatchedIds = queued.map((q) => q.id);
+  record.feedback_queue = record.feedback_queue.map((item) =>
+    dispatchedIds.includes(item.id) ? { ...item, status: 'dispatched' } : item,
+  );
+
+  const summary =
+    contextKind === 'setup_wizard'
+      ? `Planning agent (${planningModel}) reviewed Setup Wizard scope under ${record.run_state.domain_profile}: thin vertical slices confirmed.`
+      : `Dispatched ${dispatchedIds.length} queued feedback item(s) to ${planningModel} on ${record.config.harness.active}; plan updated.`;
+
+  const now = Math.floor(Date.now() / 1000);
+  record.run_state.events = [
+    ...record.run_state.events,
+    {
+      timestamp_epoch_secs: now,
+      ticket_id: ticketIds?.[0] ?? queued[0]?.ticket_id ?? null,
+      milestone_id: null,
+      event_type: 'info',
+      state: 'planning_chat',
+      model: planningModel,
+      command: null,
+      exit_code: 0,
+      tokens: null,
+      message: summary,
+    },
+  ];
+  record.run_state.updated_at_epoch_secs = now;
+
+  return {
+    model: planningModel,
+    harness: record.config.harness.active,
+    summary,
+    signal: { signal: 'advance', summary },
+    raw_output: JSON.stringify({ signal: 'advance', summary }),
+    dispatched_feedback_ids: dispatchedIds,
+    updated_queue: structuredClone(record.feedback_queue),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prompt and agent files, prerequisites, window preferences
+// ---------------------------------------------------------------------------------------------
+
+/** Browser preview only: a few files so the Settings screen can be tried. */
+const PREVIEW_PROMPT_DEFAULTS: Record<string, { group: string; purpose: string; text: string }> = {
+  '.prism/prompts/slice/frame.md': {
+    group: 'slice',
+    purpose: 'Prompt of a fresh agent step',
+    text: '# PRISM task\n- Ticket: {{ticket.id}} — {{ticket.title}}\n\n{"signal": "advance", "summary": "..."}\n',
+  },
+  '.prism/prompts/shared/rules.md': {
+    group: 'shared',
+    purpose: 'Process-safety rules in every prompt',
+    text: '## Rules\n- Work only inside this directory.\n',
+  },
+  '.prism/agents/slice-planner.md': {
+    group: 'agents',
+    purpose: 'Planner guidance: slices, layout, environment',
+    text: '# Planner guidance\n- One slice is ONE user-visible capability.\n',
+  },
+};
+const previewPromptFiles: Record<string, string> = Object.fromEntries(
+  Object.entries(PREVIEW_PROMPT_DEFAULTS).map(([path, def]) => [path, def.text]),
+);
+
+function previewDiff(before: string, after: string): string {
+  if (before === after) return '';
+  const a = before.split('\n');
+  const b = after.split('\n');
+  return [
+    ...a.filter((line) => !b.includes(line)).map((line) => `- ${line}`),
+    ...b.filter((line) => !a.includes(line)).map((line) => `+ ${line}`),
+  ].join('\n');
+}
+
+function previewPromptContent(path: string): PromptFileContent {
+  const def = PREVIEW_PROMPT_DEFAULTS[path];
+  if (!def) throw new Error(`${path} is not a prompt or agent file.`);
+  return {
+    path,
+    content: previewPromptFiles[path],
+    default_content: def.text,
+    diff: previewDiff(def.text, previewPromptFiles[path]),
+  };
+}
+
+/** Every prompt and agent file with its status against the factory default. */
+export async function listPromptFiles(workspaceRoot?: string): Promise<PromptFileStatus[]> {
+  if (isTauriRuntime()) {
+    return invoke<PromptFileStatus[]>('list_prompt_files', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  return Object.entries(PREVIEW_PROMPT_DEFAULTS).map(([path, def]) => ({
+    path,
+    group: def.group,
+    purpose: def.purpose,
+    status: previewPromptFiles[path] === def.text ? 'default' : 'modified',
+    unknown_placeholders: [],
+    signal_missing: false,
+  }));
+}
+
+export async function readPromptFile(
+  path: string,
+  workspaceRoot?: string,
+): Promise<PromptFileContent> {
+  if (isTauriRuntime()) {
+    return invoke<PromptFileContent>('read_prompt_file', {
+      path,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  return previewPromptContent(path);
+}
+
+export async function savePromptFile(
+  path: string,
+  content: string,
+  workspaceRoot?: string,
+): Promise<PromptFileContent> {
+  if (isTauriRuntime()) {
+    return invoke<PromptFileContent>('save_prompt_file', {
+      path,
+      content,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  if (!content.trim()) {
+    throw new Error('An empty file would be replaced by the factory default; restore it instead.');
+  }
+  previewPromptContent(path);
+  previewPromptFiles[path] = content;
+  return previewPromptContent(path);
+}
+
+/** Restore one file, or every file when `path` is null, to the factory default. */
+export async function restorePromptFiles(
+  path: string | null,
+  workspaceRoot?: string,
+): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>('restore_prompt_files', {
+      path,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const targets = path ? [path] : Object.keys(PREVIEW_PROMPT_DEFAULTS);
+  const restored: string[] = [];
+  for (const target of targets) {
+    const def = PREVIEW_PROMPT_DEFAULTS[target];
+    if (def && previewPromptFiles[target] !== def.text) {
+      previewPromptFiles[target] = def.text;
+      restored.push(target);
+    }
+  }
+  return restored;
+}
+
+/** Check tools on this computer: the given ones (wizard) or the open project's (null). */
+export async function checkPrerequisites(
+  prerequisites: Prerequisite[] | null,
+  workspaceRoot?: string,
+): Promise<PrerequisiteStatus[]> {
+  if (isTauriRuntime()) {
+    return invoke<PrerequisiteStatus[]>('check_prerequisites', {
+      prerequisites,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  // Browser preview: nothing can be checked; the second tool is shown as missing.
+  return (prerequisites ?? []).map((p, idx) => ({ ...p, present: idx !== 1, detail: '' }));
+}
+
+const DEFAULT_WINDOW_PREFS: WindowPrefs = {
+  default_width: 1920,
+  default_height: 1080,
+  remember_geometry: true,
+  reopen_maximized: false,
+  last: null,
+};
+let previewWindowPrefs: WindowPrefs = { ...DEFAULT_WINDOW_PREFS };
+
+export async function getWindowPrefs(): Promise<WindowPrefs> {
+  if (isTauriRuntime()) return invoke<WindowPrefs>('get_window_prefs');
+  return { ...previewWindowPrefs };
+}
+
+export async function setWindowPrefs(prefs: WindowPrefs): Promise<WindowPrefs> {
+  if (isTauriRuntime()) return invoke<WindowPrefs>('set_window_prefs', { prefs });
+  previewWindowPrefs = {
+    ...prefs,
+    default_width: Math.max(1024, prefs.default_width),
+    default_height: Math.max(640, prefs.default_height),
+  };
+  return { ...previewWindowPrefs };
+}
+
+export async function generateProjectPlan(
+  request: GenerateProjectPlanRequest,
+  workspaceRoot?: string,
+  resume = false,
+): Promise<GeneratedProjectPlan> {
+  if (isTauriRuntime()) {
+    return invoke<GeneratedProjectPlan>('generate_project_plan', {
+      request,
+      resume,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const projectId =
+    request.project_name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'new-prism-project';
+  const workflows = request.core_workflows
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const dag: TicketDag = {
+    project_id: projectId,
+    project_name: request.project_name,
+    domain_profile: 'ui_ux_app',
+    architectural_layers: ['Core Engine', 'Document Services', 'UI / Viewport'],
+    output_layers: ['UI / Viewport'],
+    tickets: (workflows.length > 0 ? workflows : ['Core workflow']).map((wf, idx) => ({
+      id: `T0${idx + 1}`,
+      title: wf,
+      description: `Vertical slice for ${wf} under constraints: ${request.constraints}.`,
+      status: 'queued',
+      depends_on: idx === 0 ? [] : ['T01'],
+      layers_impacted: ['Core Engine', 'UI / Viewport'],
+      implementation_state: 'make_it_red',
+      model_assignment: {
+        model: request.execution_model || 'inkling-2-mini',
+        rationale: 'Fast execution model assigned for vertical slice.',
+        user_override: false,
+        context_tokens: 0,
+      },
+      worktree_branch: null,
+      milestone_id: 'm1-core',
+    })),
+    milestones: [
+      {
+        id: 'm1-core',
+        version: 'v0.1.0',
+        label: 'Initial Release',
+        required_tickets: (workflows.length > 0 ? workflows : ['Core workflow']).map(
+          (_, idx) => `T0${idx + 1}`,
+        ),
+        vision_e2e_passed: false,
+        stable_git_tag: null,
+        standup_review_artifact: null,
+      },
+    ],
+  };
+  return {
+    model: request.planning_model,
+    harness: record.config.harness.active,
+    summary: `Generated PRD and ${dag.tickets.length} vertical slice(s) on ${request.planning_model}.`,
+    prd_markdown: `# PRD — ${request.project_name}\n\n## Overview\n${request.target_user}\n\n## Workflows\n${workflows.map((w) => `- ${w}`).join('\n')}\n`,
+    dag,
+    qa_required_commands: ['npm test'],
+    launch_config: null,
+    stack: /electron/i.test(request.constraints) ? 'Electron' : 'Rust with Tauri',
+    stack_justification: 'A single self-contained executable.',
+    setup_commands: ['npm ci'],
+    prerequisites: [
+      { name: 'Rust toolchain', check: 'cargo --version', install_hint: 'Install Rust from rustup.rs.' },
+      {
+        name: 'WebView libraries',
+        check: 'pkg-config --exists webkit2gtk-4.1',
+        install_hint: 'Install the WebKitGTK development package with your system package manager.',
+      },
+    ],
+  };
+}

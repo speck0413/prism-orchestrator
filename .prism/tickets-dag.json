@@ -1,0 +1,213 @@
+{
+  "project_id": "acrobat-reader-clone",
+  "project_name": "Acrobat Reader Clone",
+  "domain_profile": "ui_ux_app",
+  "architectural_layers": [
+    "File System & Cache",
+    "PDF Parser",
+    "Render Engine",
+    "Annotation Store",
+    "UI / Viewport"
+  ],
+  "output_layers": [
+    "UI / Viewport"
+  ],
+  "tickets": [
+    {
+      "id": "T01",
+      "title": "App shell & open local PDF file dialog",
+      "description": "Bootstrap desktop window shell, open a local PDF from disk, and display document metadata in the viewport header.",
+      "status": "verified",
+      "depends_on": [],
+      "layers_impacted": [
+        "File System & Cache",
+        "UI / Viewport"
+      ],
+      "implementation_state": "vision_e2e",
+      "worktree_branch": "prism/wt-t01",
+      "milestone_id": "m1-core-viewer",
+      "model_assignment": {
+        "model": "claude-sonnet",
+        "rationale": "Promoted to Sonnet to establish clean project skeleton, IPC contract, and Facet UI shell boundaries.",
+        "user_override": true,
+        "context_tokens": 48200
+      }
+    },
+    {
+      "id": "T02",
+      "title": "PDF cross-reference & page tree parser",
+      "description": "Parse PDF header, xref table, and page count, exposing document structure outline in the left sidebar.",
+      "status": "verified",
+      "depends_on": [
+        "T01"
+      ],
+      "layers_impacted": [
+        "File System & Cache",
+        "PDF Parser",
+        "UI / Viewport"
+      ],
+      "implementation_state": "vision_e2e",
+      "worktree_branch": "prism/wt-t02",
+      "milestone_id": "m1-core-viewer",
+      "model_assignment": {
+        "model": "claude-opus",
+        "rationale": "Selected Opus for binary PDF xref parsing edge cases, incremental updates, and strict error recovery.",
+        "user_override": false,
+        "context_tokens": 74500
+      }
+    },
+    {
+      "id": "T03",
+      "title": "Tiled page rasterizer & smooth zoom viewport",
+      "description": "Render visible PDF pages into cached bitmap tiles with 50%-400% zoom and virtualized vertical scrolling.",
+      "status": "in_qa",
+      "depends_on": [
+        "T02"
+      ],
+      "layers_impacted": [
+        "File System & Cache",
+        "Render Engine",
+        "UI / Viewport"
+      ],
+      "implementation_state": "perform_qa",
+      "worktree_branch": "prism/wt-t03",
+      "milestone_id": "m1-core-viewer",
+      "model_assignment": {
+        "model": "claude-sonnet",
+        "rationale": "Sonnet handles tile eviction cache and canvas DPI scaling while staying well under the 150k token ceiling.",
+        "user_override": false,
+        "context_tokens": 61800
+      }
+    },
+    {
+      "id": "T04",
+      "title": "Page thumbnail rail & jump-to-page navigation",
+      "description": "Generate low-resolution page thumbnails in the sidebar and sync active page indicator on scroll.",
+      "status": "in_progress",
+      "depends_on": [
+        "T02"
+      ],
+      "layers_impacted": [
+        "Render Engine",
+        "UI / Viewport"
+      ],
+      "implementation_state": "make_it_green",
+      "worktree_branch": "prism/wt-t04",
+      "milestone_id": "m2-navigation-search",
+      "model_assignment": {
+        "model": "claude-haiku",
+        "rationale": "Bounded UI slice reusing existing page metadata; Haiku is fast and stays under 40k context tokens.",
+        "user_override": false,
+        "context_tokens": 29400
+      }
+    },
+    {
+      "id": "T05",
+      "title": "Full-text search index & hit highlighting",
+      "description": "Extract text spans per page and highlight live Ctrl+F search matches with next/previous navigation.",
+      "status": "queued",
+      "depends_on": [
+        "T02"
+      ],
+      "layers_impacted": [
+        "PDF Parser",
+        "UI / Viewport"
+      ],
+      "implementation_state": "make_it_red",
+      "worktree_branch": "prism/wt-t05",
+      "milestone_id": "m2-navigation-search",
+      "model_assignment": {
+        "model": "claude-haiku",
+        "rationale": "Small bounded slice with clear text-span contract from T02; default smallest capable model.",
+        "user_override": false,
+        "context_tokens": 34100
+      }
+    },
+    {
+      "id": "T06",
+      "title": "Highlight & sticky-note annotation overlay",
+      "description": "Allow text-range highlights and anchored sticky notes persisted in a local sidecar JSON store.",
+      "status": "queued",
+      "depends_on": [
+        "T03",
+        "T05"
+      ],
+      "layers_impacted": [
+        "Annotation Store",
+        "UI / Viewport"
+      ],
+      "implementation_state": "make_it_red",
+      "worktree_branch": "prism/wt-t06",
+      "milestone_id": "m3-annotations-export",
+      "model_assignment": {
+        "model": "claude-sonnet",
+        "rationale": "Coordinates viewport hit-testing with persistent annotation coordinates across zoom levels.",
+        "user_override": false,
+        "context_tokens": 52600
+      }
+    },
+    {
+      "id": "T07",
+      "title": "Incremental PDF export with flattened annotations",
+      "description": "Write annotations back as incremental PDF objects and trigger Save As confirmation banner in UI.",
+      "status": "blocked",
+      "depends_on": [
+        "T06"
+      ],
+      "layers_impacted": [
+        "File System & Cache",
+        "PDF Parser",
+        "Annotation Store",
+        "UI / Viewport"
+      ],
+      "implementation_state": "make_it_red",
+      "worktree_branch": "prism/wt-t07",
+      "milestone_id": "m3-annotations-export",
+      "model_assignment": {
+        "model": "claude-opus",
+        "rationale": "Requires lossless incremental PDF serialization across parser and annotation store layers.",
+        "user_override": false,
+        "context_tokens": 81000
+      }
+    }
+  ],
+  "milestones": [
+    {
+      "id": "m1-core-viewer",
+      "version": "v0.1.0",
+      "label": "Core PDF Viewer",
+      "required_tickets": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "vision_e2e_passed": true,
+      "stable_git_tag": "prism-stable-v0.1.0",
+      "standup_review_artifact": ".prism/reviews/m1-core-viewer/standup-review.webm"
+    },
+    {
+      "id": "m2-navigation-search",
+      "version": "v0.2.0",
+      "label": "Thumbnails & Search",
+      "required_tickets": [
+        "T04",
+        "T05"
+      ],
+      "vision_e2e_passed": false,
+      "stable_git_tag": null,
+      "standup_review_artifact": null
+    },
+    {
+      "id": "m3-annotations-export",
+      "version": "v0.3.0",
+      "label": "Annotations & Export",
+      "required_tickets": [
+        "T06",
+        "T07"
+      ],
+      "vision_e2e_passed": false,
+      "stable_git_tag": null,
+      "standup_review_artifact": null
+    }
+  ]
+}

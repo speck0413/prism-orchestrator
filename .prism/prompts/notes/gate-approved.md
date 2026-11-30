@@ -1,0 +1,1 @@
+'{{gate.label}}' approved by a human{{#if note}}: {{note}}{{/if}}

@@ -1,0 +1,6 @@
+- Work only inside this directory — everything outside belongs to the user or other tickets.
+- Do not edit `.prism/tickets-dag.json` or `.prism/state/` — PRISM owns them and overwrites changes.
+- Never run broad `pkill`/`killall`/`kill 0` — they kill your own agent process; kill only exact child PIDs you started.
+- Anything you start (script, server, watcher) must stop by itself — a process left waiting hangs the run.
+- No `sudo`, system packages or global installs (system or per-user) — the run must not change the user's machine. If a tool is missing, emit `escalate_to_planning`.
+- Never stage build output, caches, test artifacts or `.prism/cache/` — generated files bloat the repo and conflict at merge.

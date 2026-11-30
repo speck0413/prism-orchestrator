@@ -1,0 +1,240 @@
+{
+  "$schema": "https://prism.local/schemas/uat-matrix.schema.json",
+  "project_id": "prism-starter",
+  "project_name": "PRISM (IDE 2.0) — Real-Runtime Comprehensive UAT Matrix",
+  "version": "1.0.0",
+  "execution_rules": {
+    "real_binaries_only": true,
+    "allow_browser_mock_fallback": false,
+    "allow_mock_env_flags": false,
+    "cli_binary": "target/release/prism",
+    "desktop_binary": "target/release/prism-desktop",
+    "gui_driver": "tauri-driver + Xvfb + dbus-run-session",
+    "runner_script": "scripts/run_uat_matrix.py",
+    "results_dir": ".prism/uat-results"
+  },
+  "scenarios": [
+    {
+      "id": "UAT-H01",
+      "category": "harnesses_and_endpoints",
+      "title": "Harness live 1-turn smoke + AgentSignal round-trip: opencode",
+      "target": "prism",
+      "assertions": [
+        "Invokes locally installed opencode headless via compiled prism run",
+        "Parses structured AgentSignal advance JSON and transitions ticket to verified",
+        "Persists run-state.json with zero fallback mocks"
+      ]
+    },
+    {
+      "id": "UAT-H02",
+      "category": "harnesses_and_endpoints",
+      "title": "Harness live 1-turn smoke + AgentSignal round-trip: claude",
+      "target": "prism",
+      "assertions": [
+        "Invokes locally installed claude headless via compiled prism run",
+        "Parses structured AgentSignal advance JSON and transitions ticket to verified"
+      ]
+    },
+    {
+      "id": "UAT-H03",
+      "category": "harnesses_and_endpoints",
+      "title": "Harness live 1-turn smoke + AgentSignal round-trip: codex",
+      "target": "prism",
+      "assertions": [
+        "Invokes locally installed codex exec headless via compiled prism run",
+        "Parses structured AgentSignal advance JSON and transitions ticket to verified"
+      ]
+    },
+    {
+      "id": "UAT-H04",
+      "category": "harnesses_and_endpoints",
+      "title": "Harness live 1-turn smoke + AgentSignal round-trip: pi",
+      "target": "prism",
+      "assertions": [
+        "Invokes locally installed pi headless via compiled prism run",
+        "Parses structured AgentSignal advance JSON and transitions ticket to verified"
+      ]
+    },
+    {
+      "id": "UAT-H05",
+      "category": "harnesses_and_endpoints",
+      "title": "Harness live 1-turn smoke + AgentSignal round-trip: antigravity (agy)",
+      "target": "prism",
+      "assertions": [
+        "Resolves locally installed agy binary for harness=antigravity",
+        "Executes 1-turn headless invocation via compiled prism run and parses AgentSignal"
+      ]
+    },
+    {
+      "id": "UAT-H06",
+      "category": "harnesses_and_endpoints",
+      "title": "Harness live 1-turn smoke + AgentSignal round-trip: custom CLI script",
+      "target": "prism",
+      "assertions": [
+        "Executes a real custom CLI harness script via [harness] active='custom' and binary_path",
+        "Receives PRISM_BIN and PRISM_SKILL_FILE env vars and completes AgentSignal round-trip"
+      ]
+    },
+    {
+      "id": "UAT-E01",
+      "category": "harnesses_and_endpoints",
+      "title": "Endpoint negative test: unreachable URL timeout/error in CLI and live prism-desktop Settings UI",
+      "target": "prism + prism-desktop",
+      "assertions": [
+        "prism models check returns non-zero with unreachable/connection failure details",
+        "Live prism-desktop Settings UI Test Endpoint surfaces the exact failure report over real Tauri IPC"
+      ]
+    },
+    {
+      "id": "UAT-E02",
+      "category": "harnesses_and_endpoints",
+      "title": "Endpoint negative test: invalid API key (HTTP 401) in CLI and live prism-desktop Settings UI",
+      "target": "prism + prism-desktop",
+      "assertions": [
+        "prism models check against a real HTTP server enforcing Bearer auth surfaces HTTP 401 failure",
+        "Live prism-desktop Settings UI Test Endpoint surfaces the HTTP 401 authentication failure"
+      ]
+    },
+    {
+      "id": "UAT-E03",
+      "category": "harnesses_and_endpoints",
+      "title": "Model policy negative test: [models].allowed and [models].denied rejection in CLI and prism-desktop",
+      "target": "prism + prism-desktop",
+      "assertions": [
+        "prism models check rejects denied model and model outside allowlist with non-zero exit",
+        "Live prism-desktop Settings UI surfaces policy rejection and filters effective selectable pool"
+      ]
+    },
+    {
+      "id": "UAT-M01",
+      "category": "domain_modalities",
+      "title": "Domain modality micro-project: cli_script through 3-tier pipeline",
+      "target": "prism",
+      "assertions": [
+        "Executes 1-slice cli_script workspace through make_it_red -> make_it_green -> perform_qa -> milestone vision_e2e",
+        "Proves compiled CLI binary in a clean temp directory: flags, stdin/stdout, and non-zero exit code edge cases"
+      ]
+    },
+    {
+      "id": "UAT-M02",
+      "category": "domain_modalities",
+      "title": "Domain modality micro-project: tui_app through 3-tier pipeline",
+      "target": "prism",
+      "assertions": [
+        "Executes 1-slice tui_app workspace through make_it_red -> make_it_green -> perform_qa -> milestone vision_e2e",
+        "Proves TUI app over a real PTY: rendered screen, navigation keystrokes, selection state, and clean quit"
+      ]
+    },
+    {
+      "id": "UAT-M03",
+      "category": "domain_modalities",
+      "title": "Domain modality micro-project: library_full_repo through 3-tier pipeline",
+      "target": "prism",
+      "assertions": [
+        "Executes 1-slice library_full_repo workspace through make_it_red -> make_it_green -> perform_qa -> milestone vision_e2e",
+        "Proves library via a separate consumer crate/package importing only the public API"
+      ]
+    },
+    {
+      "id": "UAT-R01",
+      "category": "execution_and_recovery",
+      "title": "Execution control: pause mid-wave and resume cleanly in live prism-desktop",
+      "target": "prism-desktop",
+      "assertions": [
+        "Starts live execution in prism-desktop, triggers Pause mid-wave, observes RunStatus::Paused",
+        "Resumes execution cleanly and completes remaining tickets without re-running verified slices"
+      ]
+    },
+    {
+      "id": "UAT-R02",
+      "category": "execution_and_recovery",
+      "title": "Crash recovery: SIGKILL live prism run worker and recover from .prism/state/run-state.json",
+      "target": "prism",
+      "assertions": [
+        "Kills live prism run process with SIGKILL after slice 1 is verified and slice 2 is in-flight",
+        "Re-running prism run resumes from run-state.json, skips already-verified slice 1, and completes slice 2"
+      ]
+    },
+    {
+      "id": "UAT-R03",
+      "category": "execution_and_recovery",
+      "title": "Escalation & regression: interactive EscalateToPlanning resolution in live Inspector UI + resume",
+      "target": "prism + prism-desktop",
+      "assertions": [
+        "Triggers real EscalateToPlanning -> Blocked state persisted to run-state.json and tickets-dag.json",
+        "Resolves escalation interactively in prism-desktop Inspector UI with a user resolution note",
+        "Resumes execution and proves the user's resolution note was injected into the resumed harness prompt"
+      ]
+    },
+    {
+      "id": "UAT-G01",
+      "category": "execution_and_recovery",
+      "title": "Git worktrees: parallel wave merge-conflict auto-regression and clean resolution",
+      "target": "prism",
+      "assertions": [
+        "Two parallel tickets modify the same file in isolated worktrees under prism run --max-parallel 2",
+        "Detects merge conflict, auto-regresses conflicting ticket to make_it_green, resolves conflict, and merges both cleanly"
+      ]
+    },
+    {
+      "id": "UAT-G02",
+      "category": "execution_and_recovery",
+      "title": "Launch modes: Launch: Dev (HEAD) vs Launch: Stable (prism-stable-* tag) via .prism/launch.json",
+      "target": "prism-desktop",
+      "assertions": [
+        "Executes Launch: Dev in live prism-desktop and verifies HEAD output",
+        "Switches to Launch: Stable, executes Launch, and verifies isolated checkout of prism-stable-* tag output"
+      ]
+    },
+    {
+      "id": "UAT-U01",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: multi-workspace switching and strict state/feedback isolation",
+      "target": "prism-desktop",
+      "assertions": [
+        "Opens Workspace A, queues ticket feedback, switches to Workspace B via live Tauri IPC",
+        "Verifies zero feedback/ticket/config bleed between Workspace A and Workspace B"
+      ]
+    },
+    {
+      "id": "UAT-U02",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: Engineering Drawer live file edit and Git Diff view",
+      "target": "prism-desktop",
+      "assertions": [
+        "Opens workspace file in live CodeEditorView, edits and saves via write_workspace_file Tauri IPC",
+        "Opens Engineering Drawer Git Diff view and verifies the live added/removed diff lines appear"
+      ]
+    },
+    {
+      "id": "UAT-U03",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: Settings live harness switch and state-machine policy edit (next_previous_only / to_any)",
+      "target": "prism-desktop",
+      "assertions": [
+        "Switches active harness and updates planning/implementation transition policies in live Settings UI",
+        "Verifies prism.config.toml on disk persists the updated harness and next_previous_only / to_any policies"
+      ]
+    },
+    {
+      "id": "UAT-U04",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: live Tauri-backed Stand-Up Review Reel generation",
+      "target": "prism-desktop",
+      "assertions": [
+        "Triggers generate_standup_review from live prism-desktop Settings UI",
+        "Verifies real review-manifest.json, captured video artifact, and TTS audio tracks are generated on disk"
+      ]
+    },
+    {
+      "id": "UAT-U05",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: Ctrl+P / Ctrl+K command palette and Light/Dark+ theme parity within <= 120 px chrome budget",
+      "target": "prism-desktop",
+      "assertions": [
+        "Opens and closes command palette with both Ctrl+P and Ctrl+K in live prism-desktop",
+        "Toggles Dark+ and Light themes, verifies distinct surface tokens, and asserts top+bottom chrome <= 120 px in both themes"
+      ]
+    }
+  ]
+}

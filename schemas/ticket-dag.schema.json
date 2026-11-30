@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://prism.local/schemas/ticket-dag.schema.json",
+  "title": "PRISM Ticket DAG & Vertical Slice Schema",
+  "description": "Local-first JSON schema representing thin vertical slice tickets, dependencies, model ownership, git worktrees, and user-usable release milestones.",
+  "type": "object",
+  "required": [
+    "project_id",
+    "project_name",
+    "architectural_layers",
+    "output_layers",
+    "tickets"
+  ],
+  "properties": {
+    "project_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project_summary": {
+      "type": "string"
+    },
+    "domain_profile": {
+      "type": "string",
+      "enum": [
+        "ui_ux_app",
+        "cli_script",
+        "tui_app",
+        "library_full_repo",
+        "library_spec_only"
+      ],
+      "default": "ui_ux_app"
+    },
+    "architectural_layers": {
+      "type": "array",
+      "description": "Ordered high-level separation of concerns shown as columns across the top of the Vertical Slices Matrix.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "output_layers": {
+      "type": "array",
+      "description": "Layer name(s) representing user-verifiable output (UI, CLI stdout, or public API contract). Every ticket must impact at least one.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "tickets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "description",
+          "status",
+          "layers_impacted",
+          "implementation_state",
+          "model_assignment"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "in_progress",
+              "in_qa",
+              "verified",
+              "blocked",
+              "awaiting_human",
+              "superseded"
+            ],
+            "description": "`awaiting_human`: a human-assigned ticket whose worktree is ready and waits for `prism ticket submit` (not terminal, not blocked). `superseded` is terminal: the autonomous planner split the ticket into replacements; it is never scheduled and never blocks a dependent or a milestone."
+          },
+          "assignee": {
+            "type": "string",
+            "enum": [
+              "model",
+              "human"
+            ],
+            "default": "model",
+            "description": "Who implements the ticket: the model in `model_assignment`, or a human (PRISM prepares the worktree and waits for `prism ticket submit`; QA, gates and merge still run)."
+          },
+          "acceptance_criteria": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "default": [],
+            "description": "What must be true for the slice to be done: at most 3 checks, each verifiable by an end-to-end test through the real user-facing surface."
+          },
+          "owned_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Files and directories (relative to the workspace root) the slice expects to create or modify, so slices that run in parallel do not collide."
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "layers_impacted": {
+            "type": "array",
+            "description": "Subset of architectural_layers touched by this ticket (skipped layers remain unhighlighted in the Matrix).",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "implementation_state": {
+            "type": "string"
+          },
+          "worktree_branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "milestone_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_assignment": {
+            "type": "object",
+            "required": [
+              "model",
+              "rationale"
+            ],
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "rationale": {
+                "type": "string",
+                "description": "Displayed on Kanban card hover explaining why this model was selected."
+              },
+              "user_override": {
+                "type": "boolean",
+                "default": false
+              },
+              "context_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "milestones": {
+      "type": "array",
+      "description": "User-usable releases highlighted across Kanban, Gantt, and Matrix views.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "label",
+          "required_tickets"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "required_tickets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "vision_e2e_passed": {
+            "type": "boolean",
+            "default": false
+          },
+          "stable_git_tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "standup_review_artifact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional workspace-relative path to the generated stand-up review reel artifact for this milestone."
+          }
+        }
+      }
+    }
+  }
+}

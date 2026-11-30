@@ -1,0 +1,2 @@
+You signalled `regress` from '{{state.id}}', which is the first state, so there is no earlier state to return to: {{reason}}
+Fix the problem here and `advance`, or use `escalate_to_planning` if the ticket cannot be done as written.

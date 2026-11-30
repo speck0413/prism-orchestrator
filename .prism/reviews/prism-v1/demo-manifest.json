@@ -1,0 +1,55 @@
+{
+  "milestone_id": "prism-v1",
+  "playwright_script": "e2e/v1-full-walkthrough.spec.ts",
+  "title": "PRISM v1 Full GUI Stand-Up Review",
+  "segments": [
+    {
+      "ticket_id": "V1-01",
+      "title": "Project Home Hub & Multi-Project Explorer Switching",
+      "narration": "Home Hub loads multiple isolated projects into the left Explorer.",
+      "playwright_step": "demo:V1-01"
+    },
+    {
+      "ticket_id": "V1-02",
+      "title": "Unified 3-Step Setup Wizard Modal",
+      "narration": "The Setup Wizard runs Ask Planning Agent, harness checks, and PRD slices.",
+      "playwright_step": "demo:V1-02"
+    },
+    {
+      "ticket_id": "V1-03",
+      "title": "Planning Perspectives: Kanban, Gantt & Matrix",
+      "narration": "Kanban tooltips, orthogonal Gantt elbows, and Matrix map every vertical slice.",
+      "playwright_step": "demo:V1-03"
+    },
+    {
+      "ticket_id": "V1-04",
+      "title": "On-Demand Inspector, Escalations & Planning Chat",
+      "narration": "Inspector overrides policy models, dispatches Planning Chat, and resolves escalations.",
+      "playwright_step": "demo:V1-04"
+    },
+    {
+      "ticket_id": "V1-05",
+      "title": "Full Settings, Model Discovery & Dual State Machines",
+      "narration": "Settings configures harnesses, model probes, state diagrams, agent specs, and reviews.",
+      "playwright_step": "demo:V1-05"
+    },
+    {
+      "ticket_id": "V1-06",
+      "title": "Engineering Drawer & Embedded Monaco Editor",
+      "narration": "Double-clicking opens Monaco tabs while the drawer reveals Git diffs and audits.",
+      "playwright_step": "demo:V1-06"
+    },
+    {
+      "ticket_id": "V1-07",
+      "title": "Live Execution Controls & Stable/Experimental Launch",
+      "narration": "Command Bar Run, Pause, Resume, and Stable or Experimental Launch stream logs.",
+      "playwright_step": "demo:V1-07"
+    },
+    {
+      "ticket_id": "V1-08",
+      "title": "Light / Dark+ Theme Parity & 120px Chrome Budget",
+      "narration": "Light and Dark Plus themes preserve the 120-pixel chrome budget.",
+      "playwright_step": "demo:V1-08"
+    }
+  ]
+}

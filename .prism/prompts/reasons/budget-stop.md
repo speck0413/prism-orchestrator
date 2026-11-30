@@ -1,0 +1,1 @@
+Dispatch of '{{state.id}}' was stopped by the per-dispatch budget{{#if limit}} (${{limit}}){{/if}} before the agent finished; the ticket is probably too large for one dispatch and should be split or narrowed.

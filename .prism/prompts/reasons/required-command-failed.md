@@ -1,0 +1,1 @@
+Blocked forward transition from '{{state.id}}' because required_command `{{command}}` exited with {{exit_code}}: {{stderr}}
