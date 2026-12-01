@@ -945,10 +945,10 @@ fn a_pause_request_ends_a_usage_sleep_promptly() {
             run_orchestrator_with_registry(&repo, &options, &registry, &FakeCommands::all_pass())
         });
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !load_run_state(&repo)
+        while load_run_state(&repo)
             .ok()
             .flatten()
-            .is_some_and(|s| s.tickets["T01"].waiting_for_usage.is_some())
+            .is_none_or(|s| s.tickets["T01"].waiting_for_usage.is_none())
         {
             assert!(
                 Instant::now() < deadline,

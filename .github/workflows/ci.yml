@@ -76,7 +76,7 @@ jobs:
       matrix:
         include:
           - { name: windows, runner: windows-2022 }
-          - { name: macos, runner: macos-14 }
+          - { name: macos, runner: macos-15 }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:

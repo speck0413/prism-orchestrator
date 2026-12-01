@@ -9,7 +9,7 @@
 //! Patterns, globs and the smoke command are configuration and plan data; nothing here is worded
 //! for an agent.
 
-#![allow(clippy::chunks_exact_to_as_chunks)]
+#![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

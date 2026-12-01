@@ -378,7 +378,8 @@ pub fn validate(folder: &str, spec: &WorkflowSpec, agents: &[(String, String)]) 
             problems.push("`source.title` must not be empty".into());
         }
         let url = source.url.trim();
-        if !url.is_empty() && !(url.starts_with("https://") || url.starts_with("http://")) {
+        let is_http_link = url.starts_with("https://") || url.starts_with("http://");
+        if !url.is_empty() && !is_http_link {
             problems.push(format!(
                 "`source.url` must be an http(s) link (got `{url}`)"
             ));

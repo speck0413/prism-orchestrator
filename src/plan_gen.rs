@@ -3210,9 +3210,9 @@ where
     let has_stack_section = spec.lines().any(|line| {
         line.trim_start().starts_with('#') && line.to_ascii_lowercase().contains("stack")
     });
-    if !has_stack_section
-        && !(outline.stack.trim().is_empty() && outline.stack_justification.trim().is_empty())
-    {
+    let stack_given =
+        !outline.stack.trim().is_empty() || !outline.stack_justification.trim().is_empty();
+    if !has_stack_section && stack_given {
         spec.push_str(
             crate::prompts::render(
                 &source.root,

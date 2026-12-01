@@ -995,10 +995,10 @@ fn a_gate_decision_made_during_a_run_is_applied_by_that_run() {
     let state = std::thread::scope(|scope| {
         let run = scope.spawn(|| run_orchestrator(&repo, &opts(2), &harness, &commands));
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !load_run_state(&repo)
+        while load_run_state(&repo)
             .ok()
             .flatten()
-            .is_some_and(|s| s.tickets["T01"].awaiting_approval.is_some())
+            .is_none_or(|s| s.tickets["T01"].awaiting_approval.is_none())
         {
             assert!(Instant::now() < deadline, "T01 never reached the gate");
             std::thread::sleep(Duration::from_millis(20));

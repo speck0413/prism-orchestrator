@@ -4324,10 +4324,10 @@ where
                         .filter(|t| {
                             t.status == TicketStatus::AwaitingHuman
                                 && !at_gate(&t.id)
-                                && !rs
+                                && rs
                                     .tickets
                                     .get(&t.id)
-                                    .is_some_and(|ts| !ts.missing_prerequisites.is_empty())
+                                    .is_none_or(|ts| ts.missing_prerequisites.is_empty())
                         })
                         .map(|t| t.id.as_str())
                         .collect();
@@ -4467,9 +4467,9 @@ pub(crate) fn people_wait_list(rs: &RunState, dag: &TicketDag) -> Vec<String> {
             )
         })
         .filter(|t| {
-            !rs.tickets
+            rs.tickets
                 .get(&t.id)
-                .is_some_and(|ts| !ts.missing_prerequisites.is_empty())
+                .is_none_or(|ts| ts.missing_prerequisites.is_empty())
         })
         .map(|t| t.id.clone())
         .collect();
