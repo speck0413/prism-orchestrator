@@ -150,6 +150,7 @@ chrome_budget_px = 120
 command_palette_shortcuts = ["Ctrl+P"]
 orthogonal_gantt_connectors = true
 
+{acceptance}
 {extra}
 
 [state_machines.planning]
@@ -187,6 +188,13 @@ policy = "back_any_forward_one"
             ""
         } else {
             "max_human_wait_secs = 0\n"
+        },
+        // Release acceptance is its own stage with its own tests; the others expect a run to
+        // complete at the last milestone.
+        acceptance = if cfg.extra.contains("[acceptance]") {
+            ""
+        } else {
+            "[acceptance]\nenabled = false\n"
         },
         extra = cfg.extra,
         states = cfg.states,
@@ -307,6 +315,8 @@ pub struct FakeHarness {
     client_chosen: bool,
     /// Text printed before the signal (a planner's plan goes here, in a fenced JSON block).
     prefix: Option<PrefixFn>,
+    /// Cost the harness reports for every dispatch, in millionths of a dollar.
+    cost_micro_usd: u64,
 }
 
 type PrefixFn = Box<dyn Fn(&HarnessInvocation) -> String + Send + Sync>;
@@ -320,7 +330,14 @@ impl FakeHarness {
             sessions: false,
             client_chosen: false,
             prefix: None,
+            cost_micro_usd: 0,
         }
+    }
+
+    /// Every dispatch reports this cost.
+    pub fn with_cost_micro_usd(mut self, cost: u64) -> Self {
+        self.cost_micro_usd = cost;
+        self
     }
 
     /// Print `prefix(invocation)` before the signal.
@@ -447,6 +464,7 @@ impl HarnessAdapter for FakeHarness {
                 input_tokens: 100,
                 output_tokens: 10,
                 dispatches: 1,
+                cost_micro_usd: self.cost_micro_usd,
                 ..TokenUsage::default()
             }),
             session_id: self.sessions.then(|| format!("session-{}", self.name)),

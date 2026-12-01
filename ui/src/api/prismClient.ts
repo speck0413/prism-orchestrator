@@ -699,6 +699,11 @@ function previewScenario(): string | null {
   }
 }
 
+/** `?preview=acceptance` shows release acceptance in round 2 at 70%. */
+function previewAcceptance(): boolean {
+  return previewScenario() === 'acceptance';
+}
+
 /** `phase5` is `phase4` plus a waiting milestone check and a filled board. */
 function previewHas(scenario: 'phase4' | 'phase5'): boolean {
   const current = previewScenario();
@@ -751,6 +756,24 @@ if (!isTauriRuntime() && previewHas('phase4')) {
           to: { harness: 'opencode', model: 'claude-agent/claude-haiku-5-5' },
         },
       ],
+    };
+  }
+}
+
+if (!isTauriRuntime() && previewAcceptance()) {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    record.run_state.acceptance = {
+      round: 2,
+      phase: 'fixing',
+      percent: 70,
+      issues: [
+        { id: 'A-01', severity: 'critical' },
+        { id: 'A-02', severity: 'major' },
+        { id: 'A-03', severity: 'major' },
+        { id: 'A-04', severity: 'minor' },
+      ],
+      outcome: null,
     };
   }
 }
@@ -1670,6 +1693,17 @@ export async function getRunControlStatus(workspaceRoot?: string): Promise<RunCo
     blocked: [],
     waiting_for_usage: [],
     waiting_for_base: [],
+    acceptance: run.acceptance
+      ? {
+          round: run.acceptance.round,
+          phase: run.acceptance.phase,
+          percent: run.acceptance.percent ?? null,
+          critical: (run.acceptance.issues ?? []).filter((i) => i.severity === 'critical').length,
+          major: (run.acceptance.issues ?? []).filter((i) => i.severity === 'major').length,
+          minor: (run.acceptance.issues ?? []).filter((i) => i.severity === 'minor').length,
+          outcome: run.acceptance.outcome ?? null,
+        }
+      : null,
   };
 }
 

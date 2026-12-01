@@ -3834,6 +3834,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         models: Some(crate::config::ModelsConfig::default()),
         standup_review: None,
         runner: Some(RunnerConfig::default()),
+        acceptance: None,
         roles: HashMap::new(),
         fallbacks: Vec::new(),
         harnesses: HashMap::new(),

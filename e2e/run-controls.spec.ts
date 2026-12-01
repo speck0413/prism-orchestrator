@@ -47,3 +47,27 @@ test.describe('Run controls and status line', () => {
     await expect(status).toHaveText(/Paused|Pausing/);
   });
 });
+
+test.describe('Release acceptance line', () => {
+  test('shows the round, the works-for-user percent and the issue counts next to the run status', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/?preview=acceptance');
+    await expect(page.getByTestId('facet-shell')).toBeVisible();
+    const line = page.getByTestId('run-acceptance');
+    await expect(line).toBeVisible();
+    await expect(line).toHaveText(
+      'Acceptance round 2 · 70% works for a user · 1 critical / 2 major / 1 minor',
+    );
+    await expect(line).toHaveAttribute('data-phase', 'fixing');
+  });
+
+  test('is absent before any acceptance round', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/');
+    await expect(page.getByTestId('run-control-status')).toBeVisible();
+    await expect(page.getByTestId('run-acceptance')).toHaveCount(0);
+  });
+});
+

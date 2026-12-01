@@ -110,6 +110,9 @@ use_worktrees = true
 worktree_root = ".prism/worktrees"
 stable_tag_prefix = "prism-stable-"
 
+[acceptance]
+enabled = false
+
 [ui]
 theme = "dark+"
 chrome_budget_px = 120
@@ -955,6 +958,9 @@ e2e_vision = "claude-agent/claude-sonnet-5"
 use_worktrees = true
 worktree_root = ".prism/worktrees"
 stable_tag_prefix = "prism-stable-"
+
+[acceptance]
+enabled = false
 
 [ui]
 theme = "dark+"

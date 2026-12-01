@@ -102,6 +102,10 @@ pub struct PrismConfig {
     /// Optional `[runner]` tuning (step cap, provider back-off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<RunnerConfig>,
+    /// Optional `[acceptance]`: the release-acceptance stage that runs once the final milestone
+    /// passed (see [`AcceptanceConfig`]). Absent = the defaults (enabled, unattended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<AcceptanceConfig>,
     /// Optional `[roles.<role>]`: the agent (harness + model) that runs every state with that
     /// role, and what to use when it runs out of usage. Roles without an entry behave as before
     /// (`[harness].active` plus the state's or ticket's model).
@@ -115,6 +119,100 @@ pub struct PrismConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub harnesses: HashMap<String, HarnessOverride>,
     pub state_machines: DualStateMachineConfig,
+}
+
+/// How bad an acceptance issue is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Critical,
+    Major,
+    Minor,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Critical => "critical",
+            Severity::Major => "major",
+            Severity::Minor => "minor",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "critical" => Some(Severity::Critical),
+            "major" => Some(Severity::Major),
+            "minor" => Some(Severity::Minor),
+            _ => None,
+        }
+    }
+
+    /// True when `self` is at or above `floor` in seriousness (critical > major > minor).
+    pub fn at_or_above(self, floor: Severity) -> bool {
+        self <= floor
+    }
+}
+
+/// `[acceptance].mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcceptanceMode {
+    /// Issues at or above `auto_fix` go to the planner without asking.
+    #[default]
+    Unattended,
+    /// A person approves which issues are planned.
+    Approval,
+}
+
+/// `[acceptance]`: the release-acceptance stage after the final milestone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptanceConfig {
+    /// Run the stage. Default true.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// `"unattended"` (default) or `"approval"`.
+    #[serde(default)]
+    pub mode: AcceptanceMode,
+    /// Most walkthrough rounds (default 3).
+    #[serde(default = "default_acceptance_rounds")]
+    pub max_rounds: u32,
+    /// Issues at or above this severity are fixed automatically (default `major`: critical and
+    /// major; minor are only reported).
+    #[serde(default = "default_auto_fix")]
+    pub auto_fix: Severity,
+    /// Pins the reviewer's model (else the `high_stakes_review` role's, else the milestone
+    /// check's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Prefix of the release tag (`<prefix><version>`).
+    #[serde(default = "default_release_tag_prefix")]
+    pub release_tag_prefix: String,
+}
+
+fn default_acceptance_rounds() -> u32 {
+    3
+}
+
+fn default_auto_fix() -> Severity {
+    Severity::Major
+}
+
+fn default_release_tag_prefix() -> String {
+    "prism-release-".to_string()
+}
+
+impl Default for AcceptanceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: AcceptanceMode::Unattended,
+            max_rounds: default_acceptance_rounds(),
+            auto_fix: default_auto_fix(),
+            model: None,
+            release_tag_prefix: default_release_tag_prefix(),
+        }
+    }
 }
 
 /// A harness plus a model: what actually runs a dispatch.
@@ -309,6 +407,11 @@ pub struct RunnerConfig {
     /// by the budget escalates with kind `budget_exceeded` (planner-resolvable, like the step cap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_budget_usd_per_dispatch: Option<f64>,
+    /// When set, the most the run may spend (the sum of the cost the harnesses reported for it):
+    /// once reached no new dispatch starts, the ones in flight finish, and the run pauses with a
+    /// card for a person. Raise it (or remove it) in the config and run again to continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_run_usd: Option<f64>,
     /// `"resume"` (default): when the same role is dispatched again for a ticket, continue that
     /// agent's harness session with a short delta prompt. `"fresh"`: always start a new agent.
     #[serde(default)]
@@ -415,6 +518,7 @@ impl Default for RunnerConfig {
             max_replans_after_split: default_max_replans_after_split(),
             max_replans_per_lineage: default_max_replans_per_lineage(),
             max_budget_usd_per_dispatch: None,
+            max_run_usd: None,
             session_reuse: SessionReuse::Resume,
             resume_max_idle_secs: DEFAULT_RESUME_MAX_IDLE_SECS,
             resume_max_context_tokens: DEFAULT_RESUME_MAX_CONTEXT_TOKENS,
@@ -931,6 +1035,7 @@ impl PrismConfig {
         cfg.max_budget_usd_per_dispatch = cfg
             .max_budget_usd_per_dispatch
             .filter(|b| b.is_finite() && *b > 0.0);
+        cfg.max_run_usd = cfg.max_run_usd.filter(|b| b.is_finite() && *b > 0.0);
         cfg
     }
 
@@ -1151,6 +1256,16 @@ impl PrismConfig {
                 }
             }
         }
+    }
+
+    /// The configured `[acceptance]` section or its defaults (at least one round).
+    pub fn acceptance_config(&self) -> AcceptanceConfig {
+        let mut cfg = self.acceptance.clone().unwrap_or_default();
+        cfg.max_rounds = cfg.max_rounds.max(1);
+        if cfg.release_tag_prefix.trim().is_empty() {
+            cfg.release_tag_prefix = default_release_tag_prefix();
+        }
+        cfg
     }
 
     /// Return the configured `[standup_review]` section or opt-in defaults.

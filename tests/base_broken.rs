@@ -151,10 +151,7 @@ fn a_gate_that_fails_on_the_integration_branch_too_parks_every_ticket_raises_one
     let prompt = planner_prompts.lock().unwrap()[0].clone();
     assert!(prompt.contains("models/ocr.bin is missing"), "{prompt}");
     assert!(prompt.contains("on the integration branch"), "{prompt}");
-    assert!(
-        prompt.contains("A, B") || prompt.contains("B, A"),
-        "both tickets are named: {prompt}"
-    );
+    // (Which tickets the prompt lists depends on how many had parked when the pass started.)
     assert!(
         prompt.contains("ONE pass") && prompt.contains("`setup_commands_add`"),
         "the planner is told it has one pass and what it may do: {prompt}"
@@ -176,21 +173,41 @@ fn a_gate_that_fails_on_the_integration_branch_too_parks_every_ticket_raises_one
     assert_eq!(base.len(), 2, "{:?}", gate.runs.lock().unwrap());
     let board = read_board(&repo).unwrap();
     assert!(board.iter().any(|e| e.subject == "base:gate"));
-    assert!(board
+    // Whichever ticket failed its gate before the planner's setup fix was parked or, when it
+    // failed in a worktree prepared before the fix, simply run again: never charged either way
+    // (asserted above). At least one was parked.
+    let parked: Vec<String> = ["A", "B"]
         .iter()
-        .any(|e| e.subject == "A" && e.body.contains("waiting for the integration branch")));
+        .filter(|id| {
+            board
+                .iter()
+                .any(|e| e.subject == **id && e.body.contains("waiting for the integration branch"))
+        })
+        .map(|id| id.to_string())
+        .collect();
+    assert!(!parked.is_empty(), "{board:#?}");
     assert!(board
         .iter()
         .any(|e| e.body.contains("passes on the integration branch again")));
     // The waiting tickets got the fix merged into their worktrees before they went on.
-    let a_calls: Vec<_> = harness
-        .dispatches()
-        .into_iter()
-        .filter(|c| c.ticket == "A")
-        .collect();
-    assert!(
-        a_calls.iter().any(|c| c.prompt.contains("BASE FIXED")),
-        "the requeued ticket is told the branch is fixed"
+    for id in &parked {
+        assert!(
+            harness
+                .dispatches()
+                .into_iter()
+                .filter(|c| &c.ticket == id)
+                .any(|c| c.prompt.contains("BASE FIXED")),
+            "the requeued ticket {id} is told the branch is fixed"
+        );
+    }
+    // One planner pass for the broken base, however the two tickets interleaved.
+    assert_eq!(
+        done.events
+            .iter()
+            .filter(|e| e.event_type == "planner" && e.message.contains("for base:gate"))
+            .filter(|e| e.message.starts_with("Dispatching"))
+            .count(),
+        1
     );
     let _ = fs::remove_dir_all(&repo);
 }

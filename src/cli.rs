@@ -46,6 +46,7 @@ Usage:
   prism board comment <subject> <text> [--workspace <path>]
   prism ticket submit <ticket_id> --summary <text> [--workspace <path>]
   prism ticket assign <ticket_id> (--model <[harness:]model_or_alias> | --human) [--workspace <path>]
+  prism acceptance approve <issue_id ...|all> [--workspace <path>]
   prism ticket approve <ticket_id> [--note <text>] [--workspace <path>]
   prism ticket reject <ticket_id> --note <text> [--workspace <path>]
   prism ticket resolve <ticket_id> --note <text> [--state <state_id>] [--workspace <path>]
@@ -174,6 +175,11 @@ where
         ["workflow", rest @ ..] => cmd_workflow(rest, cwd),
         ["board", "show", rest @ ..] => cmd_board_show(rest, cwd),
         ["board", "comment", rest @ ..] => cmd_board_comment(rest, cwd),
+        ["acceptance", "approve", rest @ ..] => cmd_acceptance_approve(rest, cwd),
+        ["acceptance", ..] => Err(CliError::Usage(
+            "unknown `acceptance` subcommand; expected `prism acceptance approve <issue_id ...|all> [--workspace <path>]`"
+                .into(),
+        )),
         ["ticket", "submit", rest @ ..] => cmd_ticket_submit(rest, cwd),
         ["ticket", "assign", rest @ ..] => cmd_ticket_assign(rest, cwd),
         ["ticket", "approve", rest @ ..] => cmd_ticket_gate(rest, cwd, true),
@@ -330,6 +336,39 @@ fn cmd_dag_validate(file: &str, cwd: &Path) -> Result<String, CliError> {
 }
 
 /// One line per ticket held for a problem with the machine: "Needs you — environment: <reason>".
+/// `Acceptance: round 2 (running), 70% works for a user, 1 critical / 2 major / 0 minor`.
+fn write_acceptance_lines(out: &mut String, state: &crate::runner::RunState) {
+    let Some(acceptance) = &state.acceptance else {
+        return;
+    };
+    let summary = acceptance.summary();
+    let percent = summary
+        .percent
+        .map(|p| format!("{p}% works for a user"))
+        .unwrap_or_else(|| "not measured".to_string());
+    let _ = writeln!(
+        out,
+        "  Acceptance: round {} ({}), {percent}, {} critical / {} major / {} minor{}",
+        summary.round,
+        summary.phase,
+        summary.critical,
+        summary.major,
+        summary.minor,
+        match (&summary.outcome, &acceptance.release_tag) {
+            (_, Some(tag)) => format!(", released as {tag}"),
+            (Some(outcome), None) => format!(", {}", outcome.replace('_', " ")),
+            _ => String::new(),
+        }
+    );
+    if summary.phase == "awaiting_approval" {
+        let _ = writeln!(
+            out,
+            "    Waiting for you: `prism acceptance approve <issue_id ...|all>` (report: {})",
+            acceptance.report.as_deref().unwrap_or("-")
+        );
+    }
+}
+
 fn write_environment_lines(out: &mut String, state: &crate::runner::RunState) {
     let mut environment: Vec<(&str, String)> = state
         .tickets
@@ -450,6 +489,21 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut out = String::new();
     let _ = writeln!(out, "PRISM Status");
     write_run_control_lines(&mut out, workspace_root);
+    if let Some(cap) = config.runner_config().max_run_usd {
+        let spent = load_run_state(workspace_root)
+            .ok()
+            .flatten()
+            .map_or(0.0, |s| crate::runner::run_spent_micro(&s) as f64 / 1e6);
+        let _ = writeln!(
+            out,
+            "  Spend: ${spent:.2} of ${cap:.2} (`[runner] max_run_usd`){}",
+            if spent >= cap {
+                "; the cap is reached, raise it in the config and `prism run` again"
+            } else {
+                ""
+            }
+        );
+    }
     let _ = writeln!(out, "  Harness: {}", config.harness.active);
     let _ = writeln!(
         out,
@@ -532,6 +586,7 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     if let Ok(Some(run_state)) = load_run_state(workspace_root) {
         write_usage_wait_lines(&mut out, &run_state);
         write_environment_lines(&mut out, &run_state);
+        write_acceptance_lines(&mut out, &run_state);
         let mut approvals: Vec<&str> = run_state
             .tickets
             .values()
@@ -2416,6 +2471,49 @@ fn cmd_ticket_gate(args: &[&str], cwd: &Path, approve: bool) -> Result<String, C
             "{} of {} queued; the active run applies it (a problem is reported on the ticket's board thread).\n",
             if approve { "Approval" } else { "Rejection" },
             parsed.ticket_id
+        )
+    })
+}
+
+/// `prism acceptance approve <issue_id ...|all> [--workspace <path>]`: approve release-acceptance
+/// issues for the planner (the run was waiting for a person in `approval` mode).
+fn cmd_acceptance_approve(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut workspace: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--workspace" => {
+                let Some(&value) = args.get(i + 1) else {
+                    return Err(CliError::Usage(
+                        "missing value for `--workspace` in `prism acceptance approve`".into(),
+                    ));
+                };
+                workspace = Some(value);
+                i += 2;
+            }
+            id => {
+                ids.push(id.to_string());
+                i += 1;
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Err(CliError::Usage(
+            "missing issue ids for `prism acceptance approve <issue_id ...|all>`".into(),
+        ));
+    }
+    let workspace_root = board_workspace_root(cwd, workspace);
+    let applied = crate::runner::approve_acceptance(&workspace_root, &ids)?;
+    Ok(if applied {
+        format!(
+            "Approved {}. Run `prism run` to continue.\n",
+            ids.join(", ")
+        )
+    } else {
+        format!(
+            "Approval of {} queued; the active run applies it (a problem is reported in its events).\n",
+            ids.join(", ")
         )
     })
 }

@@ -8,7 +8,7 @@ intent_and_context:
 - Product: {{project.summary}}
 - A run is stuck on the subject below and nobody is watching: no human will answer, so ask nothing.
 - Your plan is validated and applied by PRISM, not read by a person. Rust rejects an invalid plan as a whole (unique IDs, known dependencies and layers, no cycles) and the rejection counts as an intervention.
-- Subject: {{#if is_ticket}}ticket{{else}}{{#if is_base}}integration branch check{{else}}{{#if is_review}}review findings{{else}}milestone{{/if}}{{/if}}{{/if}} {{subject.id}} — {{subject.title}}
+- Subject: {{#if is_ticket}}ticket{{else}}{{#if is_base}}integration branch check{{else}}{{#if is_review}}review findings{{else}}{{#if is_acceptance}}release acceptance issues{{else}}milestone{{/if}}{{/if}}{{/if}}{{/if}} {{subject.id}} — {{subject.title}}
 - Blocked because ({{kind}}): {{reason}}
 {{#if description}}
 - Ticket description: {{description}}
@@ -31,6 +31,9 @@ intent_and_context:
 task:
 {{#if is_review}}
 This subject is NOT a blocked ticket: the high-stakes reviewer found a problem that crosses slices (missing wiring, a fake harness, a cross-cutting defect, or an acceptance criterion that cannot be met as written). The reviewed ticket or milestone waits for your plan without a failure counted and is reviewed again once the work you add is verified. Do not `resume` it. Add fix tickets with `add_tickets` (one per defect cluster, with concrete acceptance criteria; PRISM makes them prerequisites of the reviewed ticket), `amend` tickets whose criteria cannot be met as written, or `escalate_human` when only a person can decide.
+{{/if}}
+{{#if is_acceptance}}
+This subject is NOT a blocked ticket: every milestone passed, and release acceptance then used the finished product and found the issues above. Add fix tickets with `add_tickets` (one per defect cluster; PRISM adds them to the last milestone, which is checked again, then acceptance checks every issue again). Each fix ticket names the issue ids it fixes in its title or description, derives its acceptance criteria from the issue's steps and expected result, and reaches the user-facing layer where the issue is visible, with a test that drives the real application and fails on the wrong result. `amend` a ticket only when its criteria cannot be met as written; `escalate_human` only when a person must decide.
 {{/if}}
 {{#if is_restricted}}
 This subject is an environment problem or a decision, NOT a ticket to rework. {{#if is_base}}The command above fails on the integration branch itself, so every ticket that runs it fails whatever it changes; those tickets are waiting and are released when the command passes there.{{else}}The agent could not go on without a choice or a fix outside the ticket's reach.{{/if}} You have ONE pass; after it a person is asked. You may only:

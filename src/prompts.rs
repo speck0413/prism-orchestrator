@@ -110,6 +110,36 @@ pub const TEMPLATES: &[TemplateDef] = &[
         true
     ),
     prompt!(
+        "acceptance",
+        "acceptance/walkthrough",
+        "Release acceptance: walk through every capability in the real app",
+        true
+    ),
+    prompt!(
+        "acceptance",
+        "acceptance/report",
+        "Release acceptance: the report of a round (report.md)",
+        false
+    ),
+    prompt!(
+        "acceptance",
+        "acceptance/card",
+        "Release acceptance: the Agent Chat card of a round",
+        false
+    ),
+    prompt!(
+        "acceptance",
+        "acceptance/subject",
+        "Release acceptance: the issues handed to the planner",
+        false
+    ),
+    prompt!(
+        "phrases",
+        "acceptance/messages",
+        "Wording of the release-acceptance records and issues (key: text)",
+        false
+    ),
+    prompt!(
         "planner",
         "planner/intervention",
         "Autonomous planner prompt and its action format",

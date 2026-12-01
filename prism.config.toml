@@ -153,6 +153,10 @@ max_replans_per_subject = 3
 # Optional spend cap per agent dispatch (Claude Code `--max-budget-usd`). A dispatch stopped by it
 # escalates with kind "budget_exceeded" (planner-resolvable, like the step cap).
 # max_budget_usd_per_dispatch = 5.0
+# Optional spend cap for the whole run (the cost the harnesses reported, summed). Once reached no
+# new dispatch starts, those in flight finish, and the run pauses with a card for you. Raise it here
+# and run `prism run` again to continue.
+# max_run_usd = 50.0
 # Long-lived agent sessions. "resume": when the same role (implement, qa, test_author) is dispatched
 # again for a ticket, PRISM continues that agent's harness session and sends only a short delta
 # (review findings, gate output, planner/human notes) instead of briefing a fresh agent with the
@@ -276,6 +280,26 @@ tts_voice = "af_heart"
 output_dir = ".prism/reviews"
 # Enforce programmatic coverage of every ticket in a milestone's required_tickets
 require_all_milestone_slices = true
+
+[acceptance]
+# Release acceptance: the stage that runs once the final milestone passed, before the run
+# completes. PRISM checks a clean checkout itself (build, every gate command, the whole
+# end-to-end suite), the high_stakes_review agent walks through every capability of the
+# specification in the real running app, and the report goes to
+# .prism/acceptance/round-N/report.md. Reports and issues are written for every round.
+enabled = true
+# "unattended": issues at or above auto_fix go to the planner by themselves.
+# "approval": a person approves them first (`prism acceptance approve <ids|all>`).
+mode = "unattended"
+# Most walkthrough rounds; after the last one the run completes as accepted with open issues.
+max_rounds = 3
+# Issues at or above this severity are fixed automatically ("critical" | "major" | "minor").
+# Minor issues stay in the report as a polish backlog.
+auto_fix = "major"
+# Optional model pin for the reviewer (else the [roles.high_stakes_review] model).
+# model = "claude-opus-5"
+# A clean round tags the accepted commit "<release_tag_prefix><plan version>".
+release_tag_prefix = "prism-release-"
 
 # =============================================================================
 # Dual State Machines (Fully customizable; policies:

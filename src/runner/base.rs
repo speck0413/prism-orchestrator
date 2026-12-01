@@ -176,6 +176,9 @@ pub(super) fn park_if_base_broken<C: CommandRunner + ?Sized>(
     failing: &CommandExecutionLog,
 ) -> Result<bool, RunnerError> {
     let plain = failing.command.clone();
+    if retry_after_setup_fix(workspace_root, dag_path, state_lock, ts, &plain)? {
+        return Ok(true);
+    }
     let entry = candidates
         .iter()
         .find(|c| crate::cmdspec::command_of(c).trim() == plain.trim())
@@ -201,6 +204,11 @@ pub(super) fn park_if_base_broken<C: CommandRunner + ?Sized>(
         state_lock,
         &entry,
     );
+    // The planner may have added its setup commands while the base was being checked: this
+    // ticket's worktree lacks them, so its failure (and a check that passed with them) is stale.
+    if retry_after_setup_fix(workspace_root, dag_path, state_lock, ts, &plain)? {
+        return Ok(true);
+    }
     // The machine's own failure: the output says so even when the clean checkout passed. The
     // owner-only causes (disk, display) win over the ones the project can fix, and the first
     // fixable phrase of the marker file names the cause (real causes are listed before symptoms).
@@ -262,6 +270,11 @@ pub(super) fn park_if_base_broken<C: CommandRunner + ?Sized>(
             .map(|b| b.command.clone())
             .unwrap_or_else(|| plain.clone())
     };
+    // The planner may have added its setup commands while the base was being checked: this
+    // ticket's worktree lacks them, so its failure (and the check made before them) is stale.
+    if retry_after_setup_fix(workspace_root, dag_path, state_lock, ts, &plain)? {
+        return Ok(true);
+    }
     let subject = base_subject(&key);
     let (first, tickets) = {
         let mut guard = lock_state(state_lock);
@@ -353,6 +366,46 @@ pub(super) fn park_if_base_broken<C: CommandRunner + ?Sized>(
     event.exit_code = base_log.as_ref().and_then(|l| l.exit_code);
     persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))?;
     let _ = tickets;
+    Ok(true)
+}
+
+/// A ticket whose worktree was prepared before the planner added setup commands failed a gate
+/// there: the failure is stale, neither the ticket's nor proof about the branch. The ticket goes
+/// back for another dispatch (a fresh worker runs the new setup) without a count against it, and
+/// without joining or opening a broken-base record, so the planner's one pass stays one pass.
+fn retry_after_setup_fix(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ts: &mut TicketRunState,
+    command: &str,
+) -> Result<bool, RunnerError> {
+    if lock_state(state_lock).0.setup_generation <= ts.setup_generation {
+        return Ok(false);
+    }
+    ts.waiting_for_base = None;
+    ts.escalation = None;
+    ts.status = TicketStatus::InProgress;
+    let message = rec(
+        workspace_root,
+        "setup_fixed_retry",
+        &[
+            ("ticket", ts.ticket_id.clone()),
+            ("command", command.to_string()),
+        ],
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ts.ticket_id.clone(),
+            BoardKind::Comment,
+            ORCHESTRATOR_ROLE,
+            message.clone(),
+        )
+        .meta("outcome", "setup_fixed_retry"),
+    );
+    let event = info_event(Some(&ts.ticket_id), "setup_fixed_retry", message);
+    persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))?;
     Ok(true)
 }
 

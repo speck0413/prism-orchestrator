@@ -43,9 +43,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
+mod acceptance;
 mod base;
 mod human;
 mod review;
+pub use acceptance::{
+    acceptance_subject, approve_acceptance, round_dir_rel, unplanned_issue_ids, AcceptanceIssue,
+    AcceptancePhase, AcceptanceState, AcceptanceSummary, RoundRecord,
+};
 pub use base::{base_subject, BaseBroken};
 pub use human::{HumanHint, HumanOption, HumanRequest};
 pub use review::{review_subject, ReviewHold};
@@ -338,6 +343,11 @@ pub struct TicketRunState {
     /// the same fault counts (see `base::park_if_base_broken`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_retry: Option<String>,
+    /// The run's `setup_generation` when this ticket's worker prepared its worktree: a ticket
+    /// whose generation is behind the run's checked out before the planner's setup fix, so a
+    /// gate failure there says nothing about the integration branch (see `park_if_base_broken`).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub setup_generation: u32,
     /// Setup commands the agents of this ticket registered with `setup_commands_add` and PRISM
     /// accepted; they join the plan's `setup_commands` when the ticket merges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -404,6 +414,7 @@ pub fn new_ticket_run_state(
         waiting_for_base: None,
         awaiting_request: None,
         host_retry: None,
+        setup_generation: 0,
     })
 }
 
@@ -463,6 +474,10 @@ pub struct RunState {
     /// for the branch to be fixed (see [`BaseBroken`]).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub base_broken: std::collections::BTreeMap<String, BaseBroken>,
+    /// Counts the times the planner added setup commands to the plan; worktrees prepared before
+    /// the latest one lack the fix (see [`TicketRunState::setup_generation`]).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub setup_generation: u32,
     /// Open requests for a person (an environment problem or a decision), by subject; every
     /// ticket with the same cause waits on the same one (see [`HumanRequest`]).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -475,6 +490,9 @@ pub struct RunState {
     /// [`ReviewHold`]).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub reviews: std::collections::BTreeMap<String, ReviewHold>,
+    /// The release-acceptance stage after the final milestone (see [`AcceptanceState`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<AcceptanceState>,
     /// Prerequisites of the plan that were missing when the run last started.
     #[serde(default)]
     pub missing_prerequisites: Vec<String>,
@@ -1424,9 +1442,11 @@ pub fn init_run_state_from_workspace(
         usage_on_fallback: TokenUsage::default(),
         waiting_for_usage: Vec::new(),
         base_broken: std::collections::BTreeMap::new(),
+        setup_generation: 0,
         human_requests: std::collections::BTreeMap::new(),
         human_hints: std::collections::BTreeMap::new(),
         reviews: std::collections::BTreeMap::new(),
+        acceptance: None,
         missing_prerequisites: Vec::new(),
         dispatching: HashSet::new(),
         active_steps: Vec::new(),
@@ -2292,6 +2312,19 @@ fn apply_inbox_requests(
                             rs,
                             info_event(Some(&ticket_id), "error", message),
                         )?;
+                    }
+                }
+            }
+            Ok(ControlRequest::AcceptanceApprove { ids }) => {
+                match acceptance::apply_approval(workspace_root, rs, &ids) {
+                    Ok(message) => {
+                        record_event(workspace_root, rs, info_event(None, "acceptance", message))?;
+                        if rs.status != RunStatus::Running {
+                            rs.status = RunStatus::Running;
+                        }
+                    }
+                    Err(problem) => {
+                        record_event(workspace_root, rs, info_event(None, "error", problem))?
                     }
                 }
             }
@@ -3240,9 +3273,16 @@ fn annotate_usage_waits(
             subjects.push((waiting_on, PLANNER_ROLE.to_string()));
         }
     }
+    if acceptance::is_due(config, rs, dag) {
+        if let AgentChoice::Wait { waiting_on } =
+            choose_for(config, rs, &acceptance::acceptance_agent(config))
+        {
+            subjects.push((waiting_on, "acceptance".to_string()));
+        }
+    }
     for wait in rs.waiting_for_usage.iter_mut() {
         wait.tickets
-            .retain(|t| t != PLANNER_ROLE && !t.starts_with("milestone:"));
+            .retain(|t| t != PLANNER_ROLE && t != "acceptance" && !t.starts_with("milestone:"));
         for (pair, subject) in &subjects {
             if config.canonical_pair(pair) == config.canonical_pair(&wait.pair)
                 && !wait.tickets.contains(subject)
@@ -3360,6 +3400,13 @@ fn usage_wake_time(
     }
     if planner_work_pending(rs, dag, max_replans) {
         if let AgentChoice::Wait { waiting_on } = choose_for(config, rs, &planner_agent(config)) {
+            pairs.push(waiting_on);
+        }
+    }
+    if acceptance::is_due(config, rs, dag) {
+        if let AgentChoice::Wait { waiting_on } =
+            choose_for(config, rs, &acceptance::acceptance_agent(config))
+        {
             pairs.push(waiting_on);
         }
     }
@@ -3614,6 +3661,7 @@ where
             recovered.pause_requested = false;
             recovered.active_steps.clear();
             recovered.stopped = false;
+            acceptance::reset_after_restart(workspace_root, &mut recovered);
             recovered.status = RunStatus::Running;
             recovered.updated_at_epoch_secs = now_epoch_secs();
             record_event(
@@ -3942,6 +3990,31 @@ where
                 // to its review.
                 if !lock_state(&state_lock).0.reviews.is_empty() {
                     review::release_reviews(workspace_root, &dag_path, &worktree_mgr, &state_lock)?;
+                }
+
+                // Spend cap for the whole run: once the recorded cost reaches it nothing new starts
+                // (no planner pass, milestone check, ticket or acceptance round), what is in flight
+                // finishes, and the run pauses with one card for a person.
+                if let Some(cap) = spend_cap_micro(&config) {
+                    let guard = lock_state(&state_lock);
+                    if run_spent_micro(&guard.0) >= cap && !run_has_nothing_left(&config, &guard) {
+                        drop(guard);
+                        if pool.busy() {
+                            if let Ok(done) = done_rx.recv_timeout(Duration::from_millis(50)) {
+                                handle_pool_done(
+                                    workspace_root,
+                                    &dag_path,
+                                    &state_lock,
+                                    &mut pool,
+                                    done,
+                                )?;
+                            }
+                            continue;
+                        }
+                        let mut guard = lock_state(&state_lock);
+                        pause_for_spend_cap(workspace_root, &config, &mut guard, cap)?;
+                        break;
+                    }
                 }
 
                 // Autonomous planner: a job beside the workers resolves planner-resolvable
@@ -4305,6 +4378,29 @@ where
                         std::thread::sleep(Duration::from_millis(50));
                         continue;
                     }
+                    // Every milestone passed: release acceptance uses the finished product before
+                    // the run may complete (unless its agent waits for usage: then the wait below
+                    // applies).
+                    if acceptance::is_due(&config, rs, current_dag)
+                        && !agent_waits_for_usage(
+                            &config,
+                            rs,
+                            &acceptance::acceptance_agent(&config),
+                        )
+                    {
+                        drop(guard);
+                        acceptance::run_step(
+                            workspace_root,
+                            &dag_path,
+                            &config,
+                            &worktree_mgr,
+                            registry,
+                            command_runner,
+                            &state_lock,
+                            &stop,
+                        )?;
+                        continue;
+                    }
                     // Everything left to do is waiting for usage: the run stays alive and sleeps until
                     // the earliest resume or probe time instead of ending as blocked or paused.
                     annotate_usage_waits(&config, rs, current_dag, max_replans);
@@ -4392,10 +4488,14 @@ where
                         || !rs.needs_human.is_empty()
                         || !rs.base_broken.is_empty()
                         || rs.reviews.values().any(|r| !r.handled)
+                        || acceptance::is_failed(rs)
+                        || acceptance::waits_for_approval(rs).is_some()
                         || !rs.pending_milestone_replans.is_empty();
-                    // Completed means everything: every ticket done AND every milestone passed its E2E.
-                    let all_done =
-                        current_dag.all_tickets_done() && current_dag.all_milestones_passed();
+                    // Completed means everything: every ticket done AND every milestone passed its
+                    // E2E AND release acceptance is over (or switched off).
+                    let all_done = current_dag.all_tickets_done()
+                        && current_dag.all_milestones_passed()
+                        && !acceptance::is_open(&config, rs);
                     rs.status = if any_blocked {
                         RunStatus::Blocked
                     } else if all_done {
@@ -4546,6 +4646,10 @@ fn planner_subjects(rs: &RunState, dag: &TicketDag) -> Vec<PlanSubject> {
             subjects.push(PlanSubject::Review(hold.subject.clone()));
         }
     }
+    // Release-acceptance issues that wait for the planner.
+    if let Some(subject) = acceptance::planner_subject(rs) {
+        subjects.push(subject);
+    }
     // One subject per broken command, however many tickets wait for it.
     for record in rs.base_broken.values() {
         if !record.handled && !rs.needs_human.contains_key(&base_subject(&record.command)) {
@@ -4576,6 +4680,7 @@ pub(crate) fn people_wait_list(rs: &RunState, dag: &TicketDag) -> Vec<String> {
         .map(|t| t.id.clone())
         .collect();
     out.extend(rs.needs_human.keys().cloned());
+    out.extend(acceptance::waits_for_approval(rs));
     out.extend(
         rs.pending_milestone_replans
             .iter()
@@ -4604,7 +4709,7 @@ fn planner_event(
             Some(id) => event.milestone_id = Some(id.to_string()),
             None => event.ticket_id = Some(reviewed.clone()),
         },
-        PlanSubject::Base(_) => {}
+        PlanSubject::Base(_) | PlanSubject::Acceptance(_) => {}
     }
     event.state = Some(PLANNER_ROLE.to_string());
     event.model = Some(model.to_string());
@@ -4702,7 +4807,7 @@ fn mark_needs_human(
                 }),
             }
         }
-        PlanSubject::Base(_) | PlanSubject::Review(_) => {}
+        PlanSubject::Base(_) | PlanSubject::Review(_) | PlanSubject::Acceptance(_) => {}
     }
     post_board(
         workspace_root,
@@ -5227,6 +5332,21 @@ fn plan_one_subject(
                     parents,
                 )
             }
+            PlanSubject::Acceptance(_) => {
+                let (title, reason) = acceptance::subject_reason(workspace_root, rs);
+                (
+                    dag.clone(),
+                    rs.domain_profile.clone(),
+                    title,
+                    "acceptance_issues".to_string(),
+                    reason,
+                    None,
+                    None,
+                    String::new(),
+                    previous_error,
+                    Vec::new(),
+                )
+            }
             PlanSubject::Milestone(id) => {
                 let milestone = dag.milestones.iter().find(|m| &m.id == id);
                 let reason = rs
@@ -5681,6 +5801,10 @@ fn plan_one_subject(
         finish_scratch(workspace_root, config, ts.0);
     }
     rs.planner_feedback.remove(&key);
+    if !outcome.setup_commands_added.is_empty() {
+        // Worktrees prepared before this moment lack the setup; same lock hold as the plan swap.
+        rs.setup_generation += 1;
+    }
     if let PlanSubject::Base(command) = subject {
         if let Some(record) = rs.base_broken.get_mut(command) {
             record.handled = true;
@@ -5715,7 +5839,22 @@ fn plan_one_subject(
         );
     }
     if matches!(subject, PlanSubject::Review(_)) && outcome.escalate_human.is_none() {
-        review::mark_handled(rs, &key, new_ticket_ids);
+        review::mark_handled(rs, &key, new_ticket_ids.clone());
+    }
+    if matches!(subject, PlanSubject::Acceptance(_)) && outcome.escalate_human.is_none() {
+        acceptance::mark_planned(rs, new_ticket_ids.clone());
+        let message = rec_acceptance(
+            workspace_root,
+            "planned_by_planner",
+            &[
+                (
+                    "round",
+                    rs.acceptance.as_ref().map_or(0, |a| a.round).to_string(),
+                ),
+                ("tickets", new_ticket_ids.join(", ")),
+            ],
+        );
+        record_event(workspace_root, rs, info_event(None, "acceptance", message))?;
     }
     for effect in &outcome.effects {
         let mut entry = BoardEntry::new(
@@ -5743,6 +5882,11 @@ fn plan_one_subject(
     save_run_state(workspace_root, rs)?;
     dag.save_to_file(dag_path)?;
     Ok(())
+}
+
+/// The wording of a record of the release-acceptance stage (`acceptance/messages.md`).
+fn rec_acceptance(workspace_root: &Path, key: &str, pairs: &[(&str, String)]) -> String {
+    crate::prompts::phrase(workspace_root, "acceptance/messages", key, pairs)
 }
 
 fn ticket_title(dag: &TicketDag, ticket_id: &str) -> String {
@@ -5965,6 +6109,8 @@ where
     // With a scaffold they exist already, so a skeleton slice runs the setup like any other.
     let setup_commands = {
         let guard = lock_state(state_lock);
+        // Read with the commands under one lock: this worktree has exactly this setup.
+        ts.setup_generation = guard.0.setup_generation;
         if ticket.kind == crate::dag::TicketKind::Skeleton && guard.1.scaffold.is_none() {
             Vec::new()
         } else {
@@ -10861,6 +11007,83 @@ pub(crate) fn log_exit_text(workspace_root: &Path, log: &CommandExecutionLog) ->
 }
 
 /// The wording of a board record or stop reason: `board/records.md`, by key.
+/// `[runner] max_run_usd` in millionths of a dollar, when set.
+fn spend_cap_micro(config: &PrismConfig) -> Option<u64> {
+    config
+        .runner_config()
+        .max_run_usd
+        .map(|usd| (usd * 1_000_000.0).round() as u64)
+}
+
+/// What the harnesses reported as cost for this run so far, in millionths of a dollar.
+pub(crate) fn run_spent_micro(rs: &RunState) -> u64 {
+    rs.usage_by_model
+        .values()
+        .fold(0u64, |sum, u| sum.saturating_add(u.cost_micro_usd))
+}
+
+/// Every ticket and milestone is done and acceptance is over: the run completes whatever it cost.
+fn run_has_nothing_left(config: &PrismConfig, state: &(RunState, TicketDag)) -> bool {
+    state.1.all_tickets_done()
+        && state.1.all_milestones_passed()
+        && !acceptance::is_open(config, &state.0)
+}
+
+/// The cap was reached and nothing is in flight: pause, with the one card that says why.
+fn pause_for_spend_cap(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    guard: &mut (RunState, TicketDag),
+    cap_micro: u64,
+) -> Result<(), RunnerError> {
+    let (ref mut rs, ref dag) = *guard;
+    let mut pending: Vec<String> = dag
+        .tickets
+        .iter()
+        .filter(|t| !t.status.is_done())
+        .map(|t| t.id.clone())
+        .collect();
+    let more = pending.len().saturating_sub(12);
+    pending.truncate(12);
+    let mut pending = pending.join(", ");
+    if more > 0 {
+        pending.push_str(&format!(" and {more} more"));
+    }
+    if acceptance::is_open(config, rs) {
+        if !pending.is_empty() {
+            pending.push_str(", ");
+        }
+        pending.push_str("release acceptance");
+    }
+    let message = rec(
+        workspace_root,
+        "spend_cap_reached",
+        &[
+            ("spent", format!("{:.2}", run_spent_micro(rs) as f64 / 1e6)),
+            ("cap", format!("{:.2}", cap_micro as f64 / 1e6)),
+            ("pending", pending),
+        ],
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            "run".to_string(),
+            BoardKind::Decision,
+            ORCHESTRATOR_ROLE,
+            message.clone(),
+        )
+        .meta("outcome", "spend_cap"),
+    );
+    record_event(workspace_root, rs, info_event(None, "spend_cap", message))?;
+    rs.status = RunStatus::Paused;
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    save_run_state(workspace_root, rs).map(|_| ())
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
 fn rec(workspace_root: &Path, key: &str, pairs: &[(&str, String)]) -> String {
     crate::prompts::phrase(workspace_root, "board/records", key, pairs)
 }

@@ -229,6 +229,9 @@ pub enum ControlRequest {
         #[serde(default)]
         note: String,
     },
+    /// A person approved release-acceptance issues for the planner (`prism acceptance approve`):
+    /// issue ids, or `all`.
+    AcceptanceApprove { ids: Vec<String> },
     /// Reassign a ticket to a model (`model` = model ID or alias) or to a human (`model` = None).
     AssignTicket {
         ticket_id: String,
@@ -348,6 +351,9 @@ pub struct RunControlStatus {
     /// Tickets waiting for the integration branch to be fixed (a command fails on it too).
     #[serde(default)]
     pub waiting_for_base: Vec<String>,
+    /// The release-acceptance stage: round, percent and counts (None before it starts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<crate::runner::AcceptanceSummary>,
 }
 
 impl RunControlStatus {
@@ -455,10 +461,12 @@ pub fn run_control_status(workspace_root: &Path) -> Result<RunControlStatus, Run
         blocked: Vec::new(),
         waiting_for_usage: Vec::new(),
         waiting_for_base: Vec::new(),
+        acceptance: None,
     };
     let Some(state) = state else {
         return Ok(status);
     };
+    status.acceptance = state.acceptance.as_ref().map(|a| a.summary());
     let mut ids: Vec<&String> = state.tickets.keys().collect();
     ids.sort();
     for id in ids {
@@ -615,6 +623,7 @@ mod tests {
             blocked: blocked.iter().map(|s| s.to_string()).collect(),
             waiting_for_usage: Vec::new(),
             waiting_for_base: Vec::new(),
+            acceptance: None,
         }
     }
 

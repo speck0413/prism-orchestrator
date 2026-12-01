@@ -40,12 +40,12 @@ pub use board::{
 };
 pub use cli::CliError;
 pub use config::{
-    normalize_harness_name, split_harness_model, AgentPair, ConfigError, ConfigValidationError,
-    FallbackRule, FallbackTarget, HarnessOverride, ModelEndpointConfig, ModelsConfig, PrismConfig,
-    RoleConfig, RunnerConfig, SessionReuse, StandupReviewConfig, ValidationReport,
-    DEFAULT_CLAUDE_TOOLS, DEFAULT_MAX_QA_ROUNDS, DEFAULT_MAX_USAGE_WAIT_SECS,
-    DEFAULT_RESUME_MAX_CONTEXT_TOKENS, DEFAULT_RESUME_MAX_IDLE_SECS, DEFAULT_SPEC_PATH,
-    DEFAULT_THREAD_BUDGET_CHARS, DEFAULT_USAGE_PROBE_SECS,
+    normalize_harness_name, split_harness_model, AcceptanceConfig, AcceptanceMode, AgentPair,
+    ConfigError, ConfigValidationError, FallbackRule, FallbackTarget, HarnessOverride,
+    ModelEndpointConfig, ModelsConfig, PrismConfig, RoleConfig, RunnerConfig, SessionReuse,
+    Severity, StandupReviewConfig, ValidationReport, DEFAULT_CLAUDE_TOOLS, DEFAULT_MAX_QA_ROUNDS,
+    DEFAULT_MAX_USAGE_WAIT_SECS, DEFAULT_RESUME_MAX_CONTEXT_TOKENS, DEFAULT_RESUME_MAX_IDLE_SECS,
+    DEFAULT_SPEC_PATH, DEFAULT_THREAD_BUDGET_CHARS, DEFAULT_USAGE_PROBE_SECS,
 };
 pub use dag::{
     Assignee, Conventions, DagError, DagLoadError, ModelAssignment, PlanStats, Prerequisite,
@@ -84,18 +84,20 @@ pub use process_util::{
     clear_shutdown_request, request_shutdown, shutdown_requested, terminate_all_children,
 };
 pub use runner::{
-    active_run_pid, assign_ticket, check_prerequisites, decide_ticket_gate,
-    describe_missing_prerequisites, doctor, events_log_path, format_epoch_utc,
+    acceptance_subject, active_run_pid, approve_acceptance, assign_ticket, check_prerequisites,
+    decide_ticket_gate, describe_missing_prerequisites, doctor, events_log_path, format_epoch_utc,
     init_run_state_from_workspace, is_provider_unavailable, load_run_state, planner_agent,
     planner_guidance, post_board_comment, record_event, record_planner_usage,
     record_planner_usage_on, request_pause_run, resolve_milestone_block, resolve_role_model,
     resolve_ticket_escalation, run_orchestrator, run_orchestrator_with_registry, run_state_path,
-    save_run_state, submit_ticket, AgentUse, CommandExecutionLog, CommandRunner, ControlRequest,
+    save_run_state, submit_ticket, AcceptanceIssue, AcceptancePhase, AcceptanceState,
+    AcceptanceSummary, AgentUse, CommandExecutionLog, CommandRunner, ControlRequest,
     EscalationRecord, GateDecision, HumanHint, HumanOption, HumanRequest, MilestoneReplan,
-    PrerequisiteStatus, RunEvent, RunLock, RunState, RunStatus, RunnerError, RunnerOptions,
-    SessionRecord, SessionUse, ShellCommandRunner, TicketRunState, TicketUsageWait, UsageWait,
-    EVENTS_LOG_REL_PATH, INBOX_REL_PATH, MAX_EVENTS_IN_RUN_STATE, MAX_REPLANS_PER_SUBJECT,
-    PLANNER_RESOLVABLE_KINDS, PROBE_ROLE, RUN_LOCK_REL_PATH, RUN_STATE_REL_PATH,
+    PrerequisiteStatus, RoundRecord, RunEvent, RunLock, RunState, RunStatus, RunnerError,
+    RunnerOptions, SessionRecord, SessionUse, ShellCommandRunner, TicketRunState, TicketUsageWait,
+    UsageWait, EVENTS_LOG_REL_PATH, INBOX_REL_PATH, MAX_EVENTS_IN_RUN_STATE,
+    MAX_REPLANS_PER_SUBJECT, PLANNER_RESOLVABLE_KINDS, PROBE_ROLE, RUN_LOCK_REL_PATH,
+    RUN_STATE_REL_PATH,
 };
 pub use standup::{
     build_tts_adapter, default_manifest_path, generate_milestone_review, load_demo_manifest,

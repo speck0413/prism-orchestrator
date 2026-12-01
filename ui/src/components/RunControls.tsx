@@ -10,7 +10,7 @@ import {
   Typography,
 } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
-import { runStatusLine, type RunControlStatus } from '../types/prism';
+import { acceptanceLine, runStatusLine, type RunControlStatus } from '../types/prism';
 
 interface RunControlsProps {
   tokens: FacetTokens;
@@ -79,6 +79,15 @@ export const RunControls: React.FC<RunControlsProps> = ({
       >
         {runStatusLine(status)}
       </Typography>
+      {status?.acceptance && (
+        <Typography
+          data-testid="run-acceptance"
+          data-phase={status.acceptance.phase}
+          sx={{ fontSize: '12px', color: tokens.textMuted }}
+        >
+          {acceptanceLine(status.acceptance)}
+        </Typography>
+      )}
       <span style={{ display: wrap }} data-testid="exec-pause-btn">
         <Button
           size="small"

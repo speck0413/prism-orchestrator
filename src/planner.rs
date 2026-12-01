@@ -25,6 +25,8 @@ pub enum PlanSubject {
     /// Findings of the high-stakes reviewer that cross slices (payload: the reviewed ticket ID, or
     /// `milestone:<id>`); the reviewed ticket or milestone waits for the plan's fixes.
     Review(String),
+    /// The release-acceptance issues of round N that go to the planner (payload: the round).
+    Acceptance(u32),
 }
 
 impl PlanSubject {
@@ -35,6 +37,7 @@ impl PlanSubject {
             PlanSubject::Milestone(id) => crate::board::milestone_subject(id),
             PlanSubject::Base(command) => crate::runner::base_subject(command),
             PlanSubject::Review(subject) => crate::runner::review_subject(subject),
+            PlanSubject::Acceptance(round) => crate::runner::acceptance_subject(*round),
         }
     }
 
@@ -50,7 +53,9 @@ impl PlanSubject {
                 .is_some_and(|e| {
                     !e.resolved && matches!(e.kind.as_str(), "decision" | "environment_blocker")
                 }),
-            PlanSubject::Milestone(_) | PlanSubject::Review(_) => false,
+            PlanSubject::Milestone(_) | PlanSubject::Review(_) | PlanSubject::Acceptance(_) => {
+                false
+            }
         }
     }
 }
@@ -158,7 +163,7 @@ pub struct PlannerPlan {
 }
 
 /// Top-level `{...}` objects in `text`, in order (string-aware brace matching).
-fn balanced_objects(text: &str) -> Vec<&str> {
+pub(crate) fn balanced_objects(text: &str) -> Vec<&str> {
     let mut objects = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
@@ -1083,6 +1088,14 @@ pub fn apply_plan(
                             .or_else(|| dag.milestones.first().map(|m| m.id.clone()))
                             .ok_or_else(|| "add_tickets needs a `milestone_id`".to_string())?,
                     },
+                    (_, PlanSubject::Acceptance(_)) => dag
+                        .milestones
+                        .iter()
+                        .rev()
+                        .find(|m| !m.required_tickets.is_empty())
+                        .or_else(|| dag.milestones.last())
+                        .map(|m| m.id.clone())
+                        .ok_or_else(|| "add_tickets needs a `milestone_id`".to_string())?,
                     (_, PlanSubject::Ticket(id)) => dag
                         .tickets
                         .iter()
@@ -1318,12 +1331,46 @@ pub fn apply_plan(
                     return Err(ptext("review_needs_fix", &[]));
                 }
             }
+            // The issues need fix tickets (or a human): nothing else moves them.
+            PlanSubject::Acceptance(_) => {
+                if dag.tickets.len() <= tickets_before && amended.is_empty() {
+                    return Err(ptext("acceptance_needs_fix", &[]));
+                }
+            }
             // Waiting tickets cannot be resumed: only a fix ticket (or a human) moves the base.
             PlanSubject::Base(command) => {
                 if outcome.setup_commands_added.is_empty() && dag.tickets.len() <= tickets_before {
                     return Err(ptext("base_needs_fix", &[("command", command.to_string())]));
                 }
             }
+        }
+    }
+
+    // Every issue sent to the planner is named by a ticket the plan added or amended.
+    if let (PlanSubject::Acceptance(_), None, Some(state)) = (
+        subject,
+        outcome.escalate_human.as_ref(),
+        rs.acceptance.as_ref(),
+    ) {
+        let texts: Vec<String> = dag
+            .tickets
+            .iter()
+            .filter(|t| added_ids.contains(&t.id) || amended.contains(&t.id))
+            .map(|t| {
+                format!(
+                    "{} {} {}",
+                    t.title,
+                    t.description,
+                    t.acceptance_criteria.join(" ")
+                )
+            })
+            .collect();
+        let missing = crate::runner::unplanned_issue_ids(state, &texts);
+        if !missing.is_empty() {
+            return Err(ptext(
+                "acceptance_unplanned_issues",
+                &[("ids", missing.join(", "))],
+            ));
         }
     }
 
@@ -1465,7 +1512,9 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
     let (is_ticket, id) = match input.subject {
         PlanSubject::Ticket(id) => (true, id),
         PlanSubject::Milestone(id) => (false, id),
-        PlanSubject::Base(_) | PlanSubject::Review(_) => (false, &subject_key),
+        PlanSubject::Base(_) | PlanSubject::Review(_) | PlanSubject::Acceptance(_) => {
+            (false, &subject_key)
+        }
     };
     let clipped = |text: Option<&str>, max: usize| {
         text.map(str::trim)
@@ -1482,6 +1531,10 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
             matches!(input.subject, PlanSubject::Base(_)) || input.kind == "decision",
         )
         .flag("is_review", matches!(input.subject, PlanSubject::Review(_)))
+        .flag(
+            "is_acceptance",
+            matches!(input.subject, PlanSubject::Acceptance(_)),
+        )
         .set("subject.id", id.clone())
         .set("subject.title", input.subject_title.clone())
         .set("kind", input.kind.clone())

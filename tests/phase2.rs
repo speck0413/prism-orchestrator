@@ -125,6 +125,9 @@ worktree_root = ".prism/worktrees"
 stable_tag_prefix = "prism-stable-"
 {git_extra}
 
+[acceptance]
+enabled = false
+
 [ui]
 theme = "dark+"
 chrome_budget_px = 120

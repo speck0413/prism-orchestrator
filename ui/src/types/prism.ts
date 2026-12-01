@@ -619,6 +619,14 @@ export interface RunState {
   stopped?: boolean;
   /** Agent steps in flight right now (empty when no run is active). */
   active_steps?: ActiveStep[];
+  /** Release acceptance after the final milestone (the full state; the status shows a summary). */
+  acceptance?: {
+    round: number;
+    phase: string;
+    percent?: number | null;
+    issues?: { id: string; severity: 'critical' | 'major' | 'minor' }[];
+    outcome?: string | null;
+  } | null;
 }
 
 /** One step in flight: an agent step, or a command PRISM runs itself (gate, setup, ...). */
@@ -655,6 +663,30 @@ export interface RunControlStatus {
   blocked: string[];
   waiting_for_usage: string[];
   waiting_for_base?: string[];
+  /** The release-acceptance stage (after the final milestone): round, percent, issue counts. */
+  acceptance?: AcceptanceSummary | null;
+}
+
+/** Where release acceptance is: shown as one line next to the run controls. */
+export interface AcceptanceSummary {
+  round: number;
+  phase: string;
+  /** Works-for-user percent of the latest walkthrough; null when not measured. */
+  percent: number | null;
+  critical: number;
+  major: number;
+  minor: number;
+  outcome?: string | null;
+}
+
+/** The one-line acceptance status: "Acceptance round 2 · 70% works for a user · 1 critical / 2 major / 0 minor". */
+export function acceptanceLine(summary: AcceptanceSummary): string {
+  const percent =
+    summary.percent === null || summary.percent === undefined
+      ? 'not measured'
+      : `${summary.percent}% works for a user`;
+  const end = summary.outcome ? ` · ${summary.outcome.replace(/_/g, ' ')}` : '';
+  return `Acceptance round ${summary.round} · ${percent} · ${summary.critical} critical / ${summary.major} major / ${summary.minor} minor${end}`;
 }
 
 /** The one-line status next to the run controls. */

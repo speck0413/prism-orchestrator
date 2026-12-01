@@ -212,6 +212,90 @@ pub fn lint_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -> Vec
     findings
 }
 
+/// Globs used for the whole-suite inventory when nothing names the end-to-end files.
+pub const DEFAULT_E2E_GLOBS: &[&str] = &["e2e/**", "tests/e2e/**", "**/*.spec.*"];
+
+/// Patterns used for the whole-suite inventory when nothing names the forbidden ones.
+pub const DEFAULT_STAND_IN_PATTERNS: &[&str] = &[
+    "mockIPC",
+    "__TAURI_INTERNALS__",
+    "fake backend",
+    "stand-in",
+    "stub backend",
+];
+
+/// What the whole end-to-end suite drives: how many spec files exercise the real app and which
+/// ones exercise a stand-in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct E2eInventory {
+    /// Spec files scanned.
+    pub total: usize,
+    /// Spec files without any forbidden pattern.
+    pub real: Vec<String>,
+    /// Spec files with at least one forbidden pattern, with where they match.
+    pub stand_in: Vec<(String, Vec<LintFinding>)>,
+}
+
+/// Classify every end-to-end spec file below `root` (the whole suite, not only new files): a
+/// file is a stand-in when any of `patterns` appears in it. Empty `globs` or `patterns` fall back
+/// to [`DEFAULT_E2E_GLOBS`] and [`DEFAULT_STAND_IN_PATTERNS`].
+pub fn inventory_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -> E2eInventory {
+    let globs: Vec<String> = if globs
+        .iter()
+        .any(|g| !g.trim().is_empty() && !g.starts_with('!'))
+    {
+        globs.to_vec()
+    } else {
+        DEFAULT_E2E_GLOBS.iter().map(|g| g.to_string()).collect()
+    };
+    let patterns: Vec<String> = if patterns.iter().any(|p| !p.trim().is_empty()) {
+        patterns.to_vec()
+    } else {
+        DEFAULT_STAND_IN_PATTERNS
+            .iter()
+            .map(|p| p.to_string())
+            .collect()
+    };
+    let includes: Vec<&str> = globs
+        .iter()
+        .map(|g| g.trim())
+        .filter(|g| !g.is_empty() && !g.starts_with('!'))
+        .collect();
+    let excludes: Vec<&str> = globs
+        .iter()
+        .map(|g| g.trim())
+        .filter_map(|g| g.strip_prefix('!'))
+        .collect();
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    let mut findings = lint_e2e_files(root, &globs, &patterns);
+    let mut inventory = E2eInventory::default();
+    for rel in files {
+        if !includes.iter().any(|g| glob_matches(g, &rel))
+            || excludes.iter().any(|g| glob_matches(g, &rel))
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read(root.join(&rel)) else {
+            continue;
+        };
+        // Binary files (screenshots, fixtures) are not specs.
+        if text.contains(&0) {
+            continue;
+        }
+        inventory.total += 1;
+        let (mine, rest): (Vec<LintFinding>, Vec<LintFinding>) =
+            findings.into_iter().partition(|f| f.file == rel);
+        findings = rest;
+        if mine.is_empty() {
+            inventory.real.push(rel);
+        } else {
+            inventory.stand_in.push((rel, mine));
+        }
+    }
+    inventory
+}
+
 // ---------------------------------------------------------------------------------------------
 // Screenshot check
 // ---------------------------------------------------------------------------------------------

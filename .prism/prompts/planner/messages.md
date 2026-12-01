@@ -41,6 +41,8 @@ setup_command_already_runs: `{{command}}` is already one of the plan's setup com
 planner_added_setup_commands: Planner added setup commands that now run in every worktree: {{commands}}
 setup_commands_added_note: PRISM added these setup commands to the project: {{commands}}. They run in every worktree before work starts; continue with the ticket as written. Do not edit tests outside your owned paths; if the gate still fails for a reason outside the ticket, emit `blocked` with kind `environment`.
 review_needs_fix: the plan does not address the reviewer's findings: add fix tickets with add_tickets (they are made prerequisites of the reviewed ticket automatically), amend the ticket or tickets whose acceptance criteria cannot be met as written, or use escalate_human. Do not resume the reviewed ticket: it is not blocked
+acceptance_needs_fix: the plan does not address the release-acceptance issues: add fix tickets with add_tickets (one per defect cluster; each names the issue ids it fixes and reaches the user-facing layer), amend a ticket, or use escalate_human
+acceptance_unplanned_issues: no new or amended ticket names these acceptance issues: {{ids}}. Every issue id must appear in the title, description or acceptance criteria of the ticket that fixes it
 the_plan_does_not: the plan does not address milestone '{{id}}': add fix tickets to it with add_tickets, or use escalate_human
 the_resulting_ticket_dag: the resulting ticket DAG is invalid: {{e}}
 planner_rationale: Planner rationale: {{rationale}}
