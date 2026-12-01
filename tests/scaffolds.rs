@@ -366,13 +366,19 @@ fn a_workspace_folder_wins_and_factory_files_are_populated_and_restored() {
     assert_eq!(scaffold::registry(&root).scaffolds.len(), IDS.len());
     assert_eq!(scaffold::status(&root, "rust-cli"), "factory");
 
-    let written = scaffold::ensure_files(&root);
-    assert!(!written.is_empty());
+    // Populating writes nothing into the project.
+    assert!(scaffold::ensure_files(&root).is_empty());
+    assert!(!root.join(".prism/scaffolds").exists());
+    // A copy made for editing counts as untouched until edited; an untouched copy is removed.
+    scaffold::materialize(&root, "rust-cli").unwrap();
     assert_eq!(scaffold::status(&root, "rust-cli"), "default");
+    assert!(scaffold::ensure_files(&root).is_empty());
     assert!(
-        scaffold::ensure_files(&root).is_empty(),
-        "nothing is overwritten or rewritten"
+        !root.join(".prism/scaffolds").exists(),
+        "untouched copy pruned"
     );
+    assert_eq!(scaffold::status(&root, "rust-cli"), "factory");
+    scaffold::materialize(&root, "rust-cli").unwrap();
 
     // An edit is the workspace's own and is never replaced by populating.
     let toml = root.join(".prism/scaffolds/rust-cli/scaffold.toml");
@@ -388,11 +394,11 @@ fn a_workspace_folder_wins_and_factory_files_are_populated_and_restored() {
     assert_eq!(rust_cli.origin, Origin::Workspace);
     assert_eq!(scaffold::status(&root, "rust-cli"), "modified");
 
-    // A deleted file comes back; restore puts the whole folder back.
+    // In a kept folder a deleted file comes back; restore gives the folder back to the binary.
     std::fs::remove_file(root.join(".prism/scaffolds/rust-cli/guide.md")).unwrap();
     assert_eq!(scaffold::ensure_files(&root).len(), 1);
     assert!(scaffold::restore(&root, "rust-cli").unwrap());
-    assert_eq!(scaffold::status(&root, "rust-cli"), "default");
+    assert_eq!(scaffold::status(&root, "rust-cli"), "factory");
     assert!(!scaffold::restore(&root, "my-own").unwrap());
 
     // A user's own folder is listed as custom and can be broken without hiding the others.

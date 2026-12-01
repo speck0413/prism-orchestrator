@@ -64,6 +64,11 @@ impl WorktreeManager {
         Self::new(repo_root, Path::new(".prism").join("worktrees"))
     }
 
+    /// Folder holding the ticket worktrees and detached checkouts.
+    pub fn worktree_root(&self) -> &Path {
+        &self.worktree_root
+    }
+
     pub fn worktree_path_for(&self, ticket_id: &str) -> Result<PathBuf, WorktreeError> {
         validate_ticket_id(ticket_id)?;
         let slug = sanitize_slug(ticket_id);

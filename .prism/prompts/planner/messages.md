@@ -42,3 +42,9 @@ ticket_id_renamed: The plan named a new ticket '{{old_id}}', which already exist
 split_loses_user_facing: split of '{{ticket_id}}' leaves no vertical or integration replacement (and no integration ticket wiring one): the user-facing behaviour it covered would no longer be built; make at least one replacement `vertical` or `integration`
 new_ticket_has_no_criteria: new ticket '{{id}}' has no `acceptance_criteria`: give 1 to {{max}} checks that are each verifiable end to end, so the agent and QA know when it is done
 new_ticket_has_too_many: new ticket '{{id}}' has {{count}} acceptance criteria; the limit is {{max}}: split it or keep the {{max}} that matter
+prerequisite_for_unknown: prerequisite_for names unknown ticket '{{ticket_id}}'
+prerequisite_for_new: prerequisite_for names '{{ticket_id}}', which this same action creates; name the existing tickets that must wait for the new ones
+prerequisite_for_done: ticket '{{ticket_id}}' is {{status}}; a finished ticket cannot wait for new prerequisites
+prerequisite_cycle: prerequisite_for '{{ticket_id}}' would create a cycle: new ticket '{{new_id}}' already depends on it (directly or through other tickets)
+planner_made_prerequisite: Planner made {{new_ids}} prerequisites of {{ticket_id}}: it is not dispatched until they are verified.
+prerequisites_not_wired: WARNING: this plan added {{new_ids}} but {{ticket_id}} does not wait for them, so it is dispatched again at once, before they are merged. If they are prerequisites of {{ticket_id}}, list it in the action's `prerequisite_for`.

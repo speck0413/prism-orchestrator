@@ -1882,8 +1882,9 @@ fn a_written_project_workspace_holds_the_factory_scaffolds() {
     )
     .unwrap();
     assert_eq!(dag.scaffold.unwrap().id, "rust-cli");
-    assert!(ws.join(".prism/scaffolds/rust-cli/scaffold.toml").is_file());
-    assert!(ws.join(".prism/scaffolds/README.md").is_file());
+    // Templates are read from the binary: none is written into the project (a project's test
+    // runner would collect their files).
+    assert!(!ws.join(".prism/scaffolds").exists());
     let saved: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(ws.join(".prism/tickets-dag.json")).unwrap())
             .unwrap();

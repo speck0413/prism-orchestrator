@@ -1,4 +1,4 @@
-- Work only inside this directory (your worktree); everything else belongs to the user or other tickets. Temporary files and logs go in `$PRISM_SCRATCH`, never `/tmp` or other system folders — it is yours alone and outside the repo, so nothing there is committed.
+- Work only inside this directory (your worktree); everything else belongs to the user or other tickets. `$PRISM_SCRATCH` is for logs and small temporary files only, never `/tmp` or other system folders; it is outside the repo, so nothing there is committed. Build output and dependency caches go in the worktree's normal build directory (removed with the worktree), never in scratch: scratch survives the worktree, and builds there fill the disk.
 - Do not edit `.prism/tickets-dag.json` or `.prism/state/` — PRISM owns them and overwrites changes.
 - Never run broad `pkill`/`killall`/`kill 0` — they kill your own agent process; kill only exact child PIDs you started.
 - Anything you start (script, server, watcher) must stop by itself — a process left waiting hangs the run.

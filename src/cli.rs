@@ -34,6 +34,7 @@ Usage:
   prism models check <model_or_alias> [--config <path>]
   prism usage [--config <path>]
   prism doctor [--workspace <path>]
+  prism clean [--dry-run] [--workspace <path>]
   prism prompts list | diff <file> | restore <file>|--all [--workspace <path>]
   prism scaffold list | show <id> | restore <id>|--all [--workspace <path>]
   prism scaffold apply <id> --dir <path> [--param <name>=<value> ...] [--workspace <path>]
@@ -167,6 +168,7 @@ where
         )),
         ["usage", rest @ ..] => cmd_usage(rest, cwd),
         ["doctor", rest @ ..] => cmd_doctor(rest, cwd),
+        ["clean", rest @ ..] => cmd_clean(rest, cwd),
         ["prompts", rest @ ..] => cmd_prompts(rest, cwd),
         ["scaffold", rest @ ..] => cmd_scaffold(rest, cwd),
         ["workflow", rest @ ..] => cmd_workflow(rest, cwd),
@@ -217,6 +219,7 @@ fn cmd_init(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     populated.extend(crate::scaffold::ensure_files(workspace_root));
     populated.extend(crate::workflow::ensure_files(workspace_root));
     let upgraded = crate::factory_files::take_upgraded(workspace_root);
+    let pruned = crate::factory_files::take_pruned(workspace_root);
     let report = config
         .validate(workspace_root)
         .map_err(|errs| CliError::ConfigValidation(format_validation_errors(&errs)))?;
@@ -230,6 +233,16 @@ fn cmd_init(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             populated.len()
         );
         for file in &populated {
+            let _ = writeln!(out, "    - {file}");
+        }
+    }
+    if !pruned.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Removed untouched factory template copies ({}; PRISM reads them from its binary, edited ones are kept):",
+            pruned.len()
+        );
+        for file in &pruned {
             let _ = writeln!(out, "    - {file}");
         }
     }
@@ -1485,6 +1498,54 @@ fn workspace_arg<'a>(args: &[&'a str], cwd: &Path) -> (PathBuf, Vec<&'a str>) {
         }
     }
     (root, rest)
+}
+
+/// `prism clean [--dry-run]`: apply the scratch-folder rule to leftovers on demand.
+fn cmd_clean(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let (root, rest) = workspace_arg(args, cwd);
+    let dry_run = rest == ["--dry-run"];
+    if !rest.is_empty() && !dry_run {
+        return Err(CliError::Usage(
+            "invalid arguments for `prism clean`; expected `prism clean [--dry-run] [--workspace <path>]`"
+                .into(),
+        ));
+    }
+    let config = PrismConfig::load_from_file(root.join("prism.config.toml"))?;
+    let dag = crate::dag::TicketDag::load_from_file(crate::runner::default_dag_path(&root)).ok();
+    let report = crate::runner::clean_scratch(&root, &config, dag.as_ref(), dry_run, false);
+    let sweep = &report.sweep;
+    let mut out = String::new();
+    let verb = if dry_run { "would remove" } else { "removed" };
+    if let Some(pid) = report.run_active {
+        let _ = writeln!(
+            out,
+            "A run is active (pid {pid}): folders of unfinished tickets, milestone checks and planner subjects, and detached checkouts, are left alone."
+        );
+    }
+    for (name, freed) in &sweep.folders {
+        let _ = writeln!(
+            out,
+            "  {verb} .prism/state/scratch/{name} ({} freed)",
+            crate::scratch::human_bytes(*freed)
+        );
+    }
+    for name in &sweep.skipped {
+        let _ = writeln!(out, "  kept .prism/state/scratch/{name} (active)");
+    }
+    for name in &sweep.checkouts {
+        let _ = writeln!(out, "  {verb} detached checkout {name}");
+    }
+    let _ = writeln!(
+        out,
+        "{} {} scratch folder(s) and {} leftover checkout(s): {} freed; {} of logs and small files {} in .prism/state/scratch-archive/.",
+        if dry_run { "Would remove" } else { "Removed" },
+        sweep.folders.len(),
+        sweep.checkouts.len(),
+        crate::scratch::human_bytes(sweep.freed()),
+        crate::scratch::human_bytes(sweep.archived),
+        if dry_run { "would be kept" } else { "kept" },
+    );
+    Ok(out)
 }
 
 /// `prism doctor`: are the tools this project's plan needs installed?

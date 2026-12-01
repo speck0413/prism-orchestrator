@@ -2292,7 +2292,7 @@ fn tokens_4_slice_prompt_is_stack_neutral_frugal_and_points_at_the_configured_sp
     assert!(first.contains("Domain profile: cli_script"));
     // Fixed part (everything but the one-line agent spec) stays small.
     assert!(
-        first.len() < 3350,
+        first.len() < 3500,
         "fixed prompt is {} chars:\n{first}",
         first.len()
     );

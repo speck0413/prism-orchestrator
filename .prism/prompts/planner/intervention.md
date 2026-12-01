@@ -39,7 +39,8 @@ Choose the smallest change that gets work moving, as one or more actions:
 - New tickets (`split` replacements and `add_tickets`) get new ids: omit `id` and PRISM generates one. If you name an id that already exists (including the id of the ticket you split), PRISM renames yours to a free one and updates your `depends_on`, `integrates` and `inherit_work` references, so the plan is still applied.
 - New tickets may set `kind` as in plan generation: `vertical` (default; built and proved end to end), `component` (one capability built and proved in its own files), `integration` (wires finished components into the shell; set `integrates` to their ids) or `skeleton`. Splitting a vertical or integration ticket must leave at least one `vertical` or `integration` replacement, so the user-facing behaviour stays covered.
 - Every slice spans at least two layers (no slice lives entirely in one layer); prefer slices that reach the user-facing layer.
-- `add_tickets`: fix tickets for a milestone whose end-to-end check failed (one per defect cluster, each with concrete acceptance criteria).
+- `add_tickets`: fix tickets for a milestone whose end-to-end check failed (one per defect cluster, each with concrete acceptance criteria), or prerequisites of a blocked ticket.
+- `prerequisite_for` (a list of existing ticket ids, on `add_tickets` and on `split`): the new tickets must be merged BEFORE those tickets. PRISM adds the new ids to their `depends_on` (a cycle rejects the plan), so a ticket you also `resume` or `amend` is not dispatched until they are verified. Without it, a resumed ticket is dispatched at once, before the new tickets exist in the integration branch, and fails again: always list the blocked subject when the new tickets are what it is missing. A new ticket's own `depends_on` only orders that ticket after others; it never makes an existing ticket wait.
 - `escalate_human`: only when the decision needs information you cannot get from the repository.
 - An escalation of kind `environment_blocker` or `declared_deviation` is never solved by changing the test strategy (a fake of the backend, a browser page instead of the real app, a skipped criterion): that hides the problem the ticket exists to prove. For a deviation, restore the approach the ticket asked for (`amend` or `resume` with that instruction), or `escalate_human` when it cannot be done.
 
@@ -55,7 +56,7 @@ One fenced JSON block with the plan, then the AgentSignal on its own line:
   {"action": "resume", "ticket_id": "T03", "resume_state": "<state id, optional>", "note": "specific guidance"},
   {"action": "amend", "ticket_id": "T03", "description": "rewritten, narrower acceptance criteria"},
   {"action": "split", "ticket_id": "T03", "inherit_work": "T03a", "into": [{"id": "T03a", "title": "...", "description": "...", "acceptance_criteria": ["..."], "owned_paths": ["..."], "depends_on": ["T01"], "layers_impacted": ["..."]}, {"id": "T03b", "title": "...", "description": "...", "acceptance_criteria": ["..."]}]},
-  {"action": "add_tickets", "milestone_id": "m1", "tickets": [{"title": "...", "description": "...", "acceptance_criteria": ["..."], "depends_on": [], "layers_impacted": ["..."]}]},
+  {"action": "add_tickets", "milestone_id": "m1", "prerequisite_for": ["T03"], "tickets": [{"title": "...", "description": "...", "acceptance_criteria": ["..."], "depends_on": [], "layers_impacted": ["..."]}]},
   {"action": "escalate_human", "reason": "..."}
 ]}
 ```

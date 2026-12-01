@@ -9,11 +9,11 @@
 .prism/agents/standup-demo.md 8ed6fe6fa51b99fa b09d301a284e31f0
 .prism/agents/tdd-author.md 01006688f2182825 77b0bf9d5d41bb42 9a04577082e1e90f beb6c178d1583e40
 .prism/agents/vision-e2e.md 063d3f9ca81b6481 2734696a46f5bba5 3f9a830b048f9668 578922c27fc77b31 ee0bf5c7b6ee53db
-.prism/prompts/README.md 170a0020bf6afdb8 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 6c4d6c0153b9ef01 78cc9a61cf801a4c e6bc50e74f19cd56
+.prism/prompts/README.md 170a0020bf6afdb8 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 623af686bc53e2ef 6c4d6c0153b9ef01 78cc9a61cf801a4c e6bc50e74f19cd56
 .prism/prompts/board/human-assigned.md 6161f0b1fc56327f
 .prism/prompts/board/human-gate.md cc98001f4d77b971
 .prism/prompts/board/missing-prerequisite.md b48a52ef52531d1c
-.prism/prompts/board/records.md 2878f078d246c368 524d6363d5983300 7fe2eede25c0271b abc209601c4a0ccf dac34f70b4b4ac06
+.prism/prompts/board/records.md 2878f078d246c368 473a83193367c3f0 524d6363d5983300 7fe2eede25c0271b abc209601c4a0ccf dac34f70b4b4ac06
 .prism/prompts/bridge/markers.md 87bc30156cb81a92
 .prism/prompts/bridge/tool-call-repair.md 27afa8b64bc281a1
 .prism/prompts/bridge/tool-protocol.md 215025c362522772
@@ -40,8 +40,8 @@
 .prism/prompts/plan/spec-conventions.md bc561b54e801c14d
 .prism/prompts/plan/spec-scaffold.md 6ac62b024865193b
 .prism/prompts/plan/spec-stack.md e7bec7566615c1f8
-.prism/prompts/planner/intervention.md 11351cad3d7d5135 35b8fa2f0b637e87 4993ac4a81290aba 8a1c2bdedb8700b6 fe8fb2ae947663e8
-.prism/prompts/planner/messages.md b848ccf61a471055 f5bb618582dbde2f f6a4f5f2410f7bf8
+.prism/prompts/planner/intervention.md 11351cad3d7d5135 35b8fa2f0b637e87 3c26f472c4c1d007 4993ac4a81290aba 8a1c2bdedb8700b6 fe8fb2ae947663e8
+.prism/prompts/planner/messages.md 7c70071c9125db28 b848ccf61a471055 f5bb618582dbde2f f6a4f5f2410f7bf8
 .prism/prompts/planner/plan-summary.md e7baf331c72e5d58
 .prism/prompts/probe/cross-check.md 7fbf6228a427ac00
 .prism/prompts/probe/usage-probe.md 7fbf6228a427ac00
@@ -61,7 +61,7 @@
 .prism/prompts/shared/board-labels.md 9d611e1dab541d80
 .prism/prompts/shared/deviation-markers.md f46331a11f695158
 .prism/prompts/shared/efficiency.md 197b9c46296a92cf 36466b5b9a5455cf
-.prism/prompts/shared/rules.md 27dca465c7ef078d 68203d2ac17fa5ec c242d948e31b4052 d9e7f2f5baedc5a2
+.prism/prompts/shared/rules.md 27dca465c7ef078d 68203d2ac17fa5ec c242d948e31b4052 c5b64b127c039a03 d9e7f2f5baedc5a2
 .prism/prompts/skill/prism-cli.md 205fd308e66f902a
 .prism/prompts/slice/frame.md 21505ce1c0eb5a75 55f81fa3072892d3 a4d986259ec047b2 b6daa0a44e64d909
 .prism/prompts/slice/resume.md 26418a67945bfbee 713a86222970b2f2 9ba07cbe128456b8

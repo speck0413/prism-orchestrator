@@ -19,6 +19,7 @@ pub mod real_app;
 pub mod run_control;
 pub mod runner;
 pub mod scaffold;
+pub mod scratch;
 pub mod screening;
 pub mod standup;
 pub mod state_machine;

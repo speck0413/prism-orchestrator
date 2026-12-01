@@ -756,21 +756,194 @@ impl CommandRunner for ShellCommandRunner {
 /// Per-subject scratch directory outside every worktree, for the temporary files and logs of an
 /// agent (`$PRISM_SCRATCH`). It lives under `.prism/state/`, which is never committed.
 pub fn scratch_dir_for(workspace_root: &Path, subject: &str) -> String {
-    let safe: String = subject
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let dir = workspace_root
-        .join(".prism/state/scratch")
-        .join(if safe.is_empty() { "_" } else { &safe });
+    let dir = crate::scratch::folder_path(workspace_root, subject);
     let _ = std::fs::create_dir_all(&dir);
     dir.display().to_string()
+}
+
+/// At the end of a dispatch: a scratch folder over `[runner].scratch_warn_bytes` gets one board
+/// note on `board_subject` (build output belongs in the worktree).
+fn warn_oversized_scratch(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    scratch_subject: &str,
+    board_subject: &str,
+) {
+    let warn = config.runner_config().scratch_warn_bytes;
+    let name = crate::scratch::folder_name(scratch_subject);
+    let Some(size) = crate::scratch::oversized(workspace_root, &name, warn) else {
+        return;
+    };
+    let already = read_board(workspace_root)
+        .unwrap_or_default()
+        .iter()
+        .any(|e| e.subject == board_subject && e.meta_str("outcome") == Some("scratch_oversized"));
+    if already {
+        return;
+    }
+    let message = rec(
+        workspace_root,
+        "scratch_oversized",
+        &[
+            ("folder", format!(".prism/state/scratch/{name}")),
+            ("size", crate::scratch::human_bytes(size)),
+            ("limit", crate::scratch::human_bytes(warn)),
+        ],
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            board_subject,
+            BoardKind::Comment,
+            ORCHESTRATOR_ROLE,
+            message,
+        )
+        .meta("outcome", "scratch_oversized")
+        .meta("scratch_bytes", size),
+    );
+}
+
+/// The subject is finished: keep the small residue of its scratch folder and delete the rest.
+fn finish_scratch(workspace_root: &Path, config: &PrismConfig, scratch_subject: &str) {
+    crate::scratch::finish(
+        workspace_root,
+        &crate::scratch::folder_name(scratch_subject),
+        config.runner_config().scratch_keep_bytes,
+        false,
+    );
+}
+
+/// Ends a subject's scratch folder when dropped, on every exit path: warns when it grew too
+/// large, then (unless [`ScratchGuard::keep`] was called) finishes it.
+struct ScratchGuard<'a> {
+    workspace_root: &'a Path,
+    config: &'a PrismConfig,
+    scratch_subject: String,
+    board_subject: String,
+    finish: bool,
+}
+
+impl<'a> ScratchGuard<'a> {
+    fn new(
+        workspace_root: &'a Path,
+        config: &'a PrismConfig,
+        scratch_subject: String,
+        board_subject: String,
+        finish: bool,
+    ) -> Self {
+        Self {
+            workspace_root,
+            config,
+            scratch_subject,
+            board_subject,
+            finish,
+        }
+    }
+}
+
+impl Drop for ScratchGuard<'_> {
+    fn drop(&mut self) {
+        warn_oversized_scratch(
+            self.workspace_root,
+            self.config,
+            &self.scratch_subject,
+            &self.board_subject,
+        );
+        if self.finish {
+            finish_scratch(self.workspace_root, self.config, &self.scratch_subject);
+        }
+    }
+}
+
+/// Scratch folders of subjects that are still being worked on: tickets that are not finished,
+/// and (the run cannot tell which) every milestone and planner folder.
+fn active_scratch_folders(workspace_root: &Path) -> std::collections::HashSet<String> {
+    let mut active = std::collections::HashSet::new();
+    if let Ok(Some(rs)) = load_run_state(workspace_root) {
+        for (id, ts) in &rs.tickets {
+            if !ts.status.is_done() {
+                active.insert(crate::scratch::folder_name(id));
+            }
+        }
+    }
+    active
+}
+
+/// What [`clean_scratch`] did.
+pub struct CleanReport {
+    pub sweep: crate::scratch::SweepReport,
+    /// A run was active: folders of unfinished tickets, milestones and planner subjects, and
+    /// detached checkouts, were left alone.
+    pub run_active: Option<u32>,
+}
+
+/// Apply the scratch rule to every leftover: each folder in `.prism/state/scratch/` keeps its
+/// small residue in the archive and is deleted, and detached checkouts (`basecheck-*`,
+/// `milestone-e2e-*`, `planner-*`) left behind by crashes are removed. While a run is active
+/// (another process) the folders of unfinished tickets, every milestone and planner folder, and
+/// the checkouts are not touched. With `dry_run` nothing changes.
+pub fn clean_scratch(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    dag: Option<&TicketDag>,
+    dry_run: bool,
+    at_run_start: bool,
+) -> CleanReport {
+    // At the start of a run this process holds the run lock itself: nothing else is active.
+    let run_active = if at_run_start {
+        None
+    } else {
+        crate::run_control::active_run_pid(workspace_root)
+    };
+    let keep = config.runner_config().scratch_keep_bytes;
+    let active = if run_active.is_some() {
+        active_scratch_folders(workspace_root)
+    } else {
+        Default::default()
+    };
+    // At run start a ticket that is not finished may resume (pause/resume, crash recovery) and its
+    // agent may still need its logs, so its folder is kept. An explicit `prism clean` with no run
+    // active may clear it.
+    let unfinished: HashSet<String> = dag
+        .map(|d| {
+            d.tickets
+                .iter()
+                .filter(|t| !t.status.is_done())
+                .map(|t| t.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let protected = |name: &str| {
+        (at_run_start && unfinished.contains(name))
+            || (run_active.is_some()
+                && (active.contains(name)
+                    || name.starts_with("milestone-")
+                    || name.starts_with("planner-")))
+    };
+    let mut sweep = crate::scratch::sweep_folders(workspace_root, keep, &protected, dry_run);
+    if run_active.is_none() {
+        let mgr = WorktreeManager::new(workspace_root, &config.git.worktree_root);
+        if let Ok(entries) = std::fs::read_dir(mgr.worktree_root()) {
+            let mut names: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+                .collect();
+            names.sort();
+            for (name, path) in names {
+                let leftover = ["basecheck-", "milestone-e2e-", "planner-"]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+                    && !dag.is_some_and(|d| d.tickets.iter().any(|t| t.id == name));
+                if leftover && path.is_dir() {
+                    if !dry_run {
+                        cleanup_milestone_checkout(workspace_root, &path);
+                    }
+                    sweep.checkouts.push(name);
+                }
+            }
+        }
+    }
+    CleanReport { sweep, run_active }
 }
 
 /// Characters of a command's stdout and stderr kept in its log (the end; see [`tail_output`]).
@@ -2115,7 +2288,7 @@ pub fn record_standup_artifact(
     Ok(true)
 }
 
-fn default_dag_path(workspace_root: &Path) -> PathBuf {
+pub fn default_dag_path(workspace_root: &Path) -> PathBuf {
     let primary = workspace_root.join(".prism").join("tickets-dag.json");
     if primary.is_file() {
         primary
@@ -3332,6 +3505,7 @@ where
     let _ = crate::workflow::ensure_files(workspace_root);
     // Untouched older factory files were upgraded in place; the run says which.
     let upgraded_factory_files = crate::factory_files::take_upgraded(workspace_root);
+    let pruned_factory_templates = crate::factory_files::take_pruned(workspace_root);
     crate::prompts::reset_reported(workspace_root);
     let _ = crate::prompts::take_notices(workspace_root);
     // Keep the ticket board small enough to read on every dispatch (old entries are archived).
@@ -3429,6 +3603,69 @@ where
             &mut run_state,
             info_event(None, "info", message),
         )?;
+    }
+    if !pruned_factory_templates.is_empty() {
+        let message = rec(
+            workspace_root,
+            "factory_templates_pruned_at_start",
+            &[("files", pruned_factory_templates.join(", "))],
+        );
+        post_board(
+            workspace_root,
+            BoardEntry::new(
+                crate::board::GENERAL_SUBJECT,
+                BoardKind::Comment,
+                ORCHESTRATOR_ROLE,
+                message.clone(),
+            )
+            .meta("outcome", "factory_templates_pruned")
+            .meta("files", pruned_factory_templates.clone()),
+        );
+        record_event(
+            workspace_root,
+            &mut run_state,
+            info_event(None, "info", message),
+        )?;
+    }
+    // Scratch folders and detached checkouts left by earlier runs (or crashes) are cleaned by the
+    // same rule as at the end of a subject: a small residue is archived, the rest deleted.
+    {
+        let cleaned = clean_scratch(workspace_root, &config, Some(&dag), false, true);
+        if !cleaned.sweep.folders.is_empty() || !cleaned.sweep.checkouts.is_empty() {
+            let freed = cleaned.sweep.freed();
+            let message = rec(
+                workspace_root,
+                "scratch_swept_at_start",
+                &[
+                    ("folders", cleaned.sweep.folders.len().to_string()),
+                    ("checkouts", cleaned.sweep.checkouts.len().to_string()),
+                    (
+                        "freed",
+                        format!("{} ({freed} bytes)", crate::scratch::human_bytes(freed)),
+                    ),
+                    (
+                        "archived",
+                        crate::scratch::human_bytes(cleaned.sweep.archived),
+                    ),
+                ],
+            );
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    crate::board::GENERAL_SUBJECT,
+                    BoardKind::Comment,
+                    ORCHESTRATOR_ROLE,
+                    message.clone(),
+                )
+                .meta("outcome", "scratch_swept")
+                .meta("freed_bytes", freed),
+            );
+            record_event(
+                workspace_root,
+                &mut run_state,
+                info_event(None, "info", message),
+            )?;
+        }
     }
     if !upgraded_factory_files.is_empty() {
         let message = rec(
@@ -4930,6 +5167,15 @@ fn plan_one_subject(
         workspace_root,
         checkout: checkout.clone(),
     };
+    // Warns when the planner's scratch grew too large; the folder itself is finished once the
+    // subject is resolved (the plan applied).
+    let mut scratch_guard = ScratchGuard::new(
+        workspace_root,
+        config,
+        format!("planner-{key}"),
+        key.clone(),
+        false,
+    );
 
     let mut env = vec![
         ("PRISM_PLANNER_SUBJECT".to_string(), key.clone()),
@@ -5217,6 +5463,16 @@ fn plan_one_subject(
         .collect();
     *guard = (next_rs, next_dag);
     let (ref mut rs, ref mut dag) = *guard;
+    // The subject is resolved: its planner scratch goes, and so does that of every ticket the
+    // plan superseded (their worktrees were removed with the split).
+    scratch_guard.finish = true;
+    for ts in rs
+        .tickets
+        .iter()
+        .filter(|(_, ts)| ts.status == TicketStatus::Superseded)
+    {
+        finish_scratch(workspace_root, config, ts.0);
+    }
     rs.planner_feedback.remove(&key);
     if let PlanSubject::Base(command) = subject {
         if let Some(record) = rs.base_broken.get_mut(command) {
@@ -6136,6 +6392,7 @@ where
                 let _ = save_run_state(workspace_root, &guard.0);
             }
             let invoked = adapter.invoke(&invocation);
+            warn_oversized_scratch(workspace_root, config, &ticket.id, &ticket.id);
             {
                 let mut guard = lock_state(state_lock);
                 guard.0.dispatching.remove(&ticket.id);
@@ -8046,6 +8303,9 @@ where
         ) {
             Ok(_) => {
                 let _ = worktree_mgr.clean(&ticket.id)?;
+                // Verified and its worktree gone: its scratch folder goes too (a small residue
+                // of logs is archived).
+                finish_scratch(workspace_root, config, &ticket.id);
                 MergeAttemptResult::Merged
             }
             Err(err) => {
@@ -9051,6 +9311,14 @@ where
         }
 
         let m_subject = milestone_subject(&milestone.id);
+        // The check's scratch folder ends with the check, on every exit path.
+        let _scratch = ScratchGuard::new(
+            workspace_root,
+            config,
+            format!("milestone-{}", milestone.id),
+            m_subject.clone(),
+            true,
+        );
         let agent_signal: AgentSignal = if is_commands_step {
             AgentSignal::Advance {
                 setup_commands_add: Vec::new(),

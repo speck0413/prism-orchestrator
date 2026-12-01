@@ -59,6 +59,9 @@ base_fixed: `{{command}}` passes on the integration branch again (HEAD {{head}})
 command_timed_out: timed out after {{secs}} s
 gate_line: {{gate}} `{{command}}` {{verdict}} ({{exit_code}})
 factory_files_upgraded_at_start: These factory files were an untouched older default and were upgraded to the current one when the run started (files you edited are never replaced): {{files}}
+factory_templates_pruned_at_start: These scaffold and workflow template folders were untouched copies of the factory ones and were removed from the project (a project's test runner would collect their files); PRISM reads the factory templates from its binary, and a folder you edited is kept: {{files}}
+scratch_swept_at_start: Scratch cleanup at run start: {{folders}} leftover scratch folder(s) and {{checkouts}} leftover detached checkout(s) from earlier runs removed, {{freed}} freed ({{archived}} of logs and small files kept in .prism/state/scratch-archive/).
+scratch_oversized: Scratch folder {{folder}} holds {{size}} (limit {{limit}}). Scratch is for logs and small temporary files; build output and dependency caches belong in the worktree's normal build directory, which is removed with the worktree. It is deleted when this subject finishes (a small residue of logs is archived).
 prompts_populated_at_start: These prompt and role files were missing or empty and were written from the factory defaults when the run started: {{files}}
 wait_until_time: until {{time}}
 wait_until_unknown: until it is available again (reset time unknown; next check {{next_check}})

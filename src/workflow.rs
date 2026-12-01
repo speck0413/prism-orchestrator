@@ -697,23 +697,36 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::fs_util::atomic_write(path, bytes)
 }
 
-/// Write every factory template file the workspace lacks (missing or empty) and upgrade files
-/// that are an untouched older factory version (reported through
-/// [`crate::factory_files::take_upgraded`]). Files the user edited are never touched. Returns
-/// the workspace-relative files written.
+/// Keep the workspace's workflow template folders in step with the factory: untouched factory
+/// copies left by older versions are removed (reported through
+/// [`crate::factory_files::take_pruned`]; a project's test runner would otherwise collect their
+/// files), and for a folder that stays (the user created or edited it) missing files are
+/// completed and untouched older files upgraded (reported through
+/// [`crate::factory_files::take_upgraded`]). A template the workspace has no folder for is read
+/// from the binary and nothing is written. Returns the workspace-relative files written.
 pub fn ensure_files(workspace_root: &Path) -> Vec<String> {
+    let templates: Vec<(&str, &[u8])> = factory::FACTORY_WORKFLOW_FILES
+        .iter()
+        .filter(|(path, _)| path.contains('/'))
+        .map(|(p, b)| (*p, *b))
+        .collect();
+    crate::factory_files::prune_untouched(workspace_root, WORKFLOWS_REL_DIR, &templates);
     crate::factory_files::sync_all(
         workspace_root,
-        factory::FACTORY_WORKFLOW_FILES
+        templates
             .iter()
-            .filter(|(path, _)| path.contains('/'))
+            .filter(|(path, _)| {
+                path.split_once('/').is_some_and(|(folder, _)| {
+                    workspace_root.join(WORKFLOWS_REL_DIR).join(folder).is_dir()
+                })
+            })
             .map(|(path, bytes)| (format!("{WORKFLOWS_REL_DIR}/{path}"), *bytes)),
     )
     .0
 }
 
-/// Make the workspace folder of factory template `id` identical to the factory default. Returns
-/// false when `id` is not a factory template.
+/// Give factory template `id` back to the binary: remove the workspace folder (a customised
+/// copy) so the factory one is used. Returns false when `id` is not a factory template.
 pub fn restore(workspace_root: &Path, id: &str) -> std::io::Result<bool> {
     let Some(files) = factory_groups().remove(id) else {
         return Ok(false);
@@ -722,6 +735,21 @@ pub fn restore(workspace_root: &Path, id: &str) -> std::io::Result<bool> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
     }
+    let mut store = crate::factory_files::Store::load(workspace_root);
+    for (path, _) in &files {
+        store.forget(&format!("{WORKFLOWS_REL_DIR}/{id}/{path}"));
+    }
+    store.save();
+    Ok(true)
+}
+
+/// Copy factory template `id` into the workspace as a starting point for editing (recorded, so
+/// it counts as untouched until edited). Returns false for a non-factory id.
+pub fn materialize(workspace_root: &Path, id: &str) -> std::io::Result<bool> {
+    let Some(files) = factory_groups().remove(id) else {
+        return Ok(false);
+    };
+    let dir = workspace_root.join(WORKFLOWS_REL_DIR).join(id);
     for (path, bytes) in &files {
         write_bytes(&dir.join(path), bytes)?;
     }

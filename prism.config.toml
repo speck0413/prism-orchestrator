@@ -188,6 +188,12 @@ resume_max_context_tokens = 150000
 # Timeout (seconds) of one gate, setup or prerequisite command. Unset = 300. The environment
 # variable PRISM_CMD_TIMEOUT_SECS overrides it.
 # command_timeout_secs = 900
+# Scratch folders ($PRISM_SCRATCH, .prism/state/scratch/<ticket>) are deleted when their ticket,
+# milestone check or planner subject is finished, and swept at run start (and by `prism clean`).
+# This much (bytes, logs first) is kept in .prism/state/scratch-archive/<name>/ for debugging.
+# scratch_keep_bytes = 1048576
+# A scratch folder larger than this (bytes) at the end of a dispatch raises a board note. 0 = off.
+# scratch_warn_bytes = 2147483648
 
 # =============================================================================
 # Agents: which harness + model runs each role, and what takes over when it runs out

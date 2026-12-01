@@ -705,16 +705,18 @@ fn user_templates_win_over_workspace_and_factory_and_workspace_over_factory() {
         Origin::Factory
     );
 
-    // The workspace is populated like prompts: missing files are written, edits are kept.
-    let written = workflow::ensure_files(&repo);
-    assert!(written
-        .iter()
-        .any(|f| f == ".prism/workflows/prism-e2e/workflow.toml"));
+    // Nothing is written into the workspace; an untouched copy (an older PRISM wrote them) is
+    // removed, an edit is kept.
     assert!(workflow::ensure_files(&repo).is_empty());
+    assert!(!repo.join(".prism/workflows").exists());
+    workflow::materialize(&repo, "prism-e2e").unwrap();
     assert_eq!(
         workflow::status(&repo, Some(&user_dir), "prism-e2e"),
         "default"
     );
+    assert!(workflow::ensure_files(&repo).is_empty());
+    assert!(!repo.join(".prism/workflows").exists());
+    workflow::materialize(&repo, "prism-e2e").unwrap();
     let toml_path = repo.join(".prism/workflows/prism-e2e/workflow.toml");
     let text = fs::read_to_string(&toml_path).unwrap();
     fs::write(
@@ -746,9 +748,9 @@ fn user_templates_win_over_workspace_and_factory_and_workspace_over_factory() {
     assert_eq!(registry.get("prism-e2e").unwrap().spec.name, "Theirs");
     assert_eq!(id(&registry), Origin::User);
 
-    // Restore puts the factory text back.
+    // Restore gives the folder back to the binary.
     assert!(workflow::restore(&repo, "prism-e2e").unwrap());
-    assert_eq!(workflow::status(&repo, None, "prism-e2e"), "default");
+    assert_eq!(workflow::status(&repo, None, "prism-e2e"), "factory");
     assert!(!workflow::restore(&repo, "not-factory").unwrap());
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_dir_all(&user_dir);

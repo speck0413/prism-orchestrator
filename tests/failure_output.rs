@@ -282,7 +282,8 @@ fn every_dispatch_gets_a_scratch_folder_outside_the_worktree_and_the_prompt_says
         &[("T01", &[])],
         None,
     );
-    let seen: Arc<Mutex<Vec<(String, String, std::path::PathBuf)>>> = Arc::default();
+    type Dispatch = (String, String, std::path::PathBuf, bool);
+    let seen: Arc<Mutex<Vec<Dispatch>>> = Arc::default();
     let seen_c = Arc::clone(&seen);
     let harness = FakeHarness::new(
         "opencode",
@@ -291,6 +292,7 @@ fn every_dispatch_gets_a_scratch_folder_outside_the_worktree_and_the_prompt_says
                 env_val(inv, "PRISM_SCRATCH"),
                 inv.prompt.clone(),
                 inv.working_dir.clone(),
+                Path::new(&env_val(inv, "PRISM_SCRATCH")).is_dir(),
             ));
             advance("ok")
         }),
@@ -298,10 +300,10 @@ fn every_dispatch_gets_a_scratch_folder_outside_the_worktree_and_the_prompt_says
     run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
     let seen = seen.lock().unwrap();
     assert!(!seen.is_empty());
-    for (scratch, prompt, worktree) in seen.iter() {
+    for (scratch, prompt, worktree, existed) in seen.iter() {
         let scratch = Path::new(scratch);
         assert!(scratch.ends_with(".prism/state/scratch/T01"), "{scratch:?}");
-        assert!(scratch.is_dir(), "created for the agent");
+        assert!(existed, "created for the agent");
         assert!(!scratch.starts_with(worktree), "outside the worktree");
         assert!(prompt.contains("$PRISM_SCRATCH"), "{prompt}");
         assert!(
@@ -310,6 +312,9 @@ fn every_dispatch_gets_a_scratch_folder_outside_the_worktree_and_the_prompt_says
         );
     }
     // Never tracked: the state folder is ignored.
+    // (The folder itself is deleted when the ticket is verified.)
+    assert!(!repo.join(".prism/state/scratch/T01").exists());
+    fs::create_dir_all(repo.join(".prism/state/scratch/T01")).unwrap();
     fs::write(repo.join(".prism/state/scratch/T01/build.log"), "log").unwrap();
     assert!(
         !run_git(&repo, &["status", "--porcelain"]).contains("scratch"),

@@ -91,12 +91,21 @@ pub enum PlanAction {
         #[serde(default)]
         inherit_work: Option<String>,
         into: Vec<NewTicketSpec>,
+        /// Existing tickets (other than the one split) that must also wait for every
+        /// replacement: the replacements are their prerequisites.
+        #[serde(default)]
+        prerequisite_for: Vec<String>,
     },
     /// Append tickets to a milestone (fixes for a failed end-to-end check).
     AddTickets {
         #[serde(default)]
         milestone_id: Option<String>,
         tickets: Vec<NewTicketSpec>,
+        /// Existing tickets that must wait for every added ticket: PRISM adds the new ids to
+        /// their `depends_on` (rejecting a cycle), so they are not dispatched before the new
+        /// tickets are verified.
+        #[serde(default)]
+        prerequisite_for: Vec<String>,
     },
     /// Hand the subject to a human.
     EscalateHuman { reason: String },
@@ -544,6 +553,83 @@ fn effect(subject: &str, kind: BoardKind, body: String) -> PlanEffect {
     }
 }
 
+/// True when `from` depends on `target`, directly or through other tickets.
+fn depends_on_transitively(dag: &TicketDag, from: &str, target: &str) -> bool {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut stack = vec![from];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(ticket) = dag.tickets.iter().find(|t| t.id == id) else {
+            continue;
+        };
+        for dep in &ticket.depends_on {
+            if dep == target {
+                return true;
+            }
+            stack.push(dep.as_str());
+        }
+    }
+    false
+}
+
+/// Make the new tickets `new_ids` prerequisites of the existing tickets `targets`: their ids go
+/// into the targets' `depends_on`, so a target is not dispatched before they are verified. Rejects
+/// an unknown or finished target, a target created by the same action and a cycle.
+fn wire_prerequisites(
+    dag: &mut TicketDag,
+    new_ids: &[String],
+    targets: &[String],
+    effects: &mut Vec<PlanEffect>,
+) -> Result<(), String> {
+    for target in dedup(clean_list(targets)) {
+        let status = dag
+            .tickets
+            .iter()
+            .find(|t| t.id == target)
+            .map(|t| t.status)
+            .ok_or_else(|| ptext("prerequisite_for_unknown", &[("ticket_id", target.clone())]))?;
+        if new_ids.contains(&target) {
+            return Err(ptext("prerequisite_for_new", &[("ticket_id", target)]));
+        }
+        if status.is_done() {
+            return Err(ptext(
+                "prerequisite_for_done",
+                &[
+                    ("ticket_id", target),
+                    ("status", status.as_str().to_string()),
+                ],
+            ));
+        }
+        for id in new_ids {
+            if depends_on_transitively(dag, id, &target) {
+                return Err(ptext(
+                    "prerequisite_cycle",
+                    &[("ticket_id", target), ("new_id", id.clone())],
+                ));
+            }
+        }
+        if let Some(ticket) = dag.tickets.iter_mut().find(|t| t.id == target) {
+            let mut deps = std::mem::take(&mut ticket.depends_on);
+            deps.extend(new_ids.iter().cloned());
+            ticket.depends_on = dedup(deps);
+        }
+        effects.push(effect(
+            &target,
+            BoardKind::Decision,
+            ptext(
+                "planner_made_prerequisite",
+                &[
+                    ("ticket_id", target.clone()),
+                    ("new_ids", new_ids.join(", ")),
+                ],
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn milestone_of<'a>(dag: &'a TicketDag, milestone_id: &str) -> Option<&'a ReleaseMilestone> {
     dag.milestones.iter().find(|m| m.id == milestone_id)
 }
@@ -569,6 +655,8 @@ pub fn apply_plan(
     let mut reserved: HashSet<String> = HashSet::new();
     // Tickets this plan already amended: `amend` requeues a blocked ticket itself.
     let mut amended: HashSet<String> = HashSet::new();
+    // Tickets the plan created (split replacements and added tickets).
+    let mut added_ids: Vec<String> = Vec::new();
 
     for action in &plan.actions {
         match action {
@@ -679,6 +767,7 @@ pub fn apply_plan(
                 ticket_id,
                 inherit_work,
                 into,
+                prerequisite_for,
             } => {
                 let original = dag
                     .tickets
@@ -828,6 +917,8 @@ pub fn apply_plan(
                         ));
                     }
                 }
+                wire_prerequisites(dag, &new_ids, prerequisite_for, &mut outcome.effects)?;
+                added_ids.extend(new_ids.iter().cloned());
                 outcome.splits.push(SplitGitOp {
                     original_ticket: ticket_id.clone(),
                     inherit_into: inherit_work.clone(),
@@ -884,6 +975,7 @@ pub fn apply_plan(
             PlanAction::AddTickets {
                 milestone_id,
                 tickets,
+                prerequisite_for,
             } => {
                 let milestone_id = match (milestone_id.as_deref(), subject) {
                     (Some(id), _) if !id.trim().is_empty() => id.trim().to_string(),
@@ -966,6 +1058,8 @@ pub fn apply_plan(
                     // New work invalidates an earlier pass.
                     milestone.vision_e2e_passed = false;
                 }
+                wire_prerequisites(dag, &new_ids, prerequisite_for, &mut outcome.effects)?;
+                added_ids.extend(new_ids.iter().cloned());
                 rs.milestones_completed.retain(|m| m != &milestone_id);
                 rs.pending_milestone_replans
                     .retain(|r| r.milestone_id != milestone_id);
@@ -1020,6 +1114,35 @@ pub fn apply_plan(
                 if dag.tickets.len() <= tickets_before {
                     return Err(ptext("base_needs_fix", &[("command", command.to_string())]));
                 }
+            }
+        }
+    }
+
+    // A ticket subject that stays in play (resumed, amended or untouched) while the plan adds
+    // tickets it does not wait for would be dispatched before they merge: say so on the board.
+    if let (PlanSubject::Ticket(id), None) = (subject, outcome.escalate_human.as_ref()) {
+        if let Some(ticket) = dag.tickets.iter().find(|t| &t.id == id) {
+            let unwired: Vec<String> = added_ids
+                .iter()
+                .filter(|new_id| {
+                    !ticket.depends_on.contains(new_id)
+                        && !dag
+                            .tickets
+                            .iter()
+                            .find(|t| &t.id == *new_id)
+                            .is_some_and(|t| t.depends_on.contains(id))
+                })
+                .cloned()
+                .collect();
+            if !ticket.status.is_done() && !unwired.is_empty() {
+                outcome.effects.push(effect(
+                    id,
+                    BoardKind::Decision,
+                    ptext(
+                        "prerequisites_not_wired",
+                        &[("ticket_id", id.clone()), ("new_ids", unwired.join(", "))],
+                    ),
+                ));
             }
         }
     }

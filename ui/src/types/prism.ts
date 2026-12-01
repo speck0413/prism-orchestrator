@@ -141,6 +141,8 @@ export interface RunnerConfig {
   max_usage_wait_secs?: number;
   limit_cross_check?: AgentPair | null;
   command_timeout_secs?: number | null;
+  scratch_keep_bytes?: number;
+  scratch_warn_bytes?: number;
 }
 
 export interface PlanningConfig {

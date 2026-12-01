@@ -361,6 +361,24 @@ pub struct RunnerConfig {
     /// the plan's `conventions.app_smoke` (the scaffold's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_smoke: Option<String>,
+    /// Residue kept from a finished scratch folder (`$PRISM_SCRATCH`) in
+    /// `.prism/state/scratch-archive/<name>/` for debugging: files up to this many bytes in
+    /// total, logs first (newest first). The rest of the folder is deleted when its ticket,
+    /// milestone check or planner subject is finished. Default 1 MiB.
+    #[serde(default = "default_scratch_keep_bytes")]
+    pub scratch_keep_bytes: u64,
+    /// A scratch folder larger than this at the end of a dispatch raises a board note for its
+    /// ticket (build output belongs in the worktree, not in scratch). 0 disables. Default 2 GiB.
+    #[serde(default = "default_scratch_warn_bytes")]
+    pub scratch_warn_bytes: u64,
+}
+
+fn default_scratch_keep_bytes() -> u64 {
+    crate::scratch::DEFAULT_KEEP_BYTES
+}
+
+fn default_scratch_warn_bytes() -> u64 {
+    crate::scratch::DEFAULT_WARN_BYTES
 }
 
 /// `[runner].session_reuse`.
@@ -408,6 +426,8 @@ impl Default for RunnerConfig {
             e2e_forbidden_patterns: Vec::new(),
             e2e_test_globs: Vec::new(),
             app_smoke: None,
+            scratch_keep_bytes: default_scratch_keep_bytes(),
+            scratch_warn_bytes: default_scratch_warn_bytes(),
         }
     }
 }

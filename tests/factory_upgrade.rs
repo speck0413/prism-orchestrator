@@ -51,8 +51,8 @@ fn writing_a_factory_file_records_the_hash_of_what_was_written() {
     );
     assert_eq!(status_of(&root, FRAME), "default");
     // Scaffold and workflow files are recorded too.
-    scaffold::ensure_files(&root);
-    workflow::ensure_files(&root);
+    scaffold::materialize(&root, "rust-cli").unwrap();
+    workflow::materialize(&root, "prism-tdd").unwrap();
     let record: std::collections::BTreeMap<String, String> = serde_json::from_str(
         &fs::read_to_string(root.join(".prism/state/factory-hashes.json")).unwrap(),
     )
@@ -160,8 +160,8 @@ fn without_a_record_only_a_known_prior_factory_version_counts_as_untouched() {
 #[test]
 fn scaffold_and_workflow_files_are_upgraded_the_same_way() {
     let root = temp_dir("fu-folders");
-    scaffold::ensure_files(&root);
-    workflow::ensure_files(&root);
+    scaffold::materialize(&root, "rust-cli").unwrap();
+    workflow::materialize(&root, "prism-tdd").unwrap();
     let sc = ".prism/scaffolds/rust-cli/guide.md";
     let wf = ".prism/workflows/prism-tdd/README.md";
     assert_eq!(scaffold::status(&root, "rust-cli"), "default");
@@ -171,6 +171,10 @@ fn scaffold_and_workflow_files_are_upgraded_the_same_way() {
     assert_eq!(scaffold::status(&root, "rust-cli"), "outdated");
     assert_eq!(workflow::status(&root, None, "prism-tdd"), "outdated");
 
+    // Untouched folders are removed rather than upgraded; they are upgraded only once the user
+    // keeps them by editing a file.
+    write(&root, ".prism/scaffolds/rust-cli/extra-note.md", "mine\n");
+    write(&root, ".prism/workflows/prism-tdd/extra-note.md", "mine\n");
     scaffold::ensure_files(&root);
     workflow::ensure_files(&root);
     assert_ne!(
@@ -181,8 +185,6 @@ fn scaffold_and_workflow_files_are_upgraded_the_same_way() {
         fs::read_to_string(root.join(wf)).unwrap(),
         "old workflow readme\n"
     );
-    assert_eq!(scaffold::status(&root, "rust-cli"), "default");
-    assert_eq!(workflow::status(&root, None, "prism-tdd"), "default");
     let mut upgraded = factory_files::take_upgraded(&root);
     upgraded.sort();
     assert_eq!(upgraded, vec![sc.to_string(), wf.to_string()]);
@@ -190,6 +192,7 @@ fn scaffold_and_workflow_files_are_upgraded_the_same_way() {
     // An edited scaffold file is kept and the folder reads as modified.
     older_prism_wrote(&root, sc, "old scaffold guide\n");
     write(&root, sc, "edited by me\n");
+    let _ = fs::remove_file(root.join(".prism/scaffolds/rust-cli/extra-note.md"));
     scaffold::ensure_files(&root);
     assert_eq!(fs::read_to_string(root.join(sc)).unwrap(), "edited by me\n");
     assert_eq!(scaffold::status(&root, "rust-cli"), "modified");
@@ -254,4 +257,80 @@ fn restoring_a_file_records_it_as_written_by_prism() {
         Some(factory_files::hash_bytes(def.default.as_bytes()).as_str())
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_run_writes_no_template_folders_and_removes_untouched_copies_but_keeps_edited_ones() {
+    let repo = init_workspace(
+        "fu-prune",
+        &Cfg::default(),
+        "implement",
+        &[("T01", &[])],
+        None,
+    );
+    // A fresh workspace gets no template folders.
+    let harness = FakeHarness::always_advance("opencode");
+    run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    assert!(!repo.join(".prism/scaffolds").exists());
+    assert!(!repo.join(".prism/workflows").exists());
+
+    // An older PRISM wrote every template (a spec file the project's test runner would collect).
+    scaffold::materialize(&repo, "rust-cli").unwrap();
+    scaffold::materialize(&repo, "typescript-web-app").unwrap();
+    workflow::materialize(&repo, "prism-tdd").unwrap();
+    workflow::materialize(&repo, "prism-e2e").unwrap();
+    // The user edited one scaffold and kept an old untouched version of one workflow file.
+    let edited = ".prism/scaffolds/rust-cli/guide.md";
+    write(&repo, edited, "my guide\n");
+    let old = ".prism/workflows/prism-tdd/README.md";
+    older_prism_wrote(&repo, old, "old workflow readme\n");
+    let spec_copy = repo.join(".prism/scaffolds/typescript-web-app");
+    assert!(spec_copy.is_dir());
+
+    let done = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    assert!(!spec_copy.exists(), "untouched factory copy removed");
+    assert!(!repo.join(".prism/workflows/prism-tdd").exists());
+    assert!(!repo.join(".prism/workflows/prism-e2e").exists());
+    assert_eq!(
+        fs::read_to_string(repo.join(edited)).unwrap(),
+        "my guide\n",
+        "an edited template is kept"
+    );
+    assert!(repo
+        .join(".prism/scaffolds/rust-cli/scaffold.toml")
+        .is_file());
+    assert!(
+        done.events
+            .iter()
+            .any(|e| e.message.contains("untouched copies")
+                && e.message.contains(".prism/scaffolds/typescript-web-app")
+                && e.message.contains(".prism/workflows/prism-tdd")
+                && !e.message.contains(".prism/scaffolds/rust-cli")),
+        "{:?}",
+        done.events.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+    // The factory templates are still used from the binary.
+    assert_eq!(scaffold::status(&repo, "typescript-web-app"), "factory");
+    assert!(scaffold::registry(&repo).get("typescript-web-app").is_ok());
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn init_reports_the_removed_template_copies() {
+    let repo = init_workspace(
+        "fu-init",
+        &Cfg::default(),
+        "implement",
+        &[("T01", &[])],
+        None,
+    );
+    scaffold::materialize(&repo, "rust-cli").unwrap();
+    let out = run_cli(["init"], &repo).unwrap();
+    assert!(
+        out.contains("Removed untouched factory template copies"),
+        "{out}"
+    );
+    assert!(out.contains(".prism/scaffolds/rust-cli"), "{out}");
+    assert!(!repo.join(".prism/scaffolds").exists());
+    let _ = fs::remove_dir_all(&repo);
 }
