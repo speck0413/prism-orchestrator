@@ -600,11 +600,14 @@ fn dag_validate_with_policy_rejects_disallowed_or_unavailable_models() {
             owned_paths: Vec::new(),
             gate_commands: Vec::new(),
             requires: Vec::new(),
+            kind: Default::default(),
+            integrates: Vec::new(),
         }],
         milestones: vec![],
         conventions: Default::default(),
         prerequisites: Vec::new(),
         ignore_patterns: Vec::new(),
+        scaffold: None,
         setup_commands: Vec::new(),
     };
 

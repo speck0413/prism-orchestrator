@@ -133,6 +133,7 @@ command_palette_shortcuts = ["Ctrl+P"]
 orthogonal_gantt_connectors = true
 
 [runner]
+max_human_wait_secs = 0
 {runner}
 
 [state_machines.planning]
@@ -319,6 +320,7 @@ fn advance_with(summary: &str) -> Result<Reply, HarnessError> {
     Ok(Reply {
         text: String::new(),
         signal: AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: summary.into(),
             notes: None,
@@ -366,6 +368,7 @@ fn plan(plan_json: serde_json::Value) -> Result<Reply, HarnessError> {
             serde_json::to_string_pretty(&plan_json).unwrap()
         ),
         signal: AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "plan ready".into(),
             notes: None,
@@ -453,8 +456,19 @@ impl FakeCommands {
 
 impl CommandRunner for FakeCommands {
     fn run_command(&self, command: &str, working_dir: &Path) -> CommandExecutionLog {
-        let code = (self.exit)(command, working_dir);
+        // The clean integration checkout PRISM makes to tell a broken base from a broken slice
+        // is healthy here and does not count as a run.
+        let base_check = working_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("basecheck-"));
+        let code = if base_check {
+            0
+        } else {
+            (self.exit)(command, working_dir)
+        };
         CommandExecutionLog {
+            timed_out_after_secs: None,
             command: command.to_string(),
             exit_code: Some(code),
             success: code == 0,
@@ -920,8 +934,8 @@ fn sessions_5_planner_amend_split_and_a_recreated_worktree_start_fresh_but_resum
             ("planner", _) => plan(serde_json::json!({
                 "rationale": "two slices",
                 "actions": [{"action": "split", "ticket_id": "T01", "inherit_work": "T01a", "into": [
-                    {"id": "T01a", "title": "A", "description": "a"},
-                    {"id": "T01b", "title": "B", "description": "b"}
+                    {"id": "T01a", "title": "A", "description": "a", "acceptance_criteria": ["it works"]},
+                    {"id": "T01b", "title": "B", "description": "b", "acceptance_criteria": ["it works"]}
                 ]}]
             })),
             ("implement", "T01") => escalate("too large"),

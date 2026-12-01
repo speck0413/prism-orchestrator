@@ -1,0 +1,8 @@
+[package]
+name = "{{project_slug}}"
+version = "0.1.0"
+edition = "2021"
+description = "{{project_slug}}"
+
+[lib]
+path = "src/lib.rs"

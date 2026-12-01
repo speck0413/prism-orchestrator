@@ -1,0 +1,51 @@
+id = "rust-cli"
+name = "Rust command-line app"
+description = "A Rust binary with a thin main, a library crate with a command table, and end-to-end tests that run the real binary."
+languages = ["rust"]
+project_types = ["cli_script"]
+size = "small"
+
+post_commands = ["cargo generate-lockfile"]
+gate_commands = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets -- -D warnings",
+  "cargo test",
+]
+setup_commands = []
+ignore_patterns = ["/target"]
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the project; its slug names the crate and the binary"
+
+[[prerequisites]]
+name = "cargo"
+check = "cargo --version"
+install_hint = "Install Rust from https://rustup.rs (run the installer, then open a new terminal)."
+
+[[prerequisites]]
+name = "rustfmt-clippy"
+check = "cargo fmt --version && cargo clippy --version"
+install_hint = "Run `rustup component add rustfmt clippy` in a terminal."
+
+[conventions]
+source_roots = ["src", "tests"]
+module_naming = "One command per file src/commands/<name>.rs (snake_case), registered in the table in src/commands/mod.rs; logic that is not a command goes in its own module of src/lib.rs."
+test_location = "tests/"
+test_naming = "tests/<command>.rs: end-to-end tests that run the real binary and check stdout, stderr and the exit code."
+entry_points = ["src/main.rs", "src/lib.rs"]
+shared_files = ["src/lib.rs", "src/commands/mod.rs", "Cargo.toml"]
+registration_points = ["src/commands/mod.rs"]
+
+[launch.stable]
+command = "cargo"
+args = ["run", "--quiet", "--", "version"]
+cwd = "."
+description = "Run the binary's version command"
+
+[launch.experimental]
+command = "cargo"
+args = ["run", "--quiet", "--", "version"]
+cwd = "."
+description = "Run the binary's version command on the current work"

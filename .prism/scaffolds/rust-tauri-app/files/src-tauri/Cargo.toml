@@ -1,0 +1,17 @@
+[package]
+name = "{{project_slug}}-app"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "{{project_slug}}-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.0", features = [] }
+serde_json = "1"
+{{project_slug}}-core = { path = "../crates/core" }
+{{project_slug}}-registry = { path = "../crates/registry" }

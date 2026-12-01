@@ -442,7 +442,7 @@ pub enum HarnessError {
         #[source]
         source: std::io::Error,
     },
-    #[error("harness '{binary}' exited with non-zero status ({exit_code:?}): {stderr}")]
+    #[error("harness '{binary}' failed ({}): {stderr}", crate::runner::exit_text(*exit_code))]
     NonZeroExit {
         binary: String,
         exit_code: Option<i32>,
@@ -640,7 +640,10 @@ impl CurlHttpProbeClient {
             return Err(HarnessError::HttpProbeFailed {
                 url: url.to_string(),
                 reason: if stderr.is_empty() {
-                    format!("curl exited with status {:?}", output.status.code())
+                    format!(
+                        "curl failed ({})",
+                        crate::runner::exit_text(output.status.code())
+                    )
                 } else {
                     stderr
                 },
@@ -1075,8 +1078,8 @@ impl CliHarnessAdapter {
             Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
                 cli_err = Some(format!(
-                    "exited with status {:?}{}",
-                    output.status.code(),
+                    "failed ({}){}",
+                    crate::runner::exit_text(output.status.code()),
                     if stderr.is_empty() {
                         String::new()
                     } else {
@@ -2598,6 +2601,7 @@ mod tests {
         assert_eq!(
             sig,
             AgentSignal::Advance {
+                setup_commands_add: Vec::new(),
                 target_state: None,
                 summary: "All tests green".into(),
                 notes: None,

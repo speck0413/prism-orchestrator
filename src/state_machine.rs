@@ -89,7 +89,7 @@ pub struct StateDefinition {
     #[serde(default)]
     pub agent_spec: Option<String>,
     /// Optional deterministic commands (tests/linters) Rust must execute before allowing forward transition.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::cmdspec::de_commands")]
     pub required_commands: Vec<String>,
     /// Optional model alias/ID that runs this state instead of the ticket's assigned model
     /// (e.g. `"planning"` so a stronger model gatekeeps `perform_qa` while the ticket's model implements).
@@ -102,7 +102,11 @@ pub struct StateDefinition {
     pub role: Option<StateRole>,
     /// Commands Rust runs before accepting an `Advance` out of this state that must exit NON-zero
     /// (used on the test-author state to prove the new tests really fail before implementation).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::cmdspec::de_commands"
+    )]
     pub required_failing_commands: Vec<String>,
     /// `agent` | `commands` | `human_gate`. Default: `agent` when `agent_spec` is set, else
     /// `human_gate`.
@@ -153,6 +157,9 @@ pub enum StateRole {
     Qa,
     /// Milestone-only end-to-end verification, never run per slice (legacy ID `vision_e2e`).
     MilestoneE2e,
+    /// Implements an integration slice (wires finished components into the shell). Optional: it
+    /// uses the implement agent unless `[roles.integrate]` says otherwise.
+    Integrate,
     /// Any other role name.
     Custom(String),
 }
@@ -164,6 +171,7 @@ impl StateRole {
             StateRole::Implement => "implement",
             StateRole::Qa => "qa",
             StateRole::MilestoneE2e => "milestone_e2e",
+            StateRole::Integrate => "integrate",
             StateRole::Custom(name) => name.as_str(),
         }
     }
@@ -175,6 +183,7 @@ impl StateRole {
             "implement" => StateRole::Implement,
             "qa" => StateRole::Qa,
             "milestone_e2e" => StateRole::MilestoneE2e,
+            "integrate" => StateRole::Integrate,
             other => StateRole::Custom(other.to_string()),
         }
     }
@@ -278,7 +287,12 @@ impl StateDefinition {
         self.resumable.unwrap_or_else(|| {
             matches!(
                 self.effective_role(),
-                Some(StateRole::Implement | StateRole::Qa | StateRole::TestAuthor)
+                Some(
+                    StateRole::Implement
+                        | StateRole::Integrate
+                        | StateRole::Qa
+                        | StateRole::TestAuthor
+                )
             )
         })
     }
@@ -367,6 +381,12 @@ pub enum AgentSignal {
         /// decisions, traps). PRISM records it on the ticket board as a `comment`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notes: Option<String>,
+        /// Provisioning this slice added that every other worktree needs (a script that
+        /// downloads gitignored runtimes or models its tests use). PRISM validates each entry,
+        /// appends the accepted ones to the plan's `setup_commands` when the ticket merges and
+        /// re-runs setup in open worktrees. See `shared/output-format`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        setup_commands_add: Vec<String>,
     },
     /// Request to move backward to an earlier state to fix a failure or root cause.
     /// If `target_state` is omitted/empty, regresses to the immediately preceding state.
@@ -394,6 +414,11 @@ pub enum AgentSignal {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notes: Option<String>,
+        /// `"environment"` when the machine is the problem (a tool not installed, permission
+        /// denied, no display, a hang): the ticket goes straight to a person as an
+        /// `environment_blocker`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
     },
 }
 
@@ -784,6 +809,7 @@ mod tests {
         // Cannot skip make_it_green directly to perform_qa
         let err = sm
             .apply_signal(AgentSignal::Advance {
+                setup_commands_add: Vec::new(),
                 target_state: Some("perform_qa".into()),
                 summary: "try skip".into(),
                 notes: None,
@@ -793,12 +819,14 @@ mod tests {
 
         // Advance +1 -> make_it_green -> perform_qa
         sm.apply_signal(AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "tests written".into(),
             notes: None,
         })
         .unwrap();
         sm.apply_signal(AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "tests pass".into(),
             notes: None,
@@ -829,6 +857,7 @@ mod tests {
         assert!(sm.paused_escalation.is_some());
         let err = sm
             .apply_signal(AgentSignal::Advance {
+                setup_commands_add: Vec::new(),
                 target_state: None,
                 summary: "should fail while paused".into(),
                 notes: None,
@@ -838,6 +867,7 @@ mod tests {
 
         sm.clear_escalation();
         sm.apply_signal(AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "resumed after spec fix".into(),
             notes: None,

@@ -1,0 +1,187 @@
+.prism/agents/discovery-grill-me.md a255cb4e0f4394a4
+.prism/agents/e2e-implementer.md 0c09d63ff81489b0 0fa3e01bfe80d066 25b7ffc85d02921b
+.prism/agents/e2e-qa-reviewer.md 0d689ae36aea9ea7 367ce838fceaeac1 a5cd02d73a56bf6e
+.prism/agents/frontend-ui.md 384b6010b9657dc4 6197990951cc64b6 a7e9c5798518161b
+.prism/agents/implementer.md 2556576dbc48505c 5b55026f42937196 6c838f268a70af31 8668e068fcf1bc7b
+.prism/agents/qa-style-reviewer.md 149688a97ee17f1a 53dcdf611ab52a5d 5a9de167c9f8db8a a545ce2f501c5840 fd222256d7a3b6b3
+.prism/agents/slice-planner.md 1990bc8cbd20001e 213904092ba7e8ab 337493d59237104e 48e440ddc461cedf 4ec2a05c9250712f e0d248c7f135ae2f fb68e87f80eeff2e
+.prism/agents/spec-architect.md 1e37df13ecdc7d40 523cc64dcd272f5b 6facf7f57d9e2388 84c2d0da4d654cd5 96bb27859de774a7 bd5e3e860131442d e40cd88717ef9bf0 e55331c06d7e8f74
+.prism/agents/standup-demo.md 8ed6fe6fa51b99fa b09d301a284e31f0
+.prism/agents/tdd-author.md 01006688f2182825 77b0bf9d5d41bb42 9a04577082e1e90f beb6c178d1583e40
+.prism/agents/vision-e2e.md 063d3f9ca81b6481 2734696a46f5bba5 3f9a830b048f9668 578922c27fc77b31 ee0bf5c7b6ee53db
+.prism/prompts/README.md 170a0020bf6afdb8 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 6c4d6c0153b9ef01 78cc9a61cf801a4c e6bc50e74f19cd56
+.prism/prompts/board/human-assigned.md 6161f0b1fc56327f
+.prism/prompts/board/human-gate.md cc98001f4d77b971
+.prism/prompts/board/missing-prerequisite.md b48a52ef52531d1c
+.prism/prompts/board/records.md 2878f078d246c368 524d6363d5983300 7fe2eede25c0271b abc209601c4a0ccf dac34f70b4b4ac06
+.prism/prompts/bridge/markers.md 87bc30156cb81a92
+.prism/prompts/bridge/tool-call-repair.md 27afa8b64bc281a1
+.prism/prompts/bridge/tool-protocol.md 215025c362522772
+.prism/prompts/milestone/verify.md 21ef1809c10128a8 4e90dc8e118d8e1f f64a738e3ff6a05b
+.prism/prompts/notes/base-fixed.md 727a4ba657eafc50
+.prism/prompts/notes/check-failed.md 6e3ad94a301a749f
+.prism/prompts/notes/command-failed.md 4821347ea39546ff 9f7d9db6599e4a73 e2a337640f0cffcd
+.prism/prompts/notes/gate-approved.md ea5dc4dd3bcb6a9a
+.prism/prompts/notes/gate-rejected.md 5d28ae4d2e9cad60
+.prism/prompts/notes/harness-retry.md cbf9274c13cc0b00 fefc874cd9e1a08c
+.prism/prompts/notes/merge-conflict.md 50ea71f9785293f2 8a0092f0b7ae626e
+.prism/prompts/notes/merge-gate-failure.md 42f8f54d38e53e1f 73f16078f4db24ce
+.prism/prompts/notes/must-fail-refused.md cc27fe9ac23ab091 e92e8ac46cee7385
+.prism/prompts/notes/regress-first-step.md 7fb18ea3f5e871ce
+.prism/prompts/notes/regression-feedback.md 1695fbbac4e162a6
+.prism/prompts/notes/setup-commands-rejected.md 6fd5cec0724d3deb
+.prism/prompts/plan/area.md 0be8fb322d35cd75 620cc5404030ae3c 769d6a0e0d908527 7873d13f6a62ec7e 9220e0653d290100
+.prism/prompts/plan/chat.md 10e993e8144292fd
+.prism/prompts/plan/lint-messages.md 2db1d6697c5b431a 7249bbccce9b2da2 a4b81b0cb70c311d bf9881af071df6bb
+.prism/prompts/plan/merge-repair.md 2edb694eefae6c0c a8b370a2e7082be6 f46886f1dfb18e19
+.prism/prompts/plan/outline.md 593ac6a19e97fe38 611bb06c20d9ef87 70a8e5141830a0f2 cd1ad9dc6a999047 d4fd23b60c49dca8
+.prism/prompts/plan/repair.md 4c3748060ac6e299 87f2efb1ea1ed02c
+.prism/prompts/plan/signal-footer.md 31918b26fb71dbba
+.prism/prompts/plan/spec-conventions.md bc561b54e801c14d
+.prism/prompts/plan/spec-scaffold.md 6ac62b024865193b
+.prism/prompts/plan/spec-stack.md e7bec7566615c1f8
+.prism/prompts/planner/intervention.md 11351cad3d7d5135 35b8fa2f0b637e87 4993ac4a81290aba 8a1c2bdedb8700b6 fe8fb2ae947663e8
+.prism/prompts/planner/messages.md b848ccf61a471055 f5bb618582dbde2f f6a4f5f2410f7bf8
+.prism/prompts/planner/plan-summary.md e7baf331c72e5d58
+.prism/prompts/probe/cross-check.md 7fbf6228a427ac00
+.prism/prompts/probe/usage-probe.md 7fbf6228a427ac00
+.prism/prompts/reasons/base-broken.md 5d180fa4ea6ff735
+.prism/prompts/reasons/budget-stop.md c4ca58308150e524
+.prism/prompts/reasons/declared-deviation.md 9740a0b60eb0af05
+.prism/prompts/reasons/environment-blocker-detail.md f99ed0da4ad7192d
+.prism/prompts/reasons/environment-blocker.md 306c0319ff27e006
+.prism/prompts/reasons/merge-gate-failed.md b634170a554db4a7
+.prism/prompts/reasons/required-command-failed.md 0e92eb11928454d4 4baa6d46e1cda307 53c08c59e871b397
+.prism/prompts/reasons/rework-loop.md ffcc74cc47962500
+.prism/prompts/reasons/rounds-exhausted.md 87248e07664fecb3
+.prism/prompts/reasons/scaffold-failed.md cca2acd8810fa0fd
+.prism/prompts/reasons/setup-command-rejected.md 5dc59ca5fe559fcc
+.prism/prompts/reasons/setup-failed.md 4f509e69dda36b59 b1ef0bff09980c2f bfff2980cd0912d3
+.prism/prompts/reasons/step-cap.md 57a36f937c723fa6
+.prism/prompts/shared/board-labels.md 9d611e1dab541d80
+.prism/prompts/shared/deviation-markers.md f46331a11f695158
+.prism/prompts/shared/efficiency.md 197b9c46296a92cf 36466b5b9a5455cf
+.prism/prompts/shared/rules.md 27dca465c7ef078d 68203d2ac17fa5ec c242d948e31b4052 d9e7f2f5baedc5a2
+.prism/prompts/skill/prism-cli.md 205fd308e66f902a
+.prism/prompts/slice/frame.md 21505ce1c0eb5a75 55f81fa3072892d3 a4d986259ec047b2 b6daa0a44e64d909
+.prism/prompts/slice/resume.md 26418a67945bfbee 713a86222970b2f2 9ba07cbe128456b8
+.prism/scaffolds/README.md 727c49d9cbfaf822
+.prism/scaffolds/python-cli/files/pyproject.toml d7b77d7d78369534
+.prism/scaffolds/python-cli/files/tests/__init__.py 71c5b5f48d0ce26f
+.prism/scaffolds/python-cli/files/tests/test_cli.py 6e8809c72d5cc8fd
+.prism/scaffolds/python-cli/files/{{project_snake}}/__init__.py 79daf29dd0e8ab90
+.prism/scaffolds/python-cli/files/{{project_snake}}/__main__.py 0474d768aa03679b
+.prism/scaffolds/python-cli/files/{{project_snake}}/cli.py 5b8ff468b91e8085
+.prism/scaffolds/python-cli/files/{{project_snake}}/commands/__init__.py d24353f8d83ce37e
+.prism/scaffolds/python-cli/files/{{project_snake}}/commands/version.py d49d0fb2e31b25bf
+.prism/scaffolds/python-cli/guide.md c2e4481661323e91
+.prism/scaffolds/python-cli/scaffold.toml c336416f234edede
+.prism/scaffolds/python-library/files/pyproject.toml a10396eaa967adcc
+.prism/scaffolds/python-library/files/tests/__init__.py 71c5b5f48d0ce26f
+.prism/scaffolds/python-library/files/tests/test_public_api.py 63b16a16baed6582
+.prism/scaffolds/python-library/files/{{project_snake}}/__init__.py 54a8b6a656cfe8f6
+.prism/scaffolds/python-library/guide.md e5db9e5405c713a6
+.prism/scaffolds/python-library/scaffold.toml e2c5ac7e7e66355b
+.prism/scaffolds/rust-cli/files/Cargo.toml 669ca60aa0141a53
+.prism/scaffolds/rust-cli/files/src/commands/mod.rs 88ca42eb745d5f2c
+.prism/scaffolds/rust-cli/files/src/commands/version.rs ebd391befaaa5d38
+.prism/scaffolds/rust-cli/files/src/lib.rs a33e406bf2331183
+.prism/scaffolds/rust-cli/files/src/main.rs c9cf07623685a91d
+.prism/scaffolds/rust-cli/files/tests/cli.rs 0e4a1e36421d4c73
+.prism/scaffolds/rust-cli/guide.md c094026d4efa7af9
+.prism/scaffolds/rust-cli/scaffold.toml 6a87f0ce7422bd97
+.prism/scaffolds/rust-library/files/Cargo.toml 8bd0d55ad757d920
+.prism/scaffolds/rust-library/files/src/lib.rs deb38cd0a2e189f4
+.prism/scaffolds/rust-library/files/tests/public_api.rs 03110cd41426d63c
+.prism/scaffolds/rust-library/guide.md 0da30ff4ce0e29ce
+.prism/scaffolds/rust-library/scaffold.toml 2336bf57639af62e
+.prism/scaffolds/rust-tauri-app/files/Cargo.toml 147adbe995bae62c
+.prism/scaffolds/rust-tauri-app/files/crates/core/Cargo.toml 9c4cd27218f4aaaf
+.prism/scaffolds/rust-tauri-app/files/crates/core/src/lib.rs ba7bfbaa46988efe
+.prism/scaffolds/rust-tauri-app/files/crates/feature-{{area.slug}}/Cargo.toml 9dabfc838c507616
+.prism/scaffolds/rust-tauri-app/files/crates/feature-{{area.slug}}/src/lib.rs fb1e7b95a0cec064
+.prism/scaffolds/rust-tauri-app/files/crates/feature-{{area.slug}}/tests/ping.rs fa57aff22323b9a5
+.prism/scaffolds/rust-tauri-app/files/crates/registry/Cargo.toml ce7efc83c0c34668
+.prism/scaffolds/rust-tauri-app/files/crates/registry/src/lib.rs 72c372f68ef50eea
+.prism/scaffolds/rust-tauri-app/files/crates/registry/tests/registry.rs 891d412a7d0d90e6
+.prism/scaffolds/rust-tauri-app/files/e2e/app/native.ts 63b9ef6951edcc58
+.prism/scaffolds/rust-tauri-app/files/e2e/app/shell.spec.ts 7129f50d1bc8d81a
+.prism/scaffolds/rust-tauri-app/files/e2e/component/harness.spec.ts e331db4bafc2f592
+.prism/scaffolds/rust-tauri-app/files/e2e/component/support.ts bed46296963e4820
+.prism/scaffolds/rust-tauri-app/files/e2e/shell.spec.ts 2031d806d03a44f3
+.prism/scaffolds/rust-tauri-app/files/e2e/support.ts bed46296963e4820
+.prism/scaffolds/rust-tauri-app/files/harness.html fbc7f38c14c6d932
+.prism/scaffolds/rust-tauri-app/files/index.html 9debdd845891ec0c
+.prism/scaffolds/rust-tauri-app/files/package.json 344e4288babf09d7 d90f65631e08e862
+.prism/scaffolds/rust-tauri-app/files/playwright.app.config.ts bf078e7bf255ca8c
+.prism/scaffolds/rust-tauri-app/files/playwright.config.ts 787e3fd6e143a31c bad12301336ba63b
+.prism/scaffolds/rust-tauri-app/files/scripts/app-smoke.sh 0125f3b7b42094af
+.prism/scaffolds/rust-tauri-app/files/scripts/e2e-app.mjs 40c538f60f2cb6a0
+.prism/scaffolds/rust-tauri-app/files/src-tauri/Cargo.toml fc602e796b56e8fd
+.prism/scaffolds/rust-tauri-app/files/src-tauri/build.rs 95416c440195fa41
+.prism/scaffolds/rust-tauri-app/files/src-tauri/capabilities/default.json ff13d6253f52ca20
+.prism/scaffolds/rust-tauri-app/files/src-tauri/icons/icon.png 1d477c555472b889
+.prism/scaffolds/rust-tauri-app/files/src-tauri/src/main.rs a4d035b30e55a702 cf469bc79c673a99
+.prism/scaffolds/rust-tauri-app/files/src-tauri/tauri.conf.json 50e9536dbb4f76d6
+.prism/scaffolds/rust-tauri-app/files/tsconfig.json 14764c7738080733 a4491d173bd944c0
+.prism/scaffolds/rust-tauri-app/files/ui/src/api.ts feeb778210100d60
+.prism/scaffolds/rust-tauri-app/files/ui/src/feature.ts 5e7d610bc3d0b977
+.prism/scaffolds/rust-tauri-app/files/ui/src/features/{{area.slug}}/index.ts b1d0a265a2ad1658
+.prism/scaffolds/rust-tauri-app/files/ui/src/harness.ts 1f0f4a1208b16139
+.prism/scaffolds/rust-tauri-app/files/ui/src/main.ts 53f076e118668ac2
+.prism/scaffolds/rust-tauri-app/files/ui/src/registry.ts e5395f6459e59f10
+.prism/scaffolds/rust-tauri-app/files/vite.config.ts 7152cd95b6613983
+.prism/scaffolds/rust-tauri-app/guide.md ba673e1e002c4d62 e0be91d2913bf9a3 ecfa8a4f6aa99e83
+.prism/scaffolds/rust-tauri-app/scaffold.toml 3a47466ee00f0ccb 98f87c9a4cc44706 d91888f41b2625aa
+.prism/scaffolds/rust-tui/files/Cargo.toml bca56b377824ee8b
+.prism/scaffolds/rust-tui/files/src/app.rs b9960e0e6d0d1b57
+.prism/scaffolds/rust-tui/files/src/lib.rs dc3bd94f434d26c2
+.prism/scaffolds/rust-tui/files/src/main.rs 91642f2a00aeeb50
+.prism/scaffolds/rust-tui/files/src/screens/mod.rs f95f13e101205c5c
+.prism/scaffolds/rust-tui/files/src/screens/{{area.snake}}.rs 335e2026dd0a76be
+.prism/scaffolds/rust-tui/files/tests/headless.rs 46d0ab44b0051799
+.prism/scaffolds/rust-tui/files/tests/screens.rs a567d8f013b2aa2b
+.prism/scaffolds/rust-tui/guide.md 620bfbdd46790533
+.prism/scaffolds/rust-tui/scaffold.toml c15e779a89ea7ade
+.prism/scaffolds/typescript-web-app/files/e2e/shell.spec.ts e8d45f0a3c192b3d
+.prism/scaffolds/typescript-web-app/files/harness.html fbc7f38c14c6d932
+.prism/scaffolds/typescript-web-app/files/index.html 9debdd845891ec0c
+.prism/scaffolds/typescript-web-app/files/package.json faaa725a5d61e523
+.prism/scaffolds/typescript-web-app/files/playwright.config.ts bad12301336ba63b
+.prism/scaffolds/typescript-web-app/files/tsconfig.json a4491d173bd944c0
+.prism/scaffolds/typescript-web-app/files/ui/src/feature.ts 5e7d610bc3d0b977
+.prism/scaffolds/typescript-web-app/files/ui/src/features/{{area.slug}}/index.ts 7668d767ef6fdd50
+.prism/scaffolds/typescript-web-app/files/ui/src/harness.ts 1f0f4a1208b16139
+.prism/scaffolds/typescript-web-app/files/ui/src/main.ts 53f076e118668ac2
+.prism/scaffolds/typescript-web-app/files/ui/src/registry.ts e5395f6459e59f10
+.prism/scaffolds/typescript-web-app/files/vite.config.ts 7152cd95b6613983
+.prism/scaffolds/typescript-web-app/guide.md 18eb208e65cbfa06 5f1ceaf4060b08c6
+.prism/scaffolds/typescript-web-app/scaffold.toml b7de985e58bb62b5 d90a5d6b95bcccd3
+.prism/workflows/anthropic-feature-list/README.md d592131aaee779a6
+.prism/workflows/anthropic-feature-list/agents/feature-coder.md 9ea748073d6441b6 e7745a2cf3819eff
+.prism/workflows/anthropic-feature-list/workflow.toml e90bf75a1ca90555
+.prism/workflows/anthropic-generator-evaluator/README.md c89913116c85bcb7
+.prism/workflows/anthropic-generator-evaluator/agents/ge-evaluator.md 88805c0e71e87a41 ab197417931f200e
+.prism/workflows/anthropic-generator-evaluator/agents/ge-generator.md 4eb9a075ea0040ff 77b83018764317b6
+.prism/workflows/anthropic-generator-evaluator/workflow.toml cdab7d68117445ff
+.prism/workflows/classic-code-review/README.md 1481be6c4cc1ae6a
+.prism/workflows/classic-code-review/agents/classic-implement.md 349d21271fa5305e cf63b3aa62ca735b
+.prism/workflows/classic-code-review/agents/classic-reviewer.md 55ce8cb3c7561137 d7eb89fd033d4aec
+.prism/workflows/classic-code-review/workflow.toml 027f05b38b91bf76
+.prism/workflows/codex-review-loop/README.md d2ca7323652d5baf
+.prism/workflows/codex-review-loop/agents/codex-implement.md c6a8eb89a1b16522 fd12a0ae6eed81fb
+.prism/workflows/codex-review-loop/agents/codex-reviewer.md 34a1dbb68fe8422d 5693dc41c37a404a
+.prism/workflows/codex-review-loop/workflow.toml d46674a8fa2e07e7
+.prism/workflows/prism-e2e/README.md 7045ab14a7c3d110
+.prism/workflows/prism-e2e/workflow.toml 5346ee666a1722f1
+.prism/workflows/prism-tdd/README.md ce18c8a65b27a970
+.prism/workflows/prism-tdd/workflow.toml 81f3b9062e5b1e3b
+.prism/workflows/spec-driven/README.md 869ba2f97c79aa79
+.prism/workflows/spec-driven/agents/spec-converge.md 018a467b9ff155f0 881abbbdf49bd9fb
+.prism/workflows/spec-driven/agents/spec-implement.md 8d049cf0609e9d55 a95e8044471b6a1c
+.prism/workflows/spec-driven/agents/spec-plan.md 964bae6efdf3600a
+.prism/workflows/spec-driven/workflow.toml f90d2fc7a24cd7c1
+.prism/workflows/stripe-minions/README.md d5a7381cd5df004b
+.prism/workflows/stripe-minions/agents/minions-fix-ci.md 9af9140265dd4032 c014518f44352371
+.prism/workflows/stripe-minions/agents/minions-implement.md 465bec9ab1b00134 c16fe6cf458d77a1
+.prism/workflows/stripe-minions/workflow.toml 8503645d1dafa477

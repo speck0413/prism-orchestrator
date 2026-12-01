@@ -48,10 +48,11 @@ guardrails:
 {{/if}}
 {{> shared/rules}}{{> shared/efficiency}}
 output_format:
-End your final response with ONE single-line JSON AgentSignal on its own line, nothing after it. Valid signals for this step: {{#if can_regress}}`advance`, `regress`, `escalate_to_planning`{{else}}`advance`, `escalate_to_planning` (this is the first step: there is nothing to `regress` to){{/if}}.
+End your final response with ONE single-line JSON AgentSignal on its own line, nothing after it. Valid signals for this step: {{#if can_regress}}`advance`, `regress`, `escalate_to_planning`, `blocked`{{else}}`advance`, `escalate_to_planning`, `blocked` (this is the first step: there is nothing to `regress` to){{/if}}.
 - Done: {"signal": "advance", "summary": "what changed and which checks passed", "notes": "optional"}
 {{#if can_regress}}
 - Rework needed (back to `{{regress_target}}`): {"signal": "regress", "target_state": "{{regress_target}}", "reason": "specific actionable defects to fix"}
 {{/if}}
 - Cannot be done as written (spec gap, too large): {"signal": "escalate_to_planning", "reason": "what is missing or should be split"}
 `notes` (optional): what others cannot cheaply rediscover (API contracts, shared files, decisions, traps). Mid-work: `"$PRISM_BIN" board comment <ticket_id> "<text>"`.
+`setup_commands_add` (optional, `advance` only): commands every other worktree must run in setup, e.g. ["bash scripts/fetch-runtime.sh"] for gitignored runtimes/models your tests need (without it only your worktree passes). Each must run a committed script; no `sudo`, system packages or outside paths. Refusals come back as a note.

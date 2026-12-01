@@ -1,0 +1,57 @@
+id = "prism-tdd"
+name = "PRISM test-first"
+description = "A test author writes failing tests first, the implementer turns them green, QA gates, the milestone is verified end to end."
+best_for = "Libraries and logic-heavy code where the contract can be written down as tests before the code exists."
+test_strategy = "tdd"
+attribution_note = "PRISM's own test-first flow. Nothing is taken from an outside source."
+
+[source]
+title = "PRISM test-first flow"
+
+[roles]
+test_author = "fast"
+implement = "fast"
+qa = "planning"
+milestone_e2e = "planning"
+
+[[parameters]]
+name = "gate_commands"
+type = "commands"
+description = "Commands QA must see pass before a slice merges (tests, linters)."
+default_from = "gate_commands"
+optional = true
+
+[[parameters]]
+name = "test_command"
+type = "command"
+description = "A command that must FAIL after the test author is done (usually the test suite). Leave empty to skip the check."
+optional = true
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "make_it_red"
+role = "test_author"
+label = "Make it red (TDD)"
+agent_spec = ".prism/agents/tdd-author.md"
+required_failing_commands = ["{{test_command}}"]
+
+[[state_machines.implementation.states]]
+id = "make_it_green"
+role = "implement"
+label = "Make it green"
+agent_spec = ".prism/agents/implementer.md"
+
+[[state_machines.implementation.states]]
+id = "perform_qa"
+role = "qa"
+label = "Perform QA (Red-team + Linters)"
+agent_spec = ".prism/agents/qa-style-reviewer.md"
+required_commands = ["{{gate_commands}}"]
+
+[[state_machines.implementation.states]]
+id = "vision_e2e"
+role = "milestone_e2e"
+label = "Vision E2E & Stable release"
+agent_spec = ".prism/agents/vision-e2e.md"

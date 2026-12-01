@@ -101,7 +101,7 @@ pub struct Ticket {
     #[serde(default)]
     pub depends_on: Vec<String>,
     /// Architectural layers impacted by this thin vertical slice (for the Separation of Concerns Matrix).
-    /// Must include the output/UI/contract layer (never purely horizontal).
+    /// At least two distinct layers (never entirely inside one); reaching the output/UI/contract layer is preferred.
     pub layers_impacted: Vec<String>,
     /// Current state ID inside the Implementation State Machine.
     pub implementation_state: String,
@@ -124,12 +124,63 @@ pub struct Ticket {
     /// Checks this slice owns (planner-written). When present they replace the merge-gate
     /// state's `required_commands` for this ticket's review step; the full gate still runs
     /// before the merge and at the milestone.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::cmdspec::de_commands"
+    )]
     pub gate_commands: Vec<String>,
     /// Names of [`TicketDag::prerequisites`] this slice cannot be built without. While one is
     /// missing on this computer the ticket waits for the person instead of failing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    /// The part this slice plays in the plan's structure (see [`TicketKind`]).
+    #[serde(default, skip_serializing_if = "TicketKind::is_default")]
+    pub kind: TicketKind,
+    /// For an integration slice: IDs of the component slices it wires into the shell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub integrates: Vec<String>,
+}
+
+/// The part a slice plays in the plan's structure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketKind {
+    /// Creates the structure: module/crate layout, shell, registration points, test harnesses.
+    Skeleton,
+    /// Builds one capability or UI component in its own files, proved through its public surface.
+    Component,
+    /// Wires a batch of finished components into the shell and carries the end-to-end test.
+    Integration,
+    /// A thin end-to-end slice (the default; right for small projects).
+    #[default]
+    Vertical,
+}
+
+impl TicketKind {
+    pub fn is_default(&self) -> bool {
+        *self == TicketKind::Vertical
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TicketKind::Skeleton => "skeleton",
+            TicketKind::Component => "component",
+            TicketKind::Integration => "integration",
+            TicketKind::Vertical => "vertical",
+        }
+    }
+
+    /// Lenient parse of the planner's word (`integrate` and `shell` are accepted); unknown or
+    /// empty words give the default.
+    pub fn from_word(word: &str) -> Self {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "skeleton" | "walking_skeleton" => TicketKind::Skeleton,
+            "component" => TicketKind::Component,
+            "integration" | "integrate" => TicketKind::Integration,
+            _ => TicketKind::Vertical,
+        }
+    }
 }
 
 /// A tool that must already be installed on the computer.
@@ -142,6 +193,19 @@ pub struct Prerequisite {
     /// One plain sentence telling a non-developer how to get it.
     #[serde(default)]
     pub install_hint: String,
+}
+
+/// The scaffold a plan chose (see `.prism/scaffolds/README.md`) and the values of its parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScaffoldChoice {
+    /// Folder name of the scaffold under `.prism/scaffolds/`.
+    pub id: String,
+    /// Why the planner chose it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// Parameter values by name (the scaffold declares names, types and defaults).
+    #[serde(default)]
+    pub parameters: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// The layout the plan fixed once for the whole project.
@@ -160,11 +224,59 @@ pub struct Conventions {
     /// Files many slices touch; tickets that own one must be ordered by dependency.
     #[serde(default)]
     pub shared_files: Vec<String>,
+    /// The files where a new capability area is registered (a module list, a command table):
+    /// the scaffold's registration points. Empty when the plan has no scaffold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registration_points: Vec<String>,
+    /// Globs of the end-to-end test files PRISM's gate lint scans (the real-app tests, never the
+    /// component-harness ones). Empty: the paths named in `test_location` are used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub e2e_test_globs: Vec<String>,
+    /// Patterns that must not appear in those files (they mean a fake of the app is driven).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub e2e_forbidden_patterns: Vec<String>,
+    /// Milestone `app_smoke` command: launches the real built app and writes a screenshot to
+    /// `{screenshot}`. Empty: no smoke check unless `[runner].app_smoke` is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_smoke: String,
 }
 
 impl Conventions {
     pub fn is_empty(&self) -> bool {
         self == &Conventions::default()
+    }
+}
+
+/// How wide a plan can run: see [`TicketDag::plan_stats`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanStats {
+    pub slices: usize,
+    pub skeleton: usize,
+    pub component: usize,
+    pub integration: usize,
+    pub vertical: usize,
+    /// Slices on the longest dependency chain.
+    pub critical_path: usize,
+    pub waves: usize,
+    pub max_wave_width: usize,
+    pub average_wave_width: f64,
+}
+
+impl PlanStats {
+    /// One line for the plan summary.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} slices ({} skeleton, {} component, {} integration, {} vertical); critical path {}; {} wave(s), widest {}, average {:.1}",
+            self.slices,
+            self.skeleton,
+            self.component,
+            self.integration,
+            self.vertical,
+            self.critical_path,
+            self.waves,
+            self.max_wave_width,
+            self.average_wave_width
+        )
     }
 }
 
@@ -189,7 +301,11 @@ pub struct TicketDag {
     pub milestones: Vec<ReleaseMilestone>,
     /// Idempotent, project-local commands PRISM runs once in every new worktree before its first
     /// dispatch and in the milestone checkout (install project dependencies, generate code).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::cmdspec::de_commands"
+    )]
     pub setup_commands: Vec<String>,
     /// Tools that must already be installed (`prism doctor` checks them).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -201,6 +317,10 @@ pub struct TicketDag {
     /// The layout convention the plan fixed.
     #[serde(default, skip_serializing_if = "Conventions::is_empty")]
     pub conventions: Conventions,
+    /// The project scaffold PRISM generates deterministically before any agent works. Older
+    /// plans have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scaffold: Option<ScaffoldChoice>,
 }
 
 #[derive(Debug, Error)]
@@ -235,8 +355,8 @@ pub enum DagError {
     CycleDetected(String),
     #[error("ticket '{ticket}' references unknown architectural layer '{layer}'")]
     UnknownLayer { ticket: String, layer: String },
-    #[error("ticket '{0}' is purely horizontal (does not reach any designated output layer)")]
-    NotVerticalSlice(String),
+    #[error("ticket '{0}' lives entirely in one layer: every slice (except a skeleton) must impact at least two architectural layers")]
+    SingleLayerSlice(String),
     #[error("ticket '{ticket}' uses disallowed or unavailable model '{model}': {reason}")]
     DisallowedModel {
         ticket: String,
@@ -313,7 +433,6 @@ impl TicketDag {
             .iter()
             .map(|s| s.as_str())
             .collect();
-        let output_layers: HashSet<&str> = self.output_layers.iter().map(|s| s.as_str()).collect();
 
         for output_layer in &self.output_layers {
             if !known_layers.contains(output_layer.as_str()) {
@@ -333,12 +452,13 @@ impl TicketDag {
                     });
                 }
             }
-            if !t
-                .layers_impacted
-                .iter()
-                .any(|l| output_layers.contains(l.as_str()))
-            {
-                return Err(DagError::NotVerticalSlice(t.id.clone()));
+            // No slice is developed entirely inside one layer (a skeleton lays the structure of
+            // all of them). Reaching an output layer is preferred, not required (plan lint).
+            if t.kind != TicketKind::Skeleton {
+                let distinct: HashSet<&str> = t.layers_impacted.iter().map(|l| l.trim()).collect();
+                if distinct.len() < 2 {
+                    return Err(DagError::SingleLayerSlice(t.id.clone()));
+                }
             }
         }
 
@@ -456,6 +576,31 @@ impl TicketDag {
         Ok(waves)
     }
 
+    /// Counts and parallelism of the plan: slices by kind, critical-path length, waves and
+    /// wave widths. `None` when the dependencies form a cycle.
+    pub fn plan_stats(&self) -> Option<PlanStats> {
+        let waves = self.compute_parallel_waves().ok()?;
+        let count = |k: TicketKind| self.tickets.iter().filter(|t| t.kind == k).count();
+        let max_wave_width = waves.iter().map(Vec::len).max().unwrap_or(0);
+        let average_wave_width = if waves.is_empty() {
+            0.0
+        } else {
+            self.tickets.len() as f64 / waves.len() as f64
+        };
+        Some(PlanStats {
+            slices: self.tickets.len(),
+            skeleton: count(TicketKind::Skeleton),
+            component: count(TicketKind::Component),
+            integration: count(TicketKind::Integration),
+            vertical: count(TicketKind::Vertical),
+            // The longest dependency chain has one slice per wave.
+            critical_path: waves.len(),
+            waves: waves.len(),
+            max_wave_width,
+            average_wave_width,
+        })
+    }
+
     /// True when every ticket is `verified` or `superseded`.
     pub fn all_tickets_done(&self) -> bool {
         self.tickets.iter().all(|t| t.status.is_done())
@@ -524,6 +669,8 @@ mod tests {
             owned_paths: Vec::new(),
             gate_commands: Vec::new(),
             requires: Vec::new(),
+            kind: Default::default(),
+            integrates: Vec::new(),
         }
     }
 
@@ -550,12 +697,18 @@ mod tests {
                     vec!["Parser", "UI"],
                     TicketStatus::Queued,
                 ),
-                sample_ticket("T04", vec!["T02", "T03"], vec!["UI"], TicketStatus::Queued),
+                sample_ticket(
+                    "T04",
+                    vec!["T02", "T03"],
+                    vec!["FS", "UI"],
+                    TicketStatus::Queued,
+                ),
             ],
             milestones: vec![],
             conventions: Default::default(),
             prerequisites: Vec::new(),
             ignore_patterns: Vec::new(),
+            scaffold: None,
             setup_commands: Vec::new(),
         };
 
@@ -574,32 +727,60 @@ mod tests {
         assert_eq!(ready_ids, vec!["T02", "T03"]);
     }
 
-    #[test]
-    fn rejects_horizontal_only_ticket() {
-        let dag = TicketDag {
+    fn dag_with(layers: Vec<&str>, kind: TicketKind) -> TicketDag {
+        let mut ticket = sample_ticket("T01", vec![], layers, TicketStatus::Queued);
+        ticket.kind = kind;
+        TicketDag {
             project_id: "p".into(),
             project_name: "P".into(),
             project_summary: String::new(),
             domain_profile: None,
-            architectural_layers: vec!["DB".into(), "UI".into()],
+            architectural_layers: vec!["DB".into(), "Core".into(), "UI".into()],
             output_layers: vec!["UI".into()],
-            tickets: vec![sample_ticket(
-                "T01",
-                vec![],
-                vec!["DB"],
-                TicketStatus::Queued,
-            )],
+            tickets: vec![ticket],
             milestones: vec![],
             conventions: Default::default(),
             prerequisites: Vec::new(),
             ignore_patterns: Vec::new(),
+            scaffold: None,
             setup_commands: Vec::new(),
-        };
+        }
+    }
 
+    #[test]
+    fn rejects_a_ticket_that_lives_in_one_layer_whatever_its_kind() {
+        for kind in [
+            TicketKind::Vertical,
+            TicketKind::Component,
+            TicketKind::Integration,
+        ] {
+            assert_eq!(
+                dag_with(vec!["DB"], kind).validate().unwrap_err(),
+                DagError::SingleLayerSlice("T01".into()),
+                "{kind:?}"
+            );
+        }
+        // The same layer twice is still one layer.
         assert_eq!(
-            dag.validate().unwrap_err(),
-            DagError::NotVerticalSlice("T01".into())
+            dag_with(vec!["UI", "UI"], TicketKind::Vertical)
+                .validate()
+                .unwrap_err(),
+            DagError::SingleLayerSlice("T01".into())
         );
+    }
+
+    #[test]
+    fn accepts_two_layers_without_an_output_layer_and_a_single_layer_skeleton() {
+        // Reaching the user-facing layer is a preference (plan lint), not a rule.
+        assert!(dag_with(vec!["DB", "Core"], TicketKind::Component)
+            .validate()
+            .is_ok());
+        assert!(dag_with(vec!["DB", "Core"], TicketKind::Vertical)
+            .validate()
+            .is_ok());
+        assert!(dag_with(vec!["Core"], TicketKind::Skeleton)
+            .validate()
+            .is_ok());
     }
 
     #[test]
@@ -616,6 +797,7 @@ mod tests {
             conventions: Default::default(),
             prerequisites: Vec::new(),
             ignore_patterns: Vec::new(),
+            scaffold: None,
             setup_commands: Vec::new(),
         };
         assert_eq!(
@@ -635,6 +817,7 @@ mod tests {
             conventions: Default::default(),
             prerequisites: Vec::new(),
             ignore_patterns: Vec::new(),
+            scaffold: None,
             setup_commands: Vec::new(),
         };
         assert_eq!(
@@ -644,22 +827,72 @@ mod tests {
     }
 
     #[test]
+    fn a_milestone_waits_for_its_integration_slices_and_stats_count_kinds() {
+        let mut dag = TicketDag {
+            project_id: "p".into(),
+            project_name: "P".into(),
+            project_summary: String::new(),
+            domain_profile: None,
+            architectural_layers: vec!["Core".into()],
+            output_layers: vec!["Core".into()],
+            tickets: vec![
+                sample_ticket("C", vec![], vec!["Core"], TicketStatus::Verified),
+                sample_ticket("I", vec!["C"], vec!["Core"], TicketStatus::Queued),
+            ],
+            milestones: vec![ReleaseMilestone {
+                id: "m".into(),
+                version: "v0.1.0".into(),
+                label: "m".into(),
+                required_tickets: vec!["C".into(), "I".into()],
+                vision_e2e_passed: false,
+                stable_git_tag: None,
+                standup_review_artifact: None,
+            }],
+            setup_commands: vec![],
+            prerequisites: vec![],
+            ignore_patterns: vec![],
+            scaffold: None,
+            conventions: Conventions::default(),
+        };
+        dag.tickets[0].kind = TicketKind::Component;
+        dag.tickets[1].kind = TicketKind::Integration;
+        dag.tickets[1].integrates = vec!["C".into()];
+        assert!(!dag.milestone_ready_for_e2e(&dag.milestones[0]));
+        dag.tickets[1].status = TicketStatus::Verified;
+        assert!(dag.milestone_ready_for_e2e(&dag.milestones[0]));
+        let stats = dag.plan_stats().unwrap();
+        assert_eq!(
+            (stats.component, stats.integration, stats.critical_path),
+            (1, 1, 2)
+        );
+        // A plan file without `kind` is a vertical plan.
+        let old: Ticket = serde_json::from_str(
+            r#"{"id":"A","title":"t","description":"d","status":"queued","layers_impacted":["Core"],
+            "implementation_state":"x","model_assignment":{"model":"m","rationale":""},
+            "worktree_branch":null,"milestone_id":null}"#,
+        )
+        .unwrap();
+        assert_eq!(old.kind, TicketKind::Vertical);
+    }
+
+    #[test]
     fn rejects_cycle() {
         let dag = TicketDag {
             project_id: "p".into(),
             project_name: "P".into(),
             project_summary: String::new(),
             domain_profile: None,
-            architectural_layers: vec!["UI".into()],
+            architectural_layers: vec!["UI".into(), "FS".into()],
             output_layers: vec!["UI".into()],
             tickets: vec![
-                sample_ticket("T01", vec!["T02"], vec!["UI"], TicketStatus::Queued),
-                sample_ticket("T02", vec!["T01"], vec!["UI"], TicketStatus::Queued),
+                sample_ticket("T01", vec!["T02"], vec!["FS", "UI"], TicketStatus::Queued),
+                sample_ticket("T02", vec!["T01"], vec!["FS", "UI"], TicketStatus::Queued),
             ],
             milestones: vec![],
             conventions: Default::default(),
             prerequisites: Vec::new(),
             ignore_patterns: Vec::new(),
+            scaffold: None,
             setup_commands: Vec::new(),
         };
         assert!(matches!(

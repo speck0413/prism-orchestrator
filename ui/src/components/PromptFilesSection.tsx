@@ -175,7 +175,11 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
                       color: STATUS_COLORS[file.status] ?? tokens.textMuted,
                     }}
                   >
-                    {file.status === 'modified' ? 'changed by you' : file.status}
+                    {file.status === 'modified'
+                      ? 'changed by you'
+                      : file.status === 'outdated'
+                        ? 'outdated default (will upgrade)'
+                        : file.status}
                   </span>
                 </Box>
               ))}

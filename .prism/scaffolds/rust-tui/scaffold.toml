@@ -1,0 +1,57 @@
+id = "rust-tui"
+name = "Rust terminal app (ratatui)"
+description = "A ratatui terminal app: pure app state, one screen per capability behind one registry, a headless script mode and tests that render to an in-memory terminal and run the real binary."
+languages = ["rust"]
+project_types = ["tui_app"]
+size = "medium"
+
+post_commands = ["cargo generate-lockfile"]
+gate_commands = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets -- -D warnings",
+  "cargo test",
+]
+setup_commands = []
+ignore_patterns = ["/target"]
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the project; its slug names the crate and the binary"
+
+[[parameters]]
+name = "areas"
+type = "list"
+min_items = 1
+description = "The capability areas, one screen each (names; the first epic's skeleton is not an area)"
+
+[[prerequisites]]
+name = "cargo"
+check = "cargo --version"
+install_hint = "Install Rust from https://rustup.rs (run the installer, then open a new terminal)."
+
+[[prerequisites]]
+name = "rustfmt-clippy"
+check = "cargo fmt --version && cargo clippy --version"
+install_hint = "Run `rustup component add rustfmt clippy` in a terminal."
+
+[conventions]
+source_roots = ["src", "tests"]
+module_naming = "One screen per capability in src/screens/<name>.rs (snake_case) implementing `Screen`, registered in src/screens/mod.rs; app-wide state and key handling stay in src/app.rs."
+test_location = "tests/"
+test_naming = "tests/<screen>.rs: renders the screen into an in-memory terminal (component) or runs the real binary with `--script` (end to end)."
+entry_points = ["src/main.rs", "src/lib.rs"]
+shared_files = ["src/screens/mod.rs", "src/app.rs", "src/lib.rs", "src/main.rs", "Cargo.toml"]
+registration_points = ["src/screens/mod.rs"]
+
+[launch.stable]
+command = "cargo"
+args = ["run", "--quiet", "--", "--script", "q"]
+cwd = "."
+description = "Start the app headless with the key script `q` (render, then quit)"
+
+[launch.experimental]
+command = "cargo"
+args = ["run", "--quiet", "--", "--script", "q"]
+cwd = "."
+description = "Start the current work headless with the key script `q`"

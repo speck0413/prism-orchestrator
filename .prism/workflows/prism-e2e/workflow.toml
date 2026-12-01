@@ -1,0 +1,43 @@
+id = "prism-e2e"
+name = "PRISM end-to-end"
+description = "Implement the slice with end-to-end tests, gate it with QA, then verify the whole milestone end to end."
+best_for = "Most projects: thin slices proven through the real user-facing surface."
+test_strategy = "e2e_only"
+attribution_note = "PRISM's own default flow. Nothing is taken from an outside source."
+
+[source]
+title = "PRISM default flow"
+
+[roles]
+implement = "fast"
+qa = "planning"
+milestone_e2e = "planning"
+
+[[parameters]]
+name = "gate_commands"
+type = "commands"
+description = "Commands QA must see pass before a slice merges (tests, linters)."
+default_from = "gate_commands"
+optional = true
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "implement"
+role = "implement"
+label = "Implement + E2E tests"
+agent_spec = ".prism/agents/e2e-implementer.md"
+
+[[state_machines.implementation.states]]
+id = "perform_qa"
+role = "qa"
+label = "QA (E2E coverage + red-team)"
+agent_spec = ".prism/agents/e2e-qa-reviewer.md"
+required_commands = ["{{gate_commands}}"]
+
+[[state_machines.implementation.states]]
+id = "vision_e2e"
+role = "milestone_e2e"
+label = "Milestone E2E & Stable release"
+agent_spec = ".prism/agents/vision-e2e.md"

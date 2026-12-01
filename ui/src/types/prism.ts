@@ -50,7 +50,7 @@ export interface PromptFileStatus {
   path: string;
   group: string;
   purpose: string;
-  status: 'default' | 'modified' | 'missing' | 'custom';
+  status: 'default' | 'outdated' | 'modified' | 'missing' | 'custom';
   unknown_placeholders: string[];
   signal_missing: boolean;
 }
@@ -150,6 +150,8 @@ export interface PlanningConfig {
   ui_default_profile: string;
   test_strategy?: TestStrategy;
   spec_path?: string;
+  /** Plans of 20+ slices whose longest chain exceeds this share of the slices are restructured. */
+  max_critical_path_ratio?: number;
 }
 
 export interface GitConfig {
@@ -272,6 +274,10 @@ export interface Ticket {
   acceptance_criteria?: string[];
   /** Files and directories the slice expects to create or modify. */
   owned_paths?: string[];
+  /** skeleton | component | integration | vertical (default vertical). */
+  kind?: 'skeleton' | 'component' | 'integration' | 'vertical';
+  /** For an integration slice: ids of the components it wires in. */
+  integrates?: string[];
 }
 
 export interface TicketDag {
@@ -364,6 +370,10 @@ export interface CreateProjectRequest {
   run_without_asking?: boolean;
   e2e_vision_model?: string | null;
   advisor_model?: string | null;
+  /** Workflow template the implementation flow comes from (default `prism-e2e`). */
+  workflow?: string | null;
+  /** Values for the template's parameters; unset ones default to the plan's gate commands. */
+  workflow_params?: Record<string, string[]>;
   planning_calls?: PlanningCall[];
 }
 
@@ -414,6 +424,19 @@ export interface GenerateProjectPlanRequest {
   discovery_summary?: string | null;
 }
 
+/** Slice counts by kind and how wide a plan can run. */
+export interface PlanStats {
+  slices: number;
+  skeleton: number;
+  component: number;
+  integration: number;
+  vertical: number;
+  critical_path: number;
+  waves: number;
+  max_wave_width: number;
+  average_wave_width: number;
+}
+
 export interface GeneratedProjectPlan {
   model: string;
   harness: string;
@@ -430,6 +453,7 @@ export interface GeneratedProjectPlan {
   planning_calls?: PlanningCall[];
   setup_commands?: string[];
   prerequisites?: Prerequisite[];
+  stats?: PlanStats | null;
 }
 
 export interface AgentSpecFile {
@@ -582,6 +606,91 @@ export interface RunState {
   usage_on_fallback?: TokenUsage;
   /** Agent pairs that are out of usage right now. */
   waiting_for_usage?: UsageWait[];
+  /** The last run was stopped at once (its interrupted steps are requeued). */
+  stopped?: boolean;
+  /** Agent steps in flight right now (empty when no run is active). */
+  active_steps?: ActiveStep[];
+}
+
+/** One step in flight: an agent step, or a command PRISM runs itself (gate, setup, ...). */
+export interface ActiveStep {
+  /** The ticket, or `milestone:<id>`, or `planner:<subject>`. */
+  ticket_id: string;
+  /** The state of an agent step; the kind of check for a command step ("merge gate"). */
+  state_id: string;
+  agent: string;
+  since_epoch_secs: number;
+  /** Absent in older run states: an agent step. */
+  kind?: 'agent' | 'command';
+  /** The command a command step is running. */
+  command?: string;
+}
+
+export type RunPhase =
+  | 'not_started'
+  | 'running'
+  | 'pausing'
+  | 'paused'
+  | 'stopped'
+  | 'blocked'
+  | 'completed';
+
+/** What a run is doing, whoever started it (the app or `prism run` in a terminal). */
+export interface RunControlStatus {
+  phase: RunPhase;
+  pid: number | null;
+  pause_pending: boolean;
+  working: ActiveStep[];
+  awaiting_human: string[];
+  awaiting_approval: string[];
+  blocked: string[];
+  waiting_for_usage: string[];
+  waiting_for_base?: string[];
+}
+
+/** The one-line status next to the run controls. */
+export function runStatusLine(status: RunControlStatus | null): string {
+  if (!status) return 'Not started';
+  switch (status.phase) {
+    case 'running': {
+      const waitingOnYou = [
+        ...new Set([...status.blocked, ...status.awaiting_human, ...status.awaiting_approval]),
+      ].sort();
+      if (status.working.length === 0 && waitingOnYou.length > 0) {
+        return `Running · waiting for you: ${waitingOnYou.join(', ')}`;
+      }
+      const n = status.working.filter((w) => w.kind !== 'command').length;
+      const checks = status.working
+        .filter((w) => w.kind === 'command')
+        .map((w) => `${w.ticket_id} ${w.state_id}${w.command ? `: ${w.command}` : ''}`);
+      const agents = `${n} agent${n === 1 ? '' : 's'} working`;
+      if (checks.length === 0) return `Running · ${agents}`;
+      const checkText = `${checks.length} check${checks.length === 1 ? '' : 's'} running (${checks.join('; ')})`;
+      return n === 0 ? `Running · ${checkText}` : `Running · ${agents}, ${checkText}`;
+    }
+    case 'pausing':
+      return status.working.length === 0
+        ? 'Pausing — no agent step is in flight'
+        : `Pausing — waiting for ${status.working.map((w) => w.ticket_id).join(', ')} to finish their step`;
+    case 'paused':
+      return 'Paused';
+    case 'stopped':
+      return 'Stopped';
+    case 'blocked':
+      return 'Blocked — waiting for you';
+    case 'completed':
+      return 'Completed';
+    default:
+      return 'Not started';
+  }
+}
+
+/** Result of stopping the active run at once. */
+export interface StopRunResult {
+  stopped: boolean;
+  interrupted: ActiveStep[];
+  message: string;
+  state: RunState;
 }
 
 /** Escalation kinds the autonomous planner resolves without a human. */
@@ -592,6 +701,7 @@ export const PLANNER_RESOLVABLE_KINDS = [
   'required_command_failed',
   'rework_loop',
   'budget_exceeded',
+  'declared_deviation',
 ];
 
 export type BoardKind =
@@ -674,4 +784,65 @@ export interface PlanningChatResponse {
   raw_output: string;
   dispatched_feedback_ids: string[];
   updated_queue: QueuedFeedbackItem[];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Workflow templates (implementation flows kept as data)
+// ---------------------------------------------------------------------------------------------
+
+export type WorkflowStepKind = 'agent' | 'commands' | 'human_gate';
+
+export interface WorkflowStep {
+  id: string;
+  label: string;
+  kind: WorkflowStepKind;
+  role: string | null;
+  /** Runs once per milestone, not per slice. */
+  milestone: boolean;
+  /** Runs only after another step failed. */
+  repair: boolean;
+  on_fail: string | null;
+  max_rounds: number | null;
+  on_exhausted: 'human' | 'planner' | null;
+  /** Plain sentence: where a failure goes. */
+  failure: string;
+}
+
+export interface WorkflowParameter {
+  name: string;
+  kind: string;
+  description: string;
+  optional: boolean;
+  default: string[];
+}
+
+export interface WorkflowSummary {
+  id: string;
+  name: string;
+  description: string;
+  best_for: string;
+  source_title: string;
+  source_url: string;
+  attribution_note: string;
+  origin: 'factory' | 'workspace' | 'user';
+  status: 'factory' | 'default' | 'outdated' | 'modified' | 'custom' | 'user';
+  steps: WorkflowStep[];
+  parameters: WorkflowParameter[];
+  readme: string;
+}
+
+export interface WorkflowListing {
+  workflows: WorkflowSummary[];
+  applied: string | null;
+  run_active: boolean;
+  default_id: string;
+}
+
+export interface WorkflowApplyReport {
+  id: string;
+  backup: string;
+  agents_written: string[];
+  agents_kept: string[];
+  states: string[];
+  values: Record<string, string[]>;
 }

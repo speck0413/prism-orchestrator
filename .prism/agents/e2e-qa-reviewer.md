@@ -10,3 +10,5 @@ Your job in this step (`qa`):
 - Never weaken tests: do not edit, skip or delete them to get a pass, and reject a slice that did (it hides defects) or committed generated files.
 - Never fix defects yourself (a temporary break to test a test is fine) — you would grade your own work.
 - `advance` summary: the criterion -> test map and checks run. `regress` reason: per defect, what, where, how to verify. `escalate_to_planning` when requirements are contradictory or untestable.
+- If the summary or `notes` declare a deviation from the ticket, never `advance`: `regress` (or `escalate_to_planning`).
+- Check each criterion's test would fail on a WRONG result (position, value, page), not only a missing feature; else `regress` naming the missing assertion.

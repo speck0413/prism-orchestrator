@@ -11,7 +11,7 @@ use prism_core::{run_orchestrator, PrismConfig, ShellCommandRunner};
 fn runner_command_timeout_secs_bounds_gate_commands() {
     let states = E2E_ONLY_STATES.replace(
         "label = \"QA\"",
-        "label = \"QA\"\nrequired_commands = [\"sleep 20\"]",
+        "label = \"QA\"\nrequired_commands = [\"test ! -f broken.flag || sleep 20\"]",
     );
     let repo = init_workspace(
         "timeout",
@@ -27,13 +27,19 @@ fn runner_command_timeout_secs_bounds_gate_commands() {
     let config = PrismConfig::load_from_file(repo.join("prism.config.toml")).unwrap();
     assert_eq!(config.runner_config().command_timeout_secs, Some(1));
     // Unset keeps the old default.
-    assert_eq!(prism_core::process_util::command_timeout().as_secs(), 300);
+    assert_eq!(prism_core::process_util::command_timeout().as_secs(), 1800);
 
     let started = std::time::Instant::now();
     let state = run_orchestrator(
         &repo,
         &opts(1),
-        &FakeHarness::always_advance("opencode"),
+        &FakeHarness::new(
+            "opencode",
+            Box::new(|inv, _| {
+                std::fs::write(inv.working_dir.join("broken.flag"), "x").unwrap();
+                advance("ok")
+            }),
+        ),
         &ShellCommandRunner,
     )
     .unwrap();

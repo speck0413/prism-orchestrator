@@ -1,0 +1,44 @@
+id = "python-cli"
+name = "Python command-line app"
+description = "A standard-library Python package with an argparse entry point, a command registry and end-to-end tests that run the real entry point."
+languages = ["python"]
+project_types = ["cli_script"]
+size = "small"
+
+gate_commands = [
+  "python3 -m compileall -q {{project_snake}} tests",
+  "python3 -m unittest discover -s tests -t .",
+]
+setup_commands = []
+ignore_patterns = ["__pycache__/", "*.pyc", ".venv/", "*.egg-info/", "build/", "dist/"]
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the project; its snake_case form names the package"
+
+[[prerequisites]]
+name = "python3"
+check = "python3 -c \"import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)\""
+install_hint = "Install Python 3.10 or newer from https://www.python.org/downloads/."
+
+[conventions]
+source_roots = ["{{project_snake}}", "tests"]
+module_naming = "One snake_case module per command in {{project_snake}}/commands/<name>.py, registered in {{project_snake}}/commands/__init__.py; other logic in its own module of the package."
+test_location = "tests/"
+test_naming = "tests/test_<command>.py (unittest): end-to-end tests run the real entry point with `python3 -m {{project_snake}}` through subprocess."
+entry_points = ["{{project_snake}}/__main__.py", "{{project_snake}}/cli.py"]
+shared_files = ["{{project_snake}}/cli.py", "{{project_snake}}/commands/__init__.py", "pyproject.toml"]
+registration_points = ["{{project_snake}}/commands/__init__.py"]
+
+[launch.stable]
+command = "python3"
+args = ["-m", "{{project_snake}}", "version"]
+cwd = "."
+description = "Run the version command"
+
+[launch.experimental]
+command = "python3"
+args = ["-m", "{{project_snake}}", "version"]
+cwd = "."
+description = "Run the version command on the current work"

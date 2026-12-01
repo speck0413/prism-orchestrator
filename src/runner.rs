@@ -43,6 +43,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
+mod base;
+pub use base::{base_subject, BaseBroken};
+
 /// Relative path under the workspace root for crash-recoverable orchestrator run state.
 pub const RUN_STATE_REL_PATH: &str = ".prism/state/run-state.json";
 
@@ -78,7 +81,8 @@ pub const MAX_REPLANS_PER_SUBJECT: u32 = 3;
 const MAX_MERGE_GATE_FAILURES: u32 = 3;
 
 /// Escalation kinds the autonomous planner resolves without a human. Every other kind
-/// (`blocked`, `harness_unavailable`, `worker_panic`, `worker_error`) waits for a human.
+/// (`blocked`, `environment_blocker`, `harness_unavailable`, `worker_panic`, `worker_error`)
+/// waits for a human.
 pub const PLANNER_RESOLVABLE_KINDS: &[&str] = &[
     "escalate_to_planning",
     "step_cap",
@@ -86,6 +90,7 @@ pub const PLANNER_RESOLVABLE_KINDS: &[&str] = &[
     "required_command_failed",
     "rework_loop",
     "budget_exceeded",
+    "declared_deviation",
 ];
 
 /// Board/usage role of the autonomous planner.
@@ -109,7 +114,8 @@ pub struct EscalationRecord {
     pub ticket_id: String,
     /// `"escalate_to_planning"` | `"blocked"` | `"required_command_failed"` | `"step_cap"` |
     /// `"merge_gate_failed"` | `"rework_loop"` | `"budget_exceeded"` | `"harness_unavailable"` |
-    /// `"worker_panic"` | `"worker_error"` (see [`PLANNER_RESOLVABLE_KINDS`])
+    /// `"worker_panic"` | `"worker_error"` | `"declared_deviation"` | `"environment_blocker"` (see
+    /// [`PLANNER_RESOLVABLE_KINDS`])
     pub kind: String,
     pub target_planning_state: Option<String>,
     pub reason: String,
@@ -124,6 +130,10 @@ pub struct CommandExecutionLog {
     pub success: bool,
     pub stdout: String,
     pub stderr: String,
+    /// Set when the command was killed for running past its time limit (seconds): a timeout is
+    /// reported as such, never as a plain failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_out_after_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,6 +321,28 @@ pub struct TicketRunState {
     /// the ticket waits for the person (status `awaiting_human`).
     #[serde(default)]
     pub missing_prerequisites: Vec<String>,
+    /// Set while the ticket waits for the integration branch to be fixed: the command that fails
+    /// on the integration branch itself (see `base_broken` in the run state).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_base: Option<String>,
+    /// Setup commands the agents of this ticket registered with `setup_commands_add` and PRISM
+    /// accepted; they join the plan's `setup_commands` when the ticket merges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_commands_add: Vec<String>,
+}
+
+/// The root of the lineage `subject` belongs to (itself when it was never split from anything).
+pub(crate) fn lineage_root_of(rs: &RunState, subject: &str) -> String {
+    rs.lineage_root
+        .get(subject)
+        .cloned()
+        .unwrap_or_else(|| subject.to_string())
+}
+
+/// A human resolved `subject`: its lineage may use the planner again.
+fn forget_lineage(rs: &mut RunState, subject: &str) {
+    let root = lineage_root_of(rs, subject);
+    rs.lineage_interventions.remove(&root);
 }
 
 /// The ticket's assigned model with aliases resolved (a `harness:` prefix is not part of it).
@@ -355,6 +387,8 @@ pub fn new_ticket_run_state(
         waiting_for_usage: None,
         conflict_rework: false,
         missing_prerequisites: Vec::new(),
+        setup_commands_add: Vec::new(),
+        waiting_for_base: None,
     })
 }
 
@@ -380,6 +414,13 @@ pub struct RunState {
     /// Planner interventions so far, keyed by ticket ID or `milestone:<id>`.
     #[serde(default)]
     pub replan_attempts: HashMap<String, u32>,
+    /// Ticket created by a planner split or `add_tickets` -> the original subject its lineage
+    /// started from (see `[runner].max_replans_per_lineage`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub lineage_root: HashMap<String, String>,
+    /// Planner interventions spent per lineage root.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub lineage_interventions: HashMap<String, u32>,
     /// Token usage summed per resolved model ID.
     #[serde(default)]
     pub usage_by_model: HashMap<String, TokenUsage>,
@@ -403,6 +444,10 @@ pub struct RunState {
     /// Agent pairs that are out of usage right now, and the work waiting for each.
     #[serde(default)]
     pub waiting_for_usage: Vec<UsageWait>,
+    /// Commands that fail on the integration branch itself, by command, with the tickets waiting
+    /// for the branch to be fixed (see [`BaseBroken`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub base_broken: std::collections::BTreeMap<String, BaseBroken>,
     /// Prerequisites of the plan that were missing when the run last started.
     #[serde(default)]
     pub missing_prerequisites: Vec<String>,
@@ -417,6 +462,133 @@ pub struct RunState {
     /// Tickets whose agent is running right now (in this process only; never persisted).
     #[serde(skip)]
     pub dispatching: HashSet<String>,
+    /// True when the last run ended because PRISM was told to stop at once (SIGTERM/SIGINT); its
+    /// interrupted steps are requeued. Cleared when a run starts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// Agent steps running right now, persisted so `prism status`, `prism stop` and the desktop
+    /// app (other processes) can show them. Empty whenever no run is active.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_steps: Vec<ActiveStep>,
+    /// Tickets handed to a worker right now (in this process only; never persisted). The
+    /// planner never changes one of them while it runs.
+    #[serde(skip)]
+    pub in_flight: HashSet<String>,
+}
+
+/// What an [`ActiveStep`] is doing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveStepKind {
+    /// An agent is working.
+    #[default]
+    Agent,
+    /// PRISM itself runs a deterministic step (required commands, merge gate, setup, scaffold,
+    /// milestone check commands).
+    Command,
+}
+
+/// One step in flight (see [`RunState::active_steps`]): an agent step, or a deterministic
+/// command step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveStep {
+    /// The ticket, or `milestone:<id>` for a milestone check (`planner:<subject>` for the planner).
+    pub ticket_id: String,
+    /// The state of an agent step; the kind of check for a command step ("merge gate", ...).
+    pub state_id: String,
+    /// `harness / model` running it (`PRISM` for a command step).
+    pub agent: String,
+    pub since_epoch_secs: u64,
+    #[serde(default)]
+    pub kind: ActiveStepKind,
+    /// The command a command step is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+impl ActiveStep {
+    /// An agent step.
+    pub fn agent(ticket_id: &str, state_id: &str, agent: &str, since_epoch_secs: u64) -> Self {
+        Self {
+            ticket_id: ticket_id.to_string(),
+            state_id: state_id.to_string(),
+            agent: agent.to_string(),
+            since_epoch_secs,
+            kind: ActiveStepKind::Agent,
+            command: None,
+        }
+    }
+
+    /// A deterministic step PRISM runs itself.
+    pub fn command(subject: &str, label: &str, command: Option<&str>) -> Self {
+        Self {
+            ticket_id: subject.to_string(),
+            state_id: label.to_string(),
+            agent: "PRISM".to_string(),
+            since_epoch_secs: now_epoch_secs(),
+            kind: ActiveStepKind::Command,
+            command: command.map(str::to_string),
+        }
+    }
+}
+
+/// Lists a step as active for as long as it lives (removed on drop, panics included).
+struct ActiveStepGuard<'a> {
+    workspace_root: &'a Path,
+    state_lock: &'a Mutex<(RunState, TicketDag)>,
+    subject: String,
+}
+
+impl<'a> ActiveStepGuard<'a> {
+    fn begin(
+        workspace_root: &'a Path,
+        state_lock: &'a Mutex<(RunState, TicketDag)>,
+        step: ActiveStep,
+    ) -> Self {
+        let subject = step.ticket_id.clone();
+        let mut guard = lock_state(state_lock);
+        guard.0.active_steps.retain(|a| a.ticket_id != subject);
+        guard.0.active_steps.push(step);
+        let _ = save_run_state(workspace_root, &guard.0);
+        drop(guard);
+        Self {
+            workspace_root,
+            state_lock,
+            subject,
+        }
+    }
+}
+
+impl Drop for ActiveStepGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = lock_state(self.state_lock);
+        guard.0.active_steps.retain(|a| a.ticket_id != self.subject);
+        let _ = save_run_state(self.workspace_root, &guard.0);
+    }
+}
+
+/// Runs the deterministic commands of one subject, listing each as an active step while it runs.
+struct CommandTracker<'a> {
+    workspace_root: &'a Path,
+    state_lock: &'a Mutex<(RunState, TicketDag)>,
+    subject: String,
+    label: &'a str,
+}
+
+impl CommandTracker<'_> {
+    fn run<C: CommandRunner + ?Sized>(
+        &self,
+        runner: &C,
+        command: &str,
+        dir: &Path,
+    ) -> CommandExecutionLog {
+        let _active = ActiveStepGuard::begin(
+            self.workspace_root,
+            self.state_lock,
+            ActiveStep::command(&self.subject, self.label, Some(command)),
+        );
+        run_entry(runner, command, dir)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +659,32 @@ pub enum RunnerError {
 /// Deterministic boundary for executing state `required_commands` (tests/linters).
 pub trait CommandRunner: Send + Sync {
     fn run_command(&self, command: &str, working_dir: &Path) -> CommandExecutionLog;
+
+    /// Run with a time limit of `timeout_secs` instead of the default (`None`: the default).
+    /// Runners that have no time limit of their own just run the command.
+    fn run_command_with_timeout(
+        &self,
+        command: &str,
+        working_dir: &Path,
+        timeout_secs: Option<u64>,
+    ) -> CommandExecutionLog {
+        let _ = timeout_secs;
+        self.run_command(command, working_dir)
+    }
+}
+
+/// Run one entry of a command list (see [`crate::cmdspec`]): the optional per-command time limit
+/// is split off, and the log names the plain command.
+pub fn run_entry<C: CommandRunner + ?Sized>(
+    runner: &C,
+    entry: &str,
+    working_dir: &Path,
+) -> CommandExecutionLog {
+    let (timeout, command) = crate::cmdspec::parse(entry);
+    match timeout {
+        Some(_) => runner.run_command_with_timeout(command, working_dir, timeout),
+        None => runner.run_command(command, working_dir),
+    }
 }
 
 /// Default shell command runner executing commands via `sh -c` (or `cmd /C` on Windows).
@@ -495,6 +693,15 @@ pub struct ShellCommandRunner;
 
 impl CommandRunner for ShellCommandRunner {
     fn run_command(&self, command: &str, working_dir: &Path) -> CommandExecutionLog {
+        self.run_command_with_timeout(command, working_dir, None)
+    }
+
+    fn run_command_with_timeout(
+        &self,
+        command: &str,
+        working_dir: &Path,
+        timeout_secs: Option<u64>,
+    ) -> CommandExecutionLog {
         #[cfg(unix)]
         let mut cmd = {
             let mut c = Command::new("sh");
@@ -508,7 +715,10 @@ impl CommandRunner for ShellCommandRunner {
             c
         };
 
-        let timeout = crate::process_util::command_timeout();
+        let timeout = match timeout_secs.filter(|s| *s > 0) {
+            Some(secs) => std::time::Duration::from_secs(secs),
+            None => crate::process_util::command_timeout(),
+        };
         match crate::process_util::run_command_isolated(&mut cmd, Some(timeout), None) {
             Ok(out) => {
                 let exit_code = out.exit_code();
@@ -526,8 +736,9 @@ impl CommandRunner for ShellCommandRunner {
                     command: command.to_string(),
                     exit_code,
                     success,
-                    stdout: truncate_output(&out.stdout, 2048),
-                    stderr: truncate_output(&raw_stderr, 2048),
+                    stdout: tail_output(&out.stdout, COMMAND_LOG_CHARS),
+                    stderr: tail_output(&raw_stderr, COMMAND_LOG_CHARS),
+                    timed_out_after_secs: out.timed_out.then_some(timeout.as_secs()),
                 }
             }
             Err(err) => CommandExecutionLog {
@@ -536,22 +747,101 @@ impl CommandRunner for ShellCommandRunner {
                 success: false,
                 stdout: String::new(),
                 stderr: format!("failed to spawn command: {err}"),
+                timed_out_after_secs: None,
             },
         }
     }
 }
 
-/// Keep the END of command output (test runners print failure summaries last).
+/// Per-subject scratch directory outside every worktree, for the temporary files and logs of an
+/// agent (`$PRISM_SCRATCH`). It lives under `.prism/state/`, which is never committed.
+pub fn scratch_dir_for(workspace_root: &Path, subject: &str) -> String {
+    let safe: String = subject
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir = workspace_root
+        .join(".prism/state/scratch")
+        .join(if safe.is_empty() { "_" } else { &safe });
+    let _ = std::fs::create_dir_all(&dir);
+    dir.display().to_string()
+}
+
+/// Characters of a command's stdout and stderr kept in its log (the end; see [`tail_output`]).
+const COMMAND_LOG_CHARS: usize = 4096;
+
+/// First words of build-tool progress lines that carry no information about a failure.
+const PROGRESS_PREFIXES: &[&str] = &[
+    "Compiling",
+    "Checking",
+    "Downloaded",
+    "Downloading",
+    "Fresh",
+    "Updating",
+];
+
+fn is_progress_line(line: &str) -> bool {
+    let line = line.trim_start();
+    PROGRESS_PREFIXES.iter().any(|prefix| {
+        line.strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    })
+}
+
+/// Keep the END of command output: build and test tools print the real error last. When the
+/// output is longer than `max_len`, pure progress lines (`Compiling ...`, `Downloaded ...`) are
+/// dropped first, so what is kept is as much of the actual diagnosis as fits.
 fn tail_output(s: &str, max_len: usize) -> String {
     let trimmed = s.trim();
     if trimmed.len() <= max_len {
         return trimmed.to_string();
     }
-    let mut start = trimmed.len() - max_len;
-    while !trimmed.is_char_boundary(start) && start < trimmed.len() {
+    let without_progress: String = trimmed
+        .lines()
+        .filter(|line| !is_progress_line(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = without_progress.trim();
+    if source.len() <= max_len {
+        return source.to_string();
+    }
+    let mut start = source.len() - max_len;
+    while !source.is_char_boundary(start) && start < source.len() {
         start += 1;
     }
-    format!("(truncated)…{}", &trimmed[start..])
+    format!("(truncated)…{}", &source[start..])
+}
+
+/// Lock and manifest files whose change means the installed dependencies are out of date.
+const DEPENDENCY_MANIFESTS: &[&str] = &[
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "Cargo.lock",
+    "uv.lock",
+    "poetry.lock",
+    "package.json",
+    "Cargo.toml",
+];
+
+/// Which of `files` (repository-relative paths) are dependency lock or manifest files, at any
+/// depth (`requirements*.txt` included).
+fn changed_dependency_files<'a>(files: impl Iterator<Item = &'a str>) -> Vec<String> {
+    files
+        .map(str::trim)
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            DEPENDENCY_MANIFESTS.contains(&name)
+                || (name.starts_with("requirements") && name.ends_with(".txt"))
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// Commands for the post-merge gate: `[git].merge_gate_commands`, else the QA-role state's required commands.
@@ -567,6 +857,71 @@ fn merge_gate_commands(config: &PrismConfig) -> Vec<String> {
         .find(|s| !s.is_milestone_scope() && s.is_merge_gate())
         .map(|s| s.required_commands.clone())
         .unwrap_or_default()
+}
+
+/// Name of PRISM's own end-to-end lint in gate logs (it is not a shell command).
+pub const E2E_LINT_COMMAND: &str = "prism e2e-lint";
+
+/// The globs and forbidden patterns of the end-to-end lint: `[runner]` plus the plan's
+/// conventions; without globs the paths `conventions.test_location` names.
+fn e2e_lint_settings(
+    config: &PrismConfig,
+    conventions: &crate::dag::Conventions,
+) -> (Vec<String>, Vec<String>) {
+    let runner = config.runner_config();
+    let mut patterns = runner.e2e_forbidden_patterns.clone();
+    for p in &conventions.e2e_forbidden_patterns {
+        if !patterns.contains(p) {
+            patterns.push(p.clone());
+        }
+    }
+    let mut globs = runner.e2e_test_globs.clone();
+    for g in &conventions.e2e_test_globs {
+        if !globs.contains(g) {
+            globs.push(g.clone());
+        }
+    }
+    if !globs.iter().any(|g| !g.trim_start().starts_with('!')) {
+        globs.extend(crate::real_app::globs_from_test_location(
+            &conventions.test_location,
+        ));
+    }
+    (globs, patterns)
+}
+
+/// Run the end-to-end lint over `root`; a failing log when any forbidden pattern is found.
+fn e2e_lint_log(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    conventions: &crate::dag::Conventions,
+    root: &Path,
+) -> Option<CommandExecutionLog> {
+    let (globs, patterns) = e2e_lint_settings(config, conventions);
+    let findings = crate::real_app::lint_e2e_files(root, &globs, &patterns);
+    if findings.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = findings
+        .iter()
+        .take(20)
+        .map(|f| format!("{}:{} matches `{}`", f.file, f.line, f.pattern))
+        .collect();
+    let mut text = rec(
+        workspace_root,
+        "e2e_lint_failed",
+        &[("findings", shown.join("; "))],
+    );
+    if findings.len() > shown.len() {
+        text.push_str(&format!(" (and {} more)", findings.len() - shown.len()));
+    }
+    Some(CommandExecutionLog {
+        command: E2E_LINT_COMMAND.to_string(),
+        exit_code: Some(1),
+        success: false,
+        stdout: String::new(),
+        stderr: text,
+        timed_out_after_secs: None,
+    })
 }
 
 /// Lock a mutex, recovering the data if another thread panicked while holding it. Run state is
@@ -709,6 +1064,11 @@ fn truncate_output(s: &str, max_len: usize) -> String {
         }
         format!("{}…(truncated)", &trimmed[..end])
     }
+}
+
+/// Seconds since the Unix epoch (for the CLI's elapsed times).
+pub fn now_epoch_secs_pub() -> u64 {
+    now_epoch_secs()
 }
 
 fn now_epoch_secs() -> u64 {
@@ -854,6 +1214,8 @@ pub fn init_run_state_from_workspace(
         events: Vec::new(),
         pending_milestone_replans: Vec::new(),
         replan_attempts: HashMap::new(),
+        lineage_root: HashMap::new(),
+        lineage_interventions: HashMap::new(),
         usage_by_model: HashMap::new(),
         usage_by_role: HashMap::new(),
         needs_human: HashMap::new(),
@@ -861,8 +1223,12 @@ pub fn init_run_state_from_workspace(
         usage_by_harness: HashMap::new(),
         usage_on_fallback: TokenUsage::default(),
         waiting_for_usage: Vec::new(),
+        base_broken: std::collections::BTreeMap::new(),
         missing_prerequisites: Vec::new(),
         dispatching: HashSet::new(),
+        active_steps: Vec::new(),
+        in_flight: HashSet::new(),
+        stopped: false,
     })
 }
 
@@ -1232,7 +1598,7 @@ pub fn request_pause_run(workspace_root: &Path) -> Result<RunState, RunnerError>
         info_event(
             None,
             "info",
-            "Pause requested by user; active wave will halt cleanly.".into(),
+            "Pause requested by user; the steps in flight will finish cleanly.".into(),
         ),
     )?;
     save_run_state(workspace_root, &state)?;
@@ -1367,6 +1733,7 @@ fn apply_escalation_resolution(
         resolve_escalation_in_memory(state, dag, ticket_id, resolution_note, resume_state)?;
     // A human decision gives the planner a fresh allowance for this ticket.
     state.replan_attempts.remove(ticket_id);
+    forget_lineage(state, ticket_id);
     post_board(
         workspace_root,
         BoardEntry::new(
@@ -1378,7 +1745,7 @@ fn apply_escalation_resolution(
                 "escalation_resolved",
                 &[
                     ("next_state_id", next_state_id.to_string()),
-                    ("a0", resolution_note.trim().to_string()),
+                    ("note", resolution_note.trim().to_string()),
                 ],
             ),
         )
@@ -1423,6 +1790,7 @@ fn apply_milestone_resolution(
     state.needs_human.remove(&subject);
     state.planner_feedback.remove(&subject);
     state.replan_attempts.remove(&subject);
+    forget_lineage(state, &subject);
     if state.status == RunStatus::Blocked {
         state.status = RunStatus::Paused;
     }
@@ -1436,7 +1804,7 @@ fn apply_milestone_resolution(
             rec(
                 workspace_root,
                 "milestone_resolved",
-                &[("a0", resolution_note.trim().to_string())],
+                &[("note", resolution_note.trim().to_string())],
             ),
         ),
     );
@@ -1538,6 +1906,7 @@ fn apply_inbox_requests(
             Ok(ControlRequest::Pause) => {
                 let message = if honour_pause {
                     inbox_pause.store(true, Ordering::SeqCst);
+                    rs.pause_requested = true;
                     "Pause requested via inbox; in-flight agent steps will finish, then the run pauses."
                 } else {
                     "Ignored a pause request left over from a previous run."
@@ -1876,7 +2245,7 @@ fn note_ticket_waiting(
         &[
             ("ticket_id", ticket_id.to_string()),
             (
-                "a0",
+                "wait_until",
                 usage_wait_until(
                     workspace_root,
                     wait.resume_at_epoch_secs,
@@ -1884,8 +2253,8 @@ fn note_ticket_waiting(
                 )
                 .to_string(),
             ),
-            ("a1", wait.pair.label().to_string()),
-            ("a2", truncate_output(&wait.reason, 300).to_string()),
+            ("pair", wait.pair.label().to_string()),
+            ("reason", truncate_output(&wait.reason, 300).to_string()),
         ],
     );
     post_board(
@@ -1980,7 +2349,7 @@ fn service_usage_waits(
         } else {
             let probe = probe_pair(registry, workspace_root, &wait.pair, PHASE_USAGE_PROBE);
             account_probe(state_lock, &probe);
-            let detail = truncate_output(&format!("{}\n{}", probe.stderr, probe.stdout), 300);
+            let detail = tail_output(&format!("{}\n{}", probe.stderr, probe.stdout), 300);
             (probe.succeeded(), probe.resume_at_epoch_secs, detail)
         };
         if shutdown_requested() {
@@ -2007,8 +2376,11 @@ fn service_usage_waits(
                 workspace_root,
                 "usage_available",
                 &[
-                    ("a0", entry.pair.label().to_string()),
-                    ("a1", now.saturating_sub(entry.since_epoch_secs).to_string()),
+                    ("pair", entry.pair.label().to_string()),
+                    (
+                        "waited_secs",
+                        now.saturating_sub(entry.since_epoch_secs).to_string(),
+                    ),
                 ],
             );
             for ticket_id in entry.tickets.iter().filter(|t| rs.tickets.contains_key(*t)) {
@@ -2171,7 +2543,7 @@ pub fn check_prerequisites<C: CommandRunner + ?Sized>(
             let (present, detail) = if p.check.trim().is_empty() {
                 (true, String::new())
             } else {
-                let log = command_runner.run_command(p.check.trim(), workspace_root);
+                let log = run_entry(command_runner, p.check.trim(), workspace_root);
                 (
                     log.success,
                     tail_output(&format!("{}\n{}", log.stdout, log.stderr), 300),
@@ -2231,6 +2603,7 @@ fn run_setup_commands<C: CommandRunner + ?Sized>(
     command_runner: &C,
     commands: &[String],
     dir: &Path,
+    tracker: Option<&CommandTracker<'_>>,
 ) -> Result<Vec<CommandExecutionLog>, CommandExecutionLog> {
     let commands: Vec<&str> = commands
         .iter()
@@ -2247,7 +2620,10 @@ fn run_setup_commands<C: CommandRunner + ?Sized>(
     }
     let mut logs = Vec::new();
     for command in commands {
-        let log = command_runner.run_command(command, dir);
+        let log = match tracker {
+            Some(t) => t.run(command_runner, command, dir),
+            None => run_entry(command_runner, command, dir),
+        };
         if !log.success {
             return Err(log);
         }
@@ -2260,19 +2636,352 @@ fn run_setup_commands<C: CommandRunner + ?Sized>(
     Ok(logs)
 }
 
+/// True when setup ran in `dir` for a different list of commands than `commands` (another ticket
+/// registered setup commands since). A worktree that never ran setup is not stale.
+fn setup_marker_is_stale(dir: &Path, commands: &[String]) -> bool {
+    let Ok(done) = std::fs::read_to_string(dir.join(SETUP_MARKER_REL)) else {
+        return false;
+    };
+    let fingerprint = commands
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    !fingerprint.is_empty() && done != fingerprint
+}
+
 fn setup_failed_reason(workspace_root: &Path, log: &CommandExecutionLog, place: &str) -> String {
     render_note(
         workspace_root,
         "reasons/setup-failed",
         &PromptData::new()
+            .flag("timed_out", log.timed_out_after_secs.is_some())
             .set("command", log.command.clone())
-            .set("exit_code", exit_text(log.exit_code))
+            .set("exit_code", log_exit_text(workspace_root, log))
             .set("where", place)
             .set(
                 "output",
                 tail_output(&format!("{}\n{}", log.stdout, log.stderr), 3000),
             ),
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Project scaffold step
+// ---------------------------------------------------------------------------------------------
+
+/// The commit that holds the scaffold `id`, with the content hash in its message: `(sha, hash)`.
+fn find_scaffold_commit(root: &Path, id: &str) -> Option<(String, String)> {
+    let subject = format!("{}{id}", crate::scaffold::SCAFFOLD_COMMIT_PREFIX);
+    let grep = format!("--grep={subject}");
+    let log = run_git_in(
+        root,
+        &[
+            "log",
+            "--fixed-strings",
+            &grep,
+            "--format=%H%x1f%s%x1f%b%x1e",
+        ],
+    )
+    .ok()?;
+    log.split('\x1e').find_map(|record| {
+        let mut parts = record.trim_start_matches('\n').splitn(3, '\x1f');
+        let sha = parts.next()?.trim();
+        if parts.next()?.trim() != subject {
+            return None;
+        }
+        let hash = parts
+            .next()
+            .unwrap_or_default()
+            .lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix(crate::scaffold::SCAFFOLD_HASH_TRAILER)
+            })
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        (!sha.is_empty()).then(|| (sha.to_string(), hash))
+    })
+}
+
+/// `git status` entries (`"XY path"`), untracked files listed one by one.
+fn git_status_entries(root: &Path) -> Result<Vec<String>, RunnerError> {
+    let out = run_git_in(
+        root,
+        &["status", "--porcelain", "-z", "--untracked-files=all"],
+    )?;
+    let mut entries = Vec::new();
+    let mut parts = out.split('\0').filter(|p| !p.is_empty());
+    while let Some(entry) = parts.next() {
+        if entry.len() > 3 && matches!(entry.as_bytes()[0], b'R' | b'C') {
+            parts.next();
+        }
+        entries.push(entry.to_string());
+    }
+    Ok(entries)
+}
+
+/// Add the patterns the scaffold and the plan name to `.gitignore` when they are not there.
+fn ensure_gitignore_patterns(root: &Path, patterns: &[String]) {
+    let path = root.join(".gitignore");
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    let have: HashSet<&str> = current.lines().map(str::trim).collect();
+    let missing: Vec<&String> = patterns
+        .iter()
+        .filter(|p| !p.trim().is_empty() && !have.contains(p.trim()))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let mut text = current.clone();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("\n# Generated by the project scaffold\n");
+    for pattern in missing {
+        text.push_str(pattern.trim());
+        text.push('\n');
+    }
+    let _ = std::fs::write(&path, text);
+}
+
+/// Undo what a failed scaffold left in the working tree: new files are removed, changed tracked
+/// files restored.
+fn rollback_scaffold(root: &Path, before: &[String]) {
+    let Ok(after) = git_status_entries(root) else {
+        return;
+    };
+    for entry in after.iter().filter(|e| !before.contains(e)) {
+        let path = &entry[3..];
+        if entry.starts_with("??") {
+            let full = root.join(path);
+            let _ = std::fs::remove_file(&full);
+            let mut parent = full.parent().map(Path::to_path_buf);
+            while let Some(dir) = parent {
+                if dir == root || std::fs::remove_dir(&dir).is_err() {
+                    break;
+                }
+                parent = dir.parent().map(Path::to_path_buf);
+            }
+        } else {
+            let _ = run_git_in(root, &["checkout", "HEAD", "--", path]);
+        }
+    }
+}
+
+/// Block the run because the scaffold could not be generated: a board entry, an event of type
+/// `scaffold_failed` and the status `Blocked`. Returns true.
+fn block_on_scaffold(
+    workspace_root: &Path,
+    rs: &mut RunState,
+    id: &str,
+    problem: &str,
+    output: &str,
+) -> Result<bool, RunnerError> {
+    let reason = render_note(
+        workspace_root,
+        "reasons/scaffold-failed",
+        &PromptData::new()
+            .set("scaffold", id)
+            .set("problem", problem)
+            .set("output", tail_output(output, 3000)),
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            crate::board::GENERAL_SUBJECT,
+            BoardKind::Decision,
+            ORCHESTRATOR_ROLE,
+            rec(
+                workspace_root,
+                "scaffold_failed",
+                &[
+                    ("scaffold", id.to_string()),
+                    ("problem", problem.to_string()),
+                ],
+            ),
+        )
+        .meta("outcome", "scaffold_failed")
+        .meta("kind", "scaffold_failed")
+        .meta("scaffold", id),
+    );
+    record_event(
+        workspace_root,
+        rs,
+        info_event(None, "scaffold_failed", reason),
+    )?;
+    rs.status = RunStatus::Blocked;
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    save_run_state(workspace_root, rs)?;
+    Ok(true)
+}
+
+/// The deterministic step before any agent work: when the plan names a scaffold and its commit
+/// is not on the integration branch yet, render it, run its commands, commit the result as
+/// `chore(scaffold): <id>` and record it on the board, in the events and for the configuration
+/// fingerprint. Returns true when the run is blocked (`scaffold_failed`): nothing of a failed
+/// attempt is kept.
+fn run_scaffold_step<C: CommandRunner + Sync>(
+    workspace_root: &Path,
+    dag: &TicketDag,
+    rs: &mut RunState,
+    command_runner: &C,
+    prerequisites: &[PrerequisiteStatus],
+) -> Result<bool, RunnerError> {
+    let Some(choice) = dag.scaffold.as_ref() else {
+        return Ok(false);
+    };
+    let id = choice.id.as_str();
+    if let Some((commit, hash)) = find_scaffold_commit(workspace_root, id) {
+        let _ = crate::scaffold::write_record(
+            workspace_root,
+            &crate::scaffold::ScaffoldRecord {
+                id: id.to_string(),
+                hash: hash.clone(),
+                commit: commit.clone(),
+            },
+        );
+        record_event(
+            workspace_root,
+            rs,
+            info_event(
+                None,
+                "scaffold",
+                rec(
+                    workspace_root,
+                    "scaffold_present",
+                    &[
+                        ("scaffold", id.to_string()),
+                        ("commit", commit),
+                        ("hash", hash),
+                    ],
+                ),
+            ),
+        )?;
+        return Ok(false);
+    }
+    let scaffold = match crate::scaffold::load(workspace_root, id) {
+        Ok(s) => s,
+        Err(e) => return block_on_scaffold(workspace_root, rs, id, &e.to_string(), ""),
+    };
+    let params = match crate::scaffold::resolve_choice(&scaffold, choice) {
+        Ok(p) => p,
+        Err(e) => return block_on_scaffold(workspace_root, rs, id, &e.to_string(), ""),
+    };
+    let before = git_status_entries(workspace_root)?;
+    // Listed as a running step while the scaffold's commands run, so status shows it.
+    rs.active_steps
+        .push(ActiveStep::command("scaffold", "scaffold step", Some(id)));
+    let _ = save_run_state(workspace_root, rs);
+    let applied = crate::scaffold::apply(&scaffold, &params, workspace_root, command_runner);
+    rs.active_steps.retain(|a| a.ticket_id != "scaffold");
+    let _ = save_run_state(workspace_root, rs);
+    let report = match applied {
+        Ok(report) => report,
+        Err(err) => {
+            rollback_scaffold(workspace_root, &before);
+            let mut output = String::new();
+            let mut problem = err.to_string();
+            if let crate::scaffold::ScaffoldError::Command {
+                command,
+                exit,
+                output: out,
+            } = &err
+            {
+                problem = format!("the command `{command}` failed (exit {exit}).");
+                output = out.clone();
+                let missing = describe_missing_prerequisites(prerequisites);
+                if !missing.is_empty() {
+                    output.push_str(&format!("\nTools that are not installed:\n{missing}"));
+                }
+            }
+            return block_on_scaffold(workspace_root, rs, id, &problem, &output);
+        }
+    };
+    let mut patterns = crate::scaffold::plan_defaults(&scaffold, &params)
+        .map(|d| d.ignore_patterns)
+        .unwrap_or_default();
+    patterns.extend(dag.ignore_patterns.iter().cloned());
+    ensure_gitignore_patterns(workspace_root, &patterns);
+    let after = git_status_entries(workspace_root)?;
+    let changed: Vec<String> = after
+        .iter()
+        .filter(|e| !before.contains(e))
+        .map(|e| e[3..].to_string())
+        .filter(|p| !p.starts_with(".prism/"))
+        .collect();
+    let committed = (|| -> Result<String, RunnerError> {
+        if !changed.is_empty() {
+            let mut args = vec!["add", "--"];
+            args.extend(changed.iter().map(String::as_str));
+            run_git_in(workspace_root, &args)?;
+        }
+        let subject = format!("{}{id}", crate::scaffold::SCAFFOLD_COMMIT_PREFIX);
+        let trailer = format!("{}{}", crate::scaffold::SCAFFOLD_HASH_TRAILER, report.hash);
+        let has_identity = run_git_in(workspace_root, &["config", "user.name"])
+            .is_ok_and(|n| !n.trim().is_empty());
+        let mut args: Vec<&str> = Vec::new();
+        if !has_identity {
+            args.extend([
+                "-c",
+                "user.name=PRISM Orchestrator",
+                "-c",
+                "user.email=prism@local.dev",
+            ]);
+        }
+        args.extend(["commit", "--allow-empty", "-m", &subject, "-m", &trailer]);
+        run_git_in(workspace_root, &args)?;
+        Ok(run_git_in(workspace_root, &["rev-parse", "HEAD"])?
+            .trim()
+            .to_string())
+    })();
+    let commit = match committed {
+        Ok(commit) => commit,
+        Err(err) => {
+            rollback_scaffold(workspace_root, &before);
+            return block_on_scaffold(
+                workspace_root,
+                rs,
+                id,
+                "the generated project could not be committed.",
+                &err.to_string(),
+            );
+        }
+    };
+    let _ = crate::scaffold::write_record(
+        workspace_root,
+        &crate::scaffold::ScaffoldRecord {
+            id: id.to_string(),
+            hash: report.hash.clone(),
+            commit: commit.clone(),
+        },
+    );
+    let message = rec(
+        workspace_root,
+        "scaffold_applied",
+        &[
+            ("scaffold", id.to_string()),
+            ("commit", commit.clone()),
+            ("hash", report.hash.clone()),
+        ],
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            crate::board::GENERAL_SUBJECT,
+            BoardKind::Decision,
+            ORCHESTRATOR_ROLE,
+            message.clone(),
+        )
+        .meta("outcome", "scaffold_applied")
+        .meta("scaffold", id)
+        .meta("hash", report.hash.clone())
+        .meta("commit", commit),
+    );
+    record_event(workspace_root, rs, info_event(None, "scaffold", message))?;
+    Ok(false)
 }
 
 /// List, on each wait entry, the milestone checks (`milestone:<id>`) and the planner (`planner`)
@@ -2312,15 +3021,15 @@ fn usage_give_up_reason(workspace_root: &Path, wait: &UsageWait, max_wait_secs: 
         workspace_root,
         "reason_usage_gave_up",
         &[
-            ("a0", wait.pair.label().to_string()),
+            ("pair", wait.pair.label().to_string()),
             (
-                "a1",
+                "waited_secs",
                 now_epoch_secs()
                     .saturating_sub(wait.since_epoch_secs)
                     .to_string(),
             ),
             ("max_wait_secs", max_wait_secs.to_string()),
-            ("a2", truncate_output(&wait.reason, 400).to_string()),
+            ("reason", truncate_output(&wait.reason, 400).to_string()),
         ],
     )
 }
@@ -2454,6 +3163,149 @@ where
     )
 }
 
+/// How often an idle scheduler wakes to apply inbox requests while workers run.
+const POOL_POLL: Duration = Duration::from_millis(200);
+/// Least time between two starts of the planner job (or of the milestone job), so a job that
+/// ends without changing anything cannot spin the scheduler.
+const POOL_JOB_COOLDOWN: Duration = Duration::from_millis(300);
+
+/// What a pool thread reports when it ends.
+enum PoolDone {
+    Ticket(String, std::thread::Result<Result<(), RunnerError>>),
+    Planner(std::thread::Result<Result<(), RunnerError>>),
+    Milestones(std::thread::Result<Result<(), RunnerError>>),
+}
+
+/// The scheduler's view of its pool (this thread only).
+#[derive(Default)]
+struct PoolState {
+    /// Tickets with a worker running.
+    active: HashSet<String>,
+    planner_running: bool,
+    milestone_running: bool,
+    last_planner_spawn: Option<std::time::Instant>,
+    last_milestone_spawn: Option<std::time::Instant>,
+}
+
+impl PoolState {
+    fn busy(&self) -> bool {
+        !self.active.is_empty() || self.planner_running || self.milestone_running
+    }
+
+    fn planner_cooled_down(&self) -> bool {
+        self.last_planner_spawn
+            .is_none_or(|t| t.elapsed() >= POOL_JOB_COOLDOWN)
+    }
+
+    fn milestone_cooled_down(&self) -> bool {
+        self.last_milestone_spawn
+            .is_none_or(|t| t.elapsed() >= POOL_JOB_COOLDOWN)
+    }
+}
+
+/// Whether `agent`'s pair is out of usage with no usable fallback, and the wait has not yet
+/// been given up on (a give-up still needs a pass to hand the work to a person).
+fn agent_waits_for_usage(config: &PrismConfig, rs: &RunState, agent: &ResolvedAgent) -> bool {
+    match choose_for(config, rs, agent) {
+        AgentChoice::Wait { waiting_on } => {
+            !find_usage_wait(config, rs, &waiting_on).is_some_and(|w| w.gave_up)
+        }
+        AgentChoice::Run { .. } => false,
+    }
+}
+
+/// [`agent_waits_for_usage`] for the milestone check (a `commands` step needs no agent).
+fn milestone_check_waits_for_usage(config: &PrismConfig, rs: &RunState) -> bool {
+    let is_commands_step = config
+        .state_machines
+        .implementation
+        .states
+        .iter()
+        .find(|s| s.is_milestone_scope())
+        .is_some_and(|s| s.step_kind() == StepKind::Commands);
+    !is_commands_step && agent_waits_for_usage(config, rs, &milestone_agent(config))
+}
+
+/// Account for a pool thread that ended. A failing or panicking ticket worker blocks only its own
+/// ticket; the other tickets keep going. A failing planner or milestone job ends the run.
+fn handle_pool_done(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    pool: &mut PoolState,
+    done: PoolDone,
+) -> Result<(), RunnerError> {
+    match done {
+        PoolDone::Ticket(ticket_id, result) => {
+            pool.active.remove(&ticket_id);
+            lock_state(state_lock).0.in_flight.remove(&ticket_id);
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    block_ticket_after_worker_failure(
+                        workspace_root,
+                        dag_path,
+                        state_lock,
+                        &ticket_id,
+                        "worker_error",
+                        &rec(
+                            workspace_root,
+                            "reason_worker_error",
+                            &[
+                                ("ticket_id", ticket_id.to_string()),
+                                ("error", tail_output(&err.to_string(), 1500).to_string()),
+                            ],
+                        ),
+                    )?;
+                }
+                Err(payload) => {
+                    block_ticket_after_worker_failure(
+                        workspace_root,
+                        dag_path,
+                        state_lock,
+                        &ticket_id,
+                        "worker_panic",
+                        &rec(
+                            workspace_root,
+                            "reason_worker_panic",
+                            &[
+                                ("ticket_id", ticket_id.to_string()),
+                                (
+                                    "panic_message",
+                                    truncate_output(&panic_message(payload.as_ref()), 1000)
+                                        .to_string(),
+                                ),
+                            ],
+                        ),
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        PoolDone::Planner(result) => {
+            pool.planner_running = false;
+            job_result("planner pass", result)
+        }
+        PoolDone::Milestones(result) => {
+            pool.milestone_running = false;
+            job_result("milestone check", result)
+        }
+    }
+}
+
+fn job_result(
+    what: &str,
+    result: std::thread::Result<Result<(), RunnerError>>,
+) -> Result<(), RunnerError> {
+    match result {
+        Ok(result) => result,
+        Err(payload) => Err(RunnerError::TicketAction(format!(
+            "the {what} panicked: {}",
+            panic_message(payload.as_ref())
+        ))),
+    }
+}
+
 /// [`run_orchestrator`] with a registry that builds one adapter per harness on demand, so
 /// different roles can run on different harnesses within one run.
 pub fn run_orchestrator_with_registry<C>(
@@ -2475,6 +3327,11 @@ where
     // written from their factory defaults (existing files are never touched). From here on a
     // dispatch only ever reads the files on disk.
     let populated_prompt_files = crate::prompts::ensure_files(workspace_root);
+    // Factory scaffolds are filled in the same way (a missing file is written, none is replaced).
+    let _ = crate::scaffold::ensure_files(workspace_root);
+    let _ = crate::workflow::ensure_files(workspace_root);
+    // Untouched older factory files were upgraded in place; the run says which.
+    let upgraded_factory_files = crate::factory_files::take_upgraded(workspace_root);
     crate::prompts::reset_reported(workspace_root);
     let _ = crate::prompts::take_notices(workspace_root);
     // Keep the ticket board small enough to read on every dispatch (old entries are archived).
@@ -2506,6 +3363,8 @@ where
             reconcile_recovered_state(&mut recovered, &mut dag, &config)?;
             recovered.max_parallel = options.max_parallel;
             recovered.pause_requested = false;
+            recovered.active_steps.clear();
+            recovered.stopped = false;
             recovered.status = RunStatus::Running;
             recovered.updated_at_epoch_secs = now_epoch_secs();
             record_event(
@@ -2571,6 +3430,29 @@ where
             info_event(None, "info", message),
         )?;
     }
+    if !upgraded_factory_files.is_empty() {
+        let message = rec(
+            workspace_root,
+            "factory_files_upgraded_at_start",
+            &[("files", upgraded_factory_files.join(", "))],
+        );
+        post_board(
+            workspace_root,
+            BoardEntry::new(
+                crate::board::GENERAL_SUBJECT,
+                BoardKind::Comment,
+                ORCHESTRATOR_ROLE,
+                message.clone(),
+            )
+            .meta("outcome", "factory_files_upgraded")
+            .meta("files", upgraded_factory_files.clone()),
+        );
+        record_event(
+            workspace_root,
+            &mut run_state,
+            info_event(None, "info", message),
+        )?;
+    }
     // Pre-run check: which of the plan's prerequisites are missing on this computer. Tickets
     // that need a missing one wait for the person; everything else proceeds.
     let prerequisite_statuses = check_prerequisites(workspace_root, &dag, command_runner);
@@ -2628,6 +3510,16 @@ where
             }
         }
     }
+    // The plan's scaffold is generated once, before any agent works; a failure blocks the run.
+    if run_scaffold_step(
+        workspace_root,
+        &dag,
+        &mut run_state,
+        command_runner,
+        &prerequisite_statuses,
+    )? {
+        return Ok(run_state);
+    }
     let merge_lock = Mutex::new(());
     let state_lock = Mutex::new((run_state, dag));
     let inbox_pause = AtomicBool::new(false);
@@ -2635,305 +3527,466 @@ where
         pause_flag: options.pause_flag.as_ref(),
         inbox_pause: &inbox_pause,
     };
-    let mut first_iteration = true;
-    let mut last_usage_sleep_notice: Option<u64> = None;
 
-    loop {
-        // Single-writer rule: requests from other processes (resolve escalation, pause) arrive
-        // through the inbox and are applied here to the in-memory state.
-        apply_inbox_requests(
-            workspace_root,
-            &dag_path,
-            &config,
-            &state_lock,
-            &inbox_pause,
-            !first_iteration,
-        )?;
-        first_iteration = false;
+    // Worker pool: up to `max_parallel` tickets are active at all times. This thread schedules:
+    // whenever a worker finishes it picks the next eligible ticket at once. The planner pass and
+    // the milestone checks run as jobs of their own beside the workers (one of each at a time);
+    // they mutate the state only under `state_lock`, and the planner never changes a ticket that
+    // is in flight.
+    let pool_result: Result<(), RunnerError> = std::thread::scope(|scope| {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<PoolDone>();
+        let mut pool = PoolState::default();
+        let result = (|| -> Result<(), RunnerError> {
+            let mut first_iteration = true;
+            let mut last_usage_sleep_notice: Option<u64> = None;
+            // When the run began waiting for a person, and for whom it last said so.
+            let mut human_wait_since: Option<u64> = None;
+            let mut last_human_wait_notice: Vec<String> = Vec::new();
 
-        if stop.requested() {
-            let mut guard = lock_state(&state_lock);
-            guard.0.pause_requested = true;
-            guard.0.status = RunStatus::Paused;
-            guard.0.updated_at_epoch_secs = now_epoch_secs();
-            save_run_state(workspace_root, &guard.0)?;
-            break;
-        }
+            loop {
+                // Results of the workers and jobs that finished since the last pass.
+                while let Ok(done) = done_rx.try_recv() {
+                    handle_pool_done(workspace_root, &dag_path, &state_lock, &mut pool, done)?;
+                }
+                // Single-writer rule: requests from other processes (resolve escalation, pause)
+                // arrive through the inbox and are applied here to the in-memory state.
+                apply_inbox_requests(
+                    workspace_root,
+                    &dag_path,
+                    &config,
+                    &state_lock,
+                    &inbox_pause,
+                    !first_iteration,
+                )?;
+                first_iteration = false;
 
-        {
-            let mut guard = lock_state(&state_lock);
-            flush_prompt_notices(workspace_root, &mut guard.0)?;
-        }
-        // Exhausted agent pairs: probe the ones that are due and release what recovered.
-        service_usage_waits(
-            workspace_root,
-            &dag_path,
-            &config,
-            registry,
-            &state_lock,
-            &stop,
-        )?;
-        if stop.requested() {
-            continue;
-        }
-
-        // Autonomous planner: between waves, while no worker runs, the planning model resolves
-        // planner-resolvable blocked tickets and failed milestone end-to-end checks.
-        run_planner_pass(
-            workspace_root,
-            &dag_path,
-            &config,
-            &catalog.effective_models,
-            &worktree_mgr,
-            registry,
-            &state_lock,
-            &stop,
-        )?;
-        if stop.requested() {
-            continue;
-        }
-
-        // Determine next parallel batch: resumed in-progress tickets + ready_tickets()
-        let batch: Vec<(Ticket, TicketRunState)> = {
-            let mut guard = lock_state(&state_lock);
-            let (ref mut rs, ref mut current_dag) = *guard;
-
-            let mut selected_ids: Vec<String> = Vec::new();
-            let mut selected_set: HashSet<String> = HashSet::new();
-
-            // Tickets whose agent pair is out of usage with no usable fallback WAIT: they are
-            // not dispatched (so they burn no retries) and do not hold a worker slot.
-            let mut waiting: Vec<(String, AgentPair)> = Vec::new();
-            let mut not_waiting: Vec<String> = Vec::new();
-            if !rs.waiting_for_usage.is_empty()
-                || rs.tickets.values().any(|t| t.waiting_for_usage.is_some())
-            {
-                let ready: HashSet<&str> = current_dag
-                    .ready_tickets()
-                    .iter()
-                    .map(|t| t.id.as_str())
-                    .collect();
-                for ticket in &current_dag.tickets {
-                    let schedulable =
-                        matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa)
-                            || ready.contains(ticket.id.as_str());
-                    if !schedulable {
-                        continue;
+                if stop.requested() {
+                    // Workers see the stop themselves; wait until every one has wound down.
+                    while pool.busy() {
+                        match done_rx.recv() {
+                            Ok(done) => handle_pool_done(
+                                workspace_root,
+                                &dag_path,
+                                &state_lock,
+                                &mut pool,
+                                done,
+                            )?,
+                            Err(_) => break,
+                        }
                     }
-                    let fresh;
-                    let ts = match rs.tickets.get(&ticket.id) {
-                        Some(ts) => ts,
-                        None => {
-                            fresh = new_ticket_run_state(ticket, &config)?;
-                            &fresh
-                        }
+                    let mut guard = lock_state(&state_lock);
+                    guard.0.pause_requested = true;
+                    guard.0.stopped = shutdown_requested();
+                    guard.0.status = RunStatus::Paused;
+                    guard.0.updated_at_epoch_secs = now_epoch_secs();
+                    save_run_state(workspace_root, &guard.0)?;
+                    break;
+                }
+
+                {
+                    let mut guard = lock_state(&state_lock);
+                    flush_prompt_notices(workspace_root, &mut guard.0)?;
+                }
+                // Exhausted agent pairs: probe the ones that are due and release what recovered.
+                service_usage_waits(
+                    workspace_root,
+                    &dag_path,
+                    &config,
+                    registry,
+                    &state_lock,
+                    &stop,
+                )?;
+                if stop.requested() {
+                    continue;
+                }
+
+                // Commands that fail on the integration branch itself: after each merge (HEAD
+                // moved) check them again; tickets waiting for the branch are requeued once
+                // the command passes there.
+                if !lock_state(&state_lock).0.base_broken.is_empty() {
+                    base::recheck_base_broken(
+                        workspace_root,
+                        &dag_path,
+                        &worktree_mgr,
+                        command_runner,
+                        &state_lock,
+                    )?;
+                }
+
+                // Autonomous planner: a job beside the workers resolves planner-resolvable
+                // blocked tickets and failed milestone end-to-end checks.
+                if !pool.planner_running && pool.planner_cooled_down() {
+                    let wanted = {
+                        let guard = lock_state(&state_lock);
+                        planner_work_pending(
+                            &guard.0,
+                            &guard.1,
+                            config.runner_config().max_replans_per_subject,
+                        ) && !agent_waits_for_usage(&config, &guard.0, &planner_agent(&config))
                     };
-                    match ticket_agent_choice(&config, rs, ticket, ts) {
-                        Some(AgentChoice::Wait { waiting_on })
-                            if find_usage_wait(&config, rs, &waiting_on)
-                                .is_some_and(|w| !w.gave_up) =>
-                        {
-                            waiting.push((ticket.id.clone(), waiting_on));
-                        }
-                        _ => not_waiting.push(ticket.id.clone()),
+                    if wanted {
+                        pool.planner_running = true;
+                        pool.last_planner_spawn = Some(std::time::Instant::now());
+                        let tx = done_tx.clone();
+                        let (dag_p, cfg, models, wt_mgr, s_lock, stop_ref) = (
+                            dag_path.as_path(),
+                            &config,
+                            &catalog.effective_models,
+                            &worktree_mgr,
+                            &state_lock,
+                            &stop,
+                        );
+                        scope.spawn(move || {
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    run_planner_pass(
+                                        workspace_root,
+                                        dag_p,
+                                        cfg,
+                                        models,
+                                        wt_mgr,
+                                        registry,
+                                        s_lock,
+                                        stop_ref,
+                                    )
+                                }));
+                            let _ = tx.send(PoolDone::Planner(result));
+                        });
                     }
                 }
-            }
-            for id in &not_waiting {
-                clear_ticket_waiting(rs, id);
-            }
-            // Tickets that need a tool this computer lacks are held as waiting-on-you.
-            if !rs.missing_prerequisites.is_empty() {
-                let ready: HashSet<String> = current_dag
-                    .ready_tickets()
-                    .iter()
-                    .map(|t| t.id.clone())
-                    .collect();
-                let mut held: Vec<(String, Vec<String>)> = Vec::new();
-                for ticket in &current_dag.tickets {
-                    let schedulable =
-                        matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa)
-                            || ready.contains(&ticket.id);
-                    let missing: Vec<String> = ticket
-                        .requires
-                        .iter()
-                        .filter(|r| rs.missing_prerequisites.contains(r))
-                        .cloned()
-                        .collect();
-                    if schedulable && !missing.is_empty() {
-                        held.push((ticket.id.clone(), missing));
+
+                // Milestone checks: a job that takes a slot as soon as one is free and a
+                // milestone's tickets are all verified, ahead of further tickets.
+                if !pool.milestone_running
+                    && pool.active.len() < options.max_parallel
+                    && pool.milestone_cooled_down()
+                {
+                    let wanted = {
+                        let guard = lock_state(&state_lock);
+                        !eligible_milestone_ids(&guard.0, &guard.1).is_empty()
+                            && !milestone_check_waits_for_usage(&config, &guard.0)
+                    };
+                    if wanted {
+                        pool.milestone_running = true;
+                        pool.last_milestone_spawn = Some(std::time::Instant::now());
+                        let tx = done_tx.clone();
+                        let (dag_p, cfg, wt_mgr, s_lock, stop_ref) = (
+                            dag_path.as_path(),
+                            &config,
+                            &worktree_mgr,
+                            &state_lock,
+                            &stop,
+                        );
+                        scope.spawn(move || {
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    run_eligible_milestones(
+                                        workspace_root,
+                                        dag_p,
+                                        cfg,
+                                        wt_mgr,
+                                        registry,
+                                        command_runner,
+                                        s_lock,
+                                        stop_ref,
+                                    )
+                                }));
+                            let _ = tx.send(PoolDone::Milestones(result));
+                        });
                     }
                 }
-                for (id, missing) in held {
-                    let Some(ticket) = current_dag.tickets.iter_mut().find(|t| t.id == id) else {
-                        continue;
-                    };
-                    if !rs.tickets.contains_key(&id) {
-                        rs.tickets
-                            .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
-                    }
-                    ticket.status = TicketStatus::AwaitingHuman;
-                    let Some(ts) = rs.tickets.get_mut(&id) else {
-                        continue;
-                    };
-                    ts.status = TicketStatus::AwaitingHuman;
-                    ts.awaiting_approval = None;
-                    let newly = ts.missing_prerequisites != missing;
-                    ts.missing_prerequisites = missing.clone();
-                    if newly {
-                        let rows = current_dag
-                            .prerequisites
+
+                // Free slots: the next tickets are picked now, whatever else is still running.
+                let free = options
+                    .max_parallel
+                    .saturating_sub(pool.active.len() + usize::from(pool.milestone_running));
+
+                // Determine the next tickets: resumed in-progress tickets + ready_tickets()
+                // Determine next parallel batch: resumed in-progress tickets + ready_tickets()
+                let batch: Vec<(Ticket, TicketRunState)> = if free == 0 {
+                    Vec::new()
+                } else {
+                    let mut guard = lock_state(&state_lock);
+                    let (ref mut rs, ref mut current_dag) = *guard;
+
+                    let mut selected_ids: Vec<String> = Vec::new();
+                    let mut selected_set: HashSet<String> = HashSet::new();
+
+                    // Tickets whose agent pair is out of usage with no usable fallback WAIT: they are
+                    // not dispatched (so they burn no retries) and do not hold a worker slot.
+                    let mut waiting: Vec<(String, AgentPair)> = Vec::new();
+                    let mut not_waiting: Vec<String> = Vec::new();
+                    if !rs.waiting_for_usage.is_empty()
+                        || rs.tickets.values().any(|t| t.waiting_for_usage.is_some())
+                    {
+                        let ready: HashSet<&str> = current_dag
+                            .ready_tickets()
                             .iter()
-                            .filter(|p| missing.contains(&p.name.trim().to_string()))
-                            .map(|p| {
-                                crate::prompts::row([
-                                    ("name", p.name.trim().to_string()),
-                                    ("install_hint", p.install_hint.trim().to_string()),
-                                ])
-                            })
+                            .map(|t| t.id.as_str())
                             .collect();
-                        let body = render_note(
-                            workspace_root,
-                            "board/missing-prerequisite",
-                            &PromptData::new()
-                                .set("ticket.id", id.clone())
-                                .rows("prerequisites", rows),
-                        );
-                        post_board(
-                            workspace_root,
-                            BoardEntry::new(
-                                id.clone(),
-                                BoardKind::Comment,
-                                ORCHESTRATOR_ROLE,
-                                body.clone(),
-                            )
-                            .meta("outcome", "missing_prerequisite")
-                            .meta("prerequisites", missing.clone()),
-                        );
-                        record_event(workspace_root, rs, info_event(Some(&id), "info", body))?;
+                        for ticket in &current_dag.tickets {
+                            if rs.in_flight.contains(&ticket.id) {
+                                continue;
+                            }
+                            let schedulable = matches!(
+                                ticket.status,
+                                TicketStatus::InProgress | TicketStatus::InQa
+                            ) || ready.contains(ticket.id.as_str());
+                            if !schedulable {
+                                continue;
+                            }
+                            let fresh;
+                            let ts = match rs.tickets.get(&ticket.id) {
+                                Some(ts) => ts,
+                                None => {
+                                    fresh = new_ticket_run_state(ticket, &config)?;
+                                    &fresh
+                                }
+                            };
+                            match ticket_agent_choice(&config, rs, ticket, ts) {
+                                Some(AgentChoice::Wait { waiting_on })
+                                    if find_usage_wait(&config, rs, &waiting_on)
+                                        .is_some_and(|w| !w.gave_up) =>
+                                {
+                                    waiting.push((ticket.id.clone(), waiting_on));
+                                }
+                                _ => not_waiting.push(ticket.id.clone()),
+                            }
+                        }
                     }
-                }
-                rs.updated_at_epoch_secs = now_epoch_secs();
-                save_run_state(workspace_root, rs)?;
-                current_dag.save_to_file(&dag_path)?;
-            }
-            for (id, pair) in &waiting {
-                if !rs.tickets.contains_key(id) {
-                    if let Some(ticket) = current_dag.tickets.iter().find(|t| &t.id == id) {
-                        rs.tickets
-                            .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
+                    for id in &not_waiting {
+                        clear_ticket_waiting(rs, id);
                     }
-                }
-                note_ticket_waiting(workspace_root, &config, rs, id, pair)?;
-            }
-            let waiting_ids: HashSet<&str> = waiting.iter().map(|(id, _)| id.as_str()).collect();
-            if !waiting.is_empty() {
-                rs.updated_at_epoch_secs = now_epoch_secs();
-                save_run_state(workspace_root, rs)?;
-            }
+                    // Tickets that need a tool this computer lacks are held as waiting-on-you.
+                    if !rs.missing_prerequisites.is_empty() {
+                        let ready: HashSet<String> = current_dag
+                            .ready_tickets()
+                            .iter()
+                            .map(|t| t.id.clone())
+                            .collect();
+                        let mut held: Vec<(String, Vec<String>)> = Vec::new();
+                        for ticket in &current_dag.tickets {
+                            if rs.in_flight.contains(&ticket.id) {
+                                continue;
+                            }
+                            let schedulable = matches!(
+                                ticket.status,
+                                TicketStatus::InProgress | TicketStatus::InQa
+                            ) || ready.contains(&ticket.id);
+                            let missing: Vec<String> = ticket
+                                .requires
+                                .iter()
+                                .filter(|r| rs.missing_prerequisites.contains(r))
+                                .cloned()
+                                .collect();
+                            if schedulable && !missing.is_empty() {
+                                held.push((ticket.id.clone(), missing));
+                            }
+                        }
+                        for (id, missing) in held {
+                            let Some(ticket) = current_dag.tickets.iter_mut().find(|t| t.id == id)
+                            else {
+                                continue;
+                            };
+                            if !rs.tickets.contains_key(&id) {
+                                rs.tickets
+                                    .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
+                            }
+                            ticket.status = TicketStatus::AwaitingHuman;
+                            let Some(ts) = rs.tickets.get_mut(&id) else {
+                                continue;
+                            };
+                            ts.status = TicketStatus::AwaitingHuman;
+                            ts.awaiting_approval = None;
+                            let newly = ts.missing_prerequisites != missing;
+                            ts.missing_prerequisites = missing.clone();
+                            if newly {
+                                let rows = current_dag
+                                    .prerequisites
+                                    .iter()
+                                    .filter(|p| missing.contains(&p.name.trim().to_string()))
+                                    .map(|p| {
+                                        crate::prompts::row([
+                                            ("name", p.name.trim().to_string()),
+                                            ("install_hint", p.install_hint.trim().to_string()),
+                                        ])
+                                    })
+                                    .collect();
+                                let body = render_note(
+                                    workspace_root,
+                                    "board/missing-prerequisite",
+                                    &PromptData::new()
+                                        .set("ticket.id", id.clone())
+                                        .rows("prerequisites", rows),
+                                );
+                                post_board(
+                                    workspace_root,
+                                    BoardEntry::new(
+                                        id.clone(),
+                                        BoardKind::Comment,
+                                        ORCHESTRATOR_ROLE,
+                                        body.clone(),
+                                    )
+                                    .meta("outcome", "missing_prerequisite")
+                                    .meta("prerequisites", missing.clone()),
+                                );
+                                record_event(
+                                    workspace_root,
+                                    rs,
+                                    info_event(Some(&id), "info", body),
+                                )?;
+                            }
+                        }
+                        rs.updated_at_epoch_secs = now_epoch_secs();
+                        save_run_state(workspace_root, rs)?;
+                        current_dag.save_to_file(&dag_path)?;
+                    }
+                    for (id, pair) in &waiting {
+                        if !rs.tickets.contains_key(id) {
+                            if let Some(ticket) = current_dag.tickets.iter().find(|t| &t.id == id) {
+                                rs.tickets
+                                    .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
+                            }
+                        }
+                        note_ticket_waiting(workspace_root, &config, rs, id, pair)?;
+                    }
+                    let waiting_ids: HashSet<&str> =
+                        waiting.iter().map(|(id, _)| id.as_str()).collect();
+                    if !waiting.is_empty() {
+                        rs.updated_at_epoch_secs = now_epoch_secs();
+                        save_run_state(workspace_root, rs)?;
+                    }
 
-            // 1. Resumed in-progress / in-qa tickets without unresolved escalation
-            for ticket in &current_dag.tickets {
-                if selected_ids.len() >= options.max_parallel {
-                    break;
-                }
-                if waiting_ids.contains(ticket.id.as_str()) {
-                    continue;
-                }
-                if matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa) {
-                    let is_paused_esc = rs
-                        .tickets
-                        .get(&ticket.id)
-                        .and_then(|ts| ts.escalation.as_ref())
-                        .map(|e| !e.resolved)
-                        .unwrap_or(false);
-                    if !is_paused_esc && selected_set.insert(ticket.id.clone()) {
-                        selected_ids.push(ticket.id.clone());
+                    // 1. Resumed in-progress / in-qa tickets without unresolved escalation
+                    for ticket in &current_dag.tickets {
+                        if selected_ids.len() >= free {
+                            break;
+                        }
+                        if waiting_ids.contains(ticket.id.as_str())
+                            || rs.in_flight.contains(&ticket.id)
+                            || rs
+                                .tickets
+                                .get(&ticket.id)
+                                .is_some_and(|ts| ts.waiting_for_base.is_some())
+                        {
+                            continue;
+                        }
+                        if matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa) {
+                            let is_paused_esc = rs
+                                .tickets
+                                .get(&ticket.id)
+                                .and_then(|ts| ts.escalation.as_ref())
+                                .map(|e| !e.resolved)
+                                .unwrap_or(false);
+                            if !is_paused_esc && selected_set.insert(ticket.id.clone()) {
+                                selected_ids.push(ticket.id.clone());
+                            }
+                        }
                     }
-                }
-            }
 
-            // 2. Ready queued tickets whose dependencies are all Verified
-            for ready in current_dag.ready_tickets() {
-                if selected_ids.len() >= options.max_parallel {
-                    break;
-                }
-                if waiting_ids.contains(ready.id.as_str()) {
-                    continue;
-                }
-                if selected_set.insert(ready.id.clone()) {
-                    selected_ids.push(ready.id.clone());
-                }
-            }
+                    // 2. Ready queued tickets whose dependencies are all Verified
+                    for ready in current_dag.ready_tickets() {
+                        if selected_ids.len() >= free {
+                            break;
+                        }
+                        if waiting_ids.contains(ready.id.as_str())
+                            || rs.in_flight.contains(&ready.id)
+                        {
+                            continue;
+                        }
+                        if selected_set.insert(ready.id.clone()) {
+                            selected_ids.push(ready.id.clone());
+                        }
+                    }
 
-            let mut items = Vec::new();
-            for id in selected_ids {
-                if let Some(ticket) = current_dag.tickets.iter_mut().find(|t| t.id == id) {
-                    if ticket.status == TicketStatus::Queued {
-                        ticket.status = TicketStatus::InProgress;
+                    let mut items = Vec::new();
+                    for id in selected_ids {
+                        if let Some(ticket) = current_dag.tickets.iter_mut().find(|t| t.id == id) {
+                            if ticket.status == TicketStatus::Queued {
+                                ticket.status = TicketStatus::InProgress;
+                            }
+                            if !rs.tickets.contains_key(&id) {
+                                rs.tickets
+                                    .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
+                            }
+                            let Some(ts) = rs.tickets.get_mut(&id) else {
+                                continue;
+                            };
+                            ts.status = ticket.status;
+                            rs.in_flight.insert(id.clone());
+                            items.push((ticket.clone(), ts.clone()));
+                        }
                     }
-                    if !rs.tickets.contains_key(&id) {
-                        rs.tickets
-                            .insert(id.clone(), new_ticket_run_state(ticket, &config)?);
+
+                    if !items.is_empty() {
+                        rs.updated_at_epoch_secs = now_epoch_secs();
+                        save_run_state(workspace_root, rs)?;
+                        current_dag.save_to_file(&dag_path)?;
                     }
-                    let Some(ts) = rs.tickets.get_mut(&id) else {
+                    items
+                };
+
+                if batch.is_empty() {
+                    if pool.busy() {
+                        // Everything schedulable runs (or nothing is eligible yet): wait for a worker to
+                        // finish, waking regularly to apply requests that arrive through the inbox.
+                        human_wait_since = None;
+                        last_human_wait_notice.clear();
+                        if let Ok(done) = done_rx.recv_timeout(POOL_POLL) {
+                            handle_pool_done(
+                                workspace_root,
+                                &dag_path,
+                                &state_lock,
+                                &mut pool,
+                                done,
+                            )?;
+                        }
                         continue;
-                    };
-                    ts.status = ticket.status;
-                    items.push((ticket.clone(), ts.clone()));
-                }
-            }
+                    }
+                    // Nothing runs and nothing is selectable. Check milestones once more before concluding
+                    // (normally they were started as a job already).
+                    run_eligible_milestones(
+                        workspace_root,
+                        &dag_path,
+                        &config,
+                        &worktree_mgr,
+                        registry,
+                        command_runner,
+                        &state_lock,
+                        &stop,
+                    )?;
+                    if stop.requested() {
+                        continue;
+                    }
 
-            if !items.is_empty() {
-                rs.updated_at_epoch_secs = now_epoch_secs();
-                save_run_state(workspace_root, rs)?;
-                current_dag.save_to_file(&dag_path)?;
-            }
-            items
-        };
-
-        if batch.is_empty() {
-            // Check milestones once more before concluding
-            run_eligible_milestones(
-                workspace_root,
-                &dag_path,
-                &config,
-                &worktree_mgr,
-                registry,
-                command_runner,
-                &state_lock,
-                &stop,
-            )?;
-            if stop.requested() {
-                continue;
-            }
-
-            let mut guard = lock_state(&state_lock);
-            let (ref mut rs, ref current_dag) = *guard;
-            let max_replans = config.runner_config().max_replans_per_subject;
-            // A milestone that just failed (or a ticket the planner can still resolve) gets its
-            // planner turn before the run concludes, unless the planner itself waits for usage.
-            let planner_waits = matches!(
-                choose_for(&config, rs, &planner_agent(&config)),
-                AgentChoice::Wait { .. }
-            );
-            if planner_work_pending(rs, current_dag, max_replans) && !planner_waits {
-                continue;
-            }
-            // Everything left to do is waiting for usage: the run stays alive and sleeps until
-            // the earliest resume or probe time instead of ending as blocked or paused.
-            annotate_usage_waits(&config, rs, current_dag, max_replans);
-            if let Some(wake) = usage_wake_time(&config, rs, current_dag, max_replans) {
-                if last_usage_sleep_notice != Some(wake) {
-                    last_usage_sleep_notice = Some(wake);
-                    let pairs = rs
-                        .waiting_for_usage
-                        .iter()
-                        .filter(|w| !w.gave_up)
-                        .map(|w| w.pair.label())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    record_event(
+                    let mut guard = lock_state(&state_lock);
+                    let (ref mut rs, ref current_dag) = *guard;
+                    let max_replans = config.runner_config().max_replans_per_subject;
+                    // A milestone that just failed (or a ticket the planner can still resolve) gets its
+                    // planner turn before the run concludes, unless the planner itself waits for usage.
+                    let planner_waits = matches!(
+                        choose_for(&config, rs, &planner_agent(&config)),
+                        AgentChoice::Wait { .. }
+                    );
+                    if planner_work_pending(rs, current_dag, max_replans) && !planner_waits {
+                        drop(guard);
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    // Everything left to do is waiting for usage: the run stays alive and sleeps until
+                    // the earliest resume or probe time instead of ending as blocked or paused.
+                    annotate_usage_waits(&config, rs, current_dag, max_replans);
+                    if let Some(wake) = usage_wake_time(&config, rs, current_dag, max_replans) {
+                        if last_usage_sleep_notice != Some(wake) {
+                            last_usage_sleep_notice = Some(wake);
+                            let pairs = rs
+                                .waiting_for_usage
+                                .iter()
+                                .filter(|w| !w.gave_up)
+                                .map(|w| w.pair.label())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            record_event(
                         workspace_root,
                         rs,
                         info_event(
@@ -2945,57 +3998,104 @@ where
                             ),
                         ),
                     )?;
-                    rs.status = RunStatus::Running;
-                    rs.updated_at_epoch_secs = now_epoch_secs();
-                    save_run_state(workspace_root, rs)?;
-                }
-                drop(guard);
-                sleep_until_wake(workspace_root, wake, &stop);
-                continue;
-            }
-            // Blocked: something waits for a human (a blocked ticket, a subject the planner gave
-            // up on, or a failed milestone nobody re-planned).
-            let any_blocked = current_dag
-                .tickets
-                .iter()
-                .any(|t| t.status == TicketStatus::Blocked)
-                || !rs.needs_human.is_empty()
-                || !rs.pending_milestone_replans.is_empty();
-            // Completed means everything: every ticket done AND every milestone passed its E2E.
-            let all_done = current_dag.all_tickets_done() && current_dag.all_milestones_passed();
-            rs.status = if any_blocked {
-                RunStatus::Blocked
-            } else if all_done {
-                RunStatus::Completed
-            } else {
-                RunStatus::Paused
-            };
-            let at_gate = |id: &str| {
-                rs.tickets
-                    .get(id)
-                    .is_some_and(|ts| ts.awaiting_approval.is_some())
-            };
-            let approvals: Vec<&str> = current_dag
-                .tickets
-                .iter()
-                .filter(|t| t.status == TicketStatus::AwaitingHuman && at_gate(&t.id))
-                .map(|t| t.id.as_str())
-                .collect();
-            let awaiting: Vec<&str> = current_dag
-                .tickets
-                .iter()
-                .filter(|t| {
-                    t.status == TicketStatus::AwaitingHuman
-                        && !at_gate(&t.id)
-                        && !rs
-                            .tickets
-                            .get(&t.id)
-                            .is_some_and(|ts| !ts.missing_prerequisites.is_empty())
-                })
-                .map(|t| t.id.as_str())
-                .collect();
-            if !approvals.is_empty() {
-                let message = format!(
+                            rs.status = RunStatus::Running;
+                            rs.updated_at_epoch_secs = now_epoch_secs();
+                            save_run_state(workspace_root, rs)?;
+                        }
+                        drop(guard);
+                        sleep_until_wake(workspace_root, wake, &stop);
+                        continue;
+                    }
+                    // Everything left waits for a person: stay alive and apply their answer when it
+                    // arrives through the inbox (resolve, submit, approve, assign, comment), as with a
+                    // usage wait. Tickets held for a missing tool are not answered that way.
+                    let max_human_wait = config.runner_config().max_human_wait_secs;
+                    let waiting_on_you = people_wait_list(rs, current_dag);
+                    if !waiting_on_you.is_empty() && max_human_wait > 0 {
+                        let since = *human_wait_since.get_or_insert_with(now_epoch_secs);
+                        let deadline = since.saturating_add(max_human_wait);
+                        if now_epoch_secs() < deadline {
+                            if last_human_wait_notice != waiting_on_you {
+                                last_human_wait_notice = waiting_on_you.clone();
+                                record_event(
+                            workspace_root,
+                            rs,
+                            info_event(
+                                None,
+                                "human_wait",
+                                format!(
+                                    "Waiting for you: {}. Resolve, submit or approve them (`prism ticket ...` or the app); the run continues by itself, and ends as blocked at {}.",
+                                    waiting_on_you.join(", "),
+                                    format_epoch_utc(deadline)
+                                ),
+                            ),
+                        )?;
+                            }
+                            rs.status = RunStatus::Running;
+                            rs.updated_at_epoch_secs = now_epoch_secs();
+                            save_run_state(workspace_root, rs)?;
+                            drop(guard);
+                            sleep_until_wake(workspace_root, deadline, &stop);
+                            continue;
+                        }
+                        record_event(
+                    workspace_root,
+                    rs,
+                    info_event(
+                        None,
+                        "info",
+                        format!(
+                            "Nobody answered within [runner].max_human_wait_secs ({max_human_wait}s): the run ends as blocked. Waiting for you: {}.",
+                            waiting_on_you.join(", ")
+                        ),
+                    ),
+                )?;
+                    }
+                    // Blocked: something waits for a human (a blocked ticket, a subject the planner gave
+                    // up on, or a failed milestone nobody re-planned).
+                    let any_blocked = current_dag
+                        .tickets
+                        .iter()
+                        .any(|t| t.status == TicketStatus::Blocked)
+                        || !rs.needs_human.is_empty()
+                        || !rs.base_broken.is_empty()
+                        || !rs.pending_milestone_replans.is_empty();
+                    // Completed means everything: every ticket done AND every milestone passed its E2E.
+                    let all_done =
+                        current_dag.all_tickets_done() && current_dag.all_milestones_passed();
+                    rs.status = if any_blocked {
+                        RunStatus::Blocked
+                    } else if all_done {
+                        RunStatus::Completed
+                    } else {
+                        RunStatus::Paused
+                    };
+                    let at_gate = |id: &str| {
+                        rs.tickets
+                            .get(id)
+                            .is_some_and(|ts| ts.awaiting_approval.is_some())
+                    };
+                    let approvals: Vec<&str> = current_dag
+                        .tickets
+                        .iter()
+                        .filter(|t| t.status == TicketStatus::AwaitingHuman && at_gate(&t.id))
+                        .map(|t| t.id.as_str())
+                        .collect();
+                    let awaiting: Vec<&str> = current_dag
+                        .tickets
+                        .iter()
+                        .filter(|t| {
+                            t.status == TicketStatus::AwaitingHuman
+                                && !at_gate(&t.id)
+                                && !rs
+                                    .tickets
+                                    .get(&t.id)
+                                    .is_some_and(|ts| !ts.missing_prerequisites.is_empty())
+                        })
+                        .map(|t| t.id.as_str())
+                        .collect();
+                    if !approvals.is_empty() {
+                        let message = format!(
                     "Run {}: waiting for your approval on {}. Run `prism ticket approve <ticket_id> [--note \"...\"]` or `prism ticket reject <ticket_id> --note \"what to change\"`, then `prism run` again.",
                     if rs.status == RunStatus::Blocked {
                         "blocked"
@@ -3004,10 +4104,10 @@ where
                     },
                     approvals.join(", ")
                 );
-                record_event(workspace_root, rs, info_event(None, "info", message))?;
-            }
-            if !awaiting.is_empty() {
-                let message = format!(
+                        record_event(workspace_root, rs, info_event(None, "info", message))?;
+                    }
+                    if !awaiting.is_empty() {
+                        let message = format!(
                     "Run {}: waiting for a human on {}. Do the work in each ticket's worktree, run `prism ticket submit <ticket_id> --summary \"<what you did>\"`, then `prism run` again.",
                     if rs.status == RunStatus::Blocked {
                         "blocked"
@@ -3016,35 +4116,38 @@ where
                     },
                     awaiting.join(", ")
                 );
-                record_event(workspace_root, rs, info_event(None, "info", message))?;
-            }
-            rs.updated_at_epoch_secs = now_epoch_secs();
-            save_run_state(workspace_root, rs)?;
-            break;
-        }
+                        record_event(workspace_root, rs, info_event(None, "info", message))?;
+                    }
+                    rs.updated_at_epoch_secs = now_epoch_secs();
+                    save_run_state(workspace_root, rs)?;
+                    break;
+                }
 
-        let domain_profile = {
-            let guard = lock_state(&state_lock);
-            guard.0.domain_profile.clone()
-        };
+                // Work resumed: the next wait for a person starts its own clock.
+                human_wait_since = None;
+                last_human_wait_notice.clear();
 
-        // Execute the batch of ready tickets in parallel across isolated git worktrees
-        let worker_results: Vec<(String, std::thread::Result<Result<(), RunnerError>>)> =
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(batch.len());
+                let domain_profile = {
+                    let guard = lock_state(&state_lock);
+                    guard.0.domain_profile.clone()
+                };
+
+                // Hand each picked ticket to its own worker thread (an isolated git worktree each).
                 for (ticket, ticket_state) in batch {
-                    let wt_mgr = &worktree_mgr;
-                    let cfg = &config;
-                    let m_lock = &merge_lock;
-                    let s_lock = &state_lock;
-                    let dp = domain_profile.as_str();
-                    let dag_p = dag_path.as_path();
-                    let stop_ref = &stop;
+                    pool.active.insert(ticket.id.clone());
+                    let tx = done_tx.clone();
+                    let (wt_mgr, cfg, m_lock, s_lock, dag_p, stop_ref) = (
+                        &worktree_mgr,
+                        &config,
+                        &merge_lock,
+                        &state_lock,
+                        dag_path.as_path(),
+                        &stop,
+                    );
+                    let dp = domain_profile.clone();
                     let ticket_id = ticket.id.clone();
-
-                    handles.push((
-                        ticket_id,
-                        scope.spawn(move || {
+                    scope.spawn(move || {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             execute_ticket_in_worktree(
                                 workspace_root,
                                 dag_p,
@@ -3056,75 +4159,23 @@ where
                                 s_lock,
                                 ticket,
                                 ticket_state,
-                                dp,
+                                &dp,
                                 stop_ref,
                             )
-                        }),
-                    ));
-                }
-                handles
-                    .into_iter()
-                    .map(|(ticket_id, handle)| (ticket_id, handle.join()))
-                    .collect()
-            });
-
-        // A failing or panicking worker blocks only its own ticket; the other tickets keep going.
-        for (ticket_id, result) in worker_results {
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
-                    block_ticket_after_worker_failure(
-                        workspace_root,
-                        &dag_path,
-                        &state_lock,
-                        &ticket_id,
-                        "worker_error",
-                        &rec(
-                            workspace_root,
-                            "reason_worker_error",
-                            &[
-                                ("ticket_id", ticket_id.to_string()),
-                                ("a0", truncate_output(&err.to_string(), 1500).to_string()),
-                            ],
-                        ),
-                    )?;
-                }
-                Err(payload) => {
-                    block_ticket_after_worker_failure(
-                        workspace_root,
-                        &dag_path,
-                        &state_lock,
-                        &ticket_id,
-                        "worker_panic",
-                        &rec(
-                            workspace_root,
-                            "reason_worker_panic",
-                            &[
-                                ("ticket_id", ticket_id.to_string()),
-                                (
-                                    "a0",
-                                    truncate_output(&panic_message(payload.as_ref()), 1000)
-                                        .to_string(),
-                                ),
-                            ],
-                        ),
-                    )?;
+                        }));
+                        let _ = tx.send(PoolDone::Ticket(ticket_id, result));
+                    });
                 }
             }
+            Ok(())
+        })();
+        if result.is_err() {
+            // Wind the workers down instead of leaving them to run on after an error.
+            inbox_pause.store(true, Ordering::SeqCst);
         }
-
-        // Milestone-only Vision E2E check strictly after tickets in the wave are Verified
-        run_eligible_milestones(
-            workspace_root,
-            &dag_path,
-            &config,
-            &worktree_mgr,
-            registry,
-            command_runner,
-            &state_lock,
-            &stop,
-        )?;
-    }
+        result
+    });
+    pool_result?;
 
     let final_state = state_lock.into_inner().unwrap_or_else(|e| e.into_inner()).0;
     Ok(final_state)
@@ -3156,7 +4207,44 @@ fn planner_subjects(rs: &RunState, dag: &TicketDag) -> Vec<PlanSubject> {
             subjects.push(PlanSubject::Milestone(replan.milestone_id.clone()));
         }
     }
+    // One subject per broken command, however many tickets wait for it.
+    for record in rs.base_broken.values() {
+        if !record.handled && !rs.needs_human.contains_key(&base_subject(&record.command)) {
+            subjects.push(PlanSubject::Base(record.command.clone()));
+        }
+    }
     subjects
+}
+
+/// What the run waits on a person for: blocked tickets, tickets to work on or submit, tickets at
+/// a gate, subjects the planner gave up on and failed milestones. Tickets held for a missing tool
+/// are left out (an answer through the inbox does not install it).
+pub(crate) fn people_wait_list(rs: &RunState, dag: &TicketDag) -> Vec<String> {
+    let mut out: Vec<String> = dag
+        .tickets
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                TicketStatus::Blocked | TicketStatus::AwaitingHuman
+            )
+        })
+        .filter(|t| {
+            !rs.tickets
+                .get(&t.id)
+                .is_some_and(|ts| !ts.missing_prerequisites.is_empty())
+        })
+        .map(|t| t.id.clone())
+        .collect();
+    out.extend(rs.needs_human.keys().cloned());
+    out.extend(
+        rs.pending_milestone_replans
+            .iter()
+            .map(|r| crate::board::milestone_subject(&r.milestone_id)),
+    );
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn planner_work_pending(rs: &RunState, dag: &TicketDag, max_replans: u32) -> bool {
@@ -3173,10 +4261,65 @@ fn planner_event(
     match subject {
         PlanSubject::Ticket(id) => event.ticket_id = Some(id.clone()),
         PlanSubject::Milestone(id) => event.milestone_id = Some(id.clone()),
+        PlanSubject::Base(_) => {}
     }
     event.state = Some(PLANNER_ROLE.to_string());
     event.model = Some(model.to_string());
     event
+}
+
+/// After a screened escalation was persisted: record it on the board (a declared deviation with
+/// the original text) or hand it straight to a person (an environment blocker: never the
+/// planner, shown as "Needs you — environment: ...").
+fn hand_screened_escalation_on(
+    workspace_root: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket_id: &str,
+    role_key: &str,
+    kind: Option<&'static str>,
+    environment_display: Option<&str>,
+    reason: &str,
+) -> Result<(), RunnerError> {
+    match kind {
+        Some(crate::screening::KIND_DECLARED_DEVIATION) => {
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    ticket_id.to_string(),
+                    BoardKind::Decision,
+                    ORCHESTRATOR_ROLE,
+                    reason.to_string(),
+                )
+                .meta("outcome", "declared_deviation")
+                .meta("declared_by", role_key.to_string()),
+            );
+        }
+        Some(crate::screening::KIND_ENVIRONMENT_BLOCKER) => {
+            let display = environment_display.unwrap_or(reason).to_string();
+            let mut guard = lock_state(state_lock);
+            let rs = &mut guard.0;
+            rs.needs_human
+                .insert(ticket_id.to_string(), display.clone());
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    ticket_id.to_string(),
+                    BoardKind::Decision,
+                    ORCHESTRATOR_ROLE,
+                    format!("{display}\n\n{reason}"),
+                )
+                .meta("outcome", "needs_human")
+                .meta("kind", crate::screening::KIND_ENVIRONMENT_BLOCKER)
+                .meta("declared_by", role_key.to_string()),
+            );
+            let mut event = info_event(Some(ticket_id), "escalation", display);
+            event.state = Some(role_key.to_string());
+            record_event(workspace_root, rs, event)?;
+            save_run_state(workspace_root, rs)?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Leave `subject` for a human: the planner never touches it again until a human resolves it.
@@ -3216,6 +4359,7 @@ fn mark_needs_human(
                 }),
             }
         }
+        PlanSubject::Base(_) => {}
     }
     post_board(
         workspace_root,
@@ -3462,7 +4606,31 @@ fn run_planner_pass(
                 save_run_state(workspace_root, rs)?;
                 continue;
             }
+            // The whole lineage of a split ticket is bounded too.
+            let root = lineage_root_of(rs, &key);
+            let lineage_used = rs.lineage_interventions.get(&root).copied().unwrap_or(0);
+            let lineage_max = config.runner_config().max_replans_per_lineage;
+            if lineage_max > 0 && lineage_used >= lineage_max {
+                mark_needs_human(
+                    workspace_root,
+                    rs,
+                    &subject,
+                    ORCHESTRATOR_ROLE,
+                    &rec(
+                        workspace_root,
+                        "needs_human_lineage_exhausted",
+                        &[
+                            ("max_attempts", lineage_max.to_string()),
+                            ("root", root.clone()),
+                        ],
+                    ),
+                )?;
+                rs.updated_at_epoch_secs = now_epoch_secs();
+                save_run_state(workspace_root, rs)?;
+                continue;
+            }
             // Counted before the dispatch, so a crash mid-intervention cannot loop forever.
+            rs.lineage_interventions.insert(root, lineage_used + 1);
             rs.replan_attempts.insert(key.clone(), used + 1);
             save_run_state(workspace_root, rs)?;
             used + 1
@@ -3508,6 +4676,10 @@ fn plan_one_subject(
         if let Some(used) = guard.0.replan_attempts.get_mut(&key) {
             *used = used.saturating_sub(1);
         }
+        let root = lineage_root_of(&guard.0, &key);
+        if let Some(used) = guard.0.lineage_interventions.get_mut(&root) {
+            *used = used.saturating_sub(1);
+        }
         save_run_state(workspace_root, &guard.0).map(|_| ())
     };
     let choice = {
@@ -3534,7 +4706,10 @@ fn plan_one_subject(
                 &rec(
                     workspace_root,
                     "planner_harness_not_started",
-                    &[("a0", pair.harness.to_string()), ("err", err.to_string())],
+                    &[
+                        ("harness", pair.harness.to_string()),
+                        ("err", err.to_string()),
+                    ],
                 ),
             );
         }
@@ -3570,10 +4745,10 @@ fn plan_one_subject(
                                     workspace_root,
                                     "gate_output_entry",
                                     &[
-                                        ("a0", log.command.to_string()),
-                                        ("a1", format!("{:?}", log.exit_code)),
+                                        ("command", log.command.to_string()),
+                                        ("exit_code", log_exit_text(workspace_root, log)),
                                         (
-                                            "a2",
+                                            "output",
                                             tail_output(
                                                 &format!("{}\n{}", log.stdout, log.stderr),
                                                 3000,
@@ -3605,6 +4780,47 @@ fn plan_one_subject(
                     ticket.map(|t| t.description.clone()),
                     ts.map(|ts| ts.state_machine.current_state().id.clone()),
                     gate_output,
+                    previous_error,
+                    parents,
+                )
+            }
+            PlanSubject::Base(command) => {
+                let record = rs.base_broken.get(command);
+                let tickets = record.map(|b| b.tickets.clone()).unwrap_or_default();
+                let reason = render_note(
+                    workspace_root,
+                    "reasons/base-broken",
+                    &PromptData::new()
+                        .set("command", command.clone())
+                        .set(
+                            "head",
+                            record
+                                .map(|b| b.head_sha.chars().take(12).collect::<String>())
+                                .unwrap_or_default(),
+                        )
+                        .set("tickets", tickets.join(", "))
+                        .set(
+                            "base_output",
+                            record.map(|b| b.base_output.clone()).unwrap_or_default(),
+                        )
+                        .set(
+                            "ticket_output",
+                            record.map(|b| b.ticket_output.clone()).unwrap_or_default(),
+                        ),
+                );
+                let parents: Vec<(String, String)> = tickets
+                    .iter()
+                    .map(|d| (d.clone(), ticket_title(dag, d)))
+                    .collect();
+                (
+                    dag.clone(),
+                    rs.domain_profile.clone(),
+                    command.clone(),
+                    "base_broken".to_string(),
+                    reason,
+                    None,
+                    None,
+                    String::new(),
                     previous_error,
                     parents,
                 )
@@ -3717,6 +4933,10 @@ fn plan_one_subject(
 
     let mut env = vec![
         ("PRISM_PLANNER_SUBJECT".to_string(), key.clone()),
+        (
+            "PRISM_SCRATCH".to_string(),
+            scratch_dir_for(workspace_root, &format!("planner-{key}")),
+        ),
         ("PRISM_STATE_ID".to_string(), PLANNER_ROLE.to_string()),
         ("PRISM_DOMAIN_PROFILE".to_string(), domain_profile),
         ("PRISM_MODEL".to_string(), model.clone()),
@@ -3762,6 +4982,16 @@ fn plan_one_subject(
     // Provider outages are retried with the configured back-off before the attempt is spent.
     let mut backoff_attempts = 0usize;
     let mut limit_captured = false;
+    let planner_step = ActiveStepGuard::begin(
+        workspace_root,
+        state_lock,
+        ActiveStep::agent(
+            &format!("planner:{key}"),
+            PLANNER_ROLE,
+            &format!("{} / {}", pair.harness, model),
+            now_epoch_secs(),
+        ),
+    );
     let invoked = loop {
         match adapter.invoke(&invocation) {
             Ok(out) => break Ok(out),
@@ -3797,6 +5027,7 @@ fn plan_one_subject(
             }
         }
     };
+    drop(planner_step);
     let output = match invoked {
         Ok(out) => out,
         Err(err) => {
@@ -3934,7 +5165,7 @@ fn plan_one_subject(
                     workspace_root,
                     "planner_split_git_failed",
                     &[
-                        ("a0", split.original_ticket.to_string()),
+                        ("ticket_id", split.original_ticket.to_string()),
                         ("e", e.to_string()),
                     ],
                 )
@@ -3957,9 +5188,42 @@ fn plan_one_subject(
             );
         }
     };
+    // Workers run beside the planner: a plan may not change a ticket that is being worked on.
+    let touched_in_flight = guard.0.in_flight.iter().find(|id| {
+        let before = guard.1.tickets.iter().find(|t| &t.id == *id);
+        let after = next_dag.tickets.iter().find(|t| &t.id == *id);
+        before != after
+    });
+    if let Some(id) = touched_in_flight {
+        let error = format!(
+            "ticket {id} is being worked on right now; leave it alone (change only blocked tickets and new tickets)"
+        );
+        drop(guard);
+        return reject_plan(
+            workspace_root,
+            state_lock,
+            subject,
+            &model,
+            attempt,
+            max_attempts,
+            &error,
+        );
+    }
+    let new_ticket_ids: Vec<String> = next_dag
+        .tickets
+        .iter()
+        .filter(|t| !guard.1.tickets.iter().any(|old| old.id == t.id))
+        .map(|t| t.id.clone())
+        .collect();
     *guard = (next_rs, next_dag);
     let (ref mut rs, ref mut dag) = *guard;
     rs.planner_feedback.remove(&key);
+    if let PlanSubject::Base(command) = subject {
+        if let Some(record) = rs.base_broken.get_mut(command) {
+            record.handled = true;
+            record.fix_tickets = new_ticket_ids;
+        }
+    }
     for effect in &outcome.effects {
         let mut entry = BoardEntry::new(
             effect.subject.clone(),
@@ -4203,9 +5467,29 @@ where
         }),
     )?;
 
-    // The plan's setup commands run once per worktree, before its first dispatch.
-    let setup_commands = lock_state(state_lock).1.setup_commands.clone();
-    match run_setup_commands(command_runner, &setup_commands, &wt_path) {
+    // The plan's setup commands run once per worktree, before its first dispatch. Skeleton slices
+    // create the very manifests those commands need (package.json, Cargo.toml), so they run none.
+    // With a scaffold they exist already, so a skeleton slice runs the setup like any other.
+    let setup_commands = {
+        let guard = lock_state(state_lock);
+        if ticket.kind == crate::dag::TicketKind::Skeleton && guard.1.scaffold.is_none() {
+            Vec::new()
+        } else {
+            guard.1.setup_commands.clone()
+        }
+    };
+    let setup_tracker = CommandTracker {
+        workspace_root,
+        state_lock,
+        subject: ticket.id.clone(),
+        label: "setup",
+    };
+    match run_setup_commands(
+        command_runner,
+        &setup_commands,
+        &wt_path,
+        Some(&setup_tracker),
+    ) {
         Ok(logs) => {
             for log in logs {
                 let mut event = info_event(
@@ -4393,7 +5677,8 @@ where
             )? {
                 FinalizeOutcome::Merged
                 | FinalizeOutcome::Blocked
-                | FinalizeOutcome::Interrupted => return Ok(()),
+                | FinalizeOutcome::Interrupted
+                | FinalizeOutcome::WaitingForBase => return Ok(()),
                 FinalizeOutcome::ConflictRequeued => {
                     // Rework forced by a sibling's merge is free: grant the steps it costs.
                     step_budget += index_at_start.saturating_sub(ts.state_machine.current_index);
@@ -4441,6 +5726,7 @@ where
                     .set("note", decision.note.trim());
                 let signal = if decision.approved {
                     AgentSignal::Advance {
+                        setup_commands_add: Vec::new(),
                         target_state: None,
                         summary: render_note(workspace_root, "notes/gate-approved", &gate_data),
                         notes: None,
@@ -4468,7 +5754,17 @@ where
                             .map(|c| (c, true)),
                     );
                 for (cmd_str, must_fail) in commands {
-                    let log = command_runner.run_command(cmd_str, &wt_path);
+                    let log = CommandTracker {
+                        workspace_root,
+                        state_lock,
+                        subject: ticket.id.clone(),
+                        label: if must_fail {
+                            "must-fail command"
+                        } else {
+                            "required command"
+                        },
+                    }
+                    .run(command_runner, cmd_str, &wt_path);
                     if shutdown_requested() {
                         persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
                         return Ok(());
@@ -4489,10 +5785,10 @@ where
                         Some(&ticket.id),
                         "command_exit",
                         format!(
-                            "{gate} `{}` of step '{}' {verdict} (exit {:?}){}",
+                            "{gate} `{}` of step '{}' {verdict} ({}){}",
                             log.command,
                             current_state.id,
-                            log.exit_code,
+                            log_exit_text(workspace_root, &log),
                             if ok {
                                 String::new()
                             } else {
@@ -4520,13 +5816,28 @@ where
                     );
                     persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
                     if !ok {
+                        if !must_fail
+                            && base::park_if_base_broken(
+                                workspace_root,
+                                dag_path,
+                                worktree_mgr,
+                                command_runner,
+                                state_lock,
+                                &mut ts,
+                                &current_state.required_commands,
+                                &log,
+                            )?
+                        {
+                            return Ok(());
+                        }
                         failure = Some(render_note(
                             workspace_root,
                             "notes/command-failed",
                             &PromptData::new()
                                 .flag("must_fail", must_fail)
+                                .flag("timed_out", log.timed_out_after_secs.is_some())
                                 .set("command", log.command.clone())
-                                .set("exit_code", exit_text(log.exit_code))
+                                .set("exit_code", log_exit_text(workspace_root, &log))
                                 .set("step.label", current_state.display_label())
                                 .set(
                                     "output",
@@ -4538,6 +5849,7 @@ where
                 }
                 let signal = match failure {
                     None => AgentSignal::Advance {
+                        setup_commands_add: Vec::new(),
                         target_state: None,
                         summary: format!(
                             "'{}' passed ({} command(s))",
@@ -4562,6 +5874,9 @@ where
             }
         }
 
+        // Set when screening changed what an agent's signal means (see `crate::screening`).
+        let mut screened_kind: Option<&'static str> = None;
+        let mut environment_display: Option<String> = None;
         let (output_signal, attempt_id, changed_files, state_model) = if let Some((signal, actor)) =
             synthetic
         {
@@ -4603,8 +5918,8 @@ where
                         workspace_root,
                         "reason_harness_not_started",
                         &[
-                            ("a0", pair.harness.to_string()),
-                            ("a1", current_state.id.to_string()),
+                            ("harness", pair.harness.to_string()),
+                            ("state_id", current_state.id.to_string()),
                             ("role_key", role_key.to_string()),
                             ("err", err.to_string()),
                         ],
@@ -4786,6 +6101,10 @@ where
                 skill_file: None,
                 env: vec![
                     ("PRISM_TICKET_ID".into(), ticket.id.clone()),
+                    (
+                        "PRISM_SCRATCH".into(),
+                        scratch_dir_for(workspace_root, &ticket.id),
+                    ),
                     ("PRISM_STATE_ID".into(), current_state.id.clone()),
                     ("PRISM_DOMAIN_PROFILE".into(), domain_profile.to_string()),
                     ("PRISM_MODEL".into(), state_model.clone()),
@@ -4804,12 +6123,25 @@ where
                 resume_session: dispatch_session.clone(),
             };
 
-            lock_state(state_lock)
-                .0
-                .dispatching
-                .insert(ticket.id.clone());
+            {
+                let mut guard = lock_state(state_lock);
+                guard.0.dispatching.insert(ticket.id.clone());
+                guard.0.active_steps.retain(|a| a.ticket_id != ticket.id);
+                guard.0.active_steps.push(ActiveStep::agent(
+                    &ticket.id,
+                    &current_state.id,
+                    &format!("{} / {}", pair.harness, state_model),
+                    now_epoch_secs(),
+                ));
+                let _ = save_run_state(workspace_root, &guard.0);
+            }
             let invoked = adapter.invoke(&invocation);
-            lock_state(state_lock).0.dispatching.remove(&ticket.id);
+            {
+                let mut guard = lock_state(state_lock);
+                guard.0.dispatching.remove(&ticket.id);
+                guard.0.active_steps.retain(|a| a.ticket_id != ticket.id);
+                let _ = save_run_state(workspace_root, &guard.0);
+            }
             let output = match invoked {
                 Ok(out) => {
                     signal_format_retries = 0;
@@ -4821,7 +6153,48 @@ where
                     // PRISM itself is stopping (Ctrl-C): the agent was killed on purpose. Leave the
                     // ticket in progress so the next run resumes it instead of blocking it.
                     if shutdown_requested() {
-                        persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
+                        // The step did not finish and does not count: it is dispatched again on
+                        // the next run, in the same agent session when the harness has one.
+                        ts.attempts = ts.attempts.saturating_sub(1);
+                        if session_role && resume_from.is_none() {
+                            if let Some(id) = dispatch_session.clone() {
+                                ts.sessions.insert(
+                                    role_key.to_string(),
+                                    SessionRecord {
+                                        session_id: id,
+                                        last_used_epoch_secs: now_epoch_secs(),
+                                        dispatches: 1,
+                                        last_context_tokens: 0,
+                                        model: state_model.clone(),
+                                        harness: pair.harness.clone(),
+                                        board_cursor: board_seen.clone(),
+                                    },
+                                );
+                            }
+                        }
+                        let mut event = info_event(
+                            Some(&ticket.id),
+                            "interrupted",
+                            format!(
+                                "Interrupted {} in step '{}' ({}): the step is requeued and will be redone{} on the next run.",
+                                ticket.id,
+                                current_state.id,
+                                pair.harness,
+                                if ts.sessions.contains_key(role_key) {
+                                    " in the same agent session where possible"
+                                } else {
+                                    ""
+                                }
+                            ),
+                        );
+                        event.state = Some(current_state.id.clone());
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
                         return Ok(());
                     }
 
@@ -4859,10 +6232,10 @@ where
                             "resume_failed",
                             &[
                                 ("role_key", role_key.to_string()),
-                                ("a0", session.session_id.to_string()),
-                                ("a1", ticket.id.to_string()),
+                                ("session_id", session.session_id.to_string()),
+                                ("ticket_id", ticket.id.to_string()),
                                 ("idle", idle.to_string()),
-                                ("a2", truncate_output(&err.to_string(), 400).to_string()),
+                                ("error", tail_output(&err.to_string(), 400).to_string()),
                             ],
                         );
                         post_board(
@@ -4961,9 +6334,9 @@ where
                             workspace_root,
                             "sessions_disabled",
                             &[
-                                ("a0", ticket.id.to_string()),
+                                ("ticket_id", ticket.id.to_string()),
                                 ("role_key", role_key.to_string()),
-                                ("a1", truncate_output(&err.to_string(), 400).to_string()),
+                                ("error", tail_output(&err.to_string(), 400).to_string()),
                             ],
                         );
                         post_board(
@@ -5109,7 +6482,7 @@ where
                                     ticket.id,
                                     current_state.id,
                                     runner_cfg.backoff_secs.len(),
-                                    truncate_output(&err.to_string(), 400)
+                                    tail_output(&err.to_string(), 400)
                                 ),
                             }),
                         )?;
@@ -5161,8 +6534,8 @@ where
                                 workspace_root,
                                 "reason_provider_unavailable",
                                 &[
-                                    ("a0", current_state.id.to_string()),
-                                    ("a1", runner_cfg.backoff_secs.len().to_string()),
+                                    ("state_id", current_state.id.to_string()),
+                                    ("retries", runner_cfg.backoff_secs.len().to_string()),
                                     ("err", err.to_string()),
                                 ],
                             ),
@@ -5174,7 +6547,7 @@ where
                                 workspace_root,
                                 "reason_harness_failed",
                                 &[
-                                    ("a0", current_state.id.to_string()),
+                                    ("state_id", current_state.id.to_string()),
                                     ("err", err.to_string()),
                                 ],
                             ),
@@ -5352,6 +6725,77 @@ where
             }
             // An agent naming a state that does not exist (or is not reachable) must not stop the run.
             let output_signal = normalize_signal(&ts.state_machine, output.signal);
+            // Deterministic backstop: a declared deviation never advances, and a problem with
+            // the machine goes to a person.
+            let output_signal = if step_kind == StepKind::Agent {
+                let markers = crate::screening::Markers::load(workspace_root);
+                match crate::screening::screen(&markers, &output_signal) {
+                    crate::screening::Screen::Pass => output_signal,
+                    crate::screening::Screen::Deviation { marker, text } => {
+                        let reason = render_note(
+                            workspace_root,
+                            "reasons/declared-deviation",
+                            &PromptData::new()
+                                .set("role", role_key.to_string())
+                                .set("state.id", current_state.id.clone())
+                                .set("marker", marker)
+                                .set("text", text.trim().to_string()),
+                        );
+                        screened_kind = Some(crate::screening::KIND_DECLARED_DEVIATION);
+                        AgentSignal::EscalateToPlanning {
+                            target_planning_state: "spec_prd".into(),
+                            reason,
+                            notes: None,
+                        }
+                    }
+                    crate::screening::Screen::Environment {
+                        marker,
+                        reason,
+                        from_advance,
+                    } => {
+                        screened_kind = Some(crate::screening::KIND_ENVIRONMENT_BLOCKER);
+                        environment_display = Some(render_note(
+                            workspace_root,
+                            "reasons/environment-blocker",
+                            &PromptData::new().set("reason", reason.trim().to_string()),
+                        ));
+                        let detail = render_note(
+                            workspace_root,
+                            "reasons/environment-blocker-detail",
+                            &PromptData::new()
+                                .set("marker", marker)
+                                .set("reason", reason.trim().to_string()),
+                        );
+                        if from_advance {
+                            AgentSignal::EscalateToPlanning {
+                                target_planning_state: "spec_prd".into(),
+                                reason: detail,
+                                notes: None,
+                            }
+                        } else {
+                            match output_signal {
+                                AgentSignal::Blocked { notes, kind, .. } => AgentSignal::Blocked {
+                                    reason: detail,
+                                    notes,
+                                    kind,
+                                },
+                                AgentSignal::EscalateToPlanning {
+                                    target_planning_state,
+                                    notes,
+                                    ..
+                                } => AgentSignal::EscalateToPlanning {
+                                    target_planning_state,
+                                    reason: detail,
+                                    notes,
+                                },
+                                other => other,
+                            }
+                        }
+                    }
+                }
+            } else {
+                output_signal
+            };
             (output_signal, attempt_id, changed_files, state_model)
         };
 
@@ -5363,7 +6807,13 @@ where
             let mut not_red: Option<CommandExecutionLog> = None;
             ts.last_command_logs.clear();
             for cmd_str in &current_state.required_failing_commands {
-                let log = command_runner.run_command(cmd_str, &wt_path);
+                let log = CommandTracker {
+                    workspace_root,
+                    state_lock,
+                    subject: ticket.id.clone(),
+                    label: "must-fail command",
+                }
+                .run(command_runner, cmd_str, &wt_path);
                 if shutdown_requested() {
                     persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
                     return Ok(());
@@ -5387,13 +6837,15 @@ where
                     estimated: false,
                     message: if proved_red {
                         format!(
-                            "required_failing_command `{}` failed as required (exit {:?})",
-                            log.command, log.exit_code
+                            "required_failing_command `{}` failed as required ({})",
+                            log.command,
+                            log_exit_text(workspace_root, &log)
                         )
                     } else {
                         format!(
-                            "required_failing_command `{}` did not fail (exit {:?}); advance refused",
-                            log.command, log.exit_code
+                            "required_failing_command `{}` did not fail ({}); advance refused",
+                            log.command,
+                            log_exit_text(workspace_root, &log)
                         )
                     },
                 };
@@ -5425,7 +6877,7 @@ where
                     format!(
                         "`{}` did not run to completion: {}",
                         passed.command,
-                        truncate_output(&passed.stderr, 300)
+                        tail_output(&format!("{}\n{}", passed.stdout, passed.stderr), 1500)
                     )
                 };
                 // Do not advance; re-dispatch the same state with the explanation.
@@ -5435,8 +6887,13 @@ where
                     &PromptData::new()
                         .set("state.id", current_state.id.clone())
                         .flag("exited_zero", passed.exit_code == Some(0))
+                        .flag("timed_out", passed.timed_out_after_secs.is_some())
+                        .set("exit_code", log_exit_text(workspace_root, &passed))
                         .set("command", passed.command.clone())
-                        .set("stderr", truncate_output(&passed.stderr, 300))
+                        .set(
+                            "stderr",
+                            tail_output(&format!("{}\n{}", passed.stdout, passed.stderr), 1500),
+                        )
                         .set(
                             "commands",
                             current_state.required_failing_commands.join(" && "),
@@ -5481,7 +6938,13 @@ where
             ts.last_command_logs.clear();
 
             for cmd_str in &current_state.required_commands {
-                let log = command_runner.run_command(cmd_str, &wt_path);
+                let log = CommandTracker {
+                    workspace_root,
+                    state_lock,
+                    subject: ticket.id.clone(),
+                    label: "required command",
+                }
+                .run(command_runner, cmd_str, &wt_path);
                 if shutdown_requested() {
                     persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
                     return Ok(());
@@ -5506,8 +6969,10 @@ where
                         format!("required_command `{}` passed (exit 0)", log.command)
                     } else {
                         format!(
-                            "required_command `{}` failed (exit {:?}): {}",
-                            log.command, log.exit_code, log.stderr
+                            "required_command `{}` failed ({}): {}",
+                            log.command,
+                            log_exit_text(workspace_root, &log),
+                            tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
                         )
                     },
                 };
@@ -5530,14 +6995,31 @@ where
             }
 
             if let Some(failed) = failed_cmd {
+                // The same command failing on the integration branch is not this ticket's fault.
+                if base::park_if_base_broken(
+                    workspace_root,
+                    dag_path,
+                    worktree_mgr,
+                    command_runner,
+                    state_lock,
+                    &mut ts,
+                    &current_state.required_commands,
+                    &failed,
+                )? {
+                    return Ok(());
+                }
                 let reason = render_note(
                     workspace_root,
                     "reasons/required-command-failed",
                     &PromptData::new()
                         .set("state.id", current_state.id.clone())
+                        .flag("timed_out", failed.timed_out_after_secs.is_some())
                         .set("command", failed.command.clone())
-                        .set("exit_code", exit_text(failed.exit_code))
-                        .set("stderr", failed.stderr.clone()),
+                        .set("exit_code", log_exit_text(workspace_root, &failed))
+                        .set(
+                            "stderr",
+                            tail_output(&format!("{}\n{}", failed.stdout, failed.stderr), 3000),
+                        ),
                 );
                 ts.status = TicketStatus::Blocked;
                 ts.escalation = Some(EscalationRecord {
@@ -5589,7 +7071,7 @@ where
                 ts.status = TicketStatus::Blocked;
                 ts.escalation = Some(EscalationRecord {
                     ticket_id: ticket.id.clone(),
-                    kind: "escalate_to_planning".into(),
+                    kind: screened_kind.unwrap_or("escalate_to_planning").into(),
                     target_planning_state: Some(target_plan.clone()),
                     reason: esc_reason.clone(),
                     resolved: false,
@@ -5618,6 +7100,15 @@ where
                         message: format!("Escalated to planning::{target_plan}: {esc_reason}"),
                     }),
                 )?;
+                hand_screened_escalation_on(
+                    workspace_root,
+                    state_lock,
+                    &ticket.id,
+                    role_key,
+                    screened_kind,
+                    environment_display.as_deref(),
+                    &esc_reason,
+                )?;
                 return Ok(());
             }
             AgentSignal::Blocked { reason, .. } => {
@@ -5626,7 +7117,7 @@ where
                 ts.status = TicketStatus::Blocked;
                 ts.escalation = Some(EscalationRecord {
                     ticket_id: ticket.id.clone(),
-                    kind: "blocked".into(),
+                    kind: screened_kind.unwrap_or("blocked").into(),
                     target_planning_state: None,
                     reason: blk_reason.clone(),
                     resolved: false,
@@ -5655,15 +7146,33 @@ where
                         message: format!("Ticket blocked: {blk_reason}"),
                     }),
                 )?;
+                hand_screened_escalation_on(
+                    workspace_root,
+                    state_lock,
+                    &ticket.id,
+                    role_key,
+                    screened_kind,
+                    environment_display.as_deref(),
+                    &blk_reason,
+                )?;
                 return Ok(());
             }
             AgentSignal::Advance {
                 summary,
                 target_state,
+                setup_commands_add,
                 ..
             } => {
                 let summary_text = summary.clone();
                 let from_id = current_state.id.clone();
+                register_setup_commands(
+                    workspace_root,
+                    &ticket,
+                    &mut ts,
+                    &current_state.id,
+                    setup_commands_add,
+                    &wt_path,
+                );
                 // Where the ticket goes next: back to the state a repair step was entered from,
                 // else the state the agent named (already checked against the transition
                 // policy), else the next state on the way forward (repair steps are skipped).
@@ -5697,7 +7206,7 @@ where
                         rec(
                             workspace_root,
                             "review_approved",
-                            &[("a0", summary_text.trim().to_string())],
+                            &[("summary", summary_text.trim().to_string())],
                         ),
                     )
                     .model(state_model.clone())
@@ -5728,7 +7237,8 @@ where
                     )? {
                         FinalizeOutcome::Merged
                         | FinalizeOutcome::Blocked
-                        | FinalizeOutcome::Interrupted => return Ok(()),
+                        | FinalizeOutcome::Interrupted
+                        | FinalizeOutcome::WaitingForBase => return Ok(()),
                         FinalizeOutcome::ConflictRequeued => {
                             // The dispatch that led here is not counted, and the rework the
                             // requeue forces is granted on top of the budget.
@@ -5790,7 +7300,8 @@ where
                     )? {
                         FinalizeOutcome::Merged
                         | FinalizeOutcome::Blocked
-                        | FinalizeOutcome::Interrupted => return Ok(()),
+                        | FinalizeOutcome::Interrupted
+                        | FinalizeOutcome::WaitingForBase => return Ok(()),
                         FinalizeOutcome::ConflictRequeued => {
                             // The dispatch that led here is not counted, and the rework the
                             // requeue forces is granted on top of the budget.
@@ -5919,7 +7430,7 @@ where
                         rec(
                             workspace_root,
                             "review_changes_requested",
-                            &[("a0", reason_clone.trim().to_string())],
+                            &[("summary", reason_clone.trim().to_string())],
                         ),
                     )
                     .model(state_model.clone())
@@ -6210,7 +7721,7 @@ fn apply_gate_decision(
                     "verdict",
                     rec(workspace_root, &format!("verdict.{verdict}"), &[]),
                 ),
-                ("a0", gate.display_label().to_string()),
+                ("gate_label", gate.display_label().to_string()),
             ],
         )
     } else {
@@ -6222,7 +7733,7 @@ fn apply_gate_decision(
                     "verdict",
                     rec(workspace_root, &format!("verdict.{verdict}"), &[]),
                 ),
-                ("a0", gate.display_label().to_string()),
+                ("gate_label", gate.display_label().to_string()),
                 ("note", note.to_string()),
             ],
         )
@@ -6287,6 +7798,8 @@ enum FinalizeOutcome {
     Blocked,
     /// PRISM is shutting down; nothing was decided and the ticket stays in progress.
     Interrupted,
+    /// The gate failed on the integration branch itself: the ticket waits for it to be fixed.
+    WaitingForBase,
 }
 
 enum MergeAttemptResult {
@@ -6328,7 +7841,13 @@ where
             .any(|s| s.is_rework_target() && !s.is_milestone_scope())
             || ts.state_machine.current_index > 0);
     let gate_commands = merge_gate_commands(config);
-    let has_setup_commands = !lock_state(state_lock).1.setup_commands.is_empty();
+    let (has_setup_commands, conventions) = {
+        let guard = lock_state(state_lock);
+        (
+            !guard.1.setup_commands.is_empty(),
+            guard.1.conventions.clone(),
+        )
+    };
     let mut gate_logs: Vec<CommandExecutionLog> = Vec::new();
     // Files this slice changes relative to the integration branch (for the merge handoff).
     let mut merged_files: Vec<String> = Vec::new();
@@ -6359,6 +7878,9 @@ where
         //    what the integration branch will contain after this merge.
         let integration_branch =
             detect_git_branch(workspace_root).unwrap_or_else(|_| "master".into());
+        let head_before_merge = run_git_in(wt_path, &["rev-parse", "HEAD"])
+            .map(|sha| sha.trim().to_string())
+            .unwrap_or_else(|_| "HEAD".to_string());
         if let Err(err) = run_git_in(wt_path, &["merge", "--no-edit", &integration_branch]) {
             let conflicted_files: Vec<String> =
                 run_git_in(wt_path, &["diff", "--name-only", "--diff-filter=U"])
@@ -6386,6 +7908,83 @@ where
             };
         }
 
+        // 1b. The merge may have brought in new dependencies (a lock or manifest file changed):
+        //     what the worktree installed at its start is stale, so the plan's setup commands run
+        //     again before the gate builds anything.
+        let manifests_changed = changed_dependency_files(
+            run_git_in(
+                wt_path,
+                &["diff", "--name-only", &head_before_merge, "HEAD"],
+            )
+            .unwrap_or_default()
+            .lines(),
+        );
+        let setup_commands_now = {
+            let guard = lock_state(state_lock);
+            if ticket.kind == crate::dag::TicketKind::Skeleton && guard.1.scaffold.is_none() {
+                Vec::new()
+            } else {
+                guard.1.setup_commands.clone()
+            }
+        };
+        // Setup commands registered by another ticket since this worktree ran its setup.
+        let setup_stale = setup_marker_is_stale(wt_path, &setup_commands_now);
+        if !manifests_changed.is_empty() || setup_stale {
+            let setup_commands = setup_commands_now;
+            if !setup_commands.is_empty() {
+                if !manifests_changed.is_empty() {
+                    let _ = std::fs::remove_file(wt_path.join(SETUP_MARKER_REL));
+                }
+                let message = if manifests_changed.is_empty() {
+                    format!(
+                        "Merging `{integration_branch}` into {} brought new setup commands; running the setup commands again in the worktree before the merge gate.",
+                        ticket.id
+                    )
+                } else {
+                    format!(
+                        "Merging `{integration_branch}` into {} changed {}; running the setup commands again in the worktree before the merge gate.",
+                        ticket.id,
+                        manifests_changed.join(", ")
+                    )
+                };
+                {
+                    let mut guard = lock_state(state_lock);
+                    record_event(
+                        workspace_root,
+                        &mut guard.0,
+                        info_event(Some(&ticket.id), "setup_rerun", message),
+                    )?;
+                }
+                let rerun_tracker = CommandTracker {
+                    workspace_root,
+                    state_lock,
+                    subject: ticket.id.clone(),
+                    label: "setup re-run",
+                };
+                match run_setup_commands(
+                    command_runner,
+                    &setup_commands,
+                    wt_path,
+                    Some(&rerun_tracker),
+                ) {
+                    Ok(_) => {}
+                    Err(failed) => {
+                        if shutdown_requested() {
+                            break 'merge MergeAttemptResult::Interrupted;
+                        }
+                        gate_logs.push(failed);
+                        break 'merge MergeAttemptResult::GateFailed { integration_branch };
+                    }
+                }
+            }
+        }
+
+        // 1c. Gate lint: the end-to-end tests must drive the real app, not a fake of it.
+        if let Some(log) = e2e_lint_log(workspace_root, config, &conventions, wt_path) {
+            gate_logs.push(log);
+            break 'merge MergeAttemptResult::GateFailed { integration_branch };
+        }
+
         // 2. Deterministic merge gate: PRISM itself runs the gate on the would-be integration result.
         //    A slice whose QA agent claimed "passes" but breaks the integrated suite never merges.
         if !gate_commands.is_empty() {
@@ -6397,7 +7996,13 @@ where
             }
             let mut failed = false;
             for cmd in &gate_commands {
-                let log = command_runner.run_command(cmd, wt_path);
+                let log = CommandTracker {
+                    workspace_root,
+                    state_lock,
+                    subject: ticket.id.clone(),
+                    label: "merge gate",
+                }
+                .run(command_runner, cmd, wt_path);
                 let ok = log.success;
                 gate_logs.push(log);
                 if !ok {
@@ -6491,9 +8096,9 @@ where
                     format!("merge gate `{}` passed (exit 0)", log.command)
                 } else {
                     format!(
-                        "merge gate `{}` failed (exit {:?}): {}",
+                        "merge gate `{}` failed ({}): {}",
                         log.command,
-                        log.exit_code,
+                        log_exit_text(workspace_root, log),
                         tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
                     )
                 },
@@ -6521,7 +8126,7 @@ where
                         &[
                             ("integration_branch", integration_branch.to_string()),
                             ("files_list", files_list.to_string()),
-                            ("a0", merge_conflict_retries.to_string()),
+                            ("attempt", merge_conflict_retries.to_string()),
                             ("max_retries", MAX_MERGE_CONFLICT_RETRIES.to_string()),
                             ("target_state", target_state.to_string()),
                         ],
@@ -6537,7 +8142,7 @@ where
                 &[
                     ("integration_branch", integration_branch.to_string()),
                     ("files_list", files_list.to_string()),
-                    ("a0", merge_conflict_retries.to_string()),
+                    ("attempt", merge_conflict_retries.to_string()),
                     ("max_retries", MAX_MERGE_CONFLICT_RETRIES.to_string()),
                 ],
             );
@@ -6593,7 +8198,7 @@ where
                             ("files_list", files_list.to_string()),
                             ("ticket_id", ticket.id.to_string()),
                             ("target_state", target_state.to_string()),
-                            ("a0", merge_conflict_retries.to_string()),
+                            ("attempt", merge_conflict_retries.to_string()),
                             ("max_retries", MAX_MERGE_CONFLICT_RETRIES.to_string()),
                         ],
                     ),
@@ -6645,6 +8250,26 @@ where
             return Ok(FinalizeOutcome::Blocked);
         }
         MergeAttemptResult::GateFailed { integration_branch } => {
+            // The same gate command failing on the integration branch is not this slice's fault:
+            // no failure is counted and the ticket waits for the branch to be fixed.
+            if let Some(failing) = gate_logs
+                .iter()
+                .find(|l| !l.success && l.command != E2E_LINT_COMMAND)
+                .cloned()
+            {
+                if base::park_if_base_broken(
+                    workspace_root,
+                    dag_path,
+                    worktree_mgr,
+                    command_runner,
+                    state_lock,
+                    ts,
+                    &gate_commands,
+                    &failing,
+                )? {
+                    return Ok(FinalizeOutcome::WaitingForBase);
+                }
+            }
             ts.merge_gate_failures += 1;
             let failed = gate_logs.iter().find(|l| !l.success).cloned();
             let failed_cmd = failed
@@ -6754,6 +8379,7 @@ where
 
     ts.status = TicketStatus::Verified;
     ts.worktree_path = None;
+    adopt_registered_setup_commands(workspace_root, state_lock, ticket, ts);
     // Handoff: what dependent tickets need to know about this one, without reading its code.
     post_board(
         workspace_root,
@@ -6768,7 +8394,7 @@ where
                     rec(
                         workspace_root,
                         "handoff_no_summary",
-                        &[("a0", ticket.title.to_string())],
+                        &[("ticket_title", ticket.title.to_string())],
                     )
                 }),
         )
@@ -6902,7 +8528,16 @@ fn dispatch_config(
     harness: &str,
     model: &str,
 ) -> Result<crate::fingerprint::ConfigRecord, RunnerError> {
-    let full = crate::fingerprint::compute(config, harness, model, crate::prompts::read_log());
+    let mut files = crate::prompts::read_log();
+    // The scaffold the project was generated from shapes every dispatch like a prompt file does.
+    if let Some(record) = crate::scaffold::read_record(workspace_root) {
+        files.push(crate::fingerprint::PromptFileHash {
+            path: format!("{}/{}", crate::scaffold::SCAFFOLDS_REL_DIR, record.id),
+            hash: record.hash,
+            status: "scaffold".into(),
+        });
+    }
+    let full = crate::fingerprint::compute(config, harness, model, files);
     let unseen = !rs.seen_config_fingerprints.contains(&full.fingerprint);
     if unseen {
         let mut event = info_event(
@@ -7031,6 +8666,121 @@ impl Drop for MilestoneCheckoutGuard<'_> {
         cleanup_milestone_checkout(self.workspace_root, &self.checkout);
     }
 }
+/// Run a milestone's `app_smoke` command in the milestone checkout and check its screenshot.
+/// `Ok(Ok(path))`: it passed (the workspace-relative screenshot path); `Ok(Err(reason))`: the
+/// milestone must be regressed with `reason`.
+#[allow(clippy::too_many_arguments)]
+fn run_app_smoke<C: CommandRunner + Sync>(
+    workspace_root: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    command_runner: &C,
+    milestone_id: &str,
+    checkout: &Path,
+    smoke: &str,
+    head_sha: &str,
+    (state_id, model): (&str, &str),
+) -> Result<Result<String, String>, RunnerError> {
+    let rel = crate::real_app::screenshot_rel_path(milestone_id);
+    let absolute = workspace_root.join(&rel);
+    if let Some(parent) = absolute.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // A picture left by an earlier run proves nothing about this commit.
+    let _ = std::fs::remove_file(&absolute);
+    let command = smoke.replace("{screenshot}", &absolute.to_string_lossy());
+    let subject = milestone_subject(milestone_id);
+    let log = CommandTracker {
+        workspace_root,
+        state_lock,
+        subject: subject.clone(),
+        label: "app smoke",
+    }
+    .run(command_runner, &command, checkout);
+    if shutdown_requested() {
+        return Ok(Ok(rel));
+    }
+    let check = if log.success {
+        crate::real_app::check_screenshot(&absolute)
+    } else {
+        Err(format!(
+            "the command exited with {}",
+            log_exit_text(workspace_root, &log)
+        ))
+    };
+    let (ok, message) = match &check {
+        Ok(stats) => (
+            true,
+            rec(
+                workspace_root,
+                "app_smoke_passed",
+                &[
+                    ("head_sha", head_sha.to_string()),
+                    ("screenshot", rel.clone()),
+                    ("detail", stats.describe()),
+                ],
+            ),
+        ),
+        Err(problem) => (
+            false,
+            rec(
+                workspace_root,
+                "app_smoke_failed",
+                &[
+                    ("head_sha", head_sha.to_string()),
+                    ("problem", problem.clone()),
+                    ("command", log.command.clone()),
+                    ("exit_code", log_exit_text(workspace_root, &log)),
+                    ("screenshot", rel.clone()),
+                    (
+                        "output",
+                        tail_output(&format!("{}\n{}", log.stdout, log.stderr), 3000),
+                    ),
+                ],
+            ),
+        ),
+    };
+    post_gate(
+        workspace_root,
+        &subject,
+        state_id,
+        "app smoke",
+        &log,
+        ok,
+        if ok { "passed" } else { "failed" },
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            subject,
+            BoardKind::Review,
+            ORCHESTRATOR_ROLE,
+            message.clone(),
+        )
+        .meta("outcome", if ok { "approved" } else { "changes_requested" })
+        .meta("screenshot", rel.clone()),
+    );
+    let mut event = milestone_event(milestone_id, "command_exit", state_id, model, message);
+    event.command = Some(log.command.clone());
+    event.exit_code = log.exit_code;
+    {
+        let mut guard = lock_state(state_lock);
+        record_event(workspace_root, &mut guard.0, event)?;
+        save_run_state(workspace_root, &guard.0)?;
+    }
+    Ok(match check {
+        Ok(_) => Ok(rel),
+        Err(problem) => Err(rec(
+            workspace_root,
+            "app_smoke_regress",
+            &[
+                ("problem", problem),
+                ("command", log.command),
+                ("screenshot", rel),
+            ],
+        )),
+    })
+}
+
 fn milestone_event(
     milestone_id: &str,
     event_type: &str,
@@ -7070,7 +8820,7 @@ fn record_milestone_failure(
     let mut guard = lock_state(state_lock);
     let (ref mut rs, _) = *guard;
     rs.updated_at_epoch_secs = now_epoch_secs();
-    // The autonomous planner turns the failure into fix ticket(s) before the next wave.
+    // The autonomous planner turns the failure into fix ticket(s).
     if !rs
         .pending_milestone_replans
         .iter()
@@ -7234,7 +8984,7 @@ where
                     workspace_root,
                     "milestone_could_not_start",
                     &[
-                        ("a0", milestone.id.to_string()),
+                        ("milestone_id", milestone.id.to_string()),
                         ("e2e_label", e2e_label.to_string()),
                         ("err", err.to_string()),
                     ],
@@ -7262,7 +9012,18 @@ where
 
         // The plan's setup commands prepare the milestone checkout like any worktree.
         let setup_commands = lock_state(state_lock).1.setup_commands.clone();
-        if let Err(failed) = run_setup_commands(command_runner, &setup_commands, &checkout) {
+        let setup_tracker = CommandTracker {
+            workspace_root,
+            state_lock,
+            subject: milestone_subject(&milestone.id),
+            label: "milestone setup",
+        };
+        if let Err(failed) = run_setup_commands(
+            command_runner,
+            &setup_commands,
+            &checkout,
+            Some(&setup_tracker),
+        ) {
             if shutdown_requested() {
                 return Ok(());
             }
@@ -7292,6 +9053,7 @@ where
         let m_subject = milestone_subject(&milestone.id);
         let agent_signal: AgentSignal = if is_commands_step {
             AgentSignal::Advance {
+                setup_commands_add: Vec::new(),
                 target_state: None,
                 summary: format!("{} command(s) of '{e2e_label}'", required_commands.len()),
                 notes: None,
@@ -7343,6 +9105,10 @@ where
                 skill_file: None,
                 env: vec![
                     ("PRISM_MILESTONE_ID".into(), milestone.id.clone()),
+                    (
+                        "PRISM_SCRATCH".into(),
+                        scratch_dir_for(workspace_root, &format!("milestone-{}", milestone.id)),
+                    ),
                     ("PRISM_MILESTONE_VERSION".into(), milestone.version.clone()),
                     ("PRISM_MILESTONE_SHA".into(), head_sha.clone()),
                     ("PRISM_DOMAIN_PROFILE".into(), domain_profile.clone()),
@@ -7393,6 +9159,16 @@ where
             };
             let mut backoff_attempts = 0usize;
             let mut limit_captured = false;
+            let milestone_step = ActiveStepGuard::begin(
+                workspace_root,
+                state_lock,
+                ActiveStep::agent(
+                    &m_subject,
+                    &e2e_state_id,
+                    &format!("{} / {}", pair.harness, e2e_model),
+                    now_epoch_secs(),
+                ),
+            );
             let invoked = loop {
                 match adapter.invoke(&invocation) {
                     Ok(out) => break Ok(out),
@@ -7436,7 +9212,7 @@ where
                                         "Provider unavailable for Milestone {} {e2e_label}; backing off {delay_secs}s before retry {backoff_attempts}/{}: {}",
                                         milestone.id,
                                         backoff_secs.len(),
-                                        truncate_output(&err.to_string(), 400)
+                                        tail_output(&err.to_string(), 400)
                                     ),
                                 ),
                             )?;
@@ -7449,6 +9225,7 @@ where
                     }
                 }
             };
+            drop(milestone_step);
             let output = match invoked {
                 Ok(out) => out,
                 Err(err) => {
@@ -7487,9 +9264,9 @@ where
                         workspace_root,
                         "milestone_harness_failed",
                         &[
-                            ("a0", milestone.id.to_string()),
+                            ("milestone_id", milestone.id.to_string()),
                             ("e2e_label", e2e_label.to_string()),
-                            ("a1", truncate_output(&err.to_string(), 1500).to_string()),
+                            ("error", tail_output(&err.to_string(), 1500).to_string()),
                         ],
                     );
                     record_milestone_failure(
@@ -7578,9 +9355,49 @@ where
             output.signal
         };
         let mut signal = agent_signal;
+        // A verifier that declares a deviation (a substituted check, a harness that fakes the
+        // app) does not get the milestone tagged.
+        if !is_commands_step && matches!(signal, AgentSignal::Advance { .. }) {
+            let markers = crate::screening::Markers::load(workspace_root);
+            match crate::screening::screen(&markers, &signal) {
+                crate::screening::Screen::Deviation { marker, text } => {
+                    signal = AgentSignal::Regress {
+                        target_state: String::new(),
+                        reason: render_note(
+                            workspace_root,
+                            "reasons/declared-deviation",
+                            &PromptData::new()
+                                .set("role", e2e_role.to_string())
+                                .set("state.id", e2e_state_id.clone())
+                                .set("marker", marker)
+                                .set("text", text.trim().to_string()),
+                        ),
+                        notes: None,
+                    };
+                }
+                crate::screening::Screen::Environment { reason, .. } => {
+                    signal = AgentSignal::Blocked {
+                        reason: render_note(
+                            workspace_root,
+                            "reasons/environment-blocker",
+                            &PromptData::new().set("reason", reason.trim().to_string()),
+                        ),
+                        notes: None,
+                        kind: Some("environment".into()),
+                    };
+                }
+                crate::screening::Screen::Pass => {}
+            }
+        }
         if matches!(signal, AgentSignal::Advance { .. }) && !required_commands.is_empty() {
             for cmd_str in &required_commands {
-                let log = command_runner.run_command(cmd_str, &checkout);
+                let log = CommandTracker {
+                    workspace_root,
+                    state_lock,
+                    subject: milestone_subject(&milestone.id),
+                    label: "milestone check",
+                }
+                .run(command_runner, cmd_str, &checkout);
                 if shutdown_requested() {
                     return Ok(());
                 }
@@ -7596,9 +9413,9 @@ where
                         )
                     } else {
                         format!(
-                            "milestone required_command `{}` failed (exit {:?}): {}",
+                            "milestone required_command `{}` failed ({}): {}",
                             log.command,
-                            log.exit_code,
+                            log_exit_text(workspace_root, &log),
                             tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
                         )
                     },
@@ -7626,11 +9443,11 @@ where
                             workspace_root,
                             "milestone_command_failed",
                             &[
-                                ("a0", log.command.to_string()),
-                                ("a1", format!("{:?}", log.exit_code)),
+                                ("command", log.command.to_string()),
+                                ("exit_code", log_exit_text(workspace_root, &log)),
                                 ("head_sha", head_sha.to_string()),
                                 (
-                                    "a2",
+                                    "output",
                                     tail_output(&format!("{}\n{}", log.stdout, log.stderr), 3000)
                                         .to_string(),
                                 ),
@@ -7639,6 +9456,47 @@ where
                         notes: None,
                     };
                     break;
+                }
+            }
+        }
+
+        // The real-app smoke check: launch the built app, screenshot it, and fail the milestone
+        // when the picture is missing or blank.
+        let mut app_screenshot: Option<String> = None;
+        if matches!(signal, AgentSignal::Advance { .. }) {
+            let smoke = {
+                let guard = lock_state(state_lock);
+                config
+                    .runner_config()
+                    .app_smoke
+                    .filter(|c| !c.trim().is_empty())
+                    .or_else(|| {
+                        Some(guard.1.conventions.app_smoke.clone()).filter(|c| !c.trim().is_empty())
+                    })
+            };
+            if let Some(smoke) = smoke {
+                match run_app_smoke(
+                    workspace_root,
+                    state_lock,
+                    command_runner,
+                    &milestone.id,
+                    &checkout,
+                    &smoke,
+                    &head_sha,
+                    (&e2e_state_id, &e2e_model),
+                ) {
+                    Ok(Ok(rel)) => app_screenshot = Some(rel),
+                    Ok(Err(reason)) => {
+                        signal = AgentSignal::Regress {
+                            target_state: String::new(),
+                            reason,
+                            notes: None,
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
+                if shutdown_requested() {
+                    return Ok(());
                 }
             }
         }
@@ -7653,7 +9511,7 @@ where
                         workspace_root,
                         "milestone_tag_failed",
                         &[
-                            ("a0", milestone.id.to_string()),
+                            ("milestone_id", milestone.id.to_string()),
                             ("e2e_label", e2e_label.to_string()),
                             ("head_sha", head_sha.to_string()),
                             ("tag_name", tag_name.to_string()),
@@ -7725,14 +9583,15 @@ where
                             &[
                                 ("head_sha", head_sha.to_string()),
                                 ("tag_name", tag_name.to_string()),
-                                ("a0", summary.trim().to_string()),
+                                ("summary", summary.trim().to_string()),
                             ],
                         ),
                     )
                     .model(e2e_model.clone())
                     .state(e2e_state_id.clone())
                     .meta("outcome", "approved")
-                    .meta("tag", tag_name.clone()),
+                    .meta("tag", tag_name.clone())
+                    .meta("screenshot", app_screenshot.clone().unwrap_or_default()),
                 );
                 let mut guard = lock_state(state_lock);
                 let (ref mut rs, ref mut dag) = *guard;
@@ -7763,6 +9622,17 @@ where
                         ),
                     )?;
                 }
+                let extras = format!(
+                    "{}{}",
+                    standup_artifact
+                        .as_ref()
+                        .map(|a| format!(" (stand-up reel: {a})"))
+                        .unwrap_or_default(),
+                    app_screenshot
+                        .as_ref()
+                        .map(|a| format!(" (real-app screenshot: {a})"))
+                        .unwrap_or_default()
+                );
                 let mut event = milestone_event(
                     &milestone.id,
                     "milestone_e2e",
@@ -7775,10 +9645,7 @@ where
                         e2e_model,
                         tag_name,
                         head_sha,
-                        standup_artifact
-                            .as_ref()
-                            .map(|a| format!(" (stand-up reel: {a})"))
-                            .unwrap_or_default(),
+                        extras,
                         summary
                     ),
                 );
@@ -7938,22 +9805,22 @@ fn flush_prompt_notices(workspace_root: &Path, rs: &mut RunState) -> Result<(), 
             "populated" => rec(
                 workspace_root,
                 "prompt_populated",
-                &[("a0", notice.file.to_string())],
+                &[("file", notice.file.to_string())],
             ),
             "unknown_placeholder" => rec(
                 workspace_root,
                 "prompt_unknown_placeholder",
                 &[
-                    ("a0", notice.file.to_string()),
-                    ("a1", format!("{{{{{}}}}}", notice.detail)),
+                    ("file", notice.file.to_string()),
+                    ("placeholder", format!("{{{{{}}}}}", notice.detail)),
                 ],
             ),
             _ => rec(
                 workspace_root,
                 "prompt_problem",
                 &[
-                    ("a0", notice.file.to_string()),
-                    ("a1", notice.detail.to_string()),
+                    ("file", notice.file.to_string()),
+                    ("detail", notice.detail.to_string()),
                 ],
             ),
         };
@@ -8107,10 +9974,7 @@ fn post_gate(
     passed: bool,
     verdict: &str,
 ) {
-    let exit = log
-        .exit_code
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| "none".to_string());
+    let exit = log_exit_text(workspace_root, log);
     let mut entry = BoardEntry::new(
         subject,
         BoardKind::Gate,
@@ -8156,6 +10020,143 @@ fn post_gate(
     post_board(workspace_root, entry);
 }
 
+/// Validate the provisioning an agent registered with `setup_commands_add` (see
+/// [`crate::provisioning`]). Accepted entries wait in the ticket's run state until it merges;
+/// refused ones are reported to the agent as a note on its next dispatch and on the board.
+fn register_setup_commands(
+    workspace_root: &Path,
+    ticket: &Ticket,
+    ts: &mut TicketRunState,
+    state_id: &str,
+    entries: &[String],
+    wt_path: &Path,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let (accepted, rejected) = crate::provisioning::partition(entries, wt_path, workspace_root);
+    for entry in &accepted {
+        if !ts.setup_commands_add.contains(entry) {
+            ts.setup_commands_add.push(entry.clone());
+        }
+    }
+    if rejected.is_empty() {
+        return;
+    }
+    let rows: Vec<crate::prompts::Row> = rejected
+        .iter()
+        .map(|r| {
+            crate::prompts::row([
+                ("command", r.command.clone()),
+                (
+                    "reason",
+                    crate::prompts::phrase(
+                        workspace_root,
+                        "reasons/setup-command-rejected",
+                        r.reason,
+                        &[],
+                    ),
+                ),
+            ])
+        })
+        .collect();
+    let note = render_note(
+        workspace_root,
+        "notes/setup-commands-rejected",
+        &PromptData::new()
+            .set("state.id", state_id.to_string())
+            .rows("rejected", rows)
+            .set("accepted", accepted.join(", ")),
+    );
+    ts.pending_resolution_note = Some(match ts.pending_resolution_note.take() {
+        Some(existing) if !existing.trim().is_empty() => format!("{existing}\n\n{note}"),
+        _ => note,
+    });
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket.id.clone(),
+            BoardKind::Comment,
+            ORCHESTRATOR_ROLE,
+            rec(
+                workspace_root,
+                "setup_commands_rejected",
+                &[
+                    ("ticket", ticket.id.clone()),
+                    (
+                        "commands",
+                        rejected
+                            .iter()
+                            .map(|r| format!("`{}`", r.command))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ),
+                ],
+            ),
+        )
+        .state(state_id.to_string())
+        .meta("outcome", "setup_commands_rejected"),
+    );
+}
+
+/// The ticket merged: the setup commands its agents registered join the plan's `setup_commands`
+/// (open worktrees re-run setup at their next merge-in), and the board says so.
+fn adopt_registered_setup_commands(
+    workspace_root: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: &Ticket,
+    ts: &mut TicketRunState,
+) {
+    let added = std::mem::take(&mut ts.setup_commands_add);
+    if added.is_empty() {
+        return;
+    }
+    let mut new_entries = Vec::new();
+    {
+        let mut guard = lock_state(state_lock);
+        for entry in added {
+            let plain = crate::cmdspec::command_of(&entry).trim().to_string();
+            let known = guard
+                .1
+                .setup_commands
+                .iter()
+                .any(|c| crate::cmdspec::command_of(c).trim() == plain);
+            if !known {
+                guard.1.setup_commands.push(entry.clone());
+                new_entries.push(entry);
+            }
+        }
+    }
+    if new_entries.is_empty() {
+        return;
+    }
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket.id.clone(),
+            BoardKind::Comment,
+            ORCHESTRATOR_ROLE,
+            rec(
+                workspace_root,
+                "setup_commands_registered",
+                &[
+                    ("ticket", ticket.id.clone()),
+                    (
+                        "commands",
+                        new_entries
+                            .iter()
+                            .map(|c| format!("`{c}`"))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ),
+                ],
+            ),
+        )
+        .meta("outcome", "setup_commands_registered")
+        .meta("commands", new_entries),
+    );
+}
+
 /// Make an agent's signal applicable to the ticket's state machine. A target state that does not
 /// exist or cannot be reached is dropped (regress: the state's failure route applies; advance: the
 /// next state) instead of stopping the run.
@@ -8165,6 +10166,7 @@ fn normalize_signal(sm: &StateMachine, signal: AgentSignal) -> AgentSignal {
             target_state: Some(target),
             summary,
             notes,
+            setup_commands_add,
         } => {
             let reachable = sm
                 .index_of(&target)
@@ -8174,6 +10176,7 @@ fn normalize_signal(sm: &StateMachine, signal: AgentSignal) -> AgentSignal {
                 target_state: reachable.then_some(target),
                 summary,
                 notes,
+                setup_commands_add,
             }
         }
         AgentSignal::Regress {
@@ -8244,10 +10247,25 @@ fn step_data(ticket: &Ticket, state: &StateDefinition) -> PromptData {
         .set("role", state.role_key())
 }
 
-/// An exit code as text for a template (`none` when the command produced none).
-fn exit_text(code: Option<i32>) -> String {
-    code.map(|c| c.to_string())
-        .unwrap_or_else(|| "none".to_string())
+/// An exit code as text for a message or template: `exit 1`, or `no exit code` when the command
+/// produced none (killed by a signal, timed out, could not start).
+pub(crate) fn exit_text(code: Option<i32>) -> String {
+    code.map(|c| format!("exit {c}"))
+        .unwrap_or_else(|| "no exit code".to_string())
+}
+
+/// How a command ended, for a message or template: `timed out after 1800 s` (the
+/// `command_timed_out` phrase of `board/records.md`) when it ran past its time limit, else the
+/// exit code ([`exit_text`]). A timeout is never described as a plain failure.
+pub(crate) fn log_exit_text(workspace_root: &Path, log: &CommandExecutionLog) -> String {
+    match log.timed_out_after_secs {
+        Some(secs) => rec(
+            workspace_root,
+            "command_timed_out",
+            &[("secs", secs.to_string())],
+        ),
+        None => exit_text(log.exit_code),
+    }
 }
 
 /// The wording of a board record or stop reason: `board/records.md`, by key.
@@ -8407,7 +10425,7 @@ fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, RunnerError> {
             (false, false) => format!("{stderr}\n{stdout}"),
             (false, true) => stderr,
             (true, false) => stdout,
-            (true, true) => format!("exit status {:?}", output.status.code()),
+            (true, true) => exit_text(output.status.code()),
         };
         Err(RunnerError::Git {
             command: format!("git {}", args.join(" ")),
@@ -8446,6 +10464,8 @@ mod tests {
             owned_paths: vec!["src/main.pl".into(), "t/".into()],
             gate_commands: Vec::new(),
             requires: Vec::new(),
+            kind: Default::default(),
+            integrates: Vec::new(),
         };
         let machine =
             StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
@@ -8510,6 +10530,8 @@ mod tests {
             owned_paths: vec!["src/main.pl".into(), "t/".into()],
             gate_commands: Vec::new(),
             requires: Vec::new(),
+            kind: Default::default(),
+            integrates: Vec::new(),
         }
     }
 

@@ -137,8 +137,7 @@ fast = "exec-model"
 e2e_vision = "plan-model"
 
 [runner]
-max_replans_per_subject = 0
-{runner}
+{replans}{human_wait}{runner}
 
 [git]
 use_worktrees = true
@@ -177,6 +176,18 @@ policy = "back_any_forward_one"
 "#,
         harness = cfg.harness,
         runner = cfg.runner,
+        // The run ends as soon as only people can move it on, unless a test asks to wait.
+        // The autonomous planner is off unless a test sets its own allowance.
+        replans = if cfg.runner.contains("max_replans_per_subject") {
+            ""
+        } else {
+            "max_replans_per_subject = 0\n"
+        },
+        human_wait = if cfg.runner.contains("max_human_wait_secs") {
+            ""
+        } else {
+            "max_human_wait_secs = 0\n"
+        },
         extra = cfg.extra,
         states = cfg.states,
     )
@@ -292,7 +303,13 @@ pub struct FakeHarness {
     script: Script,
     /// Report a session ID so the runner resumes this harness's sessions.
     sessions: bool,
+    /// The harness accepts the session ID PRISM chooses (like OpenCode and Pi) and reports none.
+    client_chosen: bool,
+    /// Text printed before the signal (a planner's plan goes here, in a fenced JSON block).
+    prefix: Option<PrefixFn>,
 }
+
+type PrefixFn = Box<dyn Fn(&HarnessInvocation) -> String + Send + Sync>;
 
 impl FakeHarness {
     pub fn new(name: &str, script: Script) -> Self {
@@ -301,7 +318,20 @@ impl FakeHarness {
             calls: Mutex::new(Vec::new()),
             script,
             sessions: false,
+            client_chosen: false,
+            prefix: None,
         }
+    }
+
+    /// Print `prefix(invocation)` before the signal.
+    pub fn with_stdout_prefix(mut self, prefix: PrefixFn) -> Self {
+        self.prefix = Some(prefix);
+        self
+    }
+
+    pub fn with_client_chosen_sessions(mut self) -> Self {
+        self.client_chosen = true;
+        self
     }
 
     pub fn with_sessions(mut self) -> Self {
@@ -336,6 +366,7 @@ impl FakeHarness {
 
 pub fn advance(summary: &str) -> Reply {
     Ok(AgentSignal::Advance {
+        setup_commands_add: Vec::new(),
         target_state: None,
         summary: summary.into(),
         notes: None,
@@ -401,7 +432,14 @@ impl HarnessAdapter for FakeHarness {
         let signal = (self.script)(invocation, index)?;
         Ok(HarnessOutput {
             exit_code: Some(0),
-            stdout: serde_json::to_string(&signal).unwrap(),
+            stdout: format!(
+                "{}{}",
+                self.prefix
+                    .as_ref()
+                    .map(|f| f(invocation))
+                    .unwrap_or_default(),
+                serde_json::to_string(&signal).unwrap()
+            ),
             stderr: String::new(),
             signal,
             usage: Some(TokenUsage {
@@ -419,7 +457,9 @@ impl HarnessAdapter for FakeHarness {
     }
 
     fn session_support(&self) -> SessionSupport {
-        if self.sessions {
+        if self.client_chosen {
+            SessionSupport::ClientChosen
+        } else if self.sessions {
             SessionSupport::Reported
         } else {
             SessionSupport::None
@@ -484,6 +524,18 @@ type ExitFn = Box<dyn Fn(&str, usize) -> i32 + Send + Sync>;
 pub struct FakeCommands {
     log: Mutex<Vec<String>>,
     exit: ExitFn,
+    /// What the commands do in the clean checkout of the integration branch PRISM makes to tell a
+    /// broken base from a broken slice (directory `basecheck-*`): healthy unless a test says
+    /// otherwise. Those runs are not in `log`.
+    base_exit: Option<ExitFn>,
+    base_log: Mutex<Vec<String>>,
+}
+
+/// True for the clean integration checkout PRISM runs a failing command in once.
+pub fn is_base_check(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("basecheck-"))
 }
 
 impl FakeCommands {
@@ -491,7 +543,23 @@ impl FakeCommands {
         Self {
             log: Mutex::new(Vec::new()),
             exit,
+            base_exit: None,
+            base_log: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The exit code of a command on the integration checkout (command, times run there before).
+    pub fn with_base(mut self, exit: ExitFn) -> Self {
+        self.base_exit = Some(exit);
+        self
+    }
+
+    /// Commands run in integration-branch checks.
+    pub fn base_log(&self) -> Vec<String> {
+        self.base_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn all_pass() -> Self {
@@ -513,15 +581,26 @@ impl FakeCommands {
 }
 
 impl CommandRunner for FakeCommands {
-    fn run_command(&self, command: &str, _working_dir: &Path) -> CommandExecutionLog {
-        let seen = {
-            let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-            let seen = log.iter().filter(|c| c.as_str() == command).count();
-            log.push(command.to_string());
-            seen
+    fn run_command(&self, command: &str, working_dir: &Path) -> CommandExecutionLog {
+        let code = if is_base_check(working_dir) {
+            let seen = {
+                let mut log = self.base_log.lock().unwrap_or_else(|e| e.into_inner());
+                let seen = log.iter().filter(|c| c.as_str() == command).count();
+                log.push(command.to_string());
+                seen
+            };
+            self.base_exit.as_ref().map_or(0, |f| f(command, seen))
+        } else {
+            let seen = {
+                let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+                let seen = log.iter().filter(|c| c.as_str() == command).count();
+                log.push(command.to_string());
+                seen
+            };
+            (self.exit)(command, seen)
         };
-        let code = (self.exit)(command, seen);
         CommandExecutionLog {
+            timed_out_after_secs: None,
             command: command.to_string(),
             exit_code: Some(code),
             success: code == 0,

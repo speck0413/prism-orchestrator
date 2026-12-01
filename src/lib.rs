@@ -1,9 +1,11 @@
 pub mod agents;
 pub mod board;
 pub mod cli;
+pub mod cmdspec;
 pub mod config;
 pub mod dag;
 pub mod endpoint_bridge;
+pub mod factory_files;
 pub mod fingerprint;
 pub mod fs_util;
 pub mod harness;
@@ -12,10 +14,15 @@ pub mod plan_gen;
 pub mod planner;
 pub mod process_util;
 pub mod prompts;
+pub mod provisioning;
+pub mod real_app;
 pub mod run_control;
 pub mod runner;
+pub mod scaffold;
+pub mod screening;
 pub mod standup;
 pub mod state_machine;
+pub mod workflow;
 pub mod worktree;
 
 pub use agents::{
@@ -40,8 +47,8 @@ pub use config::{
     DEFAULT_THREAD_BUDGET_CHARS, DEFAULT_USAGE_PROBE_SECS,
 };
 pub use dag::{
-    Assignee, Conventions, DagError, DagLoadError, ModelAssignment, Prerequisite, ReleaseMilestone,
-    Ticket, TicketDag, TicketStatus,
+    Assignee, Conventions, DagError, DagLoadError, ModelAssignment, PlanStats, Prerequisite,
+    ReleaseMilestone, Ticket, TicketDag, TicketKind, TicketStatus,
 };
 pub use harness::{
     check_model_endpoint, discover_endpoint_models, find_executable_in_path_env,
@@ -63,11 +70,11 @@ pub use launcher::{
 };
 pub use plan_gen::{
     apply_project_setup, default_starter_config, generate_plan, generate_plan_with, lint_plan,
-    render_outline_prompt, resolve_plan_models, starter_config, write_project_workspace,
-    EpicSummary, GeneratedPlan, LintFinding, PlanGenError, PlanOptions, PlanProgress, PlanRequest,
-    PlanningCall, ProjectFiles, ProjectSetup, PromptSource, ScratchDir, MAX_ACCEPTANCE_CRITERIA,
-    MAX_SLICES_PER_MILESTONE, PLAN_STAGE_REL_DIR, STARTER_EXECUTION_MODEL, STARTER_HARNESS,
-    STARTER_PLANNING_MODEL,
+    lint_plan_with, render_outline_prompt, resolve_plan_models, starter_config,
+    write_project_workspace, EpicSummary, GeneratedPlan, LintFinding, PlanGenError, PlanOptions,
+    PlanProgress, PlanRequest, PlanningCall, ProjectFiles, ProjectSetup, PromptSource, ScratchDir,
+    MAX_ACCEPTANCE_CRITERIA, MAX_SLICES_PER_MILESTONE, PLAN_STAGE_REL_DIR, STARTER_EXECUTION_MODEL,
+    STARTER_HARNESS, STARTER_PLANNING_MODEL,
 };
 pub use planner::{
     apply_plan, parse_planner_plan, NewTicketSpec, PlanAction, PlanSubject, PlannerPlan,

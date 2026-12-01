@@ -14,7 +14,7 @@ use crate::harness::{
     CliHarnessAdapter, HarnessAdapter, HarnessCommandSpec, HarnessError, HarnessInvocation,
     HarnessKind, HarnessOutput, SessionSupport,
 };
-use crate::state_machine::StateDefinition;
+use crate::state_machine::{StateDefinition, StateRole};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -198,7 +198,25 @@ pub fn resolve_state_agent(
     state: &StateDefinition,
     ticket: &Ticket,
 ) -> ResolvedAgent {
-    let role = state.role_key();
+    let mut role = state.role_key();
+    let skeleton = ticket.kind == crate::dag::TicketKind::Skeleton;
+    // A skeleton slice runs its implement step as the `skeleton` role when one is configured
+    // (typically the strongest model: everything else builds on it).
+    if skeleton && state.has_role(StateRole::Implement) && config.role_config("skeleton").is_some()
+    {
+        role = "skeleton".to_string();
+    // An integration slice runs its implement step as the `integrate` role when one is
+    // configured; the `integrate` role itself falls back to the implement agent.
+    } else if state.has_role(StateRole::Implement)
+        && ticket.kind == crate::dag::TicketKind::Integration
+        && config.role_config(StateRole::Integrate.as_str()).is_some()
+    {
+        role = StateRole::Integrate.as_str().to_string();
+    } else if state.has_role(StateRole::Integrate)
+        && config.role_config(StateRole::Integrate.as_str()).is_none()
+    {
+        role = StateRole::Implement.as_str().to_string();
+    }
     let (ticket_harness, ticket_model_raw) = split_harness_model(&ticket.model_assignment.model);
     let ticket_model = config.resolve_model_alias(ticket_model_raw);
     let default_model = state
@@ -207,6 +225,11 @@ pub fn resolve_state_agent(
         .map(|m| resolve_model(config, m))
         .unwrap_or_else(|| ticket_model.clone());
     let mut agent = resolve_role_agent(config, &role, &default_model);
+    // A skeleton slice never runs on a fallback agent (a weaker model would lay the wrong
+    // foundation): it waits for its own agent unless its role names a fallback explicitly.
+    if skeleton && agent.role_fallback.is_none() {
+        agent.role_fallback = Some(FallbackTarget::None);
+    }
     if state.is_rework_target() {
         if ticket.model_assignment.user_override && !ticket_model.trim().is_empty() {
             agent.pair.model = ticket_model;
@@ -872,6 +895,102 @@ pub fn capture_usage_limit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integration_slices_use_the_implement_agent_unless_an_integrate_role_exists() {
+        use crate::dag::{TicketDag, TicketKind};
+        let mut config = crate::plan_gen::default_starter_config();
+        let implement = StateDefinition::agent("build", "Build", "a.md");
+        let mut implement = implement;
+        implement.role = Some(StateRole::Implement);
+        let mut integrate = StateDefinition::agent("wire", "Wire", "a.md");
+        integrate.role = Some(StateRole::Integrate);
+        let dag: TicketDag = serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "P", "architectural_layers": ["Core"],
+            "output_layers": ["Core"],
+            "tickets": [{"id": "T1", "title": "t", "description": "d", "status": "queued",
+                "layers_impacted": ["Core"], "implementation_state": "build",
+                "model_assignment": {"model": "m", "rationale": ""}, "kind": "integration"}],
+        }))
+        .unwrap();
+        let ticket = &dag.tickets[0];
+        assert_eq!(ticket.kind, TicketKind::Integration);
+        // No `[roles.integrate]`: both states run as the implement role.
+        assert_eq!(
+            resolve_state_agent(&config, &implement, ticket).role,
+            "implement"
+        );
+        assert_eq!(
+            resolve_state_agent(&config, &integrate, ticket).role,
+            "implement"
+        );
+        config.roles.insert(
+            "integrate".into(),
+            crate::config::RoleConfig {
+                model: Some("wiring-model".into()),
+                ..Default::default()
+            },
+        );
+        let agent = resolve_state_agent(&config, &implement, ticket);
+        assert_eq!(
+            (agent.role.as_str(), agent.pair.model.as_str()),
+            ("integrate", "wiring-model")
+        );
+        let mut component = ticket.clone();
+        component.kind = TicketKind::Component;
+        assert_eq!(
+            resolve_state_agent(&config, &implement, &component).role,
+            "implement"
+        );
+    }
+
+    #[test]
+    fn skeleton_slices_use_the_skeleton_role_and_never_a_fallback_unless_it_names_one() {
+        use crate::dag::{TicketDag, TicketKind};
+        let mut config = crate::plan_gen::default_starter_config();
+        let mut implement = StateDefinition::agent("build", "Build", "a.md");
+        implement.role = Some(StateRole::Implement);
+        let dag: TicketDag = serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "P", "architectural_layers": ["Core"],
+            "output_layers": ["Core"],
+            "tickets": [{"id": "T1", "title": "t", "description": "d", "status": "queued",
+                "layers_impacted": ["Core"], "implementation_state": "build",
+                "model_assignment": {"model": "m", "rationale": ""}, "kind": "skeleton"}],
+        }))
+        .unwrap();
+        let ticket = &dag.tickets[0];
+        assert_eq!(ticket.kind, TicketKind::Skeleton);
+        // No `[roles.skeleton]`: the implement agent, but never a fallback.
+        let agent = resolve_state_agent(&config, &implement, ticket);
+        assert_eq!(agent.role, "implement");
+        assert_eq!(agent.role_fallback, Some(FallbackTarget::None));
+        // With the role: its model, and still no fallback.
+        config.roles.insert(
+            "skeleton".into(),
+            crate::config::RoleConfig {
+                model: Some("strong-model".into()),
+                ..Default::default()
+            },
+        );
+        let agent = resolve_state_agent(&config, &implement, ticket);
+        assert_eq!(
+            (agent.role.as_str(), agent.pair.model.as_str()),
+            ("skeleton", "strong-model")
+        );
+        assert_eq!(agent.role_fallback, Some(FallbackTarget::None));
+        // An explicit fallback on the role is honoured.
+        config.roles.get_mut("skeleton").unwrap().fallback =
+            Some(FallbackTarget::Pair(AgentPair::new("claude", "other")));
+        let agent = resolve_state_agent(&config, &implement, ticket);
+        assert!(matches!(agent.role_fallback, Some(FallbackTarget::Pair(_))));
+        // Other kinds are unaffected.
+        let mut vertical = ticket.clone();
+        vertical.kind = TicketKind::Vertical;
+        assert_eq!(
+            resolve_state_agent(&config, &implement, &vertical).role,
+            "implement"
+        );
+    }
 
     #[test]
     fn durations_parse_in_compact_and_worded_forms() {

@@ -8,8 +8,11 @@ your text. Nothing an agent reads is built into the program.
   workspace is opened, validated or needs it, and the run says so.
 - A file you edited is never overwritten, except when you ask: `prism prompts restore <file>` (or
   "Restore factory default" in Settings).
-- `prism prompts list` shows which files are `default` or `modified`; `prism prompts diff <file>`
-  shows your changes.
+- PRISM records the hash of every factory file it writes (`.prism/state/factory-hashes.json`). When
+  a new PRISM version changes a factory file you never edited, the file is upgraded when the
+  workspace is opened (the run says which files); an edited file is kept.
+- `prism prompts list` shows which files are `default`, `outdated default (will upgrade)`,
+  `modified` or `custom`; `prism prompts diff <file>` shows your changes.
 
 ## Syntax
 
@@ -57,21 +60,26 @@ rules in it. `{{project.summary}}` is the planner's `project_summary` stored in
 | `slice/frame.md` | prompt of a fresh agent step | `project.summary`, `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `domain_profile`, `layers`, `description`, `criteria` (list), `owned_paths`, `spec_path`, `required_commands`, `must_fail_commands`, `visual_check`, `note`, `thread`, `agent_spec`, `can_regress`, `regress_target` |
 | `slice/resume.md` | short prompt of a resumed session | `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `has_updates`, `note`, `updates`, `can_regress`, `regress_target` |
 | `shared/rules.md`, `shared/efficiency.md` | included by the frames | none |
+| `shared/deviation-markers.md` | the phrases PRISM looks for in an agent's summary and notes (`kind: phrase` lines, several per kind; `#` lines are comments): `deviation` (an `advance` containing one becomes an `escalate_to_planning` of kind `declared_deviation`), `environment` (a `blocked` or `escalate_to_planning` containing one, or `"kind": "environment"`, goes straight to a person as `environment_blocker`), `negation` (a word before a deviation phrase that cancels it, as in "no deviation") | none |
+| `reasons/declared-deviation.md` | escalation text of a declared deviation | `role`, `state.id`, `marker`, `text` |
+| `reasons/environment-blocker.md`, `reasons/environment-blocker-detail.md` | the one line shown to a person ("Needs you — environment: ...") and the explanation stored with the escalation | `reason`; `marker`, `reason` |
 | `shared/board-labels.md` | headings of the board sections (`key: text` lines) | none |
 | `milestone/verify.md` | milestone verification | `project.summary`, `milestone.id`, `milestone.version`, `milestone.label`, `domain_profile`, `required_tickets`, `spec_path`, `commit_sha`, `required_commands`, `thread`, `agent_spec` |
-| `planner/intervention.md` | the autonomous planner | `project.summary`, `is_ticket`, `subject.id`, `subject.title`, `kind`, `reason`, `description`, `current_state`, `state_ids`, `attempt`, `max_attempts`, `previous_error`, `gate_output`, `thread`, `planner_guidance`, and the values of `planner/plan-summary.md` |
+| `planner/intervention.md` | the autonomous planner | `project.summary`, `is_ticket`, `is_base`, `subject.id`, `subject.title`, `kind`, `reason`, `description`, `current_state`, `state_ids`, `attempt`, `max_attempts`, `previous_error`, `gate_output`, `thread`, `planner_guidance`, and the values of `planner/plan-summary.md` |
 | `planner/plan-summary.md` | the plan as the planner sees it (included) | `layers`, `output_layers`, `milestones` (list: `id`, `version`, `requires`, `passed`), `tickets` (list: `id`, `status`, `human`, `milestone`, `deps`, `title`), `more_tickets` |
-| `plan/outline.md` | plan generation, step 1 | `project_name`, `target_user`, `core_workflows`, `constraints`, `discovery`, `planner_guidance` (the role files of the planning states, shown under `role:`), `findings` (list: `code`, `subject`, `message`), `previous_json` |
-| `plan/area.md` | plan generation, step 2 | the brief fields, `project.summary`, `stack`, `domain_profile`, `layers`, `output_layers`, `gate_commands`, `prerequisites`, `conv.source_roots`, `conv.module_naming`, `conv.test_location`, `conv.test_naming`, `conv.entry_points`, `conv.shared_files`, `spec`, `spec_truncated`, `areas` (list: `id`, `yours`, `milestone`, `title`), `area.id`, `area.title`, `area.scope`, `area.depends_on`, `is_first`, `planner_guidance`, `findings`, `previous_json` |
-| `plan/merge-repair.md` | plan generation, repair of the merged plan | `findings` (list), `milestones` (list: `id`, `version`, `label`, `count`), `slices` (list: `id`, `area`, `milestone`, `title`, `owns`, `depends_on`), `max_slices` |
+| `plan/outline.md` | plan generation, step 1 | `project_name`, `target_user`, `core_workflows`, `constraints`, `discovery`, `planner_guidance` (the role files of the planning states, shown under `role:`), `scaffolds` (list: `id`, `name`, `description`, `languages`, `project_types`, `size`, `parameters`), `has_scaffolds`, `findings` (list: `code`, `subject`, `message`), `previous_json` |
+| `plan/area.md` | plan generation, step 2 | the brief fields, `project.summary`, `stack`, `domain_profile`, `layers`, `output_layers`, `gate_commands`, `prerequisites`, `conv.source_roots`, `conv.module_naming`, `conv.test_location`, `conv.test_naming`, `conv.entry_points`, `conv.shared_files`, `spec`, `spec_truncated`, `areas` (list: `id`, `yours`, `milestone`, `title`), `area.id`, `area.title`, `area.scope`, `area.depends_on`, `is_first`, `scaffold_id`, `scaffold_name`, `scaffold_guide`, `scaffold_registration` (empty without a scaffold), `planner_guidance`, `findings`, `previous_json` |
+| `plan/merge-repair.md` | plan generation, repair of the merged plan | `findings` (list), `milestones` (list: `id`, `version`, `label`, `count`), `slices` (list: `id`, `kind`, `area`, `milestone`, `title`, `owns`, `depends_on`), `max_slices` |
 | `plan/repair.md`, `plan/signal-footer.md` | included by the plan prompts | `findings`, `previous_json` |
 | `plan/spec-stack.md`, `plan/spec-conventions.md` | sections added to the specification when the planner left them out | `stack`, `stack_justification`, the `conv.*` values |
+| `plan/spec-scaffold.md` | section added to the specification of a plan that uses a scaffold | `scaffold_id`, `scaffold_name`, `scaffold_guide`, `scaffold_registration` |
+| `reasons/scaffold-failed.md` | the run is blocked because the scaffold could not be generated | `scaffold`, `problem`, `output` |
 | `plan/chat.md` | planning chat in the desktop app | `context`, `domain_profile`, `model`, `request`, `feedback` (list: `ticket`, `source`, `message`), `agent_spec` |
 | `notes/harness-retry.md` | a dispatch ended without a valid signal | `attempt`, `max_attempts`, `state.id`, `no_signal`, `invalid_signal`, `killed`, `exit_code`, `output`, `can_regress`, `regress_target` |
-| `notes/must-fail-refused.md` | must-fail commands did not fail | `state.id`, `exited_zero`, `command`, `stderr`, `commands` |
+| `notes/must-fail-refused.md` | must-fail commands did not fail | `state.id`, `exited_zero`, `timed_out`, `exit_code`, `command`, `stderr`, `commands` |
 | `notes/regress-first-step.md` | regress from the first step | `state.id`, `reason` |
 | `notes/regression-feedback.md` | feedback for the step a failure returned to | `from.id`, `reason` |
-| `notes/command-failed.md` | outcome of a failed commands step | `must_fail`, `command`, `exit_code`, `step.label`, `output` |
+| `notes/command-failed.md` | outcome of a failed commands step | `must_fail`, `timed_out`, `command`, `exit_code`, `step.label`, `output` |
 | `notes/check-failed.md` | a commands step sent the ticket back | `from.id`, `reason` |
 | `notes/gate-rejected.md`, `notes/gate-approved.md` | a human's decision at a gate | `gate.label`, `note` |
 | `notes/merge-conflict.md` | automatic merge-conflict resolution | `attempt`, `max_attempts`, `integration_branch`, `files` |
@@ -79,17 +87,21 @@ rules in it. `{{project.summary}}` is the planner's `project_summary` stored in
 | `reasons/budget-stop.md` | escalation text | `state.id`, `limit` |
 | `reasons/step-cap.md` | escalation text | `max_steps` |
 | `reasons/rework-loop.md`, `reasons/rounds-exhausted.md` | escalation text | `ticket.id`, `state.label`, `rounds`, `max_rounds`, `last_failure` |
-| `reasons/required-command-failed.md` | escalation text | `state.id`, `command`, `exit_code`, `stderr` |
+| `reasons/required-command-failed.md` | escalation text | `state.id`, `timed_out`, `command`, `exit_code`, `stderr` |
 | `reasons/merge-gate-failed.md` | escalation text | `command`, `integration_branch`, `failures`, `max_failures` |
-| `reasons/setup-failed.md` | escalation text | `command`, `exit_code`, `where`, `output` |
+| `reasons/setup-failed.md` | escalation text | `timed_out`, `command`, `exit_code`, `where`, `output` |
+| `notes/setup-commands-rejected.md` | note to an agent whose `setup_commands_add` entries were refused | `state.id`, `rejected` (list: `command`, `reason`), `accepted` |
+| `reasons/setup-command-rejected.md` | why a `setup_commands_add` entry was refused, by reason code (`key: text`) | none |
+| `reasons/base-broken.md` | text of the planner subject `base:<command>`: a command fails on the integration branch itself | `command`, `head`, `tickets`, `base_output`, `ticket_output` |
+| `notes/base-fixed.md` | note to a ticket requeued after the integration branch was fixed | `command`, `integration_branch` |
 | `board/missing-prerequisite.md` | board text for a ticket held for a missing tool | `ticket.id`, `prerequisites` (list: `name`, `install_hint`) |
 | `probe/usage-probe.md`, `probe/cross-check.md` | one-line prompts that test whether usage is back | `harness`, `model` |
 | `board/human-assigned.md` | board text for a ticket a person builds | `findings`, `worktree`, `branch`, `ticket.id`, `description` |
 | `board/human-gate.md` | board text for a ticket waiting for approval | `gate.label`, `ticket.id`, `ticket.title`, `description`, `worktree`, `work`, `reject_route` |
 | `bridge/tool-protocol.md`, `bridge/tool-call-repair.md` | what PRISM's endpoint bridge tells a local model that has no native tool calling | none |
-| `board/records.md` | wording of the records PRISM writes on the ticket board and of the reasons it gives when work stops (`key: text` lines; an unknown key shows as the bare key) | `a0`, `a1`, `a2`, `attempt`, `author`, `body`, `command`, `count`, `description`, `e`, `e2e_label`, `err`, `error`, `exit_code`, `files`, `files_list`, `from_id`, `gate`, `head_sha`, `idle`, `integration_branch`, `kind`, `label`, `line`, `max_attempts`, `max_retries`, `max_wait_secs`, `merge_err`, `model`, `next_check`, `next_state_id`, `note`, `reason`, `reason_clone`, `role_key`, `signal`, `subject`, `summary`, `tag_name`, `target_state`, `text`, `ticket_id`, `time`, `verdict`, `what`, `wt_branch` |
-| `plan/lint-messages.md` | wording of plan lint findings, one line per stable code (`code: text`; an unknown code shows as the bare code) | `MAX_ACCEPTANCE_CRITERIA`, `MAX_SLICES_PER_MILESTONE`, `a`, `a0`, `a1`, `b`, `dep`, `err`, `layer`, `name`, `on`, `other`, `pa`, `path`, `ticket` |
-| `planner/messages.md` | wording of plan rejections fed back to the planner and of the planner's effects (`key: text`) | `a0`, `a1`, `a2`, `e`, `err`, `id`, `inherit`, `milestone_id`, `note`, `state`, `state_id`, `ticket_id` |
+| `board/records.md` | wording of the records PRISM writes on the ticket board and of the reasons it gives when work stops (`key: text` lines; an unknown key shows as the bare key) | `attempt`, `author`, `body`, `command`, `commit`, `count`, `description`, `detail`, `e`, `e2e_label`, `err`, `error`, `exit_code`, `file`, `files`, `files_list`, `from_id`, `gate`, `gate_label`, `harness`, `hash`, `head_sha`, `idle`, `integration_branch`, `kind`, `label`, `line`, `max_attempts`, `max_retries`, `max_wait_secs`, `merge_err`, `milestone_id`, `model`, `next_check`, `next_state_id`, `note`, `output`, `pair`, `panic_message`, `placeholder`, `problem`, `reason`, `reason_clone`, `retries`, `role_key`, `root`, `scaffold`, `screenshot`, `secs`, `session_id`, `signal`, `state_id`, `subject`, `summary`, `tag_name`, `tickets`, `commands`, `target_state`, `text`, `ticket`, `ticket_id`, `ticket_title`, `time`, `verdict`, `wait_until`, `waited_secs`, `what`, `wt_branch` |
+| `plan/lint-messages.md` | wording of plan lint findings, one line per stable code (`code: text`; an unknown code shows as the bare code) | `MAX_ACCEPTANCE_CRITERIA`, `MAX_SLICES_PER_MILESTONE`, `a`, `allowed`, `b`, `count`, `dep`, `epic_id`, `err`, `first`, `key`, `kind`, `layer`, `layers`, `limit_percent`, `milestone_id`, `more_paths`, `name`, `on`, `other`, `pa`, `path`, `path_len`, `prerequisites`, `problem`, `problems`, `roots`, `second`, `slice_count`, `ticket`, `wave_width`, `what` |
+| `planner/messages.md` | wording of plan rejections fed back to the planner and of the planner's effects (`key: text`) | `count`, `description`, `e`, `err`, `id`, `inherit`, `inherit_note`, `kind`, `max`, `milestone_id`, `new_id`, `new_ids`, `note`, `old_id`, `original_title`, `rationale`, `state`, `state_id`, `status`, `ticket_id`, `title` |
 | `bridge/markers.md` | the tool listing line, the tool result label and the markers left where old output was shortened (`key: text`) | `name`, `description`, `parameters`, `id`, `content`, `head`, `chars`, `tail` |
 | `board/records.md` | wording of every record PRISM writes on the board and of the reasons it gives when work stops (`key: text` lines; each line shows its own placeholders) | per line |
 | `plan/lint-messages.md` | wording of plan lint findings, by code (`key: text`) | per line |

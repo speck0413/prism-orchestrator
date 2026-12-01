@@ -844,11 +844,13 @@ pub fn format_board_with(
         ));
         out.push('\n');
         if let Some(command) = entry.meta_str("command") {
-            let exit = entry
-                .metadata
-                .get("exit_code")
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "?".into());
+            let exit = crate::runner::exit_text(
+                entry
+                    .metadata
+                    .get("exit_code")
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|c| i32::try_from(c).ok()),
+            );
             out.push_str(&board_phrase(
                 root,
                 "board_show_command",

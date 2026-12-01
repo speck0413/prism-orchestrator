@@ -82,6 +82,9 @@ active = "opencode"
 skills = ["prism-orchestrator-cli"]
 mcp_servers = []
 
+[runner]
+max_human_wait_secs = 0
+
 [planning]
 default_model = "claude-agent/claude-sonnet-5"
 default_execution_model = "inkling-2-mini"
@@ -269,9 +272,19 @@ struct MockCommandRunner {
 }
 
 impl CommandRunner for MockCommandRunner {
-    fn run_command(&self, command: &str, _working_dir: &Path) -> CommandExecutionLog {
-        let code = self.results.get(command).copied().unwrap_or(0);
+    fn run_command(&self, command: &str, working_dir: &Path) -> CommandExecutionLog {
+        // The clean integration checkout PRISM makes to tell a broken base from a broken slice.
+        let base_check = working_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("basecheck-"));
+        let code = if base_check {
+            0
+        } else {
+            self.results.get(command).copied().unwrap_or(0)
+        };
         CommandExecutionLog {
+            timed_out_after_secs: None,
             command: command.to_string(),
             exit_code: Some(code),
             success: code == 0,
@@ -331,7 +344,7 @@ fn multi_wave_parallel_execution_merges_worktrees_and_runs_milestone_only_vision
           "description": "Depends on T01 and T02",
           "status": "queued",
           "depends_on": ["T01", "T02"],
-          "layers_impacted": ["CLI"],
+          "layers_impacted": ["Core", "CLI"],
           "implementation_state": "make_it_red",
           "milestone_id": "m1-cli",
           "model_assignment": { "model": "fast", "rationale": "Combines T01 and T02" }
@@ -395,6 +408,7 @@ fn multi_wave_parallel_execution_merges_worktrees_and_runs_milestone_only_vision
     let harness = ScriptedMockHarness::new(
         true,
         Box::new(|_inv, _| AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "step complete".into(),
             notes: None,
@@ -520,6 +534,7 @@ fn required_commands_block_forward_transition_on_nonzero_exit() {
     let harness = ScriptedMockHarness::new(
         true,
         Box::new(|_inv, _| AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "agent claims done".into(),
             notes: None,
@@ -608,6 +623,7 @@ fn escalate_to_planning_pauses_and_resumes_cleanly_after_resolution() {
                 }
             }
             AgentSignal::Advance {
+                setup_commands_add: Vec::new(),
                 target_state: None,
                 summary: "completed after resolution".into(),
                 notes: None,
@@ -743,6 +759,7 @@ fn crash_recovery_resumes_from_persisted_run_state_without_reexecuting_verified_
     let harness = ScriptedMockHarness::new(
         true,
         Box::new(|_inv, _| AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "resumed cleanly".into(),
             notes: None,
@@ -911,6 +928,9 @@ echo '{"signal": "advance", "summary": "mock cli step ok"}'
 [harness]
 active = "custom"
 binary_path = "{}"
+
+[runner]
+max_human_wait_secs = 0
 
 [planning]
 default_model = "claude-agent/claude-sonnet-5"
@@ -1110,6 +1130,7 @@ fn parallel_wave_merge_conflict_auto_regresses_and_resolves_cleanly() {
             }
 
             AgentSignal::Advance {
+                setup_commands_add: Vec::new(),
                 target_state: None,
                 summary: format!("{ticket_id} {state_id} ok"),
                 notes: None,

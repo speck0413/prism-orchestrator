@@ -249,6 +249,7 @@ echo '{"signal": "advance", "summary": "Mock harness completed slice T05"}'
     assert_eq!(
         output.signal,
         AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "Mock harness completed slice T05".into(),
             notes: None,

@@ -243,6 +243,13 @@ fn default_usage_probe_secs() -> Vec<u64> {
     DEFAULT_USAGE_PROBE_SECS.to_vec()
 }
 
+/// Default `[runner].max_human_wait_secs` (24 hours).
+pub const DEFAULT_MAX_HUMAN_WAIT_SECS: u64 = 86_400;
+
+fn default_max_human_wait_secs() -> u64 {
+    DEFAULT_MAX_HUMAN_WAIT_SECS
+}
+
 fn default_max_usage_wait_secs() -> u64 {
     DEFAULT_MAX_USAGE_WAIT_SECS
 }
@@ -289,6 +296,15 @@ pub struct RunnerConfig {
     /// human. 0 disables the planner pass.
     #[serde(default = "default_max_replans_per_subject")]
     pub max_replans_per_subject: u32,
+    /// Planner interventions a ticket created by a planner `split` or `add_tickets` starts with
+    /// (at least 1, at most `max_replans_per_subject`): a replacement of a ticket that used up
+    /// its own allowance still gets room to be helped.
+    #[serde(default = "default_max_replans_after_split")]
+    pub max_replans_after_split: u32,
+    /// Planner interventions in total for one original ticket and everything split from it, so
+    /// endless re-splitting ends with a human. Reset when a human resolves a member.
+    #[serde(default = "default_max_replans_per_lineage")]
+    pub max_replans_per_lineage: u32,
     /// When set, passed to Claude Code as `--max-budget-usd` for every dispatch. A dispatch stopped
     /// by the budget escalates with kind `budget_exceeded` (planner-resolvable, like the step cap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -313,14 +329,38 @@ pub struct RunnerConfig {
     /// for a human with kind `harness_unavailable`. 0 = never wait.
     #[serde(default = "default_max_usage_wait_secs")]
     pub max_usage_wait_secs: u64,
+    /// When everything left waits for a person (a blocked ticket, work to do or submit, a gate),
+    /// the run stays alive this long and applies resolutions as they arrive through the inbox.
+    /// Past it the run ends as blocked. 0 = end at once.
+    #[serde(default = "default_max_human_wait_secs")]
+    pub max_human_wait_secs: u64,
     /// When set, the moment a dispatch hits a usage limit one tiny prompt is sent through this
     /// pair and the capture records whether it has a separate or a shared allowance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_cross_check: Option<AgentPair>,
-    /// Timeout (seconds) of one gate, setup or prerequisite command. Unset = 300. The
+    /// Timeout (seconds) of one gate, setup or prerequisite command. Unset = 1800 (30 minutes). The
     /// `PRISM_CMD_TIMEOUT_SECS` environment variable overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_timeout_secs: Option<u64>,
+    /// Gate lint: text patterns (case-insensitive) that must not appear in the project's
+    /// end-to-end test files, because they mean the tests drive a fake of the app instead of the
+    /// real one (`__TAURI_INTERNALS__`, `mockIPC`, `fake backend`). PRISM scans the files itself
+    /// at the merge gate; a match fails the gate with the file, line and pattern. Added to the
+    /// plan's own list (`conventions.e2e_forbidden_patterns`, filled by the scaffold). Empty =
+    /// only the plan's list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub e2e_forbidden_patterns: Vec<String>,
+    /// Globs (relative to the checkout; `*`, `**`, `?`) of the end-to-end test files the lint
+    /// scans. Added to the plan's `conventions.e2e_test_globs`; when both are empty the paths
+    /// named in `conventions.test_location` are used, except component-harness locations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub e2e_test_globs: Vec<String>,
+    /// Milestone `app_smoke`: a command that launches the real built app and writes a screenshot
+    /// to the path given as `{screenshot}` in the command (`.prism/state/milestones/<id>/app.png`).
+    /// PRISM checks the image exists and is not blank and fails the milestone otherwise. Overrides
+    /// the plan's `conventions.app_smoke` (the scaffold's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_smoke: Option<String>,
 }
 
 /// `[runner].session_reuse`.
@@ -354,14 +394,20 @@ impl Default for RunnerConfig {
             thread_budget_chars: DEFAULT_THREAD_BUDGET_CHARS,
             max_qa_rounds: DEFAULT_MAX_QA_ROUNDS,
             max_replans_per_subject: crate::runner::MAX_REPLANS_PER_SUBJECT,
+            max_replans_after_split: default_max_replans_after_split(),
+            max_replans_per_lineage: default_max_replans_per_lineage(),
             max_budget_usd_per_dispatch: None,
             session_reuse: SessionReuse::Resume,
             resume_max_idle_secs: DEFAULT_RESUME_MAX_IDLE_SECS,
             resume_max_context_tokens: DEFAULT_RESUME_MAX_CONTEXT_TOKENS,
             usage_probe_secs: DEFAULT_USAGE_PROBE_SECS.to_vec(),
             max_usage_wait_secs: DEFAULT_MAX_USAGE_WAIT_SECS,
+            max_human_wait_secs: DEFAULT_MAX_HUMAN_WAIT_SECS,
             limit_cross_check: None,
             command_timeout_secs: None,
+            e2e_forbidden_patterns: Vec::new(),
+            e2e_test_globs: Vec::new(),
+            app_smoke: None,
         }
     }
 }
@@ -386,8 +432,23 @@ fn default_max_replans_per_subject() -> u32 {
     crate::runner::MAX_REPLANS_PER_SUBJECT
 }
 
+fn default_max_replans_after_split() -> u32 {
+    2
+}
+
+fn default_max_replans_per_lineage() -> u32 {
+    6
+}
+
 fn default_claude_tools() -> Vec<String> {
     DEFAULT_CLAUDE_TOOLS.iter().map(|t| t.to_string()).collect()
+}
+
+/// Default for `[planning].max_critical_path_ratio`.
+pub const DEFAULT_MAX_CRITICAL_PATH_RATIO: f64 = 0.4;
+
+fn default_max_critical_path_ratio() -> f64 {
+    DEFAULT_MAX_CRITICAL_PATH_RATIO
 }
 
 fn default_spec_path() -> String {
@@ -698,6 +759,10 @@ pub struct PlanningConfig {
     /// Requirements document agents are pointed at (mentioned in prompts only when it exists).
     #[serde(default = "default_spec_path")]
     pub spec_path: String,
+    /// Plans of 20 or more slices are asked to restructure when their longest dependency chain
+    /// is longer than this share of the slice count.
+    #[serde(default = "default_max_critical_path_ratio")]
+    pub max_critical_path_ratio: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -708,7 +773,11 @@ pub struct GitConfig {
     pub stable_tag_prefix: String,
     /// Commands PRISM runs itself in a slice worktree after merging the integration branch into it and
     /// before merging the slice back. Empty means "reuse the `perform_qa` state's `required_commands`".
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::cmdspec::de_commands"
+    )]
     pub merge_gate_commands: Vec<String>,
 }
 
@@ -1170,6 +1239,31 @@ impl PrismConfig {
 
 /// The constraints the runner really needs from the implementation machine, whatever its states
 /// are called.
+/// The problems of an implementation machine's flow (duplicate or empty IDs, a missing rework
+/// target, a commands step without commands, a bad `on_fail`), as messages. Agent files are not
+/// checked. Used to validate workflow templates.
+pub fn flow_problems(states: &[StateDefinition]) -> Vec<String> {
+    let mut errors = Vec::new();
+    if states.is_empty() {
+        return vec!["the implementation machine has no states".to_string()];
+    }
+    let mut seen = HashSet::new();
+    for state in states {
+        if state.id.trim().is_empty() {
+            errors.push(ConfigValidationError::EmptyStateId {
+                machine: "implementation".into(),
+            });
+        } else if !seen.insert(state.id.as_str()) {
+            errors.push(ConfigValidationError::DuplicateStateId {
+                machine: "implementation".into(),
+                state_id: state.id.clone(),
+            });
+        }
+    }
+    validate_implementation_flow(states, &mut errors);
+    errors.iter().map(|e| e.to_string()).collect()
+}
+
 fn validate_implementation_flow(
     states: &[StateDefinition],
     errors: &mut Vec<ConfigValidationError>,

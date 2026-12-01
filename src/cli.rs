@@ -26,23 +26,33 @@ Usage:
   prism worktree prepare <ticket_id> [--config <path>]
   prism worktree clean <ticket_id> [--config <path>]
   prism run [--dag <path>] [--config <path>] [--max-parallel <n>]
+  prism pause [--workspace <path>]
+  prism stop [--workspace <path>]
+  prism resume [--dag <path>] [--config <path>] [--max-parallel <n>]
   prism review generate <milestone_id> [--dag <path>] [--config <path>] [--manifest <path>] [--workspace <path>]
   prism models list [--refresh] [--config <path>]
   prism models check <model_or_alias> [--config <path>]
   prism usage [--config <path>]
   prism doctor [--workspace <path>]
   prism prompts list | diff <file> | restore <file>|--all [--workspace <path>]
+  prism scaffold list | show <id> | restore <id>|--all [--workspace <path>]
+  prism scaffold apply <id> --dir <path> [--param <name>=<value> ...] [--workspace <path>]
+  prism workflow list | show <id> | restore <id>|--all [--workspace <path>]
+  prism workflow apply <id> [--param <name>=<value> ...] [--workspace <path>]
+  prism workflow save <id> --name <n> [--description <text>] [--workspace]
+  prism workflow export <id> <file.zip|dir> | import <path> [--workspace] [--force]
   prism board show [<subject>] [--limit <n>] [--workspace <path>]
   prism board comment <subject> <text> [--workspace <path>]
   prism ticket submit <ticket_id> --summary <text> [--workspace <path>]
   prism ticket assign <ticket_id> (--model <[harness:]model_or_alias> | --human) [--workspace <path>]
   prism ticket approve <ticket_id> [--note <text>] [--workspace <path>]
   prism ticket reject <ticket_id> --note <text> [--workspace <path>]
+  prism ticket resolve <ticket_id> --note <text> [--state <state_id>] [--workspace <path>]
   prism plan generate --name <n> --user <text> --workflows <text> --constraints <text>
                       [--discovery <text>] [--workspace <path>] [--dry-run] [--resume] [--config <template>]
                       [--harness <h>] [--planning-model <m>] [--execution-model <m>]
                       [--test-strategy e2e_only|tdd] [--permission-mode bypassPermissions|acceptEdits]
-                      [--max-parallel <n>]
+                      [--workflow <id>] [--param <name>=<value> ...] [--max-parallel <n>]
   prism --help | -h
 
 Commands:
@@ -51,7 +61,10 @@ Commands:
   status                         Show active Planning/Implementation state, ready tickets, and context limits
   worktree prepare <ticket_id>   Create an isolated git worktree and branch for a ticket
   worktree clean <ticket_id>     Remove a ticket's isolated git worktree and branch
-  run                            Execute ready DAG waves in parallel isolated worktrees with crash recovery
+  run                            Run ready tickets in a worker pool of isolated worktrees with crash recovery
+  pause                          Ask the active run to pause once the agent steps in progress finish
+  stop                           Stop the active run now: agents are killed, their steps are requeued
+  resume                         Start a run again (refuses while one is active)
   review generate <milestone_id> Verify milestone slice coverage and generate a stand-up review reel
   models list                    Discover/list effective models, aliases, and endpoints (with cache)
   models check <model_or_alias>  Run pre-flight policy and endpoint liveness check on a model or alias
@@ -62,9 +75,16 @@ Commands:
   ticket assign <ticket_id>      Assign a ticket to a model or to a human
   ticket approve <ticket_id>     Approve a ticket that waits at a human gate; it moves to its next step
   ticket reject <ticket_id>      Reject it with a note; it goes back to the step the gate names
+  ticket resolve <ticket_id>     Unblock a blocked ticket with a note (optionally at a given state)
   doctor                         Check that the tools this project's plan needs are installed
   prompts list|diff|restore      Show which prompt and agent files differ from the factory defaults,
                                  what changed, or put a file back (nothing else ever overwrites an edit)
+  scaffold list|show|apply|restore  The project scaffolds a plan can start from: list them, describe one,
+                                 generate one into a directory to try it, or put a factory one back
+  workflow list|show|apply|save|export|import|restore
+                                 Implementation flow templates (PRISM's, Stripe's, Anthropic's, ...): list
+                                 them, show one, apply one to this project, save the current flow as a
+                                 template, share templates as a folder or zip
   plan generate                  Plan a new project from a brief: write the spec, ticket DAG, launch
                                  config and prism.config.toml into the workspace (--dry-run prints them)";
 
@@ -92,8 +112,14 @@ pub enum CliError {
     Runner(#[from] RunnerError),
     #[error("{0}")]
     ModelCheckFailed(String),
+    #[error("{0}")]
+    RunControl(String),
+    #[error("{0}")]
+    Workflow(#[from] crate::workflow::WorkflowError),
     #[error("plan generation failed: {0}")]
     Plan(#[from] crate::plan_gen::PlanGenError),
+    #[error("{0}")]
+    Scaffold(#[from] crate::scaffold::ScaffoldError),
     #[error("file error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -125,6 +151,9 @@ where
                 .into(),
         )),
         ["run", rest @ ..] => cmd_run(rest, cwd),
+        ["pause", rest @ ..] => cmd_pause(rest, cwd),
+        ["stop", rest @ ..] => cmd_stop(rest, cwd),
+        ["resume", rest @ ..] => cmd_resume(rest, cwd),
         ["review", "generate", rest @ ..] => cmd_review_generate(rest, cwd),
         ["review", ..] => Err(CliError::Usage(
             "unknown `review` subcommand; expected `prism review generate <milestone_id> [--dag <path>] [--config <path>]`"
@@ -139,18 +168,21 @@ where
         ["usage", rest @ ..] => cmd_usage(rest, cwd),
         ["doctor", rest @ ..] => cmd_doctor(rest, cwd),
         ["prompts", rest @ ..] => cmd_prompts(rest, cwd),
+        ["scaffold", rest @ ..] => cmd_scaffold(rest, cwd),
+        ["workflow", rest @ ..] => cmd_workflow(rest, cwd),
         ["board", "show", rest @ ..] => cmd_board_show(rest, cwd),
         ["board", "comment", rest @ ..] => cmd_board_comment(rest, cwd),
         ["ticket", "submit", rest @ ..] => cmd_ticket_submit(rest, cwd),
         ["ticket", "assign", rest @ ..] => cmd_ticket_assign(rest, cwd),
         ["ticket", "approve", rest @ ..] => cmd_ticket_gate(rest, cwd, true),
         ["ticket", "reject", rest @ ..] => cmd_ticket_gate(rest, cwd, false),
+        ["ticket", "resolve", rest @ ..] => cmd_ticket_resolve(rest, cwd),
         ["plan", "generate", rest @ ..] => cmd_plan_generate(rest, cwd),
         ["plan", ..] => Err(CliError::Usage(
             "unknown `prism plan` subcommand; expected `prism plan generate ...`".into(),
         )),
         ["ticket", ..] => Err(CliError::Usage(
-            "unknown `ticket` subcommand; expected `prism ticket submit <ticket_id> --summary <text>`, `prism ticket assign <ticket_id> (--model <[harness:]model_or_alias> | --human)`, `prism ticket approve <ticket_id> [--note <text>]` or `prism ticket reject <ticket_id> --note <text>`"
+            "unknown `ticket` subcommand; expected `prism ticket submit <ticket_id> --summary <text>`, `prism ticket assign <ticket_id> (--model <[harness:]model_or_alias> | --human)`, `prism ticket approve <ticket_id> [--note <text>]`, `prism ticket reject <ticket_id> --note <text>` or `prism ticket resolve <ticket_id> --note <text> [--state <state_id>]`"
                 .into(),
         )),
         ["board", ..] => Err(CliError::Usage(
@@ -181,7 +213,10 @@ fn cmd_init(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let config = PrismConfig::load_from_file(&config_path)?;
     // Validation is one of the moments a missing or empty prompt or agent file is written from
     // its factory default. Files that exist are never touched.
-    let populated = crate::prompts::ensure_files(workspace_root);
+    let mut populated = crate::prompts::ensure_files(workspace_root);
+    populated.extend(crate::scaffold::ensure_files(workspace_root));
+    populated.extend(crate::workflow::ensure_files(workspace_root));
+    let upgraded = crate::factory_files::take_upgraded(workspace_root);
     let report = config
         .validate(workspace_root)
         .map_err(|errs| CliError::ConfigValidation(format_validation_errors(&errs)))?;
@@ -195,6 +230,16 @@ fn cmd_init(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             populated.len()
         );
         for file in &populated {
+            let _ = writeln!(out, "    - {file}");
+        }
+    }
+    if !upgraded.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Upgraded from older factory defaults ({}):",
+            upgraded.len()
+        );
+        for file in &upgraded {
             let _ = writeln!(out, "    - {file}");
         }
     }
@@ -269,6 +314,37 @@ fn cmd_dag_validate(file: &str, cwd: &Path) -> Result<String, CliError> {
     }
 
     Ok(out)
+}
+
+/// One line per ticket held for a problem with the machine: "Needs you — environment: <reason>".
+fn write_environment_lines(out: &mut String, state: &crate::runner::RunState) {
+    let mut environment: Vec<(&str, String)> = state
+        .tickets
+        .values()
+        .filter(|t| t.status == TicketStatus::Blocked)
+        .filter(|t| {
+            t.escalation.as_ref().is_some_and(|e| {
+                !e.resolved && e.kind == crate::screening::KIND_ENVIRONMENT_BLOCKER
+            })
+        })
+        .map(|t| {
+            let shown = state
+                .needs_human
+                .get(&t.ticket_id)
+                .cloned()
+                .or_else(|| t.escalation.as_ref().map(|e| e.reason.clone()))
+                .unwrap_or_default();
+            (t.ticket_id.as_str(), shown)
+        })
+        .collect();
+    environment.sort();
+    for (ticket_id, shown) in environment {
+        let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        let _ = writeln!(
+            out,
+            "  {shown} ({ticket_id}; fix the machine, then `prism ticket resolve {ticket_id} --note <text>`)"
+        );
+    }
 }
 
 fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
@@ -357,6 +433,7 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
 
     let mut out = String::new();
     let _ = writeln!(out, "PRISM Status");
+    write_run_control_lines(&mut out, workspace_root);
     let _ = writeln!(out, "  Harness: {}", config.harness.active);
     let _ = writeln!(
         out,
@@ -438,6 +515,7 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     }
     if let Ok(Some(run_state)) = load_run_state(workspace_root) {
         write_usage_wait_lines(&mut out, &run_state);
+        write_environment_lines(&mut out, &run_state);
         let mut approvals: Vec<&str> = run_state
             .tickets
             .values()
@@ -1133,6 +1211,7 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             approvals.join(", ")
         );
     }
+    write_environment_lines(&mut out, &state);
     write_usage_wait_lines(&mut out, &state);
     if !state.missing_prerequisites.is_empty() {
         let _ = writeln!(
@@ -1156,6 +1235,211 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             .display()
     );
     Ok(out)
+}
+
+/// The run's state for `prism status`: phase, process, who is working, what waits.
+fn write_run_control_lines(out: &mut String, workspace_root: &Path) {
+    let Ok(status) = crate::run_control::run_control_status(workspace_root) else {
+        return;
+    };
+    let pid = status
+        .pid
+        .map(|p| format!(" (pid {p})"))
+        .unwrap_or_default();
+    let _ = writeln!(out, "  Run: {}{pid}", status.status_line());
+    let now = crate::runner::now_epoch_secs_pub();
+    for step in &status.working {
+        let secs = now.saturating_sub(step.since_epoch_secs);
+        if step.kind == crate::runner::ActiveStepKind::Command {
+            let _ = writeln!(
+                out,
+                "    Running: {} {}{} for {secs}s",
+                step.ticket_id,
+                step.state_id,
+                step.command
+                    .as_deref()
+                    .map(|c| format!(": {c}"))
+                    .unwrap_or_default(),
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "    Working: {} step '{}' on {} for {secs}s",
+                step.ticket_id, step.state_id, step.agent
+            );
+        }
+    }
+    if status.pause_pending {
+        let _ = writeln!(
+            out,
+            "    Waiting: pause pending (the run pauses when the steps in flight finish)"
+        );
+    }
+    if !status.awaiting_human.is_empty() {
+        let _ = writeln!(
+            out,
+            "    Waiting for a human: {}",
+            status.awaiting_human.join(", ")
+        );
+    }
+    if !status.awaiting_approval.is_empty() {
+        let _ = writeln!(
+            out,
+            "    Waiting for your approval: {}",
+            status.awaiting_approval.join(", ")
+        );
+    }
+    if !status.blocked.is_empty() {
+        let _ = writeln!(
+            out,
+            "    Blocked (`prism ticket resolve <id> --note <text>`): {}",
+            status.blocked.join(", ")
+        );
+    }
+    if !status.waiting_for_usage.is_empty() {
+        let _ = writeln!(
+            out,
+            "    Waiting for usage: {}",
+            status.waiting_for_usage.join(", ")
+        );
+    }
+    if !status.waiting_for_base.is_empty() {
+        let _ = writeln!(
+            out,
+            "    Waiting for the integration branch to be fixed: {}",
+            status.waiting_for_base.join(", ")
+        );
+    }
+}
+
+/// `--workspace <path>` for the run-control commands.
+fn run_control_workspace(cmd: &str, args: &[&str], cwd: &Path) -> Result<PathBuf, CliError> {
+    let (root, rest) = workspace_arg(args, cwd);
+    if let Some(extra) = rest.first() {
+        return Err(CliError::Usage(format!(
+            "unexpected argument '{extra}' for `prism {cmd}`; expected `prism {cmd} [--workspace <path>]`"
+        )));
+    }
+    Ok(root)
+}
+
+/// `prism pause`: ask the active run to pause after its in-flight agent steps finish.
+fn cmd_pause(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let root = run_control_workspace("pause", args, cwd)?;
+    let Some(pid) = crate::runner::active_run_pid(&root) else {
+        return Ok("No run is active; nothing to pause.\n".to_string());
+    };
+    crate::run_control::append_inbox_request(&root, &crate::run_control::ControlRequest::Pause)?;
+    let status = crate::run_control::run_control_status(&root)?;
+    let mut out = format!(
+        "Pause requested for the run (pid {pid}): it pauses once the agent steps in progress finish.\n"
+    );
+    if status.working.is_empty() {
+        out.push_str("No agent step is in flight right now.\n");
+    } else {
+        let ids: Vec<&str> = status
+            .working
+            .iter()
+            .map(|a| a.ticket_id.as_str())
+            .collect();
+        let _ = writeln!(out, "Waiting for: {}.", ids.join(", "));
+    }
+    out.push_str("`prism status` shows progress; `prism resume` starts the run again.\n");
+    Ok(out)
+}
+
+/// `prism stop`: stop the active run at once.
+fn cmd_stop(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let root = run_control_workspace("stop", args, cwd)?;
+    let report = crate::run_control::stop_active_run(&root, std::time::Duration::from_secs(30))
+        .map_err(|e| CliError::RunControl(e.to_string()))?;
+    let mut out = format!("Stopping the run (pid {}).\n", report.pid);
+    if report.interrupted.is_empty() {
+        out.push_str("No agent step was in flight.\n");
+    } else {
+        out.push_str("Interrupted (requeued; each is redone, in its agent session where possible, on the next run):\n");
+        for step in &report.interrupted {
+            let _ = writeln!(
+                out,
+                "  - {} step '{}' ({})",
+                step.ticket_id, step.state_id, step.agent
+            );
+        }
+    }
+    if report.exited {
+        out.push_str("The run has stopped. `prism resume` starts it again.\n");
+    } else {
+        out.push_str("The run has not exited yet; `prism status` shows when it has.\n");
+    }
+    Ok(out)
+}
+
+/// `prism resume [--max-parallel <n>]`: start a run; refuses while one is active.
+fn cmd_resume(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let config_path = args
+        .windows(2)
+        .find(|w| w[0] == "--config")
+        .map(|w| resolve_path(cwd, w[1]))
+        .unwrap_or_else(|| cwd.join("prism.config.toml"));
+    let workspace_root = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(cwd);
+    if let Some(pid) = crate::runner::active_run_pid(workspace_root) {
+        return Err(CliError::RunControl(format!(
+            "a run is already active for this workspace (pid {pid}); nothing was started. `prism status` shows it, `prism pause` or `prism stop` end it first."
+        )));
+    }
+    cmd_run(args, cwd)
+}
+
+/// `prism ticket resolve <id> --note <text> [--state <id>]`: unblock a blocked ticket.
+fn cmd_ticket_resolve(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let mut rest: Vec<&str> = Vec::new();
+    let mut state: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--state" {
+            let Some(&value) = args.get(i + 1) else {
+                return Err(CliError::Usage(
+                    "missing value for `--state` in `prism ticket resolve`".into(),
+                ));
+            };
+            state = Some(value);
+            i += 2;
+        } else {
+            rest.push(args[i]);
+            i += 1;
+        }
+    }
+    let parsed = parse_ticket_args("resolve", &rest)?;
+    if parsed.summary.is_some() || parsed.model.is_some() || parsed.human {
+        return Err(CliError::Usage(
+            "`prism ticket resolve` takes only <ticket_id>, `--note <text>`, `--state <state_id>` and `--workspace <path>`"
+                .into(),
+        ));
+    }
+    let note = parsed.note.as_deref().map(str::trim).unwrap_or_default();
+    if note.is_empty() {
+        return Err(CliError::Usage(
+            "missing `--note <text>` for `prism ticket resolve <ticket_id> --note <text>`: say what you changed or decided"
+                .into(),
+        ));
+    }
+    let workspace_root = board_workspace_root(cwd, parsed.workspace);
+    let run_active = crate::runner::active_run_pid(&workspace_root).is_some();
+    crate::runner::resolve_ticket_escalation(&workspace_root, parsed.ticket_id, note, state, None)?;
+    Ok(if run_active {
+        format!(
+            "Resolution for {} sent to the active run; it requeues the ticket at its next step.\n",
+            parsed.ticket_id
+        )
+    } else {
+        format!(
+            "{} is unblocked and queued again. `prism resume` continues the run.\n",
+            parsed.ticket_id
+        )
+    })
 }
 
 /// Exhausted agent pairs and the tickets waiting for each (`prism status`, `prism run`).
@@ -1275,7 +1559,13 @@ fn cmd_prompts(args: &[&str], cwd: &Path) -> Result<String, CliError> {
                 let _ = writeln!(
                     out,
                     "  {:<9} {}  ({})",
-                    file.status, file.path, file.purpose
+                    if file.status == "outdated" {
+                        "outdated default (will upgrade)"
+                    } else {
+                        file.status.as_str()
+                    },
+                    file.path,
+                    file.purpose
                 );
                 for name in &file.unknown_placeholders {
                     let _ = writeln!(out, "            unknown placeholder {{{{{name}}}}}");
@@ -1314,6 +1604,387 @@ fn cmd_prompts(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             let def = prompts::resolve_def(name).ok_or_else(|| unknown(name))?;
             prompts::restore_default(&root, def)?;
             let _ = writeln!(out, "restored {} to the factory default.", def.path);
+        }
+        _ => return Err(usage()),
+    }
+    Ok(out)
+}
+
+fn cmd_scaffold(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    use crate::scaffold;
+    let (root, rest) = workspace_arg(args, cwd);
+    let usage = || {
+        CliError::Usage(
+            "expected `prism scaffold list`, `prism scaffold show <id>`, `prism scaffold apply <id> --dir <path> [--param <name>=<value> ...]` or `prism scaffold restore <id>|--all` (add `--workspace <path>` for another workspace)"
+                .into(),
+        )
+    };
+    let mut out = String::new();
+    match rest.as_slice() {
+        ["list"] => {
+            let registry = scaffold::registry(&root);
+            for s in &registry.scaffolds {
+                let _ = writeln!(
+                    out,
+                    "{:<22} {:<8} {} [{}; {}; {}]",
+                    s.spec.id,
+                    scaffold::status(&root, &s.spec.id),
+                    s.spec.description,
+                    s.spec.languages.join(", "),
+                    s.spec.project_types.join(", "),
+                    s.spec.size
+                );
+            }
+            for (folder, problem) in &registry.problems {
+                let _ = writeln!(out, "{folder:<22} BROKEN   {problem}");
+            }
+        }
+        ["show", id] => {
+            let s = scaffold::load(&root, id)?;
+            let spec = &s.spec;
+            let _ = writeln!(out, "{} ({}): {}", spec.id, spec.name, spec.description);
+            let _ = writeln!(
+                out,
+                "  languages: {}\n  project types: {}\n  size: {}\n  origin: {}",
+                spec.languages.join(", "),
+                spec.project_types.join(", "),
+                spec.size,
+                match s.origin {
+                    scaffold::Origin::Factory => "factory (not yet in this workspace)",
+                    scaffold::Origin::Workspace => "this workspace",
+                }
+            );
+            let _ = writeln!(out, "  parameters:");
+            for p in &spec.parameters {
+                let _ = writeln!(
+                    out,
+                    "    - {}",
+                    scaffold::describe_params(&scaffold::ScaffoldSpec {
+                        parameters: vec![p.clone()],
+                        ..spec.clone()
+                    })
+                );
+            }
+            let list = |out: &mut String, title: &str, items: &[String]| {
+                if !items.is_empty() {
+                    let _ = writeln!(out, "  {title}:");
+                    for item in items {
+                        let _ = writeln!(out, "    - {item}");
+                    }
+                }
+            };
+            list(&mut out, "commands", &spec.commands);
+            list(&mut out, "gate commands", &spec.gate_commands);
+            list(&mut out, "setup commands", &spec.setup_commands);
+            list(&mut out, "ignore patterns", &spec.ignore_patterns);
+            let prerequisites: Vec<String> = spec
+                .prerequisites
+                .iter()
+                .map(|p| format!("{} (check: `{}`) {}", p.name, p.check, p.install_hint))
+                .collect();
+            list(&mut out, "prerequisites", &prerequisites);
+            let c = &spec.conventions;
+            let _ = writeln!(out, "  conventions:");
+            let _ = writeln!(out, "    source roots: {}", c.source_roots.join(", "));
+            let _ = writeln!(out, "    module naming: {}", c.module_naming);
+            let _ = writeln!(out, "    tests: {} ({})", c.test_location, c.test_naming);
+            let _ = writeln!(out, "    entry points: {}", c.entry_points.join(", "));
+            let _ = writeln!(out, "    shared files: {}", c.shared_files.join(", "));
+            let _ = writeln!(
+                out,
+                "    registration points: {}",
+                c.registration_points.join(", ")
+            );
+            let paths: Vec<String> = s.files.iter().map(|f| f.path.clone()).collect();
+            list(&mut out, "template files", &paths);
+            if !s.guide.trim().is_empty() {
+                let _ = writeln!(out, "\nGuide:\n{}", s.guide.trim());
+            }
+        }
+        ["apply", id, tail @ ..] => {
+            let mut dir: Option<&str> = None;
+            let mut pairs: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < tail.len() {
+                match (tail[i], tail.get(i + 1)) {
+                    ("--dir", Some(v)) => {
+                        dir = Some(v);
+                        i += 2;
+                    }
+                    ("--param", Some(v)) => {
+                        pairs.push(v.to_string());
+                        i += 2;
+                    }
+                    _ => return Err(usage()),
+                }
+            }
+            let dir = resolve_path(cwd, dir.ok_or_else(usage)?);
+            let s = scaffold::load(&root, id)?;
+            let mut given = scaffold::params_from_pairs(&pairs).map_err(CliError::Usage)?;
+            let declares_name = s.spec.parameters.iter().any(|p| p.name == "project_name");
+            if declares_name && !given.contains_key("project_name") {
+                if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+                    given.insert(
+                        "project_name".into(),
+                        serde_json::Value::String(name.into()),
+                    );
+                }
+            }
+            let params = scaffold::resolve_params(&s.spec, &given)
+                .map_err(crate::scaffold::ScaffoldError::Params)?;
+            let report = scaffold::apply(&s, &params, &dir, &ShellCommandRunner)?;
+            let _ = writeln!(out, "Scaffold {id} applied to {}", dir.display());
+            let _ = writeln!(out, "  content hash: {}", report.hash);
+            for log in &report.commands {
+                let _ = writeln!(out, "  ran `{}`", log.command);
+            }
+            let _ = writeln!(out, "  {} template file(s) written", report.files.len());
+        }
+        ["restore", "--all"] => {
+            let mut restored = 0usize;
+            for id in scaffold::factory_ids() {
+                if matches!(
+                    scaffold::status(&root, &id),
+                    "modified" | "outdated" | "factory"
+                ) {
+                    scaffold::restore(&root, &id)?;
+                    let _ = writeln!(out, "restored {id}");
+                    restored += 1;
+                }
+            }
+            let _ = writeln!(
+                out,
+                "{restored} scaffold(s) restored to the factory default."
+            );
+        }
+        ["restore", id] => {
+            if !scaffold::restore(&root, id)? {
+                return Err(CliError::Usage(format!(
+                    "`{id}` is not a factory scaffold; see `prism scaffold list`"
+                )));
+            }
+            let _ = writeln!(out, "restored {id} to the factory default.");
+        }
+        _ => return Err(usage()),
+    }
+    Ok(out)
+}
+
+/// Arguments shared by the `prism workflow` subcommands.
+#[derive(Default)]
+struct WorkflowArgs<'a> {
+    root: Option<PathBuf>,
+    user_dir: Option<PathBuf>,
+    /// `--workspace` without a path: keep a saved or imported template in the project.
+    in_workspace: bool,
+    force: bool,
+    params: Vec<String>,
+    name: Option<&'a str>,
+    description: Option<&'a str>,
+    positional: Vec<&'a str>,
+}
+
+fn cmd_workflow(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    use crate::workflow;
+    let usage = || {
+        CliError::Usage(
+            "expected `prism workflow list`, `show <id>`, `apply <id> [--param <name>=<value> ...]`, `save <id> --name <n> [--description <text>] [--workspace]`, `export <id> <file.zip|dir>`, `import <path> [--workspace] [--force]` or `restore <id>|--all` (add `--root <path>` for another workspace)"
+                .into(),
+        )
+    };
+    let Some((&sub, tail)) = args.split_first() else {
+        return Err(usage());
+    };
+    // `--workspace` is a flag for save and import, a path (the workspace) for the others.
+    let flag_workspace = matches!(sub, "save" | "import");
+    let mut a = WorkflowArgs::default();
+    let mut i = 0;
+    while i < tail.len() {
+        let value = tail.get(i + 1).copied();
+        match (tail[i], value) {
+            ("--workspace", _) if flag_workspace => {
+                a.in_workspace = true;
+                i += 1;
+                continue;
+            }
+            ("--force", _) => {
+                a.force = true;
+                i += 1;
+                continue;
+            }
+            ("--workspace" | "--root", Some(v)) => a.root = Some(resolve_path(cwd, v)),
+            ("--user-dir", Some(v)) => a.user_dir = Some(resolve_path(cwd, v)),
+            ("--all", _) => {
+                a.positional.push("--all");
+                i += 1;
+                continue;
+            }
+            ("--param", Some(v)) => a.params.push(v.to_string()),
+            ("--name", Some(v)) => a.name = Some(v),
+            ("--description", Some(v)) => a.description = Some(v),
+            (flag, _) if flag.starts_with("--") => return Err(usage()),
+            (positional, _) => {
+                a.positional.push(positional);
+                i += 1;
+                continue;
+            }
+        }
+        i += 2;
+    }
+    let root = a.root.clone().unwrap_or_else(|| cwd.to_path_buf());
+    let user_dir = a.user_dir.clone().or_else(workflow::default_user_dir);
+    let user = user_dir.as_deref();
+    let target = if a.in_workspace {
+        workflow::Target::Workspace
+    } else {
+        workflow::Target::User
+    };
+    let mut out = String::new();
+    match (sub, a.positional.as_slice()) {
+        ("list", []) => {
+            let registry = workflow::registry(&root, user);
+            for w in &registry.workflows {
+                let _ = writeln!(
+                    out,
+                    "{:<32} {:<9} {} - {}",
+                    w.spec.id,
+                    workflow::status(&root, user, &w.spec.id),
+                    w.spec.name,
+                    w.spec.description
+                );
+            }
+            for (folder, problem) in &registry.problems {
+                let _ = writeln!(out, "{folder:<32} BROKEN    {problem}");
+            }
+            if let Some(applied) = workflow::read_applied(&root) {
+                let _ = writeln!(out, "\nApplied to this project: {}", applied.id);
+            }
+        }
+        ("show", [id]) => {
+            let w = workflow::load(&root, user, id)?;
+            let spec = &w.spec;
+            let _ = writeln!(out, "{} ({}): {}", spec.id, spec.name, spec.description);
+            let _ = writeln!(out, "  best for: {}", spec.best_for);
+            if let Some(source) = &spec.source {
+                let _ = writeln!(out, "  source: {} {}", source.title, source.url);
+            }
+            let _ = writeln!(out, "  attribution: {}", spec.attribution_note);
+            let _ = writeln!(out, "  origin: {}", w.origin.as_str());
+            let _ = writeln!(out, "  steps:");
+            for step in
+                workflow::step_summaries(spec.states(), crate::config::DEFAULT_MAX_QA_ROUNDS)
+            {
+                let _ = writeln!(
+                    out,
+                    "    - {} [{}{}] {} ({})",
+                    step.id,
+                    step.kind,
+                    step.role
+                        .as_deref()
+                        .map(|r| format!(", role {r}"))
+                        .unwrap_or_default(),
+                    step.label,
+                    step.failure
+                );
+            }
+            if !spec.roles.is_empty() {
+                let roles: Vec<String> = spec
+                    .roles
+                    .iter()
+                    .map(|(r, m)| format!("{r} -> {m}"))
+                    .collect();
+                let _ = writeln!(out, "  roles: {}", roles.join(", "));
+            }
+            if !spec.parameters.is_empty() {
+                let _ = writeln!(out, "  parameters:");
+                for p in &spec.parameters {
+                    let _ = writeln!(
+                        out,
+                        "    - {} ({}{}{}): {}",
+                        p.name,
+                        p.kind,
+                        if p.optional { ", optional" } else { "" },
+                        if p.default_from.is_some() {
+                            ", defaults to the project's gate commands"
+                        } else {
+                            ""
+                        },
+                        p.description
+                    );
+                }
+            }
+        }
+        ("apply", [id]) => {
+            let given = workflow::params_from_pairs(&a.params).map_err(CliError::Usage)?;
+            let report = workflow::apply(&root, user, id, &given)?;
+            let _ = writeln!(out, "Workflow {} applied to {}", report.id, root.display());
+            let _ = writeln!(out, "  steps: {}", report.states.join(" -> "));
+            for (name, values) in &report.values {
+                let _ = writeln!(out, "  {name}: {}", values.join(" && "));
+            }
+            let _ = writeln!(out, "  previous flow saved to {}", report.backup);
+            for file in &report.agents_written {
+                let _ = writeln!(out, "  wrote {file}");
+            }
+            for file in &report.agents_kept {
+                let _ = writeln!(out, "  kept your existing {file}");
+            }
+        }
+        ("save", [id]) => {
+            let name = a.name.ok_or_else(usage)?;
+            let dir = workflow::save(
+                &root,
+                user,
+                id,
+                name,
+                a.description.unwrap_or_default(),
+                target,
+            )?;
+            let _ = writeln!(out, "Saved the current flow as `{id}` in {}", dir.display());
+        }
+        ("export", [id, dest]) => {
+            let written = workflow::export(&root, user, id, &resolve_path(cwd, dest))?;
+            let _ = writeln!(out, "Exported {id} to {}", written.display());
+        }
+        ("import", [path]) => {
+            let id = workflow::import(&root, user, &resolve_path(cwd, path), target, a.force)?;
+            let _ = writeln!(
+                out,
+                "Imported workflow `{id}` into the {}.",
+                if a.in_workspace {
+                    "project"
+                } else {
+                    "user folder"
+                }
+            );
+        }
+        ("restore", ["--all"]) => {
+            let mut restored = 0usize;
+            for id in workflow::factory_ids() {
+                if matches!(
+                    workflow::status(&root, user, &id),
+                    "modified" | "outdated" | "factory"
+                ) {
+                    workflow::restore(&root, &id)
+                        .map_err(|e| CliError::Usage(format!("could not restore `{id}`: {e}")))?;
+                    let _ = writeln!(out, "restored {id}");
+                    restored += 1;
+                }
+            }
+            let _ = writeln!(
+                out,
+                "{restored} workflow(s) restored to the factory default."
+            );
+        }
+        ("restore", [id]) => {
+            let done = workflow::restore(&root, id)
+                .map_err(|e| CliError::Usage(format!("could not restore `{id}`: {e}")))?;
+            if !done {
+                return Err(CliError::Usage(format!(
+                    "`{id}` is not a factory workflow; see `prism workflow list`"
+                )));
+            }
+            let _ = writeln!(out, "restored {id} to the factory default.");
         }
         _ => return Err(usage()),
     }
@@ -1776,6 +2447,9 @@ struct PlanArgs {
     test_strategy: Option<crate::state_machine::TestStrategy>,
     permission_mode: Option<String>,
     max_parallel: usize,
+    /// Workflow template the implementation flow comes from (`--workflow`), with its `--param`s.
+    workflow: Option<String>,
+    workflow_params: Vec<String>,
 }
 
 fn parse_plan_args(args: &[&str]) -> Result<PlanArgs, CliError> {
@@ -1810,6 +2484,8 @@ fn parse_plan_args(args: &[&str]) -> Result<PlanArgs, CliError> {
             "--workspace" => parsed.workspace = Some(value.to_string()),
             "--config" => parsed.config = Some(value.to_string()),
             "--harness" => parsed.harness = Some(value.to_string()),
+            "--workflow" => parsed.workflow = Some(value.to_string()),
+            "--param" => parsed.workflow_params.push(value.to_string()),
             "--planning-model" => parsed.request.planning_model = value.to_string(),
             "--execution-model" => parsed.request.execution_model = value.to_string(),
             "--test-strategy" => {
@@ -1948,6 +2624,15 @@ where
         ProjectFiles, ProjectSetup, ScratchDir, PERMISSION_MODE_UNATTENDED,
     };
 
+    // A template that does not exist is refused before any planning is paid for.
+    let early_workflow = match parsed.workflow.as_deref() {
+        Some(id) => Some(crate::workflow::load(
+            workspace,
+            crate::workflow::default_user_dir().as_deref(),
+            id,
+        )?),
+        None => None,
+    };
     let scratch = ScratchDir::create().map_err(|source| crate::plan_gen::PlanGenError::Io {
         context: "failed to create a scratch directory for the planner".into(),
         source,
@@ -2008,6 +2693,20 @@ where
         run_without_asking,
     };
     apply_project_setup(&mut config, &setup, &plan.qa_required_commands);
+    let chosen_workflow = match early_workflow {
+        Some(template) => {
+            let given = crate::workflow::params_from_pairs(&parsed.workflow_params)
+                .map_err(CliError::Usage)?;
+            let values = crate::workflow::resolve_params(
+                &template.spec,
+                &given,
+                &plan.qa_required_commands,
+            )?;
+            crate::workflow::apply_to_config(&mut config, &template, &values)?;
+            Some((template, values))
+        }
+        None => None,
+    };
 
     let mut out = String::new();
     let _ = writeln!(
@@ -2025,6 +2724,9 @@ where
         plan.dag.tickets.len(),
         plan.epics.len()
     );
+    if let Some(stats) = &plan.stats {
+        let _ = writeln!(out, "  Structure: {}", stats.describe());
+    }
     let _ = writeln!(
         out,
         "  Gate commands: {}",
@@ -2118,6 +2820,9 @@ where
         context: format!("failed to create {}", workspace.display()),
         source,
     })?;
+    if let Some((template, _)) = &chosen_workflow {
+        crate::workflow::write_agent_files(workspace, template)?;
+    }
     write_project_workspace(
         workspace,
         &config,
@@ -2129,6 +2834,19 @@ where
             agent_template_root: None,
         },
     )?;
+    if let Some((template, values)) = &chosen_workflow {
+        crate::workflow::record_applied(
+            workspace,
+            &template.spec.id,
+            &plan.qa_required_commands,
+            values,
+        )?;
+        let _ = writeln!(
+            out,
+            "  Workflow: {} ({})",
+            template.spec.name, template.spec.id
+        );
+    }
     let _ = writeln!(
         out,
         "\nWritten to {}: prism.config.toml, .prism/tickets-dag.json, {}{}, .prism/agents/. Start the build with `prism run`.",

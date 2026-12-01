@@ -157,6 +157,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
         "Conventions section added to a specification that lacks one",
         false
     ),
+    prompt!(
+        "plan",
+        "plan/spec-scaffold",
+        "Scaffold section added to a specification whose plan uses one",
+        false
+    ),
     prompt!("plan", "plan/chat", "Planning chat frame (desktop)", false),
     prompt!(
         "notes",
@@ -226,6 +232,54 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "reasons",
+        "reasons/setup-command-rejected",
+        "Why a registered setup command was refused",
+        false
+    ),
+    prompt!(
+        "notes",
+        "notes/setup-commands-rejected",
+        "Note to the agent: setup commands PRISM refused",
+        false
+    ),
+    prompt!(
+        "reasons",
+        "reasons/declared-deviation",
+        "Escalation: an advance declared a deviation from the ticket",
+        false
+    ),
+    prompt!(
+        "reasons",
+        "reasons/environment-blocker",
+        "Escalation: the machine is the problem (one line shown to a person)",
+        false
+    ),
+    prompt!(
+        "reasons",
+        "reasons/environment-blocker-detail",
+        "Escalation: the machine is the problem (what to do)",
+        false
+    ),
+    prompt!(
+        "shared",
+        "shared/deviation-markers",
+        "Phrases that mark a declared deviation or an environment problem (kind: phrase)",
+        false
+    ),
+    prompt!(
+        "reasons",
+        "reasons/base-broken",
+        "Planner subject: a command fails on the integration branch itself",
+        false
+    ),
+    prompt!(
+        "notes",
+        "notes/base-fixed",
+        "Note to the agent: the integration branch is fixed",
+        false
+    ),
+    prompt!(
+        "reasons",
         "reasons/step-cap",
         "Escalation: step cap reached",
         false
@@ -258,6 +312,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
         "reasons",
         "reasons/setup-failed",
         "Escalation: a setup command failed",
+        false
+    ),
+    prompt!(
+        "reasons",
+        "reasons/scaffold-failed",
+        "The run is blocked: the project scaffold could not be generated",
         false
     ),
     prompt!(
@@ -762,7 +822,7 @@ fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
 /// when the file is missing and has no default, or cannot be read.
 pub fn read_file(workspace_root: &Path, rel_path: &str) -> Option<String> {
     let text = read_file_inner(workspace_root, rel_path)?;
-    log_read(rel_path, &text);
+    log_read(workspace_root, rel_path, &text);
     Some(text)
 }
 
@@ -782,12 +842,18 @@ fn read_file_inner(workspace_root: &Path, rel_path: &str) -> Option<String> {
         return None;
     };
     match write_file(&path, def.default) {
-        Ok(()) => push_notice(
-            workspace_root,
-            "populated",
-            rel_path,
-            "the file was missing or empty and was written from the factory default".into(),
-        ),
+        Ok(()) => {
+            crate::factory_files::record_written(
+                workspace_root,
+                [(def.path.to_string(), def.default.as_bytes())],
+            );
+            push_notice(
+                workspace_root,
+                "populated",
+                rel_path,
+                "the file was missing or empty and was written from the factory default".into(),
+            )
+        }
         Err(err) => {
             push_notice(
                 workspace_root,
@@ -806,10 +872,10 @@ thread_local! {
         const { std::cell::RefCell::new(BTreeMap::new()) };
 }
 
-fn log_read(rel_path: &str, text: &str) {
+fn log_read(workspace_root: &Path, rel_path: &str, text: &str) {
     let rel = rel_path.to_string();
     let status = match template_def(rel_path) {
-        Some(def) => status_of(Some(text), def).to_string(),
+        Some(def) => status_of(workspace_root, Some(text), def).to_string(),
         None => "custom".to_string(),
     };
     let entry = crate::fingerprint::PromptFileHash {
@@ -835,17 +901,18 @@ pub fn read_log() -> Vec<crate::fingerprint::PromptFileHash> {
 }
 
 /// Write every missing or empty file that has a compiled default (a workspace is opened, created
-/// or validated). Files that exist are never touched. Returns the files written.
+/// or validated), and upgrade files that are an untouched older factory version (see
+/// [`crate::factory_files`]; the upgraded files are reported through
+/// [`crate::factory_files::take_upgraded`]). A file the user edited is never touched. Returns the
+/// files written.
 pub fn ensure_files(workspace_root: &Path) -> Vec<String> {
-    let mut written = Vec::new();
-    for def in TEMPLATES {
-        let path = workspace_root.join(def.path);
-        let present = std::fs::read_to_string(&path).is_ok_and(|t| !t.trim().is_empty());
-        if !present && write_file(&path, def.default).is_ok() {
-            written.push(def.path.to_string());
-        }
-    }
-    written
+    crate::factory_files::sync_all(
+        workspace_root,
+        TEMPLATES
+            .iter()
+            .map(|def| (def.path.to_string(), def.default.as_bytes())),
+    )
+    .0
 }
 
 /// THE entry point for text an agent reads: render the template `name` (a path under
@@ -958,7 +1025,8 @@ pub struct PromptFileStatus {
     pub path: String,
     pub group: String,
     pub purpose: String,
-    /// `"default"`, `"modified"`, `"missing"`, or `"custom"` (no factory default).
+    /// `"default"`, `"outdated"` (untouched older default, upgraded on open), `"modified"` (edited
+    /// by the user), `"missing"`, or `"custom"` (no factory default).
     pub status: String,
     /// Placeholders the file uses that the factory default does not (likely typos).
     pub unknown_placeholders: Vec<String>,
@@ -966,22 +1034,28 @@ pub struct PromptFileStatus {
     pub signal_missing: bool,
 }
 
-/// `"default"`, `"modified"` or `"missing"` for `content` of the file `def` describes.
-fn status_of(content: Option<&str>, def: &TemplateDef) -> &'static str {
-    match content {
-        None => "missing",
-        Some(text) if text.trim().is_empty() => "missing",
-        Some(text) if text == def.default => "default",
-        Some(_) => "modified",
+/// `"default"`, `"outdated"` (an untouched older default that will be upgraded), `"modified"` or
+/// `"missing"` for `content` of the file `def` describes.
+fn status_of(workspace_root: &Path, content: Option<&str>, def: &TemplateDef) -> &'static str {
+    use crate::factory_files::{FileState, Store};
+    match Store::load(workspace_root).state(
+        def.path,
+        content.map(str::as_bytes),
+        def.default.as_bytes(),
+    ) {
+        FileState::Missing => "missing",
+        FileState::Default => "default",
+        FileState::Outdated => "outdated",
+        FileState::Modified => "modified",
     }
 }
 
 fn file_status(workspace_root: &Path, def: &TemplateDef) -> PromptFileStatus {
     let content = std::fs::read_to_string(workspace_root.join(def.path)).ok();
-    let status = status_of(content.as_deref(), def);
+    let status = status_of(workspace_root, content.as_deref(), def);
     let known = placeholders(def.default);
     let (unknown_placeholders, signal_missing) = match content.as_deref() {
-        Some(text) if status == "modified" => (
+        Some(text) if matches!(status, "modified" | "outdated") => (
             placeholders(text)
                 .into_iter()
                 .filter(|p| !known.contains(p) && !matches!(p.as_str(), "item" | "index"))
@@ -1114,7 +1188,12 @@ pub fn line_diff(old: &str, new: &str) -> String {
 
 /// Overwrite a file with its factory default: the one explicit action that replaces an edit.
 pub fn restore_default(workspace_root: &Path, def: &TemplateDef) -> std::io::Result<()> {
-    write_file(&workspace_root.join(def.path), def.default)
+    write_file(&workspace_root.join(def.path), def.default)?;
+    crate::factory_files::record_written(
+        workspace_root,
+        [(def.path.to_string(), def.default.as_bytes())],
+    );
+    Ok(())
 }
 
 #[cfg(test)]

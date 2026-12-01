@@ -120,7 +120,7 @@ const SAMPLE_VALID_DAG_JSON: &str = r#"{
       "description": "Vertical slice B",
       "status": "queued",
       "depends_on": ["T01"],
-      "layers_impacted": ["CLI"],
+      "layers_impacted": ["Core", "CLI"],
       "implementation_state": "make_it_red",
       "model_assignment": { "model": "claude-haiku", "rationale": "Small slice" }
     },
@@ -130,7 +130,7 @@ const SAMPLE_VALID_DAG_JSON: &str = r#"{
       "description": "Final slice",
       "status": "queued",
       "depends_on": ["T02", "T03"],
-      "layers_impacted": ["CLI"],
+      "layers_impacted": ["Core", "CLI"],
       "implementation_state": "make_it_red",
       "model_assignment": { "model": "claude-haiku", "rationale": "Small slice" }
     }
@@ -289,7 +289,7 @@ fn prism_dag_validate_rejects_cycle_and_horizontal_ticket() {
           "description": "A",
           "status": "queued",
           "depends_on": ["T02"],
-          "layers_impacted": ["CLI"],
+          "layers_impacted": ["Core", "CLI"],
           "implementation_state": "make_it_red",
           "model_assignment": { "model": "claude-haiku", "rationale": "Small" }
         },
@@ -299,7 +299,7 @@ fn prism_dag_validate_rejects_cycle_and_horizontal_ticket() {
           "description": "B",
           "status": "queued",
           "depends_on": ["T01"],
-          "layers_impacted": ["CLI"],
+          "layers_impacted": ["Core", "CLI"],
           "implementation_state": "make_it_red",
           "model_assignment": { "model": "claude-haiku", "rationale": "Small" }
         }
@@ -331,7 +331,7 @@ fn prism_dag_validate_rejects_cycle_and_horizontal_ticket() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("purely horizontal"),
+        stderr.contains("lives entirely in one layer"),
         "expected horizontal error in stderr: {stderr}"
     );
 
@@ -430,7 +430,7 @@ fn prism_status_reflects_active_in_progress_ticket_and_handles_no_dag() {
           "description": "Queued and ready",
           "status": "queued",
           "depends_on": [],
-          "layers_impacted": ["CLI"],
+          "layers_impacted": ["Core", "CLI"],
           "implementation_state": "make_it_red",
           "model_assignment": { "model": "claude-haiku", "rationale": "Small slice" }
         }
@@ -477,7 +477,7 @@ fn prism_status_rejects_horizontal_only_dag() {
     assert!(!output.status.success(), "expected failure for invalid DAG");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("purely horizontal"),
+        stderr.contains("lives entirely in one layer"),
         "expected horizontal error in stderr: {stderr}"
     );
 

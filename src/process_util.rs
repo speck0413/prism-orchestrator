@@ -43,13 +43,21 @@ pub fn set_command_timeout_secs(secs: u64) {
     COMMAND_TIMEOUT_SECS.store(secs, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Default time limit of one gate, setup or prerequisite command (30 minutes: end-to-end suites
+/// grow).
+pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 1800;
+
 /// Timeout of one command: the `PRISM_CMD_TIMEOUT_SECS` environment override, else
-/// `[runner].command_timeout_secs`, else 300 seconds.
+/// `[runner].command_timeout_secs`, else [`DEFAULT_COMMAND_TIMEOUT_SECS`].
 pub fn command_timeout() -> Duration {
     let configured = COMMAND_TIMEOUT_SECS.load(std::sync::atomic::Ordering::SeqCst);
     env_timeout_secs(
         "PRISM_CMD_TIMEOUT_SECS",
-        if configured > 0 { configured } else { 300 },
+        if configured > 0 {
+            configured
+        } else {
+            DEFAULT_COMMAND_TIMEOUT_SECS
+        },
     )
 }
 

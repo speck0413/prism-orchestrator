@@ -1,0 +1,38 @@
+id = "codex-review-loop"
+name = "OpenAI review loop"
+description = "The agent implements and validates by driving the app, agent reviewers loop with it until they approve, a person steps in only when judgment is needed."
+best_for = "Mostly hands-off runs where agents can start and use the app, and people should only see the cases that need a decision."
+attribution_note = "Taken from the source: the agent implements and validates its own work by driving the application, then agent-to-agent review is repeated until reviewers are satisfied, and humans are brought in only when judgment is required. Adapted for PRISM: the review loop is the QA state with a round limit, and exhausting it stops the ticket for a person (on_exhausted = human) instead of continuing indefinitely; the number of rounds is PRISM's choice."
+
+[source]
+title = "Harness engineering"
+url = "https://openai.com/index/harness-engineering/"
+
+[roles]
+implement = "fast"
+qa = "planning"
+
+[[parameters]]
+name = "gate_commands"
+type = "commands"
+description = "Commands that must pass before a slice merges (tests, linters)."
+default_from = "gate_commands"
+optional = true
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "implement"
+role = "implement"
+label = "Implement + validate by driving the app"
+agent_spec = ".prism/agents/codex-implement.md"
+
+[[state_machines.implementation.states]]
+id = "perform_qa"
+role = "qa"
+label = "Agent review loop"
+agent_spec = ".prism/agents/codex-reviewer.md"
+required_commands = ["{{gate_commands}}"]
+max_rounds = 5
+on_exhausted = "human"

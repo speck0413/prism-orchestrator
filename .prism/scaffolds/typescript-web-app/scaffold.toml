@@ -1,0 +1,61 @@
+id = "typescript-web-app"
+name = "TypeScript web app (Vite)"
+description = "A vanilla TypeScript app built with Vite: one feature folder per capability found automatically, an isolated component harness page and a Playwright end-to-end harness."
+languages = ["typescript"]
+project_types = ["ui_ux_app"]
+size = "medium"
+
+post_commands = ["npm install --no-audit --no-fund"]
+gate_commands = [
+  "npm install --prefer-offline --no-audit --no-fund",
+  "npm run build",
+  "npm run e2e",
+]
+setup_commands = ["npm install --prefer-offline --no-audit --no-fund"]
+ignore_patterns = ["node_modules/", "dist/", "*.tsbuildinfo", "playwright-report/", "test-results/"]
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the project; its slug names the npm package"
+
+[[parameters]]
+name = "areas"
+type = "list"
+min_items = 1
+description = "The capability areas, one feature folder each (names; the first epic's skeleton is not an area)"
+
+[[prerequisites]]
+name = "node"
+check = "node -e \"process.exit(Number(process.versions.node.split('.')[0]) >= 20 ? 0 : 1)\" && npm --version"
+install_hint = "Install Node.js 20 or newer (it includes npm) from https://nodejs.org."
+
+[[prerequisites]]
+name = "playwright-chromium"
+check = "sh -c 'ls \"${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}\" \"$HOME/Library/Caches/ms-playwright\" 2>/dev/null | grep -q chromium'"
+install_hint = "Run `npx playwright install chromium` once in a terminal; it downloads the browser the end-to-end tests use."
+
+[conventions]
+source_roots = ["ui/src", "e2e"]
+module_naming = "One feature folder per capability: ui/src/features/<slug>/ with an index.ts exporting `feature` (a Feature); its other files (components, styles, state) stay inside that folder, kebab-case file names."
+test_location = "e2e/"
+test_naming = "e2e/<slug>.spec.ts (Playwright): drives the real page, or the isolated harness page /harness.html?feature=<slug> for one feature alone."
+entry_points = ["index.html", "harness.html", "ui/src/main.ts", "ui/src/harness.ts"]
+shared_files = ["index.html", "harness.html", "ui/src/main.ts", "ui/src/harness.ts", "ui/src/registry.ts", "ui/src/feature.ts", "package.json", "vite.config.ts", "tsconfig.json", "playwright.config.ts"]
+registration_points = []
+# PRISM scans these files itself at every merge gate: the end-to-end tests must drive the real page,
+# never a fake of the app's own backend.
+e2e_test_globs = ["e2e/**"]
+e2e_forbidden_patterns = ["fake backend", "mock backend", "vi.mock(", "jest.mock("]
+
+[launch.stable]
+command = "npm"
+args = ["run", "build"]
+cwd = "."
+description = "Build the app (a web app has no program that ends by itself)"
+
+[launch.experimental]
+command = "npm"
+args = ["run", "build"]
+cwd = "."
+description = "Build the app from the current work"

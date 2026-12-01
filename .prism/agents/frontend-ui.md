@@ -11,3 +11,4 @@
 - **Connectors:** Gantt dependency lines MUST use clean 90-degree orthogonal right-angle elbows (never diagonal lines).
 - **Usability & Accessibility:** WCAG 2.1 AA contrast, visible focus rings, keyboard-only operability (`Ctrl+P` primary, `Ctrl+K` backup), frequent actions in `<=2` clicks.
 - **Git Hygiene:** Before staging changes, run `git status` and never stage generated `.wav`, `.webm`, `playwright-output/`, `test-results/`, `playwright-report/`, or build/scratch artifacts (`dist/`, `*.tsbuildinfo`, `target/`).
+- **Deviations:** cannot meet a criterion or a required tool or approach as written? Do not substitute and advance: emit `escalate_to_planning` with the reason (or `blocked` with `"kind": "environment"` when the machine is the cause).

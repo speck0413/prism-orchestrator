@@ -209,8 +209,8 @@ impl PlaywrightCaptureAdapter for CliPlaywrightAdapter {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(StandupError::PlaywrightCapture(format!(
-                "playwright exited with status {:?}: {} {}",
-                output.status.code(),
+                "playwright failed ({}): {} {}",
+                crate::runner::exit_text(output.status.code()),
                 stderr.trim(),
                 stdout.trim()
             )));
@@ -405,8 +405,8 @@ impl TtsAdapter for KokoroTtsAdapter {
             return Err(StandupError::TtsSynthesis {
                 engine: self.engine_name().to_string(),
                 message: format!(
-                    "exited with status {:?}: {}",
-                    output.status.code(),
+                    "failed ({}): {}",
+                    crate::runner::exit_text(output.status.code()),
                     stderr.trim()
                 ),
             });
@@ -861,8 +861,8 @@ fn mux_video_and_narration_webm(
         let _ = std::fs::remove_file(&tmp_output);
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
-            "ffmpeg exited with status {:?}: {}",
-            output.status.code(),
+            "ffmpeg failed ({}): {}",
+            crate::runner::exit_text(output.status.code()),
             stderr.trim()
         ));
     }
@@ -962,6 +962,8 @@ mod tests {
             owned_paths: Vec::new(),
             gate_commands: Vec::new(),
             requires: Vec::new(),
+            kind: Default::default(),
+            integrates: Vec::new(),
         };
 
         TicketDag {
@@ -984,6 +986,7 @@ mod tests {
             conventions: Default::default(),
             prerequisites: Vec::new(),
             ignore_patterns: Vec::new(),
+            scaffold: None,
             setup_commands: Vec::new(),
         }
     }

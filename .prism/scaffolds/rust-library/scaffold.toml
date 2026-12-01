@@ -1,0 +1,50 @@
+id = "rust-library"
+name = "Rust library"
+description = "One Rust crate with a public API, one module list and integration tests against the public API."
+languages = ["rust"]
+project_types = ["library_full_repo"]
+size = "small"
+
+gate_commands = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets -- -D warnings",
+  "cargo test",
+]
+setup_commands = []
+ignore_patterns = ["/target", "Cargo.lock"]
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the project; its slug names the crate"
+
+[[prerequisites]]
+name = "cargo"
+check = "cargo --version"
+install_hint = "Install Rust from https://rustup.rs (run the installer, then open a new terminal)."
+
+[[prerequisites]]
+name = "rustfmt-clippy"
+check = "cargo fmt --version && cargo clippy --version"
+install_hint = "Run `rustup component add rustfmt clippy` in a terminal."
+
+[conventions]
+source_roots = ["src", "tests"]
+module_naming = "One snake_case module per capability in its own file src/<name>.rs, declared with `pub mod <name>;` in src/lib.rs."
+test_location = "tests/"
+test_naming = "tests/<capability>.rs: one integration test file per capability, named after its module; tests call the public API only."
+entry_points = ["src/lib.rs"]
+shared_files = ["src/lib.rs", "Cargo.toml"]
+registration_points = ["src/lib.rs"]
+
+[launch.stable]
+command = "cargo"
+args = ["test", "--quiet"]
+cwd = "."
+description = "Run the library's tests (a library has no program to start)"
+
+[launch.experimental]
+command = "cargo"
+args = ["test", "--quiet"]
+cwd = "."
+description = "Run the library's tests on the current work"

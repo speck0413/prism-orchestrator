@@ -21,7 +21,7 @@ use prism_core::{
     ShellCommandRunner, StandupReviewConfig, TicketDag, TicketStatus,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,6 +120,12 @@ pub struct CreateProjectRequest {
     pub e2e_vision_model: Option<String>,
     #[serde(default)]
     pub advisor_model: Option<String>,
+    /// Workflow template the implementation flow comes from (default: the test strategy's flow).
+    #[serde(default)]
+    pub workflow: Option<String>,
+    /// Values for the template's parameters; unset ones default to the plan's gate commands.
+    #[serde(default)]
+    pub workflow_params: BTreeMap<String, Vec<String>>,
     /// Planner calls that produced the plan; their token usage is recorded in the new workspace.
     #[serde(default)]
     pub planning_calls: Vec<PlanningCall>,
@@ -492,6 +498,28 @@ pub fn initialize_project_workspace_with_template(
         req.qa_required_commands.as_deref().unwrap_or(&[]),
     );
 
+    let chosen_workflow = match req
+        .workflow
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+    {
+        Some(id) => {
+            let user_dir = prism_core::workflow::default_user_dir();
+            let template = prism_core::workflow::load(&root, user_dir.as_deref(), id)
+                .map_err(|e| e.to_string())?;
+            let gate = req.qa_required_commands.clone().unwrap_or_default();
+            let values =
+                prism_core::workflow::resolve_params(&template.spec, &req.workflow_params, &gate)
+                    .map_err(|e| e.to_string())?;
+            prism_core::workflow::apply_to_config(&mut cfg, &template, &values)
+                .map_err(|e| e.to_string())?;
+            prism_core::workflow::write_agent_files(&root, &template).map_err(|e| e.to_string())?;
+            Some((template, values, gate))
+        }
+        None => None,
+    };
+
     write_project_workspace(
         &root,
         &cfg,
@@ -504,6 +532,10 @@ pub fn initialize_project_workspace_with_template(
         },
     )
     .map_err(|e| e.to_string())?;
+    if let Some((template, values, gate)) = &chosen_workflow {
+        prism_core::workflow::record_applied(&root, &template.spec.id, gate, values)
+            .map_err(|e| e.to_string())?;
+    }
 
     build_workspace_snapshot(&root, None, LaunchMode::Stable, vec![])
 }
@@ -1595,6 +1627,9 @@ pub fn start_workspace_run(
         ) {
             record_run_failure(&bg_root, &err);
         }
+        // A "Stop now" (or a closing window) raised the shutdown flag to end this run; the next
+        // run, and everything else the app starts, must not inherit it.
+        clear_shutdown_request();
     });
 
     // Shown, not written: the runner persists the real state as soon as it holds the run lock.
@@ -1651,6 +1686,73 @@ pub fn pause_workspace_run(root: &Path) -> Result<ControlResult, String> {
         },
         state,
     })
+}
+
+/// Result of stopping the active run at once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StopRunResult {
+    /// True when a run was active and was told to stop.
+    pub stopped: bool,
+    /// Agent steps that were in flight; they are requeued and redone on the next run.
+    pub interrupted: Vec<prism_core::runner::ActiveStep>,
+    pub message: String,
+    pub state: RunState,
+}
+
+/// Stop the active run now (an app run through its shutdown flag, a CLI run with SIGTERM). Agents
+/// are killed, the steps in flight are requeued and resumed by the next run.
+pub fn stop_workspace_run(root: &Path) -> Result<StopRunResult, String> {
+    if active_run_pid(root).is_none() {
+        return Ok(StopRunResult {
+            stopped: false,
+            interrupted: Vec::new(),
+            message: "No run is active.".into(),
+            state: load_or_init_workspace_run_state(root)?,
+        });
+    }
+    let report = prism_core::run_control::stop_active_run(root, std::time::Duration::from_secs(20))
+        .map_err(|e| e.to_string())?;
+    let message = if report.interrupted.is_empty() {
+        "The run was stopped. No agent step was in flight.".to_string()
+    } else {
+        let steps: Vec<String> = report
+            .interrupted
+            .iter()
+            .map(|s| format!("{} ({})", s.ticket_id, s.state_id))
+            .collect();
+        format!(
+            "The run was stopped. Interrupted: {}. Each is redone when you resume.",
+            steps.join(", ")
+        )
+    };
+    Ok(StopRunResult {
+        stopped: true,
+        interrupted: report.interrupted,
+        message,
+        state: load_or_init_workspace_run_state(root)?,
+    })
+}
+
+#[tauri::command]
+async fn stop_execution_run(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<StopRunResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    tauri::async_runtime::spawn_blocking(move || stop_workspace_run(&root))
+        .await
+        .map_err(|e| format!("stopping the run failed: {e}"))?
+}
+
+/// What the run is doing (phase, process, agents working, what waits), for any run in this
+/// workspace: one started from the app or from the `prism` command.
+#[tauri::command]
+fn get_run_control_status(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::run_control::RunControlStatus, String> {
+    let root = state.resolve_root(workspace_root)?;
+    prism_core::run_control::run_control_status(&root).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2294,6 +2396,165 @@ fn restore_prompt_files(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Workflow templates
+// ---------------------------------------------------------------------------------------------
+
+/// The templates available to a workspace, which one it uses, and whether a run blocks changes.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkflowListing {
+    pub workflows: Vec<prism_core::workflow::WorkflowSummary>,
+    pub applied: Option<String>,
+    pub run_active: bool,
+    pub default_id: String,
+}
+
+pub fn list_workspace_workflows(root: Option<&Path>) -> WorkflowListing {
+    let user_dir = prism_core::workflow::default_user_dir();
+    // Without a workspace (the wizard of a first project) only the user-level and factory
+    // templates exist.
+    let none = std::env::temp_dir().join("prism-no-workspace");
+    let base = root.unwrap_or(&none);
+    WorkflowListing {
+        workflows: prism_core::workflow::list_summaries(base, user_dir.as_deref()),
+        applied: prism_core::workflow::read_applied(base).map(|a| a.id),
+        run_active: prism_core::active_run_pid(base).is_some(),
+        default_id: prism_core::workflow::DEFAULT_WORKFLOW.to_string(),
+    }
+}
+
+pub fn apply_workspace_workflow(
+    root: &Path,
+    id: &str,
+    params: &BTreeMap<String, Vec<String>>,
+) -> Result<prism_core::workflow::ApplyReport, String> {
+    let user_dir = prism_core::workflow::default_user_dir();
+    prism_core::workflow::apply(root, user_dir.as_deref(), id, params).map_err(|e| e.to_string())
+}
+
+pub fn save_workspace_workflow(
+    root: &Path,
+    name: &str,
+    description: &str,
+    in_workspace: bool,
+) -> Result<String, String> {
+    let id = prism_core::scaffold::slugify(name);
+    let user_dir = prism_core::workflow::default_user_dir();
+    let target = if in_workspace {
+        prism_core::workflow::Target::Workspace
+    } else {
+        prism_core::workflow::Target::User
+    };
+    prism_core::workflow::save(root, user_dir.as_deref(), &id, name, description, target)
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+pub fn export_workspace_workflow(root: &Path, id: &str, dest: &str) -> Result<String, String> {
+    let user_dir = prism_core::workflow::default_user_dir();
+    let dest = if dest.trim().is_empty() {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or("no destination given and no home folder to default to")?;
+        let downloads = home.join("Downloads");
+        let base = if downloads.is_dir() { downloads } else { home };
+        base.join(format!("{id}.zip"))
+    } else {
+        PathBuf::from(dest.trim())
+    };
+    prism_core::workflow::export(root, user_dir.as_deref(), id, &dest)
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
+pub fn import_workspace_workflow(
+    root: &Path,
+    path: &str,
+    in_workspace: bool,
+) -> Result<String, String> {
+    let user_dir = prism_core::workflow::default_user_dir();
+    let target = if in_workspace {
+        prism_core::workflow::Target::Workspace
+    } else {
+        prism_core::workflow::Target::User
+    };
+    prism_core::workflow::import(
+        root,
+        user_dir.as_deref(),
+        Path::new(path.trim()),
+        target,
+        false,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_workflows(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<WorkflowListing, String> {
+    let root = state.resolve_root(workspace_root).ok();
+    Ok(list_workspace_workflows(root.as_deref()))
+}
+
+#[tauri::command]
+fn apply_workflow(
+    state: State<'_, AppState>,
+    id: String,
+    params: Option<BTreeMap<String, Vec<String>>>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::workflow::ApplyReport, String> {
+    apply_workspace_workflow(
+        &state.resolve_root(workspace_root)?,
+        &id,
+        &params.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+fn save_workflow(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    in_workspace: Option<bool>,
+    workspace_root: Option<String>,
+) -> Result<String, String> {
+    save_workspace_workflow(
+        &state.resolve_root(workspace_root)?,
+        &name,
+        description.as_deref().unwrap_or_default(),
+        in_workspace.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+fn export_workflow(
+    state: State<'_, AppState>,
+    id: String,
+    dest: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<String, String> {
+    export_workspace_workflow(
+        &state.resolve_root(workspace_root)?,
+        &id,
+        dest.as_deref().unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+fn import_workflow(
+    state: State<'_, AppState>,
+    path: String,
+    in_workspace: Option<bool>,
+    workspace_root: Option<String>,
+) -> Result<String, String> {
+    import_workspace_workflow(
+        &state.resolve_root(workspace_root)?,
+        &path,
+        in_workspace.unwrap_or(false),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
 // Prerequisites
 // ---------------------------------------------------------------------------------------------
 
@@ -2319,6 +2580,7 @@ pub fn check_workspace_prerequisites(
                 setup_commands: Vec::new(),
                 prerequisites,
                 ignore_patterns: Vec::new(),
+                scaffold: None,
                 conventions: Default::default(),
             };
             Ok(prism_core::check_prerequisites(
@@ -2608,6 +2870,8 @@ fn remember_window_geometry(window: &tauri::Window) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Runs live inside this process: `prism stop` must never signal the app.
+    prism_core::run_control::mark_embedded_host();
     let root = resolve_workspace_root();
     tauri::Builder::default()
         .manage(AppState::new(root))
@@ -2633,6 +2897,8 @@ pub fn run() {
             launch_workspace_app,
             start_execution_run,
             pause_execution_run,
+            stop_execution_run,
+            get_run_control_status,
             resolve_escalation,
             resolve_milestone,
             assign_ticket,
@@ -2642,6 +2908,11 @@ pub fn run() {
             read_prompt_file,
             save_prompt_file,
             restore_prompt_files,
+            list_workflows,
+            apply_workflow,
+            save_workflow,
+            export_workflow,
+            import_workflow,
             check_prerequisites,
             get_window_prefs,
             set_window_prefs,
@@ -2886,6 +3157,8 @@ mod tests {
             run_without_asking: false,
             e2e_vision_model: None,
             advisor_model: None,
+            workflow: None,
+            workflow_params: BTreeMap::new(),
             planning_calls: Vec::new(),
             dag: TicketDag {
                 project_id: id.into(),
@@ -2915,6 +3188,8 @@ mod tests {
                     owned_paths: Vec::new(),
                     gate_commands: Vec::new(),
                     requires: Vec::new(),
+                    kind: Default::default(),
+                    integrates: Vec::new(),
                 }],
                 milestones: vec![ReleaseMilestone {
                     id: "m1".into(),
@@ -2928,6 +3203,7 @@ mod tests {
                 conventions: Default::default(),
                 prerequisites: Vec::new(),
                 ignore_patterns: Vec::new(),
+                scaffold: None,
                 setup_commands: Vec::new(),
             },
         }
@@ -3148,6 +3424,8 @@ mod phase3_tests {
             owned_paths: vec![format!("src/{id}")],
             gate_commands: Vec::new(),
             requires: Vec::new(),
+            kind: Default::default(),
+            integrates: Vec::new(),
         }
     }
 
@@ -3169,6 +3447,8 @@ mod phase3_tests {
             run_without_asking: true,
             e2e_vision_model: None,
             advisor_model: None,
+            workflow: None,
+            workflow_params: BTreeMap::new(),
             planning_calls: vec![PlanningCall {
                 label: "outline".into(),
                 model: "big-model".into(),
@@ -3202,6 +3482,7 @@ mod phase3_tests {
                 conventions: Default::default(),
                 prerequisites: Vec::new(),
                 ignore_patterns: Vec::new(),
+                scaffold: None,
                 setup_commands: Vec::new(),
             },
         }
@@ -3283,6 +3564,47 @@ mod phase3_tests {
             Some("acceptEdits")
         );
         for dir in [template, ws, ws2] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_project_is_created_with_the_workflow_the_wizard_chose() {
+        let ws = temp_workspace("workflow-create");
+        let mut req = request(&ws, "claude");
+        req.qa_required_commands = Some(vec!["run-checks".into()]);
+        req.workflow = Some("stripe-minions".into());
+        let snapshot = initialize_project_workspace(&req).unwrap();
+        let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
+        let ids: Vec<&str> = cfg
+            .state_machines
+            .implementation
+            .states
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["implement", "lint", "ci", "fix_ci", "review"]);
+        assert_eq!(
+            cfg.state_machines.implementation.states[1].required_commands,
+            vec!["run-checks"]
+        );
+        assert!(ws.join(".prism/agents/minions-fix-ci.md").is_file());
+        assert_eq!(snapshot.dag.tickets[0].implementation_state, "implement");
+        let listing = list_workspace_workflows(Some(&ws));
+        assert_eq!(listing.applied.as_deref(), Some("stripe-minions"));
+        assert!(!listing.run_active);
+        assert!(listing.workflows.iter().any(|w| w.id == "prism-e2e"));
+        assert_eq!(listing.default_id, "prism-e2e");
+
+        // An unknown template is refused before anything is written.
+        let ws2 = temp_workspace("workflow-create-bad");
+        let mut bad = request(&ws2, "claude");
+        bad.workflow = Some("nope".into());
+        assert!(initialize_project_workspace(&bad)
+            .unwrap_err()
+            .contains("no workflow `nope`"));
+        assert!(!ws2.join("prism.config.toml").exists());
+        for dir in [ws, ws2] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }

@@ -1,0 +1,1 @@
+BASE FIXED: `{{command}}` had been failing on the integration branch itself, not because of your changes; it passes there again and `{{integration_branch}}` is merged into your worktree. Your own work is preserved. Run your checks again and end the step as usual.

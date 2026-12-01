@@ -20,6 +20,8 @@ pub enum PlanSubject {
     Ticket(String),
     /// A milestone whose end-to-end check did not pass.
     Milestone(String),
+    /// A command (the payload) that fails on the integration branch itself; tickets wait for it.
+    Base(String),
 }
 
 impl PlanSubject {
@@ -28,6 +30,7 @@ impl PlanSubject {
         match self {
             PlanSubject::Ticket(id) => id.clone(),
             PlanSubject::Milestone(id) => crate::board::milestone_subject(id),
+            PlanSubject::Base(command) => crate::runner::base_subject(command),
         }
     }
 }
@@ -52,6 +55,13 @@ pub struct NewTicketSpec {
     /// Files and directories the ticket expects to create or modify.
     #[serde(default)]
     pub owned_paths: Vec<String>,
+    /// `vertical` (default), `component`, `integration` or `skeleton`: the same meaning as in
+    /// plan generation. Components and skeletons need not reach an output layer.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// For an `integration` ticket: IDs of the component tickets it wires together.
+    #[serde(default)]
+    pub integrates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +234,94 @@ fn generate_split_id(dag: &TicketDag, original: &str, reserved: &HashSet<String>
     }
 }
 
+/// IDs, specs with rewritten references, and `(requested, assigned)` renames of one action.
+type AssignedIds = (Vec<String>, Vec<NewTicketSpec>, Vec<(String, String)>);
+
+/// Give every new ticket of one action its ID. An ID that is invalid is an error; one that
+/// already exists (in the DAG, in an earlier action of the plan or twice in this action) is
+/// replaced by a fresh one from `fresh`. Returns the IDs in order, the specs with references to
+/// a renamed ID rewritten, and the `(requested, assigned)` renames.
+fn assign_new_ids(
+    dag: &TicketDag,
+    specs: &[NewTicketSpec],
+    reserved: &mut HashSet<String>,
+    invalid_key: &str,
+    fresh: impl Fn(&TicketDag, &HashSet<String>) -> String,
+) -> Result<AssignedIds, String> {
+    let mut ids: Vec<String> = Vec::with_capacity(specs.len());
+    let mut renames: Vec<(String, String)> = Vec::new();
+    let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut seen_here: HashSet<String> = HashSet::new();
+    for spec in specs {
+        let requested = spec
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let id = match requested {
+            None => fresh(dag, reserved),
+            Some(id) => {
+                if !valid_ticket_id(&id) {
+                    return Err(ptext(invalid_key, &[("id", id)]));
+                }
+                if id_taken(dag, &id) || reserved.contains(&id) || seen_here.contains(&id) {
+                    let new_id = fresh(dag, reserved);
+                    // A duplicate inside this action keeps pointing at its first use; a clash with
+                    // an existing ticket means the plan's references meant the new ticket.
+                    if !seen_here.contains(&id) {
+                        map.insert(id.clone(), new_id.clone());
+                    }
+                    renames.push((id, new_id.clone()));
+                    new_id
+                } else {
+                    id
+                }
+            }
+        };
+        reserved.insert(id.clone());
+        seen_here.insert(id.clone());
+        ids.push(id);
+    }
+    let specs = specs
+        .iter()
+        .map(|spec| {
+            let mut spec = spec.clone();
+            if let Some(deps) = spec.depends_on.as_mut() {
+                for dep in deps.iter_mut() {
+                    if let Some(new_id) = map.get(dep.trim()) {
+                        *dep = new_id.clone();
+                    }
+                }
+            }
+            for item in spec.integrates.iter_mut() {
+                if let Some(new_id) = map.get(item.trim()) {
+                    *item = new_id.clone();
+                }
+            }
+            spec
+        })
+        .collect();
+    Ok((ids, specs, renames))
+}
+
+/// Board text of a renamed ticket ID.
+fn rename_effects(renames: &[(String, String)]) -> Vec<PlanEffect> {
+    renames
+        .iter()
+        .map(|(old, new)| {
+            effect(
+                new,
+                BoardKind::Decision,
+                ptext(
+                    "ticket_id_renamed",
+                    &[("old_id", old.clone()), ("new_id", new.clone())],
+                ),
+            )
+        })
+        .collect()
+}
+
 /// Next free `T<nn>` ID (continuing the DAG's numbering) for an added ticket.
 fn generate_added_id(dag: &TicketDag, reserved: &HashSet<String>) -> String {
     let numbered: Vec<(usize, usize)> = dag
@@ -283,6 +381,27 @@ fn build_ticket(
     if spec.description.trim().is_empty() {
         return Err(ptext("new_ticket_has_an.2", &[("id", id.to_string())]));
     }
+    // A ticket without a definition of done gives the agent and QA nothing to check.
+    let acceptance_criteria = clean_list(&spec.acceptance_criteria);
+    if acceptance_criteria.is_empty() {
+        return Err(ptext(
+            "new_ticket_has_no_criteria",
+            &[
+                ("id", id.to_string()),
+                ("max", crate::plan_gen::MAX_ACCEPTANCE_CRITERIA.to_string()),
+            ],
+        ));
+    }
+    if acceptance_criteria.len() > crate::plan_gen::MAX_ACCEPTANCE_CRITERIA {
+        return Err(ptext(
+            "new_ticket_has_too_many",
+            &[
+                ("id", id.to_string()),
+                ("count", acceptance_criteria.len().to_string()),
+                ("max", crate::plan_gen::MAX_ACCEPTANCE_CRITERIA.to_string()),
+            ],
+        ));
+    }
     let first_state = config
         .state_machines
         .implementation
@@ -316,10 +435,16 @@ fn build_ticket(
         worktree_branch: Some(TicketDag::worktree_branch_for(&id)),
         milestone_id: defaults.milestone_id.map(str::to_string),
         assignee: crate::dag::Assignee::Model,
-        acceptance_criteria: clean_list(&spec.acceptance_criteria),
+        acceptance_criteria,
         owned_paths: clean_list(&spec.owned_paths),
         gate_commands: Vec::new(),
         requires: Vec::new(),
+        kind: spec
+            .kind
+            .as_deref()
+            .map(crate::dag::TicketKind::from_word)
+            .unwrap_or_default(),
+        integrates: clean_list(&spec.integrates),
     })
 }
 
@@ -328,14 +453,23 @@ fn insert_ticket(
     dag: &mut TicketDag,
     ticket: Ticket,
     config: &PrismConfig,
-    inherited_attempts: u32,
+    lineage_of: &str,
 ) -> Result<(), String> {
     let ts = new_ticket_run_state(&ticket, config).map_err(|e| e.to_string())?;
-    if inherited_attempts > 0 {
-        // Bounds chains of re-splits: a replacement does not get a fresh planner allowance.
-        rs.replan_attempts
-            .insert(ticket.id.clone(), inherited_attempts);
+    // A new ticket starts with a fresh, smaller allowance of planner interventions (the parent
+    // usually used all of its own); the lineage cap bounds endless re-splitting.
+    let runner = config.runner_config();
+    if runner.max_replans_per_subject > 0 {
+        let allowance = runner
+            .max_replans_after_split
+            .clamp(1, runner.max_replans_per_subject);
+        let spent = runner.max_replans_per_subject - allowance;
+        if spent > 0 {
+            rs.replan_attempts.insert(ticket.id.clone(), spent);
+        }
     }
+    let root = crate::runner::lineage_root_of(rs, lineage_of);
+    rs.lineage_root.insert(ticket.id.clone(), root);
     rs.tickets.insert(ticket.id.clone(), ts);
     dag.tickets.push(ticket);
     Ok(())
@@ -351,7 +485,7 @@ fn planner_may_resume(rs: &RunState, ticket_id: &str) -> Result<(), String> {
             "ticket_is_not_blocked",
             &[
                 ("ticket_id", ticket_id.to_string()),
-                ("a0", ts.status.as_str().to_string()),
+                ("status", ts.status.as_str().to_string()),
             ],
         ));
     }
@@ -367,7 +501,7 @@ fn planner_may_resume(rs: &RunState, ticket_id: &str) -> Result<(), String> {
             "ticket_is_blocked_with",
             &[
                 ("ticket_id", ticket_id.to_string()),
-                ("a0", esc.kind.to_string()),
+                ("kind", esc.kind.to_string()),
             ],
         )),
         None => Err(ptext(
@@ -430,8 +564,11 @@ pub fn apply_plan(
         return Err("the plan has no actions".to_string());
     }
     let subject_key = subject.key();
+    let tickets_before = dag.tickets.len();
     let mut outcome = PlanOutcome::default();
     let mut reserved: HashSet<String> = HashSet::new();
+    // Tickets this plan already amended: `amend` requeues a blocked ticket itself.
+    let mut amended: HashSet<String> = HashSet::new();
 
     for action in &plan.actions {
         match action {
@@ -446,6 +583,24 @@ pub fn apply_plan(
                         &[("ticket_id", ticket_id.to_string())],
                     ));
                 }
+                // An earlier `amend` of this ticket in the same plan already requeued it: the
+                // resume has nothing left to do and is satisfied, not an error.
+                if amended.contains(ticket_id)
+                    && rs
+                        .tickets
+                        .get(ticket_id)
+                        .is_some_and(|ts| ts.status != TicketStatus::Blocked)
+                {
+                    outcome.effects.push(effect(
+                        ticket_id,
+                        BoardKind::Decision,
+                        ptext(
+                            "resume_already_satisfied",
+                            &[("ticket_id", ticket_id.to_string())],
+                        ),
+                    ));
+                    continue;
+                }
                 let state = resume_ticket(rs, dag, ticket_id, note, resume_state.as_deref())?;
                 outcome.effects.push(effect(
                     ticket_id,
@@ -455,7 +610,7 @@ pub fn apply_plan(
                         &[
                             ("ticket_id", ticket_id.to_string()),
                             ("state", state.to_string()),
-                            ("a0", note.trim().to_string()),
+                            ("note", note.trim().to_string()),
                         ],
                     ),
                 ));
@@ -484,7 +639,7 @@ pub fn apply_plan(
                         "ticket_is_and_cannot",
                         &[
                             ("ticket_id", ticket_id.to_string()),
-                            ("a0", ticket.status.as_str().to_string()),
+                            ("status", ticket.status.as_str().to_string()),
                         ],
                     ));
                 }
@@ -497,7 +652,7 @@ pub fn apply_plan(
                     "planner_amended",
                     &[
                         ("ticket_id", ticket_id.to_string()),
-                        ("a0", description.trim().to_string()),
+                        ("description", description.trim().to_string()),
                     ],
                 );
                 if ticket.status == TicketStatus::Blocked {
@@ -515,6 +670,7 @@ pub fn apply_plan(
                         &[("state", state.to_string()), ("note", note.to_string())],
                     ));
                 }
+                amended.insert(ticket_id.clone());
                 outcome
                     .effects
                     .push(effect(ticket_id, BoardKind::PlanChange, body));
@@ -537,7 +693,7 @@ pub fn apply_plan(
                         "ticket_is_and_cannot.2",
                         &[
                             ("ticket_id", ticket_id.to_string()),
-                            ("a0", original.status.as_str().to_string()),
+                            ("status", original.status.as_str().to_string()),
                         ],
                     ));
                 }
@@ -553,21 +709,24 @@ pub fn apply_plan(
                         &[("ticket_id", ticket_id.to_string())],
                     ));
                 }
-                // Resolve replacement IDs first so they can reference each other.
-                let mut new_ids = Vec::with_capacity(into.len());
-                for spec in into {
-                    let id = match spec.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        Some(id) => id.to_string(),
-                        None => generate_split_id(dag, ticket_id, &reserved),
-                    };
-                    if !valid_ticket_id(&id) {
-                        return Err(ptext("ticket_id_is_invalid", &[("id", id.to_string())]));
-                    }
-                    if id_taken(dag, &id) || !reserved.insert(id.clone()) {
-                        return Err(ptext("ticket_id_already_exists", &[("id", id.to_string())]));
-                    }
-                    new_ids.push(id);
-                }
+                // Resolve replacement IDs first so they can reference each other. An ID that
+                // already exists is replaced by a fresh one instead of rejecting the plan.
+                let (new_ids, into_owned, renames) = assign_new_ids(
+                    dag,
+                    into,
+                    &mut reserved,
+                    "ticket_id_is_invalid",
+                    |dag, reserved| generate_split_id(dag, ticket_id, reserved),
+                )?;
+                outcome.effects.extend(rename_effects(&renames));
+                let into = &into_owned;
+                let inherit_work = &inherit_work.as_ref().map(|i| {
+                    renames
+                        .iter()
+                        .find(|(old, _)| old == i.trim())
+                        .map(|(_, new)| new.clone())
+                        .unwrap_or_else(|| i.clone())
+                });
                 if let Some(inherit) = inherit_work.as_deref() {
                     if !new_ids.iter().any(|id| id == inherit) {
                         return Err(ptext(
@@ -576,7 +735,35 @@ pub fn apply_plan(
                         ));
                     }
                 }
-                let inherited_attempts = rs.replan_attempts.get(ticket_id).copied().unwrap_or(0);
+                // Splitting a user-facing slice must leave its behaviour covered: a vertical or
+                // integration replacement, or an integration slice that wires a replacement.
+                if matches!(
+                    original.kind,
+                    crate::dag::TicketKind::Vertical | crate::dag::TicketKind::Integration
+                ) {
+                    let user_facing = |spec: &NewTicketSpec| {
+                        matches!(
+                            spec.kind
+                                .as_deref()
+                                .map(crate::dag::TicketKind::from_word)
+                                .unwrap_or_default(),
+                            crate::dag::TicketKind::Vertical | crate::dag::TicketKind::Integration
+                        )
+                    };
+                    let wired = dag.tickets.iter().any(|t| {
+                        t.kind == crate::dag::TicketKind::Integration
+                            && &t.id != ticket_id
+                            && !t.status.is_done()
+                            && t.integrates.iter().any(|i| new_ids.contains(i))
+                    });
+                    if !into.iter().any(user_facing) && !wired {
+                        return Err(ptext(
+                            "split_loses_user_facing",
+                            &[("ticket_id", ticket_id.to_string())],
+                        ));
+                    }
+                }
+                let lineage = ticket_id.clone();
                 let defaults = NewTicketDefaults {
                     depends_on: &original.depends_on,
                     layers: &original.layers_impacted,
@@ -586,7 +773,7 @@ pub fn apply_plan(
                     let mut ticket = build_ticket(spec, id.clone(), &defaults, config)?;
                     // A replacement never waits on the ticket it replaces.
                     ticket.depends_on.retain(|d| d != ticket_id);
-                    insert_ticket(rs, dag, ticket, config, inherited_attempts)?;
+                    insert_ticket(rs, dag, ticket, config, &lineage)?;
                 }
                 // Everything that waited on the original now waits on all replacements.
                 for ticket in dag.tickets.iter_mut() {
@@ -637,7 +824,7 @@ pub fn apply_plan(
                         esc.resolved = true;
                         esc.resolution_note = Some(ptext(
                             "superseded_by",
-                            &[("a0", new_ids.join(", ").to_string())],
+                            &[("new_ids", new_ids.join(", ").to_string())],
                         ));
                     }
                 }
@@ -652,9 +839,9 @@ pub fn apply_plan(
                         "planner_split_into",
                         &[
                             ("ticket_id", ticket_id.to_string()),
-                            ("a0", new_ids.join(", ").to_string()),
+                            ("new_ids", new_ids.join(", ").to_string()),
                             (
-                                "a1",
+                                "inherit_note",
                                 inherit_work
                                     .as_deref()
                                     .map(|i| format!(" ({i} continues on {ticket_id}'s branch)"))
@@ -676,10 +863,10 @@ pub fn apply_plan(
                             "created_by_the_planner",
                             &[
                                 ("ticket_id", ticket_id.to_string()),
-                                ("a0", original.title.to_string()),
-                                ("a1", spec.title.trim().to_string()),
+                                ("original_title", original.title.to_string()),
+                                ("title", spec.title.trim().to_string()),
                                 (
-                                    "a2",
+                                    "inherit_note",
                                     if inherit_work.as_deref() == Some(id.as_str()) {
                                         ptext(
                                             "inherit_worktree",
@@ -701,6 +888,19 @@ pub fn apply_plan(
                 let milestone_id = match (milestone_id.as_deref(), subject) {
                     (Some(id), _) if !id.trim().is_empty() => id.trim().to_string(),
                     (_, PlanSubject::Milestone(id)) => id.clone(),
+                    (_, PlanSubject::Base(command)) => rs
+                        .base_broken
+                        .get(command)
+                        .into_iter()
+                        .flat_map(|b| b.tickets.iter())
+                        .find_map(|id| {
+                            dag.tickets
+                                .iter()
+                                .find(|t| &t.id == id)
+                                .and_then(|t| t.milestone_id.clone())
+                        })
+                        .or_else(|| dag.milestones.first().map(|m| m.id.clone()))
+                        .ok_or_else(|| "add_tickets needs a `milestone_id`".to_string())?,
                     (_, PlanSubject::Ticket(id)) => dag
                         .tickets
                         .iter()
@@ -717,32 +917,35 @@ pub fn apply_plan(
                 if tickets.is_empty() {
                     return Err("add_tickets has no tickets".to_string());
                 }
-                let output_layers = dag.output_layers.clone();
+                // Fix tickets span at least two layers: the output layers plus, when needed, others.
+                let mut output_layers = dag.output_layers.clone();
+                for layer in &dag.architectural_layers {
+                    if output_layers.len() >= 2 {
+                        break;
+                    }
+                    if !output_layers.contains(layer) {
+                        output_layers.push(layer.clone());
+                    }
+                }
                 let defaults = NewTicketDefaults {
                     depends_on: &[],
                     layers: &output_layers,
                     milestone_id: Some(&milestone_id),
                 };
                 let milestone_key = crate::board::milestone_subject(&milestone_id);
-                let inherited_attempts =
-                    rs.replan_attempts.get(&milestone_key).copied().unwrap_or(0);
+                let lineage = milestone_key.clone();
+                let (assigned, tickets_owned, renames) = assign_new_ids(
+                    dag,
+                    tickets,
+                    &mut reserved,
+                    "ticket_id_is_invalid.2",
+                    generate_added_id,
+                )?;
+                outcome.effects.extend(rename_effects(&renames));
                 let mut new_ids = Vec::with_capacity(tickets.len());
-                for spec in tickets {
-                    let id = match spec.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        Some(id) => id.to_string(),
-                        None => generate_added_id(dag, &reserved),
-                    };
-                    if !valid_ticket_id(&id) {
-                        return Err(ptext("ticket_id_is_invalid.2", &[("id", id.to_string())]));
-                    }
-                    if id_taken(dag, &id) || !reserved.insert(id.clone()) {
-                        return Err(ptext(
-                            "ticket_id_already_exists.2",
-                            &[("id", id.to_string())],
-                        ));
-                    }
+                for (spec, id) in tickets_owned.iter().zip(assigned) {
                     let ticket = build_ticket(spec, id.clone(), &defaults, config)?;
-                    insert_ticket(rs, dag, ticket, config, inherited_attempts)?;
+                    insert_ticket(rs, dag, ticket, config, &lineage)?;
                     outcome.effects.push(effect(
                         &id,
                         BoardKind::PlanChange,
@@ -750,7 +953,7 @@ pub fn apply_plan(
                             "created_by_the_planner.2",
                             &[
                                 ("milestone_id", milestone_id.to_string()),
-                                ("a0", spec.title.trim().to_string()),
+                                ("title", spec.title.trim().to_string()),
                             ],
                         ),
                     ));
@@ -772,7 +975,7 @@ pub fn apply_plan(
                     ptext(
                         "planner_added_to_milestone",
                         &[
-                            ("a0", new_ids.join(", ").to_string()),
+                            ("new_ids", new_ids.join(", ").to_string()),
                             ("milestone_id", milestone_id.to_string()),
                         ],
                     ),
@@ -812,6 +1015,12 @@ pub fn apply_plan(
                     return Err(ptext("the_plan_does_not", &[("id", id.to_string())]));
                 }
             }
+            // Waiting tickets cannot be resumed: only a fix ticket (or a human) moves the base.
+            PlanSubject::Base(command) => {
+                if dag.tickets.len() <= tickets_before {
+                    return Err(ptext("base_needs_fix", &[("command", command.to_string())]));
+                }
+            }
         }
     }
 
@@ -826,7 +1035,7 @@ pub fn apply_plan(
                 BoardKind::Decision,
                 ptext(
                     "planner_rationale",
-                    &[("a0", plan.rationale.trim().to_string())],
+                    &[("rationale", plan.rationale.trim().to_string())],
                 ),
             ),
         );
@@ -918,9 +1127,11 @@ pub fn dag_summary(dag: &TicketDag, max_tickets: usize) -> String {
 
 /// The planner-pass prompt (`planner/intervention.md`, read from the workspace).
 pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
+    let subject_key = input.subject.key();
     let (is_ticket, id) = match input.subject {
         PlanSubject::Ticket(id) => (true, id),
         PlanSubject::Milestone(id) => (false, id),
+        PlanSubject::Base(_) => (false, &subject_key),
     };
     let clipped = |text: Option<&str>, max: usize| {
         text.map(str::trim)
@@ -930,6 +1141,7 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
     };
     let data = crate::prompts::Data::new()
         .flag("is_ticket", is_ticket)
+        .flag("is_base", matches!(input.subject, PlanSubject::Base(_)))
         .set("subject.id", id.clone())
         .set("subject.title", input.subject_title.clone())
         .set("kind", input.kind.clone())

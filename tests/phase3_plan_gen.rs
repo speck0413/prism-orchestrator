@@ -95,6 +95,7 @@ impl HarnessAdapter for FakePlanner {
         self.active.fetch_sub(1, Ordering::SeqCst);
         let text = reply?;
         let signal = AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "planned".into(),
             notes: None,
@@ -796,7 +797,23 @@ fn prompts_carry_the_budget_and_no_fixed_slice_count_or_stack() {
         "src/features",
     ];
     for call in &calls {
-        let lower = call.prompt.to_lowercase();
+        // The planner guidance's decision guide ("Choosing the structure") deliberately names
+        // example projects and stacks; everything else stays free of them.
+        let mut prompt = call.prompt.clone();
+        // The list of available scaffolds is data read from the scaffold folders, not prompt text.
+        prompt = prompt
+            .lines()
+            .filter(|l| !l.contains("(languages: "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(start) = prompt.find("## Choosing the structure") {
+            let end = prompt[start + 3..]
+                .find("\n## ")
+                .map(|e| start + 3 + e)
+                .unwrap_or(prompt.len());
+            prompt.replace_range(start..end, "");
+        }
+        let lower = prompt.to_lowercase();
         let words: std::collections::HashSet<&str> = lower
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '/'))
             .collect();
@@ -835,7 +852,7 @@ fn prompts_carry_the_budget_and_no_fixed_slice_count_or_stack() {
     assert!(outline.contains("conventions") && outline.contains("setup_commands"));
     assert!(outline.contains("prerequisites"));
     assert!(outline.contains("comes from the size of the project"));
-    assert!(outline.contains("walking skeleton"));
+    assert!(outline.contains("skeleton"));
     assert!(outline.contains("gate_commands"));
     assert!(outline.contains("launch_config"));
     assert!(outline.contains("domain_profile"));
@@ -853,7 +870,7 @@ fn prompts_carry_the_budget_and_no_fixed_slice_count_or_stack() {
         "is two slices",
         "owned_paths",
         "Dependencies are the minimum needed",
-        "walking skeleton",
+        "skeleton",
         "comes from the scope of this capability area",
         "the chosen stack",
     ] {
@@ -1183,4 +1200,756 @@ fn planner_ignore_patterns_reach_the_projects_gitignore() {
         let _ = std::fs::remove_dir_all(&scratch);
         let _ = std::fs::remove_dir_all(&ws);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Structure: skeleton, components and integration slices; parallelism lints
+// ---------------------------------------------------------------------------------------------
+
+const LIB: &str = "src-tauri/src/lib.rs";
+const MAIN_TS: &str = "src/main.ts";
+
+fn kinded(mut value: serde_json::Value, kind: &str, integrates: &[&str]) -> serde_json::Value {
+    value["kind"] = serde_json::json!(kind);
+    value["integrates"] = serde_json::json!(integrates);
+    value
+}
+
+/// A large outline: E1 is the skeleton, E2..E5 are feature areas; `chained` makes every area
+/// wait for the previous one (the bad plan), otherwise each only needs the skeleton.
+fn large_outline(chained: bool) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(&outline_json(
+        &[
+            ("E1", "m1", &[]),
+            ("E2", "m1", &["E1"]),
+            ("E3", "m2", if chained { &["E2"] } else { &["E1", "E2"] }),
+            ("E4", "m3", if chained { &["E3"] } else { &["E1", "E3"] }),
+            ("E5", "m4", if chained { &["E4"] } else { &["E1", "E4"] }),
+        ],
+        &["m1", "m2", "m3", "m4"],
+    ))
+    .unwrap();
+    value["conventions"]["shared_files"] = serde_json::json!([LIB, MAIN_TS]);
+    value.to_string()
+}
+
+/// The bad plan: every slice of every area owns lib.rs and main.ts, so they form one chain.
+fn bad_area(epic: &str) -> String {
+    if epic == "E1" {
+        return slices_json(vec![kinded(
+            slice("skeleton", &[LIB, MAIN_TS], &[], 1),
+            "skeleton",
+            &[],
+        )]);
+    }
+    let mut slices = Vec::new();
+    for i in 0..6 {
+        let deps: Vec<String> = if i == 0 {
+            Vec::new()
+        } else {
+            vec![format!("s{}", i - 1)]
+        };
+        let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
+        slices.push(slice(&format!("s{i}"), &[LIB, MAIN_TS], &deps, 1));
+    }
+    slices_json(slices)
+}
+
+/// The good plan: five components per area in their own files, then one integration slice.
+fn good_area(epic: &str) -> String {
+    if epic == "E1" {
+        return bad_area("E1");
+    }
+    let lower = epic.to_lowercase();
+    let mut slices = Vec::new();
+    let mut keys = Vec::new();
+    for i in 0..5 {
+        let path = format!("crates/{lower}-{i}/");
+        let mut c = kinded(
+            slice(&format!("c{i}"), &[path.as_str()], &[], 1),
+            "component",
+            &[],
+        );
+        c["depends_on"] = serde_json::json!(["epic:E1"]);
+        keys.push(format!("c{i}"));
+        slices.push(c);
+    }
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let mut integration = kinded(
+        slice("wire", &[LIB, MAIN_TS], &key_refs, 1),
+        "integration",
+        &key_refs,
+    );
+    if epic != "E2" {
+        let previous = format!("E{}", epic[1..].parse::<u32>().unwrap() - 1);
+        let mut deps = key_refs.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        deps.push(format!("epic:{previous}"));
+        integration["depends_on"] = serde_json::json!(deps);
+    }
+    slices.push(integration);
+    slices_json(slices)
+}
+
+#[test]
+fn a_plan_where_every_slice_owns_the_shell_files_is_flagged_and_a_restructuring_repair_passes() {
+    let planner = FakePlanner::new(|step, _prompt, _nth| {
+        Ok(match step {
+            "outline" => large_outline(true),
+            "merge (repair)" => {
+                // T01 skeleton; T02..T07 = E2, T08..T13 = E3, T14..T19 = E4, T20..T25 = E5.
+                let mut edits = Vec::new();
+                let mut previous_integration: Option<String> = None;
+                for area in 0..4 {
+                    let first = 2 + area * 6;
+                    let comps: Vec<String> =
+                        (first..first + 5).map(|n| format!("T{n:02}")).collect();
+                    for (i, id) in comps.iter().enumerate() {
+                        edits.push(serde_json::json!({
+                            "ticket": id, "kind": "component",
+                            "owned_paths": [format!("crates/a{area}-{i}/")],
+                            "depends_on": ["T01"],
+                        }));
+                    }
+                    let wire = format!("T{:02}", first + 5);
+                    let mut deps = comps.clone();
+                    deps.extend(previous_integration.clone());
+                    edits.push(serde_json::json!({
+                        "ticket": wire, "kind": "integration",
+                        "owned_paths": [LIB, MAIN_TS],
+                        "depends_on": deps, "integrates": comps,
+                    }));
+                    previous_integration = Some(wire);
+                }
+                serde_json::json!({ "slices": edits, "add_dependencies": [], "milestones": [] })
+                    .to_string()
+            }
+            other => bad_area(&epic_id(other)),
+        })
+    });
+    let scratch = temp_dir("structure-bad");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("PDF Editor", "Edit PDFs"),
+        &scratch,
+        2,
+        &no_progress,
+    )
+    .expect("plan");
+
+    // The repair prompt carried the new findings.
+    let repair = planner
+        .calls()
+        .into_iter()
+        .find(|c| c.step == "merge (repair)")
+        .expect("a merge repair round");
+    for code in ["shared_file_hot_spot", "critical_path_too_long"] {
+        assert!(repair.prompt.contains(code), "repair prompt lacks {code}");
+    }
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let stats = plan.stats.as_ref().expect("stats");
+    assert_eq!(stats.slices, 25);
+    assert_eq!(
+        (stats.skeleton, stats.component, stats.integration),
+        (1, 20, 4)
+    );
+    assert!(stats.critical_path <= 8, "{stats:?}");
+    assert!(stats.max_wave_width >= 20, "{stats:?}");
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn an_unrepaired_hot_spot_plan_keeps_its_findings_as_warnings() {
+    let planner = FakePlanner::new(|step, _prompt, _nth| {
+        Ok(match step {
+            "outline" => large_outline(true),
+            "merge (repair)" => "{\"add_dependencies\": [], \"milestones\": []}".into(),
+            other => bad_area(&epic_id(other)),
+        })
+    });
+    let scratch = temp_dir("structure-bad-unrepaired");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("PDF Editor", "Edit PDFs"),
+        &scratch,
+        2,
+        &no_progress,
+    )
+    .expect("plan");
+    let codes: std::collections::HashSet<&str> =
+        plan.warnings.iter().map(|w| w.code.as_str()).collect();
+    assert!(codes.contains("shared_file_hot_spot"), "{codes:?}");
+    assert!(codes.contains("critical_path_too_long"), "{codes:?}");
+    let stats = plan.stats.as_ref().unwrap();
+    assert_eq!(stats.critical_path, 25);
+    assert_eq!(stats.max_wave_width, 1);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn a_good_large_plan_runs_components_in_parallel_with_batched_integration() {
+    let planner = FakePlanner::new(|step, _prompt, _nth| {
+        Ok(match step {
+            "outline" => large_outline(false),
+            other => good_area(&epic_id(other)),
+        })
+    });
+    let scratch = temp_dir("structure-good");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("PDF Editor", "Edit PDFs"),
+        &scratch,
+        2,
+        &no_progress,
+    )
+    .expect("plan");
+    assert!(
+        !planner.steps().iter().any(|s| s.contains("repair")),
+        "{:?}",
+        planner.steps()
+    );
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let stats = plan.stats.as_ref().expect("stats");
+    assert_eq!(stats.slices, 25);
+    assert_eq!(
+        (stats.skeleton, stats.component, stats.integration),
+        (1, 20, 4)
+    );
+    // skeleton -> component -> integration x4 at most; far under 40% of 25 slices.
+    assert!(stats.critical_path as f64 <= 0.4 * 25.0, "{stats:?}");
+    assert_eq!(stats.critical_path, 6, "{stats:?}");
+    assert!(stats.max_wave_width >= 20, "{stats:?}");
+    assert!(stats.average_wave_width > 4.0, "{stats:?}");
+    // Integration slices list the components they wire and depend on every one of them.
+    let wire = plan
+        .dag
+        .tickets
+        .iter()
+        .find(|t| t.kind == prism_core::TicketKind::Integration)
+        .unwrap();
+    assert_eq!(wire.integrates.len(), 5);
+    assert!(wire.integrates.iter().all(|c| wire.depends_on.contains(c)));
+    // Only the skeleton and integration slices own the shell files.
+    for t in &plan.dag.tickets {
+        let owns_shell = t.owned_paths.iter().any(|p| p == LIB || p == MAIN_TS);
+        assert_eq!(
+            owns_shell,
+            matches!(
+                t.kind,
+                prism_core::TicketKind::Skeleton | prism_core::TicketKind::Integration
+            ),
+            "{}",
+            t.id
+        );
+    }
+    // The plan serializes the kind, and the CLI-facing summary line exists.
+    let json = serde_json::to_value(&plan.dag).unwrap();
+    assert_eq!(json["tickets"][1]["kind"], "component");
+    assert!(stats.describe().contains("critical path 6"));
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn integration_must_depend_on_its_components_and_parallelism_extremes_are_flagged() {
+    let ticket = |id: &str, kind: &str, paths: &[&str], deps: &[&str], integrates: &[&str]| {
+        serde_json::json!({
+            "id": id, "title": id, "description": format!("work of {id}"), "status": "queued",
+            "layers_impacted": ["Core"], "implementation_state": "implement",
+            "model_assignment": {"model": "m", "rationale": ""},
+            "worktree_branch": null, "milestone_id": null, "acceptance_criteria": ["x"],
+            "owned_paths": paths, "depends_on": deps, "kind": kind, "integrates": integrates,
+        })
+    };
+    let dag = |tickets: Vec<serde_json::Value>| -> TicketDag {
+        serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "P", "architectural_layers": ["Core"],
+            "output_layers": ["Core"], "tickets": tickets,
+            "conventions": {"shared_files": [LIB]},
+        }))
+        .unwrap()
+    };
+    let codes = |d: &TicketDag| -> Vec<(String, String)> {
+        prism_core::lint_plan(d, &["gate".to_string()], &Default::default())
+            .into_iter()
+            .map(|f| (f.code, f.subject))
+            .collect()
+    };
+    // An integration slice that does not depend on a component it lists.
+    let d = dag(vec![
+        ticket("S", "skeleton", &[LIB], &[], &[]),
+        ticket("A", "component", &["crates/a/"], &["S"], &[]),
+        ticket("B", "component", &["crates/b/"], &["S"], &[]),
+        ticket("I", "integration", &[LIB], &["A"], &["A", "B"]),
+    ]);
+    let found = codes(&d);
+    assert!(
+        found.contains(&("integration_missing_component".into(), "I+B".into())),
+        "{found:?}"
+    );
+    assert!(!found.iter().any(|(c, _)| c == "shared_file_hot_spot"));
+    // Without `integrates`, components named by path in the description count too.
+    let mut named = d.clone();
+    named.tickets[3].integrates.clear();
+    named.tickets[3].description = "wire crates/b/ into the shell".into();
+    assert!(codes(&named).contains(&("integration_missing_component".into(), "I+B".into())));
+    // A component owning the shell file is a hot spot.
+    let mut hot = d.clone();
+    hot.tickets[1].owned_paths.push(LIB.into());
+    assert!(codes(&hot).contains(&("shared_file_hot_spot".into(), "A".into())));
+    // Fixed: the integration depends on both.
+    let mut fixed = d.clone();
+    fixed.tickets[3].depends_on = vec!["A".into(), "B".into()];
+    assert!(!codes(&fixed)
+        .iter()
+        .any(|(c, _)| c == "integration_missing_component"));
+
+    // 24 slices that depend on nothing but the skeleton and all overlap.
+    let mut tickets = vec![ticket("S", "skeleton", &["core/"], &[], &[])];
+    for i in 0..23 {
+        tickets.push(ticket(
+            &format!("V{i:02}"),
+            "vertical",
+            &["app/shared.ts"],
+            &["S"],
+            &[],
+        ));
+    }
+    let extreme = dag(tickets);
+    assert!(codes(&extreme)
+        .iter()
+        .any(|(c, _)| c == "no_dependencies_overlapping"));
+    // The threshold is configurable.
+    let mut chain = vec![ticket("T00", "vertical", &["a0"], &[], &[])];
+    for i in 1..20 {
+        let prev = format!("T{:02}", i - 1);
+        chain.push(ticket(
+            &format!("T{i:02}"),
+            "vertical",
+            &[&format!("a{i}")],
+            &[prev.as_str()],
+            &[],
+        ));
+    }
+    let chain = dag(chain);
+    let strict = prism_core::lint_plan_with(&chain, &["g".to_string()], &Default::default(), 0.4);
+    assert!(strict.iter().any(|f| f.code == "critical_path_too_long"));
+    let lax = prism_core::lint_plan_with(&chain, &["g".to_string()], &Default::default(), 1.0);
+    assert!(!lax.iter().any(|f| f.code == "critical_path_too_long"));
+    // Small plans are never flagged for their chain.
+    let small = dag(vec![
+        ticket("A", "vertical", &["a"], &[], &[]),
+        ticket("B", "vertical", &["b"], &["A"], &[]),
+    ]);
+    assert!(!codes(&small)
+        .iter()
+        .any(|(c, _)| c == "critical_path_too_long"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scaffolds
+// ---------------------------------------------------------------------------------------------
+
+fn outline_with(extra: serde_json::Value) -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&outline_json(&[("E1", "m1", &[])], &["m1"])).unwrap();
+    for (k, v) in extra.as_object().unwrap() {
+        value[k] = v.clone();
+    }
+    value.to_string()
+}
+
+fn skeleton_slices() -> String {
+    slices_json(vec![
+        slice("skeleton", &["src/main.rs"], &[], 2),
+        slice("report", &["src/commands/report.rs"], &["skeleton"], 1),
+    ])
+}
+
+#[test]
+fn a_plan_inherits_the_scaffolds_real_app_checks() {
+    let planner = FakePlanner::new(|step, _prompt, _nth| {
+        Ok(match step {
+            "outline" => outline_with(serde_json::json!({
+                "scaffold": {"id": "rust-tauri-app", "reason": "a desktop app", "parameters": {"areas": ["Search"]}},
+                "gate_commands": ["run-checks"],
+                "launch_config": null,
+                "conventions": {"e2e_forbidden_patterns": ["extra-fake"]},
+            })),
+            _ => skeleton_slices(),
+        })
+    });
+    let scratch = temp_dir("scaffold-real-app");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("Desk App", "A desktop app that searches notes"),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .expect("plan");
+    let conv = &plan.dag.conventions;
+    assert_eq!(conv.e2e_test_globs, vec!["e2e/app/**"]);
+    assert!(conv
+        .e2e_forbidden_patterns
+        .contains(&"__TAURI_INTERNALS__".to_string()));
+    assert!(
+        conv.e2e_forbidden_patterns
+            .contains(&"extra-fake".to_string()),
+        "the planner's own additions are kept"
+    );
+    assert!(conv.app_smoke.starts_with("sh scripts/app-smoke.sh"));
+}
+
+#[test]
+fn the_planner_picks_a_scaffold_and_the_plan_inherits_its_defaults() {
+    let planner = FakePlanner::new(|step, _prompt, _nth| {
+        Ok(match step {
+            "outline" => outline_with(serde_json::json!({
+                "scaffold": {"id": "rust-cli", "reason": "one small binary", "parameters": {}},
+                "gate_commands": ["run-checks", "run-extra-check"],
+                "launch_config": null,
+                "conventions": {"source_roots": ["docs"], "test_location": "tests/", "shared_files": ["docs/index.md"]},
+            })),
+            _ => skeleton_slices(),
+        })
+    });
+    let scratch = temp_dir("scaffold-pick");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request(
+            "Line Counter",
+            "Read a text file and print how many lines it has",
+        ),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .expect("plan");
+
+    // The outline prompt lists every factory scaffold with its parameters.
+    let outline_prompt = &planner.calls()[0].prompt;
+    for id in [
+        "rust-cli",
+        "rust-tauri-app",
+        "python-library",
+        "typescript-web-app",
+    ] {
+        assert!(
+            outline_prompt.contains(&format!("`{id}`")),
+            "{id} not listed"
+        );
+    }
+    assert!(outline_prompt.contains("scaffold.overrides"));
+
+    let choice = plan.dag.scaffold.as_ref().expect("scaffold recorded");
+    assert_eq!(choice.id, "rust-cli");
+    assert_eq!(choice.parameters["project_name"], "Line Counter");
+    assert_eq!(plan.scaffold.as_ref(), Some(choice));
+
+    // Conventions: the scaffold's, extended by the planner's additions.
+    let conv = &plan.dag.conventions;
+    assert_eq!(conv.source_roots, vec!["src", "tests", "docs"]);
+    assert!(conv.module_naming.contains("src/commands/<name>.rs"));
+    assert_eq!(conv.registration_points, vec!["src/commands/mod.rs"]);
+    assert!(conv
+        .shared_files
+        .contains(&"src/commands/mod.rs".to_string()));
+    assert!(conv.shared_files.contains(&"docs/index.md".to_string()));
+    // Gates: the scaffold's first, then the planner's.
+    assert_eq!(plan.qa_required_commands[0], "cargo fmt --all -- --check");
+    assert!(plan
+        .qa_required_commands
+        .contains(&"cargo test".to_string()));
+    assert!(plan
+        .qa_required_commands
+        .contains(&"run-checks".to_string()));
+    assert!(plan
+        .qa_required_commands
+        .contains(&"run-extra-check".to_string()));
+    // Prerequisites, ignore patterns and launch config come from the scaffold too.
+    assert!(plan.dag.prerequisites.iter().any(|p| p.name == "cargo"));
+    assert!(plan.dag.ignore_patterns.iter().any(|p| p == "/target"));
+    let launch = plan.launch_config.as_ref().unwrap();
+    assert_eq!(launch.stable.command, "cargo");
+    // The spec carries the scaffold's guide.
+    assert!(plan.prd_markdown.contains("## Scaffold"));
+    assert!(plan.prd_markdown.contains("line-counter"));
+    // The area prompt re-scopes the skeleton.
+    let area_prompt = planner
+        .calls()
+        .into_iter()
+        .find(|c| c.step == "epic:E1")
+        .unwrap()
+        .prompt;
+    assert!(area_prompt.contains("ADAPT and EXTEND"));
+    assert!(area_prompt.contains("`rust-cli`"));
+    assert!(area_prompt.contains("src/commands/mod.rs"));
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn no_scaffold_leaves_the_prompts_and_the_plan_as_they_were() {
+    let planner = FakePlanner::new(|step, _prompt, _nth| {
+        Ok(match step {
+            "outline" => outline_with(serde_json::json!({
+                "scaffold": {"id": "none", "reason": "a single script file is enough"},
+            })),
+            _ => skeleton_slices(),
+        })
+    });
+    let scratch = temp_dir("scaffold-none");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("Line Counter", "Count lines"),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .unwrap();
+    assert!(plan.dag.scaffold.is_none());
+    assert_eq!(plan.qa_required_commands, vec!["run-checks", "run-e2e"]);
+    assert!(!plan.prd_markdown.contains("## Scaffold"));
+    let area_prompt = planner
+        .calls()
+        .into_iter()
+        .find(|c| c.step == "epic:E1")
+        .unwrap()
+        .prompt;
+    assert!(!area_prompt.contains("ADAPT and EXTEND"));
+    assert!(area_prompt.contains("the module/crate layout"));
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn an_unknown_scaffold_or_bad_parameters_are_linted_and_repaired_once() {
+    let planner = FakePlanner::new(|step, prompt, _nth| {
+        Ok(match step {
+            "outline" => outline_with(serde_json::json!({
+                "scaffold": {"id": "does-not-exist", "reason": "x"},
+            })),
+            "outline (repair)" => {
+                assert!(prompt.contains("no scaffold `does-not-exist`"), "{prompt}");
+                outline_with(serde_json::json!({
+                    "scaffold": {"id": "rust-tui", "reason": "terminal app", "parameters": {"areas": "Search, Notes"}},
+                }))
+            }
+            _ => skeleton_slices(),
+        })
+    });
+    let scratch = temp_dir("scaffold-unknown");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("Line Counter", "Count lines"),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .unwrap();
+    assert_eq!(
+        planner.steps(),
+        vec!["outline", "outline (repair)", "epic:E1"]
+    );
+    let choice = plan.dag.scaffold.unwrap();
+    assert_eq!(choice.id, "rust-tui");
+    assert_eq!(
+        choice.parameters["areas"],
+        serde_json::json!(["Search", "Notes"])
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+
+    // Parameters that fail their type are reported by the lint, and a scaffold that stays
+    // unusable after the repair is dropped with a warning instead of failing the plan.
+    let planner = FakePlanner::new(|step, prompt, _| {
+        Ok(match step {
+            "outline" | "outline (repair)" => {
+                if step == "outline (repair)" {
+                    assert!(prompt.contains("`flavour`") || prompt.contains("unknown parameter"));
+                }
+                outline_with(serde_json::json!({
+                    "scaffold": {"id": "rust-cli", "reason": "x", "parameters": {"flavour": "x"}},
+                }))
+            }
+            _ => skeleton_slices(),
+        })
+    });
+    let scratch = temp_dir("scaffold-bad");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("Line Counter", "Count lines"),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .unwrap();
+    assert!(plan.dag.scaffold.is_none());
+    assert!(
+        plan.warnings.iter().any(|w| w.code == "scaffold_dropped"),
+        "{:?}",
+        plan.warnings
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn a_convention_that_contradicts_the_scaffold_needs_a_justification() {
+    let contradicting = |overrides: serde_json::Value| {
+        FakePlanner::new(move |step, _prompt, _| {
+            Ok(match step {
+                "outline" | "outline (repair)" => outline_with(serde_json::json!({
+                    "scaffold": {"id": "rust-library", "reason": "x", "overrides": overrides.clone()},
+                    "conventions": {"source_roots": ["src"], "module_naming": "PascalCase files", "test_location": "tests/"},
+                })),
+                _ => skeleton_slices(),
+            })
+        })
+    };
+    // Unjustified: linted, repaired once, and the scaffold's value wins with a warning.
+    let planner = contradicting(serde_json::json!({}));
+    let scratch = temp_dir("scaffold-conflict");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("Lib", "Count lines"),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .unwrap();
+    assert!(planner.steps().contains(&"outline (repair)".to_string()));
+    assert!(plan.dag.conventions.module_naming.contains("snake_case"));
+    assert!(plan.warnings.iter().any(|w| w.code == "scaffold_conflict"));
+    let _ = std::fs::remove_dir_all(&scratch);
+
+    // Justified: the planner's value stays and nothing is repaired.
+    let planner = contradicting(
+        serde_json::json!({"conventions.module_naming": "the brief demands PascalCase file names", "launch_config": "the brief names its own launcher"}),
+    );
+    let scratch = temp_dir("scaffold-justified");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("Lib", "Count lines"),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .unwrap();
+    assert_eq!(planner.steps(), vec!["outline", "epic:E1"]);
+    assert_eq!(plan.dag.conventions.module_naming, "PascalCase files");
+    assert!(!plan.warnings.iter().any(|w| w.code == "scaffold_conflict"));
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn a_written_project_workspace_holds_the_factory_scaffolds() {
+    let planner = FakePlanner::new(|step, _prompt, _nth| {
+        Ok(match step {
+            "outline" => {
+                outline_with(serde_json::json!({"scaffold": {"id": "rust-cli", "reason": "x"}}))
+            }
+            _ => skeleton_slices(),
+        })
+    });
+    let scratch = temp_dir("scaffold-ws-plan");
+    let plan = generate_plan(
+        &config(),
+        &planner,
+        &request("Line Counter", "Count lines"),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .unwrap();
+    let ws = temp_dir("scaffold-ws");
+    let dag = write_project_workspace(
+        &ws,
+        &config(),
+        &ProjectFiles {
+            spec_markdown: &plan.prd_markdown,
+            dag: &plan.dag,
+            launch_config: plan.launch_config.as_ref(),
+            planning_calls: &[],
+            agent_template_root: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(dag.scaffold.unwrap().id, "rust-cli");
+    assert!(ws.join(".prism/scaffolds/rust-cli/scaffold.toml").is_file());
+    assert!(ws.join(".prism/scaffolds/README.md").is_file());
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ws.join(".prism/tickets-dag.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["scaffold"]["id"], "rust-cli");
+    let _ = std::fs::remove_dir_all(&ws);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn cli_plan_generate_with_a_workflow_writes_its_machine_agent_files_and_gate_defaults() {
+    let base = temp_dir("cli-workflow");
+    let ws = base.join("line-counter");
+    let workspace_arg = ws.display().to_string();
+    let planner = tiny_planner();
+    // An unknown template is refused before anything is written.
+    let err = run_plan_generate_with_adapter(
+        &args_with(&[
+            "--workspace",
+            &workspace_arg,
+            "--harness",
+            "custom",
+            "--workflow",
+            "nope",
+        ]),
+        &base,
+        &planner,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("no workflow `nope`"), "{err}");
+    assert!(!ws.exists());
+
+    let out = run_plan_generate_with_adapter(
+        &args_with(&[
+            "--workspace",
+            &workspace_arg,
+            "--harness",
+            "custom",
+            "--workflow",
+            "stripe-minions",
+        ]),
+        &base,
+        &planner,
+    )
+    .expect("plan written");
+    assert!(out.contains("Workflow: Stripe Minions"), "{out}");
+    let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
+    let states = &cfg.state_machines.implementation.states;
+    assert_eq!(
+        states.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["implement", "lint", "ci", "fix_ci", "review"]
+    );
+    // The commands steps default to the gate commands the planner found.
+    assert_eq!(states[1].required_commands, vec!["run-checks", "run-e2e"]);
+    assert!(ws.join(".prism/agents/minions-implement.md").is_file());
+    assert!(cfg.validate(&ws).is_ok());
+    let dag: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ws.join(".prism/tickets-dag.json")).unwrap())
+            .unwrap();
+    assert!(dag["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["implementation_state"] == "implement"));
+    assert_eq!(
+        prism_core::workflow::read_applied(&ws).unwrap().id,
+        "stripe-minions"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }

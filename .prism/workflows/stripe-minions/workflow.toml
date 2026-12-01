@@ -1,0 +1,63 @@
+id = "stripe-minions"
+name = "Stripe Minions (one-shot, then CI)"
+description = "One agent run per slice, then deterministic lint and CI with at most two repair rounds, then a person reviews."
+best_for = "Teams with fast linters and a reliable CI, where most slices should land from a single agent run."
+attribution_note = "Taken from the source: an agent writes the change in one run, then deterministic lint and CI steps run, a failing CI is repaired by an agent, CI gets at most two rounds, and a person reviews at the end. The order of the steps is read from the articles' prose, not from a diagram. Adapted for PRISM: lint and CI are run as local commands (the parameters), not as Stripe's own pipeline; a lint failure returns to the implementing agent; after two failed CI rounds the slice goes to a person instead of looping; the final human review is a PRISM approval gate."
+
+[source]
+title = "Minions: Stripe's one-shot, end-to-end coding agents (parts 1 and 2)"
+url = "https://stripe.dev/blog/minions-stripes-one-shot-end-to-end-coding-agents"
+
+[roles]
+implement = "fast"
+ci_fixer = "fast"
+
+[[parameters]]
+name = "lint_commands"
+type = "commands"
+description = "Fast deterministic checks run right after the agent (formatter, linter, type check)."
+default_from = "gate_commands"
+
+[[parameters]]
+name = "ci_commands"
+type = "commands"
+description = "What stands in for CI: the commands that must pass before a person looks at the change."
+default_from = "gate_commands"
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "implement"
+role = "implement"
+label = "Implement (one shot)"
+agent_spec = ".prism/agents/minions-implement.md"
+
+[[state_machines.implementation.states]]
+id = "lint"
+kind = "commands"
+label = "Lint"
+required_commands = ["{{lint_commands}}"]
+on_fail = "implement"
+
+[[state_machines.implementation.states]]
+id = "ci"
+kind = "commands"
+label = "CI"
+required_commands = ["{{ci_commands}}"]
+on_fail = "fix_ci"
+max_rounds = 2
+on_exhausted = "human"
+
+[[state_machines.implementation.states]]
+id = "fix_ci"
+role = "ci_fixer"
+label = "Fix CI"
+agent_spec = ".prism/agents/minions-fix-ci.md"
+
+[[state_machines.implementation.states]]
+id = "review"
+kind = "human_gate"
+label = "Human review"
+on_fail = "implement"
+description = "Review the change as you would a colleague's pull request: does it do what the ticket asks, and is it safe to merge?"

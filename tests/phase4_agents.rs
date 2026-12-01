@@ -1541,6 +1541,7 @@ fn the_planner_pass_runs_on_the_planner_roles_pair_and_waits_when_it_is_out_of_u
                     Ok(prism_core::AgentSignal::Blocked {
                         reason: "needs a product decision".into(),
                         notes: None,
+                        kind: None,
                     })
                 }
             }),

@@ -1,1 +1,1 @@
-Blocked forward transition from '{{state.id}}' because required_command `{{command}}` exited with {{exit_code}}: {{stderr}}
+Blocked forward transition from '{{state.id}}' because required_command `{{command}}` {{#if timed_out}}timed out ({{exit_code}}; it was killed, so this is a timeout and not a test failure){{else}}failed ({{exit_code}}){{/if}}: {{stderr}}

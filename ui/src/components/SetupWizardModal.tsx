@@ -36,7 +36,10 @@ import type {
   TicketDag,
   Prerequisite,
   PrerequisiteStatus,
+  WorkflowSummary,
 } from '../types/prism';
+import { listWorkflows } from '../api/prismClient';
+import { WorkflowDiagram } from './WorkflowSettingsSection';
 
 interface SetupWizardModalProps {
   open: boolean;
@@ -147,6 +150,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [executionModel, setExecutionModel] = useState(STARTER_EXECUTION_MODEL);
   const [harness, setHarness] = useState(STARTER_HARNESS);
   const [testStrategy, setTestStrategy] = useState<TestStrategy>('e2e_only');
+  const [workflowId, setWorkflowId] = useState('prism-e2e');
+  const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [runWithoutAsking, setRunWithoutAsking] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [skills, setSkills] = useState<string[]>([
@@ -161,6 +166,31 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     'playwright-e2e',
   ]);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    listWorkflows(currentWorkspaceRoot)
+      .then((listing) => {
+        if (!cancelled) setWorkflows(listing.workflows);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkflows([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, currentWorkspaceRoot]);
+
+  const chooseWorkflow = (id: string) => {
+    setWorkflowId(id);
+    if (id === 'prism-tdd') setTestStrategy('tdd');
+    if (id === 'prism-e2e') setTestStrategy('e2e_only');
+  };
+  const chooseStrategy = (value: TestStrategy) => {
+    setTestStrategy(value);
+    setWorkflowId(value === 'tdd' ? 'prism-tdd' : 'prism-e2e');
+  };
 
   useEffect(() => {
     if (open && initialConfig) {
@@ -414,7 +444,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         dag: activeDag,
         qa_required_commands: livePlan?.qa_required_commands ?? null,
         launch_config: livePlan?.launch_config ?? null,
-        test_strategy: testStrategy,
+        test_strategy: workflowId === 'prism-tdd' ? 'tdd' : 'e2e_only',
+        workflow: workflowId,
         run_without_asking: runWithoutAsking,
         e2e_vision_model: null,
         advisor_model: null,
@@ -740,6 +771,56 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               </Select>
             </Box>
 
+            <Box sx={cardSx} data-testid="wizard-workflow-card">
+              <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
+                How the work flows
+              </Typography>
+              <Typography sx={helpSx}>
+                The steps each piece of work goes through before it is accepted. You can change this
+                later in Settings.
+              </Typography>
+              <Select
+                size="small"
+                value={workflowId}
+                onChange={(e) => chooseWorkflow(String(e.target.value))}
+                data-testid="wizard-workflow-select"
+                sx={{ minWidth: 320, height: 30, fontSize: '13px', mt: 1 }}
+              >
+                {(workflows.length > 0
+                  ? workflows
+                  : [{ id: 'prism-e2e', name: 'PRISM end-to-end' } as WorkflowSummary]
+                ).map((w) => (
+                  <MenuItem
+                    key={w.id}
+                    value={w.id}
+                    data-testid={`wizard-workflow-option-${w.id}`}
+                    sx={{ fontSize: '13px' }}
+                  >
+                    {w.name}
+                    {w.id === 'prism-e2e' ? ' (default)' : ''}
+                  </MenuItem>
+                ))}
+              </Select>
+              {workflows.find((w) => w.id === workflowId) && (
+                <Box sx={{ mt: 1 }}>
+                  <Typography data-testid="wizard-workflow-description" sx={{ fontSize: '12px' }}>
+                    {workflows.find((w) => w.id === workflowId)?.description}
+                  </Typography>
+                  <Typography sx={helpSx}>
+                    Best for: {workflows.find((w) => w.id === workflowId)?.best_for}
+                  </Typography>
+                  <Box sx={{ mt: 1, maxWidth: 420 }}>
+                    <WorkflowDiagram
+                      workflow={workflows.find((w) => w.id === workflowId) as WorkflowSummary}
+                      tokens={tokens}
+                      testIdPrefix="wizard-workflow-diagram"
+                    />
+                  </Box>
+                </Box>
+              )}
+            </Box>
+
+            {(workflowId === 'prism-e2e' || workflowId === 'prism-tdd') && (
             <Box sx={cardSx} data-testid="wizard-test-strategy">
               <Typography sx={{ fontSize: '13px', fontWeight: 600, mb: 0.5 }}>
                 How should the work be checked?
@@ -767,7 +848,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     name="wizard-test-strategy"
                     data-testid={`wizard-test-strategy-${option.value}`}
                     checked={testStrategy === option.value}
-                    onChange={() => setTestStrategy(option.value)}
+                    onChange={() => chooseStrategy(option.value)}
                     style={{ marginTop: 3 }}
                   />
                   <span>
@@ -781,6 +862,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </label>
               ))}
             </Box>
+            )}
 
             <Box
               sx={{ ...cardSx, borderColor: runWithoutAsking ? '#dcdcaa' : tokens.border }}
@@ -922,6 +1004,16 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 Planned and reviewed by <strong>{planningModel}</strong> · Built by{' '}
                 <strong>{executionModel}</strong>
               </Typography>
+              {livePlan?.stats && (
+                <Typography data-testid="wizard-plan-structure" sx={{ fontSize: '13px', color: 'inherit' }}>
+                  {livePlan.stats.skeleton} skeleton · {livePlan.stats.component} component ·{' '}
+                  {livePlan.stats.integration} integration · {livePlan.stats.vertical} vertical ·
+                  critical path <strong>{livePlan.stats.critical_path}</strong> ·{' '}
+                  {livePlan.stats.waves} wave{livePlan.stats.waves === 1 ? '' : 's'} (widest{' '}
+                  {livePlan.stats.max_wave_width}, average{' '}
+                  {livePlan.stats.average_wave_width.toFixed(1)})
+                </Typography>
+              )}
               {livePlan ? (
                 <Typography data-testid="wizard-plan-stats" sx={{ fontSize: '13px', color: 'inherit' }}>
                   <strong>{activeDag.milestones.length}</strong> milestone

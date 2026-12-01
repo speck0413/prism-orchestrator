@@ -316,7 +316,10 @@ fn execute_launch_target(
     let message = if ok {
         format!("Launched {mode_label} ({git_ref}) via `{command_line}` — exit 0")
     } else {
-        format!("Launch {mode_label} ({git_ref}) failed (exit {exit_code:?}): {stderr}")
+        format!(
+            "Launch {mode_label} ({git_ref}) failed ({}): {stderr}",
+            crate::runner::exit_text(exit_code)
+        )
     };
 
     Ok(LaunchResult {

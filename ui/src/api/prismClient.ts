@@ -25,6 +25,10 @@ import type {
   RunState,
   StandupReviewConfig,
   StartRunResult,
+  StopRunResult,
+  ActiveStep,
+  RunControlStatus,
+  RunPhase,
   TicketDag,
   TicketRunState,
   WorkspaceActivity,
@@ -37,6 +41,10 @@ import type {
   Prerequisite,
   PrerequisiteStatus,
   WindowPrefs,
+  WorkflowApplyReport,
+  WorkflowListing,
+  WorkflowStep,
+  WorkflowSummary,
 } from '../types/prism';
 
 /** True inside the PRISM desktop app; false in the browser preview used by the Playwright suite. */
@@ -1520,6 +1528,7 @@ export async function startExecutionRun(
   const now = Math.floor(Date.now() / 1000);
   record.run_state.status = 'running';
   record.run_state.pause_requested = false;
+  record.run_state.stopped = false;
   record.run_state.max_parallel = Math.max(1, maxParallel);
   record.run_state.updated_at_epoch_secs = now;
 
@@ -1611,6 +1620,86 @@ export async function startExecutionRun(
     already_running: false,
     active_pid: null,
     message: 'Run started.',
+    state: structuredClone(record.run_state),
+  };
+}
+
+/** Phase, process and agents working of the workspace's run, whoever started it. */
+export async function getRunControlStatus(workspaceRoot?: string): Promise<RunControlStatus> {
+  if (isTauriRuntime()) {
+    return invoke<RunControlStatus>('get_run_control_status', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const run = record.run_state;
+  const working: ActiveStep[] = [];
+  if (run.status === 'running') {
+    for (const t of record.dag.tickets) {
+      if (t.status === 'in_progress' || t.status === 'in_qa') {
+        working.push({
+          ticket_id: t.id,
+          state_id: t.implementation_state,
+          agent: 'preview',
+          since_epoch_secs: run.updated_at_epoch_secs,
+        });
+      }
+    }
+  }
+  const phase: RunPhase =
+    run.status === 'running'
+      ? run.pause_requested
+        ? 'pausing'
+        : 'running'
+      : run.status === 'completed'
+        ? 'completed'
+        : run.status === 'blocked'
+          ? 'blocked'
+          : run.stopped
+            ? 'stopped'
+            : run.status === 'paused'
+              ? 'paused'
+              : 'not_started';
+  return {
+    phase,
+    pid: run.status === 'running' ? 1 : null,
+    pause_pending: phase === 'pausing',
+    working,
+    awaiting_human: [],
+    awaiting_approval: [],
+    blocked: [],
+    waiting_for_usage: [],
+    waiting_for_base: [],
+  };
+}
+
+/** Stop the active run now: agents are killed, the steps in flight are requeued. */
+export async function stopExecutionRun(workspaceRoot?: string): Promise<StopRunResult> {
+  if (isTauriRuntime()) {
+    return invoke<StopRunResult>('stop_execution_run', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const interrupted: ActiveStep[] = record.dag.tickets
+    .filter((t) => t.status === 'in_progress' || t.status === 'in_qa')
+    .map((t) => ({
+      ticket_id: t.id,
+      state_id: t.implementation_state,
+      agent: 'preview',
+      since_epoch_secs: record.run_state.updated_at_epoch_secs,
+    }));
+  record.run_state.status = 'paused';
+  record.run_state.stopped = true;
+  record.run_state.pause_requested = false;
+  record.run_state.updated_at_epoch_secs = Math.floor(Date.now() / 1000);
+  return {
+    stopped: true,
+    interrupted,
+    message:
+      interrupted.length === 0
+        ? 'The run was stopped. No agent step was in flight.'
+        : `The run was stopped. Interrupted: ${interrupted.map((i) => i.ticket_id).join(', ')}. Each is redone when you resume.`,
     state: structuredClone(record.run_state),
   };
 }
@@ -2197,4 +2286,250 @@ export async function generateProjectPlan(
       },
     ],
   };
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Workflow templates
+// ---------------------------------------------------------------------------------------------
+
+const previewStep = (
+  id: string,
+  label: string,
+  kind: WorkflowStep['kind'],
+  failure: string,
+  extra: Partial<WorkflowStep> = {},
+): WorkflowStep => ({
+  id,
+  label,
+  kind,
+  role: kind === 'agent' ? id : null,
+  milestone: false,
+  repair: false,
+  on_fail: null,
+  max_rounds: null,
+  on_exhausted: null,
+  failure,
+  ...extra,
+});
+
+/** Browser preview only: a few of the factory templates so Settings and the wizard can be tried. */
+const PREVIEW_WORKFLOWS: WorkflowSummary[] = [
+  {
+    id: 'prism-e2e',
+    name: 'PRISM end-to-end',
+    description:
+      'Implement the slice with end-to-end tests, gate it with QA, then verify the whole milestone end to end.',
+    best_for: 'Most projects: thin slices proven through the real user-facing surface.',
+    source_title: 'PRISM default flow',
+    source_url: '',
+    attribution_note: "PRISM's own default flow. Nothing is taken from an outside source.",
+    origin: 'factory',
+    status: 'factory',
+    steps: [
+      previewStep('implement', 'Implement + E2E tests', 'agent', 'On failure: the planner is asked'),
+      previewStep('perform_qa', 'QA (E2E coverage + red-team)', 'agent', 'On failure: back to Implement + E2E tests; after 3 failed round(s): the planner re-scopes the ticket', { on_fail: 'Implement + E2E tests', max_rounds: 3, on_exhausted: 'planner' }),
+      previewStep('vision_e2e', 'Milestone E2E & Stable release', 'agent', 'On failure: fix tickets are added', { milestone: true }),
+    ],
+    parameters: [],
+    readme: '',
+  },
+  {
+    id: 'prism-tdd',
+    name: 'PRISM test-first',
+    description:
+      'A test author writes failing tests first, the implementer turns them green, QA gates, the milestone is verified end to end.',
+    best_for: 'Libraries and logic-heavy code where the contract can be written down as tests first.',
+    source_title: 'PRISM test-first flow',
+    source_url: '',
+    attribution_note: "PRISM's own test-first flow. Nothing is taken from an outside source.",
+    origin: 'factory',
+    status: 'factory',
+    steps: [
+      previewStep('make_it_red', 'Make it red (TDD)', 'agent', 'On failure: the planner is asked'),
+      previewStep('make_it_green', 'Make it green', 'agent', 'On failure: back to Make it red (TDD)', { on_fail: 'Make it red (TDD)' }),
+      previewStep('perform_qa', 'Perform QA', 'agent', 'On failure: back to Make it green', { on_fail: 'Make it green' }),
+      previewStep('vision_e2e', 'Vision E2E & Stable release', 'agent', 'On failure: fix tickets are added', { milestone: true }),
+    ],
+    parameters: [],
+    readme: '',
+  },
+  {
+    id: 'stripe-minions',
+    name: 'Stripe Minions (one-shot, then CI)',
+    description:
+      'One agent run per slice, then deterministic lint and CI with at most two repair rounds, then a person reviews.',
+    best_for: 'Teams with fast linters and a reliable CI, where most slices should land from a single agent run.',
+    source_title: "Minions: Stripe's one-shot, end-to-end coding agents (parts 1 and 2)",
+    source_url: 'https://stripe.dev/blog/minions-stripes-one-shot-end-to-end-coding-agents',
+    attribution_note:
+      'Taken from the source: one agent run, then deterministic lint and CI, a CI repair agent, at most two CI rounds, a person reviews. Adapted for PRISM: lint and CI are local commands; the human review is an approval gate.',
+    origin: 'factory',
+    status: 'factory',
+    steps: [
+      previewStep('implement', 'Implement (one shot)', 'agent', 'On failure: the planner is asked'),
+      previewStep('lint', 'Lint', 'commands', 'On failure: back to Implement (one shot)', { on_fail: 'Implement (one shot)' }),
+      previewStep('ci', 'CI', 'commands', 'On failure: back to Fix CI; after 2 failed round(s): a person decides', { on_fail: 'Fix CI', max_rounds: 2, on_exhausted: 'human' }),
+      previewStep('fix_ci', 'Fix CI', 'agent', 'Repair step: runs only when CI fails, then back to CI', { repair: true }),
+      previewStep('review', 'Human review', 'human_gate', 'Rejected: back to Implement (one shot)', { on_fail: 'Implement (one shot)' }),
+    ],
+    parameters: [
+      { name: 'lint_commands', kind: 'commands', description: 'Fast deterministic checks run right after the agent.', optional: false, default: [] },
+      { name: 'ci_commands', kind: 'commands', description: 'What stands in for CI.', optional: false, default: [] },
+    ],
+    readme: '',
+  },
+  {
+    id: 'spec-driven',
+    name: 'Spec-driven (Spec Kit)',
+    description:
+      'Plan the slice from the spec, a person approves the plan, implement, check the code against the spec, then QA.',
+    best_for: 'Work where getting the requirements right matters more than speed.',
+    source_title: 'GitHub Spec Kit',
+    source_url: 'https://github.com/github/spec-kit',
+    attribution_note:
+      'Taken from the source: the spec is the source of truth, a plan is reviewed before implementation, the result is checked against the spec. Adapted for PRISM: the plan is written per slice so the gate has something to approve.',
+    origin: 'factory',
+    status: 'factory',
+    steps: [
+      previewStep('plan', 'Plan the slice', 'agent', 'On failure: the planner is asked'),
+      previewStep('approve_plan', 'Approve the plan', 'human_gate', 'Rejected: back to Plan the slice', { on_fail: 'Plan the slice' }),
+      previewStep('implement', 'Implement the plan', 'agent', 'On failure: back to Plan the slice'),
+      previewStep('converge', 'Check code against spec', 'agent', 'On failure: back to Implement the plan; after 3 failed round(s): the planner re-scopes the ticket', { on_fail: 'Implement the plan', max_rounds: 3, on_exhausted: 'planner' }),
+      previewStep('perform_qa', 'QA', 'agent', 'On failure: back to Implement the plan', { on_fail: 'Implement the plan' }),
+    ],
+    parameters: [
+      { name: 'gate_commands', kind: 'commands', description: 'Commands QA must see pass.', optional: true, default: [] },
+    ],
+    readme: '',
+  },
+];
+const previewUserWorkflows: WorkflowSummary[] = [];
+const previewWorkflowState = { applied: 'prism-e2e' as string | null };
+
+function previewWorkflowRunActive(workspaceRoot?: string): boolean {
+  try {
+    return getBrowserWorkspace(workspaceRoot).run_state.status === 'running';
+  } catch {
+    return false;
+  }
+}
+
+/** Every workflow template, which one the project uses, and whether a run blocks changes. */
+export async function listWorkflows(workspaceRoot?: string): Promise<WorkflowListing> {
+  if (isTauriRuntime()) {
+    return invoke<WorkflowListing>('list_workflows', { workspaceRoot: workspaceRoot ?? null });
+  }
+  return {
+    workflows: [...previewUserWorkflows, ...PREVIEW_WORKFLOWS].map((w) => structuredClone(w)),
+    applied: previewWorkflowState.applied,
+    run_active: previewWorkflowRunActive(workspaceRoot),
+    default_id: 'prism-e2e',
+  };
+}
+
+export async function applyWorkflow(
+  id: string,
+  params: Record<string, string[]> = {},
+  workspaceRoot?: string,
+): Promise<WorkflowApplyReport> {
+  if (isTauriRuntime()) {
+    return invoke<WorkflowApplyReport>('apply_workflow', {
+      id,
+      params,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  if (previewWorkflowRunActive(workspaceRoot)) {
+    throw new Error('A run is active; stop it before changing the workflow.');
+  }
+  const found = [...previewUserWorkflows, ...PREVIEW_WORKFLOWS].find((w) => w.id === id);
+  if (!found) throw new Error(`no workflow \`${id}\``);
+  previewWorkflowState.applied = id;
+  return {
+    id,
+    backup: '.prism/workflows/backup-preview.toml',
+    agents_written: [],
+    agents_kept: [],
+    states: found.steps.map((s) => s.id),
+    values: params,
+  };
+}
+
+/** Save the project's current flow as a template; returns its id. */
+export async function saveWorkflow(
+  name: string,
+  description: string,
+  inWorkspace: boolean,
+  workspaceRoot?: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('save_workflow', {
+      name,
+      description,
+      inWorkspace,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  if (!name.trim()) throw new Error('A template needs a name.');
+  const id = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const current = [...previewUserWorkflows, ...PREVIEW_WORKFLOWS].find(
+    (w) => w.id === previewWorkflowState.applied,
+  );
+  if ([...previewUserWorkflows, ...PREVIEW_WORKFLOWS].some((w) => w.id === id && w.origin !== 'factory')) {
+    throw new Error(`${id} already exists; choose another name.`);
+  }
+  previewUserWorkflows.push({
+    ...structuredClone(current ?? PREVIEW_WORKFLOWS[0]),
+    id,
+    name: name.trim(),
+    description: description.trim() || `Saved from the current flow.`,
+    source_title: 'Saved from a PRISM workspace',
+    source_url: '',
+    origin: inWorkspace ? 'workspace' : 'user',
+    status: inWorkspace ? 'custom' : 'user',
+  });
+  return id;
+}
+
+export async function exportWorkflow(
+  id: string,
+  dest: string,
+  workspaceRoot?: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('export_workflow', { id, dest, workspaceRoot: workspaceRoot ?? null });
+  }
+  return dest.trim() || `~/Downloads/${id}.zip`;
+}
+
+export async function importWorkflow(
+  path: string,
+  inWorkspace: boolean,
+  workspaceRoot?: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('import_workflow', {
+      path,
+      inWorkspace,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  if (!path.trim()) throw new Error('Enter the path of a template folder or .zip file.');
+  const id = 'imported-flow';
+  if (previewUserWorkflows.some((w) => w.id === id)) {
+    throw new Error(`${id} already exists; remove it first.`);
+  }
+  previewUserWorkflows.push({
+    ...structuredClone(PREVIEW_WORKFLOWS[2]),
+    id,
+    name: 'Imported flow',
+    origin: inWorkspace ? 'workspace' : 'user',
+    status: inWorkspace ? 'custom' : 'user',
+  });
+  return id;
 }

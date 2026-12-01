@@ -55,6 +55,10 @@ default_execution_model = "claude-haiku"
 # Trigger deeper due diligence & module deconstruction on broad prompts (e.g., "clone Microsoft Office").
 generic_prompt_due_diligence = true
 
+# A plan of 20 or more slices whose longest dependency chain exceeds this share of the slices is
+# sent back to the planner to restructure (components in parallel, integration in batches).
+max_critical_path_ratio = 0.4
+
 # Automatically injected when a UI project does not specify a visual style.
 ui_default_profile = "facet-mui-vscode-dense"
 
@@ -130,6 +134,22 @@ max_qa_rounds = 3
 # amend, split, add fix tickets). After this many interventions, or when the planner asks for one,
 # the subject is left for a human. 0 disables the planner.
 max_replans_per_subject = 3
+# A ticket created by a planner split or add_tickets starts with this many interventions of its own
+# (at least 1, at most max_replans_per_subject), not with what its parent used up. The planner's
+# interventions for one original ticket and everything split from it are capped by
+# max_replans_per_lineage; past it the ticket waits for a human (a human resolving one resets it).
+# max_replans_after_split = 2
+# max_replans_per_lineage = 6
+# Gate lint over the end-to-end test files: PRISM itself scans them at the merge gate and a match
+# fails the gate (the tests drive a fake of the app, not the real app). The scaffold's list is
+# added to this one. Globs default to the plan's `conventions.e2e_test_globs`, else the paths in
+# `conventions.test_location` (component-harness locations are exempt).
+# e2e_forbidden_patterns = ["__TAURI_INTERNALS__", "mockIPC", "window.__TAURI__ =", "vi.mock('@tauri-apps", "fake backend"]
+# e2e_test_globs = ["e2e/app/**"]
+# Real-app smoke at every milestone: a command that launches the built app and writes a screenshot
+# to {screenshot} (= .prism/state/milestones/<id>/app.png). PRISM fails the milestone when the
+# image is missing or blank. Overrides the plan's `conventions.app_smoke` (the scaffold's).
+# app_smoke = "sh scripts/app-smoke.sh {screenshot}"
 # Optional spend cap per agent dispatch (Claude Code `--max-budget-usd`). A dispatch stopped by it
 # escalates with kind "budget_exceeded" (planner-resolvable, like the step cap).
 # max_budget_usd_per_dispatch = 5.0
@@ -157,6 +177,10 @@ resume_max_context_tokens = 150000
 # Longest total wait for one pair (seconds, default 48h). Past it the waiting tickets block for a
 # human with kind "harness_unavailable". 0 = never wait.
 # max_usage_wait_secs = 172800
+# When everything left waits for a person (a blocked ticket, work to do or submit, a gate), the run
+# stays alive and carries on as soon as their answer (resolve, submit, approve, assign) arrives. After
+# this many seconds (default 24h) it ends as blocked. 0 = end at once.
+# max_human_wait_secs = 86400
 # The moment a dispatch hits a usage limit its raw output is saved under
 # .prism/state/limit-captures/. With this set, one tiny prompt is also sent through this pair and
 # the capture records whether it has a separate or a shared allowance.
@@ -178,6 +202,14 @@ resume_max_context_tokens = 150000
 # harness = "claude"
 # model = "claude-haiku-5-5"
 # fallback = { harness = "opencode", model = "claude-agent/claude-haiku-5-5" }   # or: fallback = "none"
+#
+# Optional [roles.skeleton] gives the implement step of skeleton slices (the foundation everything
+# else builds on) its own agent, typically the strongest model; [roles.integrate] does the same for
+# integration slices. Skeleton slices never run on a fallback agent unless their role (skeleton, or
+# implement without a [roles.skeleton]) names a `fallback` explicitly: they wait for usage instead.
+#
+# [roles.skeleton]
+# model = "claude-opus-5"
 #
 # [[fallbacks]] is a flat one-to-one table used by every role without its own `fallback`. A
 # fallback may have its own row (a chain); cycles are rejected by `prism validate`. `to = "none"`,

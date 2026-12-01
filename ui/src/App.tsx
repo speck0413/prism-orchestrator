@@ -34,6 +34,8 @@ import {
   openWorkspace,
   overrideTicketModel,
   pauseExecutionRun,
+  stopExecutionRun,
+  getRunControlStatus,
   postBoardComment,
   queueTicketFeedback,
   readWorkspaceFile,
@@ -63,6 +65,7 @@ import type {
   PlanningChatResponse,
   PrismConfig,
   ReleaseMilestone,
+  RunControlStatus,
   RunState,
   StandupReviewConfig,
   ThemeMode,
@@ -98,6 +101,7 @@ import { SettingsView } from './components/SettingsView';
 import { EngineeringDrawer } from './components/EngineeringDrawer';
 import { CodeEditorView } from './components/CodeEditorView';
 import { BoardView } from './components/BoardView';
+import { RunControls } from './components/RunControls';
 import { RunStatusBanner } from './components/RunStatusBanner';
 import { UsagePanel } from './components/UsagePanel';
 import { costUsd, formatCost, formatTokens, sumUsage, totalTokens } from './utils/format';
@@ -122,6 +126,7 @@ export const App: React.FC = () => {
   const [requestNotice, setRequestNotice] = useState<string | null>(null);
   // True from pressing Run until the runner shows up (or fails to).
   const [runStarting, setRunStarting] = useState<boolean>(false);
+  const [controlStatus, setControlStatus] = useState<RunControlStatus | null>(null);
   const [launchingApp, setLaunchingApp] = useState<boolean>(false);
   const [lastLaunchResult, setLastLaunchResult] = useState<LaunchResult | null>(
     null,
@@ -483,6 +488,39 @@ export const App: React.FC = () => {
     }
   }, [snapshot?.workspace_root]);
 
+  /** Stop now (after the confirmation dialog): agents die, steps in flight are requeued. */
+  const handleStopRun = useCallback(async () => {
+    try {
+      const result = await stopExecutionRun(snapshot?.workspace_root);
+      setRunState(result.state);
+      setRequestNotice(result.message);
+      setRunStarting(false);
+      setError(null);
+      const root = snapshot?.workspace_root;
+      const [snap, status] = await Promise.all([
+        loadDagWorkspace(undefined, root).catch(() => null),
+        getRunControlStatus(root).catch(() => null),
+      ]);
+      if (snap) setSnapshot(snap);
+      if (status) setControlStatus(status);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [snapshot?.workspace_root]);
+
+  // The run's phase and who is working, for runs started here and from the `prism` command.
+  useEffect(() => {
+    const root = snapshot?.workspace_root;
+    if (!root) return;
+    let cancelled = false;
+    void getRunControlStatus(root)
+      .then((next) => !cancelled && setControlStatus(next))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot?.workspace_root, runState, activity]);
+
   const handlePauseRun = useCallback(async () => {
     try {
       await afterControl(await pauseExecutionRun(snapshot?.workspace_root));
@@ -692,12 +730,6 @@ export const App: React.FC = () => {
     return `${formatCost(costUsd(total))} · ${formatTokens(tokensUsed)} tokens`;
   }, [activity]);
 
-  // What the Run group shows: a pause that was only requested is not a pause yet.
-  const displayRunStatus =
-    runActive && runState?.status !== 'running'
-      ? 'running'
-      : (runState?.status ?? 'idle');
-
   const activeFileContent = useMemo(() => {
     if (!activeTab.startsWith('file:')) return null;
     const relPath = activeTab.slice('file:'.length);
@@ -748,17 +780,12 @@ export const App: React.FC = () => {
           activeTab={activeTab}
           sidePanelOpen={sidePanelOpen}
           hasSelection={selectedTicket !== null}
-          runStatus={displayRunStatus}
-          pauseRequested={runActive && (runState?.pause_requested ?? false)}
           onReloadDag={() => void refreshWorkspace()}
           onToggleSidePanel={() => setSidePanelOpen((prev) => !prev)}
           onSelectTab={handleSelectTab}
           onOpenPalette={() => setPaletteOpen(true)}
           onToggleTheme={handleToggleTheme}
           onClearSelection={() => setSelectedTicketId(null)}
-          onStartExecution={() => void handleStartOrResumeRun()}
-          onPauseExecution={() => void handlePauseRun()}
-          onResumeExecution={() => void handleStartOrResumeRun()}
         />
 
         {/* Middle Body: Activity Bar (44px) + Side Panel (232-252px) + Main Content (+ Optional Drawer) + On-Demand Inspector */}
@@ -864,6 +891,16 @@ export const App: React.FC = () => {
                     Dismiss
                   </Button>
                 </Box>
+              )}
+
+              {snapshot && !settingsOpen && !homeHubOpen && (
+                <RunControls
+                  tokens={tokens}
+                  status={controlStatus}
+                  onPause={() => void handlePauseRun()}
+                  onStop={handleStopRun}
+                  onResume={() => void handleStartOrResumeRun()}
+                />
               )}
 
               {snapshot && !settingsOpen && !homeHubOpen && (

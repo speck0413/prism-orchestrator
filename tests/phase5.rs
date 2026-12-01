@@ -168,6 +168,7 @@ impl HarnessAdapter for TextHarness {
             stdout: format!("{text}\n{{\"signal\":\"advance\",\"summary\":\"ok\"}}"),
             stderr: String::new(),
             signal: AgentSignal::Advance {
+                setup_commands_add: Vec::new(),
                 target_state: None,
                 summary: "ok".into(),
                 notes: None,
@@ -374,6 +375,7 @@ fn with_every_template_a_sentinel_no_dispatch_kind_carries_text_from_rust() {
                 Ok(AgentSignal::Blocked {
                     reason: "ask".into(),
                     notes: None,
+                    kind: None,
                 })
             }),
         ));
@@ -490,6 +492,7 @@ struct Red;
 impl prism_core::CommandRunner for Red {
     fn run_command(&self, command: &str, _dir: &Path) -> prism_core::CommandExecutionLog {
         prism_core::CommandExecutionLog {
+            timed_out_after_secs: None,
             command: command.to_string(),
             exit_code: Some(1),
             success: false,
@@ -894,7 +897,8 @@ fn the_planner_guidance_files_are_project_neutral_and_carry_the_owners_rules() {
     for needle in [
         "ONE user-visible capability",
         "At most 3 acceptance criteria",
-        "walking skeleton",
+        "skeleton",
+        "Choosing the structure",
         "source root",
         "never install system packages",
     ] {
@@ -1495,6 +1499,53 @@ fn a_failing_setup_command_blocks_the_ticket_before_any_agent_is_dispatched() {
         "{}",
         esc.reason
     );
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_skeleton_slice_runs_no_setup_commands_because_it_creates_the_manifests() {
+    let repo = init_workspace(
+        "setup-skeleton",
+        &Cfg::default(),
+        "implement",
+        &[("T01", &[])],
+        None,
+    );
+    patch_dag(&repo, |dag| {
+        dag["setup_commands"] = serde_json::json!(["install-deps"]);
+        dag["tickets"][0]["kind"] = serde_json::json!("skeleton");
+    });
+    let harness = FakeHarness::always_advance("opencode");
+    let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = ran.clone();
+    let state = run_orchestrator(
+        &repo,
+        &opts(1),
+        &harness,
+        &FakeCommands::new(Box::new(move |cmd, _| {
+            seen.lock().unwrap().push(cmd.to_string());
+            // The setup command would fail: the skeleton has not created the manifest yet.
+            if cmd == "install-deps" {
+                3
+            } else {
+                0
+            }
+        })),
+    )
+    .unwrap();
+    assert!(
+        !harness.dispatches().is_empty(),
+        "the skeleton was dispatched"
+    );
+    assert!(
+        !ran.lock().unwrap().iter().any(|c| c == "install-deps"),
+        "setup ran for a skeleton slice: {:?}",
+        ran.lock().unwrap()
+    );
+    assert!(state.tickets["T01"]
+        .escalation
+        .as_ref()
+        .is_none_or(|e| e.kind != "setup_failed"));
     let _ = fs::remove_dir_all(&repo);
 }
 

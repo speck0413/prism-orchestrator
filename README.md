@@ -22,6 +22,22 @@ supported. It ships as a Rust CLI (`prism`) and a Tauri desktop app (`prism-desk
 - **Real accounting**: per-dispatch tokens and cost by model, role and tool, plus a configuration
   fingerprint of the prompts, tools and workflow each dispatch used.
 
+## Controlling a run
+Works the same for a run started from a terminal and from the desktop app (same workspace):
+
+- `prism pause`: finish the agent steps in progress, then pause. `prism stop`: stop now; agents are
+  killed, interrupted steps are requeued and redone (in the same agent session where possible) on the
+  next run, and `prism stop` prints what was interrupted. `prism resume [--max-parallel n]` starts a run
+  and refuses while one is active.
+- `prism status` shows the run state, the active process, the agents working (ticket and step) and
+  what waits (a human, usage, a pending pause). `prism ticket resolve <id> --note <text> [--state <id>]`
+  unblocks a blocked ticket (through the run's inbox while a run is active).
+- The desktop app shows the same as a status line with labelled **Pause (after current steps)**,
+  **Stop now** (asks first) and **Resume** buttons.
+- Agents get a private scratch folder, `$PRISM_SCRATCH` (under `.prism/state/scratch/<ticket>/`), for
+  temporary files and logs. `[roles.skeleton]` in `prism.config.toml` may name a stronger agent for
+  skeleton slices, which never use a fallback agent unless that role names one.
+
 ## Build
 See [docs/BUILD.md](docs/BUILD.md). In short:
 

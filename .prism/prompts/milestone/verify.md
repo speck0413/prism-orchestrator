@@ -14,6 +14,8 @@ intent_and_context:
 task:
 - Verify milestone {{milestone.id}}: tickets {{required_tickets}}, as your role describes.
 - Inspect {{#if spec_path}}`{{spec_path}}`, {{/if}}`.prism/tickets-dag.json` and this checkout; run the build and tests, then launch and exercise the real application through its user-facing surface (browser/visual verification where it has a UI) to confirm real functionality, not stubs or mockups.
+- Question the harness: read the end-to-end tests and confirm, with evidence (the file and the line that starts the app, what the test talks to), that they drive the real built application and not a fake of its backend or a browser page with stubbed native calls. If they do not, `regress` with a reason that starts with `declared deviation:` and names the tests, the fake and the ticket that asked for the real thing; do not `advance` because the fake passes.
+- Verified means you saw the real window or page of the real product. State in your summary what you saw there; if you could not run the real product, `regress` or `blocked`, never `advance`.
 - Checkout: a temporary detached checkout of the integration branch at commit {{commit_sha}}, exactly the commit tagged if you pass.
 {{#if required_commands}}
 - Gate PRISM executes in this checkout (`advance` is accepted only if it passes): `{{required_commands}}`
@@ -26,4 +28,4 @@ output_format:
 End your final response with ONE single-line JSON AgentSignal on its own line, nothing after it.
 - Pass: {"signal": "advance", "summary": "verified flows, tests and visual checks"}
 - Fail: {"signal": "regress", "reason": "specific, actionable defects"}
-- Cannot verify at all (needs something only a person can provide): {"signal": "blocked", "reason": "what is missing"}
+- Cannot verify at all (needs something only a person can provide): {"signal": "blocked", "kind": "environment", "reason": "what is missing"}

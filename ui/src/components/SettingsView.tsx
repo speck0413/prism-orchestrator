@@ -23,6 +23,7 @@ import { computeEffectiveModelPool } from '../api/prismClient';
 import { AutomationSettingsSection } from './AutomationSettingsSection';
 import { AgentsSettingsSection } from './AgentsSettingsSection';
 import { PromptFilesSection } from './PromptFilesSection';
+import { WorkflowSettingsSection } from './WorkflowSettingsSection';
 import { StateStepOptions } from './StateStepOptions';
 import { WindowSettingsSection } from './WindowSettingsSection';
 import type { FacetTokens } from '../theme/facetTheme';
@@ -919,6 +920,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </Box>
 
         <WindowSettingsSection tokens={tokens} sectionSx={sectionCardSx} />
+
+        <WorkflowSettingsSection
+          tokens={tokens}
+          workspaceRoot={workspaceRoot}
+          sectionSx={sectionCardSx}
+        />
 
         <PromptFilesSection
           tokens={tokens}

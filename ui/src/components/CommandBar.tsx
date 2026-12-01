@@ -8,29 +8,20 @@ import GridOnOutlinedIcon from '@mui/icons-material/GridOnOutlined';
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import ContrastOutlinedIcon from '@mui/icons-material/ContrastOutlined';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import PlayArrowOutlinedIcon from '@mui/icons-material/PlayArrowOutlined';
-import PauseOutlinedIcon from '@mui/icons-material/PauseOutlined';
-import ReplayOutlinedIcon from '@mui/icons-material/ReplayOutlined';
 import type { FacetTokens } from '../theme/facetTheme';
-import type { RunStatus, ViewTabId } from '../types/prism';
+import type { ViewTabId } from '../types/prism';
 
 interface CommandBarProps {
   tokens: FacetTokens;
   activeTab: ViewTabId;
   sidePanelOpen: boolean;
   hasSelection: boolean;
-  runStatus?: RunStatus;
-  /** A pause was asked of the active run and has not taken effect yet. */
-  pauseRequested?: boolean;
   onReloadDag: () => void;
   onToggleSidePanel: () => void;
   onSelectTab: (tab: ViewTabId) => void;
   onOpenPalette: () => void;
   onToggleTheme: () => void;
   onClearSelection: () => void;
-  onStartExecution?: () => void;
-  onPauseExecution?: () => void;
-  onResumeExecution?: () => void;
 }
 
 interface CommandGroupProps {
@@ -77,17 +68,12 @@ export const CommandBar: React.FC<CommandBarProps> = ({
   activeTab,
   sidePanelOpen,
   hasSelection,
-  runStatus = 'idle',
-  pauseRequested = false,
   onReloadDag,
   onToggleSidePanel,
   onSelectTab,
   onOpenPalette,
   onToggleTheme,
   onClearSelection,
-  onStartExecution,
-  onPauseExecution,
-  onResumeExecution,
 }) => {
   const iconBtnSx = (active = false) => ({
     width: 28,
@@ -200,57 +186,6 @@ export const CommandBar: React.FC<CommandBarProps> = ({
               sx={iconBtnSx(hasSelection)}
             >
               <InfoOutlinedIcon sx={{ fontSize: 16 }} />
-            </IconButton>
-          </span>
-        </Tooltip>
-      </CommandGroup>
-
-      <CommandGroup
-        label={pauseRequested ? 'Run · pause requested' : `Run · ${runStatus}`}
-        tokens={tokens}
-      >
-        <Tooltip title="Start parallel DAG execution run">
-          <span>
-            <IconButton
-              size="small"
-              aria-label="Start execution run"
-              data-testid="exec-run-btn"
-              disabled={runStatus === 'running' || !onStartExecution}
-              onClick={onStartExecution}
-              sx={iconBtnSx(runStatus === 'running')}
-            >
-              <PlayArrowOutlinedIcon sx={{ fontSize: 16 }} />
-            </IconButton>
-          </span>
-        </Tooltip>
-        <Tooltip title="Pause active execution run cleanly">
-          <span>
-            <IconButton
-              size="small"
-              aria-label="Pause execution run"
-              data-testid="exec-pause-btn"
-              disabled={runStatus !== 'running' || pauseRequested || !onPauseExecution}
-              onClick={onPauseExecution}
-              sx={iconBtnSx(runStatus === 'paused')}
-            >
-              <PauseOutlinedIcon sx={{ fontSize: 16 }} />
-            </IconButton>
-          </span>
-        </Tooltip>
-        <Tooltip title="Resume execution from persisted run-state.json">
-          <span>
-            <IconButton
-              size="small"
-              aria-label="Resume execution run"
-              data-testid="exec-resume-btn"
-              disabled={
-                (runStatus !== 'paused' && runStatus !== 'blocked') ||
-                !onResumeExecution
-              }
-              onClick={onResumeExecution}
-              sx={iconBtnSx(false)}
-            >
-              <ReplayOutlinedIcon sx={{ fontSize: 16 }} />
             </IconButton>
           </span>
         </Tooltip>

@@ -21,8 +21,8 @@ use crate::agents::{
 use crate::config::AgentPair;
 use crate::config::{PrismConfig, RunnerConfig, SingleStateMachineConfig};
 use crate::dag::{
-    Assignee, Conventions, DagError, ModelAssignment, Prerequisite, ReleaseMilestone, Ticket,
-    TicketDag, TicketStatus,
+    Assignee, Conventions, DagError, ModelAssignment, PlanStats, Prerequisite, ReleaseMilestone,
+    ScaffoldChoice, Ticket, TicketDag, TicketKind, TicketStatus,
 };
 use crate::harness::{HarnessAdapter, HarnessInvocation, TokenUsage};
 use crate::launcher::{LaunchConfig, LAUNCH_CONFIG_REL_PATH};
@@ -176,7 +176,7 @@ pub struct LintFinding {
     /// `too_many_acceptance_criteria` | `no_acceptance_criteria` | `no_owned_paths` |
     /// `overlapping_owned_paths` | `milestone_too_large` | `missing_gate_commands` |
     /// `missing_launch_commands` | `missing_stack_justification` | `unknown_dependency` |
-    /// `dependency_cycle` | `unknown_layer` | `not_vertical` | `unknown_milestone` | `no_slices` |
+    /// `dependency_cycle` | `unknown_layer` | `single_layer` | `not_vertical` (a preference) | `unknown_milestone` | `no_slices` |
     /// `repair_rejected` | `shared_file_not_owned` | `shared_file_unordered`
     pub code: String,
     /// A ticket ID, epic ID, milestone ID, or `plan`.
@@ -257,6 +257,12 @@ pub struct GeneratedPlan {
     pub prerequisites: Vec<Prerequisite>,
     #[serde(default)]
     pub conventions: Conventions,
+    /// Slice counts by kind and how wide the plan can run.
+    #[serde(default)]
+    pub stats: Option<PlanStats>,
+    /// The scaffold the plan starts from (also in `dag.scaffold`).
+    #[serde(default)]
+    pub scaffold: Option<ScaffoldChoice>,
 }
 
 #[derive(Debug, Error)]
@@ -351,6 +357,42 @@ struct Outline {
     milestones: Vec<OutlineMilestone>,
     #[serde(default)]
     epics: Vec<OutlineEpic>,
+    /// The scaffold the planner picked (or `none` with a reason).
+    #[serde(default, deserialize_with = "deserialize_scaffold")]
+    scaffold: Option<OutlineScaffold>,
+    /// The planner's choice after validation, with every parameter resolved (set by Rust).
+    #[serde(default)]
+    scaffold_choice: Option<ScaffoldChoice>,
+}
+
+/// The planner's scaffold pick: an id (or `none`), why, the parameter values and a justification
+/// for every convention it set differently from the scaffold's.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct OutlineScaffold {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    parameters: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    overrides: BTreeMap<String, String>,
+}
+
+/// `"scaffold": {...}` or just `"scaffold": "<id>"`; anything else is no choice.
+fn deserialize_scaffold<'de, D>(d: D) -> Result<Option<OutlineScaffold>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(match value {
+        serde_json::Value::String(id) => Some(OutlineScaffold {
+            id,
+            ..Default::default()
+        }),
+        serde_json::Value::Object(_) => serde_json::from_value(value).ok(),
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -379,6 +421,19 @@ struct SliceSpec {
     /// Prerequisite names this slice cannot be built without.
     #[serde(default)]
     requires: Vec<String>,
+    /// `skeleton` | `component` | `integration` | `vertical` (the default).
+    #[serde(default)]
+    kind: String,
+    /// For an integration slice: keys of the component slices of this area it wires in, or
+    /// `epic:<id>` for all components of another area.
+    #[serde(default)]
+    integrates: Vec<String>,
+}
+
+impl SliceSpec {
+    fn ticket_kind(&self) -> TicketKind {
+        TicketKind::from_word(&self.kind)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -404,8 +459,24 @@ struct MergePatchMilestone {
     tickets: Vec<String>,
 }
 
+/// Restructuring of one slice by the merge repair: each field present replaces the slice's own.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct MergePatchSlice {
+    ticket: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    owned_paths: Option<Vec<String>>,
+    #[serde(default)]
+    depends_on: Option<Vec<String>>,
+    #[serde(default)]
+    integrates: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 struct MergePatch {
+    #[serde(default)]
+    slices: Vec<MergePatchSlice>,
     #[serde(default)]
     add_dependencies: Vec<MergePatchDependency>,
     #[serde(default)]
@@ -505,8 +576,11 @@ pub fn render_outline_prompt(
     repair: Option<(&[LintFinding], &str)>,
 ) -> String {
     let (findings, previous) = repair.unwrap_or((&[], ""));
+    let registry = crate::scaffold::registry(&source.root);
     let data = brief_data(req)
         .set("planner_guidance", source.guidance.clone())
+        .rows("scaffolds", crate::scaffold::prompt_rows(&registry))
+        .flag("has_scaffolds", !registry.scaffolds.is_empty())
         .rows("findings", finding_rows(findings))
         .set("previous_json", previous);
     crate::prompts::render(&source.root, "plan/outline", &data)
@@ -582,6 +656,24 @@ fn render_epic_prompt(
         .set("area.scope", epic.scope.trim())
         .set("area.depends_on", epic.depends_on.join(", "))
         .flag("is_first", epic_index == 0)
+        .set(
+            "scaffold_id",
+            scaffold_value(source, outline, |_, s| s.spec.id.clone()),
+        )
+        .set(
+            "scaffold_name",
+            scaffold_value(source, outline, |_, s| s.spec.name.clone()),
+        )
+        .set(
+            "scaffold_guide",
+            scaffold_value(source, outline, rendered_guide),
+        )
+        .set(
+            "scaffold_registration",
+            scaffold_value(source, outline, |o, _| {
+                o.conventions.registration_points.join(", ")
+            }),
+        )
         .set("planner_guidance", source.guidance.clone())
         .rows("findings", finding_rows(findings))
         .set("previous_json", previous);
@@ -634,6 +726,7 @@ fn render_merge_repair_prompt(
                 .map(|t| {
                     crate::prompts::row([
                         ("id", t.id.clone()),
+                        ("kind", t.kind.as_str().to_string()),
                         (
                             "area",
                             epic_of
@@ -752,7 +845,7 @@ fn lint_criteria_and_paths(
             lint_text(
                 "too_many_acceptance_criteria",
                 &[
-                    ("a0", criteria.len().to_string()),
+                    ("count", criteria.len().to_string()),
                     (
                         "MAX_ACCEPTANCE_CRITERIA",
                         MAX_ACCEPTANCE_CRITERIA.to_string(),
@@ -783,6 +876,155 @@ pub fn lint_plan(
     dag: &TicketDag,
     gate_commands: &[String],
     paths_not_applicable: &HashSet<String>,
+) -> Vec<LintFinding> {
+    lint_plan_with(
+        dag,
+        gate_commands,
+        paths_not_applicable,
+        crate::config::DEFAULT_MAX_CRITICAL_PATH_RATIO,
+    )
+}
+
+/// Plans of at least this many slices are checked for how wide they can run.
+const PARALLELISM_MIN_SLICES: usize = 20;
+
+/// Whether the slice's own text or owned paths name the component's files.
+fn names_component(integration: &Ticket, component: &Ticket) -> bool {
+    component
+        .owned_paths
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .any(|p| {
+            integration.description.contains(p)
+                || integration.owned_paths.iter().any(|o| paths_overlap(o, p))
+        })
+}
+
+/// Structure lints: hot-spot files, integration slices, and how wide the plan can run.
+fn lint_structure(dag: &TicketDag, max_critical_path_ratio: f64, out: &mut Vec<LintFinding>) {
+    let structured = dag
+        .tickets
+        .iter()
+        .any(|t| t.kind != TicketKind::Vertical && t.kind != TicketKind::Skeleton)
+        || dag.tickets.len() >= PARALLELISM_MIN_SLICES;
+    if structured {
+        for file in dag
+            .conventions
+            .shared_files
+            .iter()
+            .map(|f| f.trim())
+            .filter(|f| !f.is_empty())
+        {
+            for t in &dag.tickets {
+                if matches!(t.kind, TicketKind::Skeleton | TicketKind::Integration) {
+                    continue;
+                }
+                if t.owned_paths.iter().any(|o| path_under(o, file)) {
+                    out.push(LintFinding::new(
+                        "shared_file_hot_spot",
+                        t.id.clone(),
+                        lint_text(
+                            "shared_file_hot_spot",
+                            &[
+                                ("path", file.to_string()),
+                                ("kind", t.kind.as_str().to_string()),
+                            ],
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    for t in dag
+        .tickets
+        .iter()
+        .filter(|t| t.kind == TicketKind::Integration)
+    {
+        let components: Vec<&Ticket> = if t.integrates.is_empty() {
+            dag.tickets
+                .iter()
+                .filter(|c| c.kind == TicketKind::Component && names_component(t, c))
+                .collect()
+        } else {
+            dag.tickets
+                .iter()
+                .filter(|c| t.integrates.contains(&c.id))
+                .collect()
+        };
+        for c in components {
+            if !depends_path(dag, &t.id, &c.id) {
+                out.push(LintFinding::new(
+                    "integration_missing_component",
+                    format!("{}+{}", t.id, c.id),
+                    lint_text(
+                        "integration_missing_component",
+                        &[("a", t.id.clone()), ("b", c.id.clone())],
+                    ),
+                ));
+            }
+        }
+    }
+    let n = dag.tickets.len();
+    if n < PARALLELISM_MIN_SLICES {
+        return;
+    }
+    let Some(stats) = dag.plan_stats() else {
+        return;
+    };
+    if stats.critical_path as f64 > max_critical_path_ratio * n as f64 {
+        out.push(LintFinding::new(
+            "critical_path_too_long",
+            "plan",
+            lint_text(
+                "critical_path_too_long",
+                &[
+                    ("path_len", stats.critical_path.to_string()),
+                    ("slice_count", n.to_string()),
+                    (
+                        "limit_percent",
+                        format!("{:.0}", max_critical_path_ratio * 100.0),
+                    ),
+                    ("wave_width", format!("{:.1}", stats.average_wave_width)),
+                ],
+            ),
+        ));
+    }
+    let skeletons: HashSet<&str> = dag
+        .tickets
+        .iter()
+        .filter(|t| t.kind == TicketKind::Skeleton)
+        .map(|t| t.id.as_str())
+        .collect();
+    let others: Vec<&Ticket> = dag
+        .tickets
+        .iter()
+        .filter(|t| t.kind != TicketKind::Skeleton)
+        .collect();
+    let only_skeleton_deps = others
+        .iter()
+        .all(|t| t.depends_on.iter().all(|d| skeletons.contains(d.as_str())));
+    let all_overlap = others.iter().all(|t| {
+        others
+            .iter()
+            .any(|o| o.id != t.id && first_overlap(&t.owned_paths, &o.owned_paths).is_some())
+    });
+    if only_skeleton_deps && all_overlap {
+        out.push(LintFinding::new(
+            "no_dependencies_overlapping",
+            "plan",
+            lint_text("no_dependencies_overlapping", &[("count", n.to_string())]),
+        ));
+    }
+}
+
+/// [`lint_plan`] with the longest dependency chain limited to `max_critical_path_ratio` of the
+/// slices (`[planning].max_critical_path_ratio`).
+pub fn lint_plan_with(
+    dag: &TicketDag,
+    gate_commands: &[String],
+    paths_not_applicable: &HashSet<String>,
+    max_critical_path_ratio: f64,
 ) -> Vec<LintFinding> {
     let mut out = Vec::new();
     if dag.tickets.iter().any(|t| !t.gate_commands.is_empty()) {
@@ -825,7 +1067,7 @@ pub fn lint_plan(
                                     ("b", b.to_string()),
                                     ("pa", pa.to_string()),
                                     (
-                                        "a0",
+                                        "more_paths",
                                         if pa == pb {
                                             String::new()
                                         } else {
@@ -841,7 +1083,11 @@ pub fn lint_plan(
             }
         }
     }
-    for ticket in &dag.tickets {
+    for ticket in dag
+        .tickets
+        .iter()
+        .filter(|t| t.kind != TicketKind::Component)
+    {
         let mut texts: Vec<&str> = vec![ticket.title.as_str(), ticket.description.as_str()];
         texts.extend(ticket.acceptance_criteria.iter().map(String::as_str));
         for file in unowned_shared_files(&dag.conventions, &texts, &ticket.owned_paths) {
@@ -883,6 +1129,7 @@ pub fn lint_plan(
             }
         }
     }
+    lint_structure(dag, max_critical_path_ratio, &mut out);
     for milestone in &dag.milestones {
         if milestone.required_tickets.len() > MAX_SLICES_PER_MILESTONE {
             out.push(LintFinding::new(
@@ -891,8 +1138,8 @@ pub fn lint_plan(
                 lint_text(
                     "milestone_too_large",
                     &[
-                        ("a0", milestone.id.to_string()),
-                        ("a1", milestone.required_tickets.len().to_string()),
+                        ("milestone_id", milestone.id.to_string()),
+                        ("count", milestone.required_tickets.len().to_string()),
                         (
                             "MAX_SLICES_PER_MILESTONE",
                             MAX_SLICES_PER_MILESTONE.to_string(),
@@ -912,8 +1159,357 @@ pub fn lint_plan(
     out
 }
 
-fn lint_outline(outline: &Outline) -> Vec<LintFinding> {
+// ---------------------------------------------------------------------------------------------
+// Scaffold choice
+// ---------------------------------------------------------------------------------------------
+
+/// The id of the scaffold the planner picked, if it picked one.
+fn chosen_scaffold_id(outline: &Outline) -> Option<&str> {
+    let id = outline.scaffold.as_ref()?.id.trim();
+    (!id.is_empty() && !id.eq_ignore_ascii_case("none")).then_some(id)
+}
+
+/// A value read from the resolved scaffold of `outline`, or empty text without one.
+fn scaffold_value(
+    source: &PromptSource,
+    outline: &Outline,
+    pick: impl Fn(&Outline, &crate::scaffold::Scaffold) -> String,
+) -> String {
+    let Some(choice) = &outline.scaffold_choice else {
+        return String::new();
+    };
+    crate::scaffold::load(&source.root, &choice.id)
+        .map(|s| pick(outline, &s))
+        .unwrap_or_default()
+}
+
+/// The scaffold's guide with the plan's parameters filled in.
+fn rendered_guide(outline: &Outline, scaffold: &crate::scaffold::Scaffold) -> String {
+    let Some(choice) = &outline.scaffold_choice else {
+        return String::new();
+    };
+    crate::scaffold::resolve_choice(scaffold, choice)
+        .and_then(|params| crate::scaffold::render_guide(scaffold, &params))
+        .map(|text| text.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The planner's parameter values with `project_name` and `areas` filled in from the request and
+/// the outline when the scaffold declares them and the planner left them out.
+fn scaffold_params(
+    outline: &Outline,
+    project_name: &str,
+    spec: &crate::scaffold::ScaffoldSpec,
+) -> BTreeMap<String, serde_json::Value> {
+    let mut params = outline
+        .scaffold
+        .as_ref()
+        .map(|s| s.parameters.clone())
+        .unwrap_or_default();
+    let declares = |name: &str, kind: &str| {
+        spec.parameters
+            .iter()
+            .any(|p| p.name == name && p.kind == kind)
+    };
+    if declares("project_name", "string") && !params.contains_key("project_name") {
+        params.insert(
+            "project_name".into(),
+            serde_json::Value::String(project_name.trim().to_string()),
+        );
+    }
+    if declares("areas", "list") && !params.contains_key("areas") {
+        let skip = usize::from(outline.epics.len() > 1);
+        let mut slugs = HashSet::new();
+        let areas: Vec<String> = outline
+            .epics
+            .iter()
+            .skip(skip)
+            .map(|e| {
+                let title = if e.title.trim().is_empty() {
+                    e.id.clone()
+                } else {
+                    e.title.trim().to_string()
+                };
+                if slugs.insert(crate::scaffold::slugify(&title)) {
+                    title
+                } else {
+                    format!("{title} {}", e.id)
+                }
+            })
+            .collect();
+        params.insert("areas".into(), serde_json::Value::from(areas));
+    }
+    params
+}
+
+fn justified(outline: &Outline, key: &str) -> bool {
+    outline
+        .scaffold
+        .as_ref()
+        .and_then(|s| s.overrides.get(key))
+        .is_some_and(|reason| !reason.trim().is_empty())
+}
+
+/// What the planner set differently from the scaffold, without saying why: `(key, what)`.
+fn scaffold_conflicts(
+    outline: &Outline,
+    defaults: &crate::scaffold::PlanDefaults,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
+    let scalars = [
+        (
+            "conventions.module_naming",
+            outline.conventions.module_naming.trim(),
+            defaults.conventions.module_naming.trim(),
+        ),
+        (
+            "conventions.test_location",
+            outline.conventions.test_location.trim(),
+            defaults.conventions.test_location.trim(),
+        ),
+        (
+            "conventions.test_naming",
+            outline.conventions.test_naming.trim(),
+            defaults.conventions.test_naming.trim(),
+        ),
+    ];
+    for (key, planner, scaffold) in scalars {
+        if !planner.is_empty()
+            && !scaffold.is_empty()
+            && planner != scaffold
+            && !justified(outline, key)
+        {
+            out.push((
+                key.to_string(),
+                format!("`{planner}` where the scaffold says `{scaffold}`"),
+            ));
+        }
+    }
+    if let (Some(planner), Some(scaffold)) = (&outline.launch_config, &defaults.launch) {
+        if planner != scaffold && !justified(outline, "launch_config") {
+            out.push((
+                "launch_config".into(),
+                "a launch configuration that differs from the scaffold's".into(),
+            ));
+        }
+    }
+    out
+}
+
+/// Resolve the planner's scaffold pick against the workspace's scaffolds.
+fn resolve_scaffold(
+    outline: &Outline,
+    root: &Path,
+    project_name: &str,
+) -> Result<
+    (
+        crate::scaffold::Scaffold,
+        crate::scaffold::Resolved,
+        crate::scaffold::PlanDefaults,
+    ),
+    Vec<String>,
+> {
+    let id = chosen_scaffold_id(outline).unwrap_or_default();
+    let scaffold = crate::scaffold::load(root, id).map_err(|e| vec![e.to_string()])?;
+    let params = scaffold_params(outline, project_name, &scaffold.spec);
+    let resolved = crate::scaffold::resolve_params(&scaffold.spec, &params)?;
+    let defaults =
+        crate::scaffold::plan_defaults(&scaffold, &resolved).map_err(|e| vec![e.to_string()])?;
+    Ok((scaffold, resolved, defaults))
+}
+
+fn lint_scaffold(outline: &Outline, root: &Path, project_name: &str) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    let Some(id) = chosen_scaffold_id(outline) else {
+        // An explicit `none` needs its reason; a plan that says nothing about scaffolds is fine.
+        if outline
+            .scaffold
+            .as_ref()
+            .is_some_and(|s| s.reason.trim().is_empty())
+        {
+            out.push(LintFinding::new(
+                "scaffold_reason_missing",
+                "scaffold",
+                lint_text("scaffold_reason_missing", &[]),
+            ));
+        }
+        return out;
+    };
+    let registry = crate::scaffold::registry(root);
+    if let Err(e) = registry.get(id) {
+        out.push(LintFinding::new(
+            "unknown_scaffold",
+            "scaffold",
+            lint_text("unknown_scaffold", &[("problem", e.to_string())]),
+        ));
+        return out;
+    }
+    match resolve_scaffold(outline, root, project_name) {
+        Err(problems) => {
+            for problem in problems {
+                out.push(LintFinding::new(
+                    "scaffold_parameters",
+                    "scaffold",
+                    lint_text("scaffold_parameters", &[("problem", problem)]),
+                ));
+            }
+        }
+        Ok((_, _, defaults)) => {
+            for (key, what) in scaffold_conflicts(outline, &defaults) {
+                out.push(LintFinding::new(
+                    "scaffold_conflict",
+                    "scaffold",
+                    lint_text("scaffold_conflict", &[("key", key), ("what", what)]),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Union of two lists, `first` before `extra`, without repeats.
+fn union_lists(first: &[String], extra: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in first.iter().chain(extra) {
+        let item = item.trim();
+        if !item.is_empty() && !out.iter().any(|x| x == item) {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
+/// Merge a scaffold's defaults into the outline (see [`inherit_scaffold`]).
+fn apply_scaffold_defaults(outline: &mut Outline, defaults: &crate::scaffold::PlanDefaults) {
+    let kept: HashSet<&str> = [
+        "conventions.module_naming",
+        "conventions.test_location",
+        "conventions.test_naming",
+    ]
+    .into_iter()
+    .filter(|key| justified(outline, key))
+    .collect();
+    let keep_planner = |key: &str| kept.contains(key);
+    let keep_launch = justified(outline, "launch_config");
+    let conv = &mut outline.conventions;
+    let scaffold_conv = &defaults.conventions;
+    conv.source_roots = union_lists(&scaffold_conv.source_roots, &conv.source_roots);
+    conv.entry_points = union_lists(&scaffold_conv.entry_points, &conv.entry_points);
+    conv.shared_files = union_lists(&scaffold_conv.shared_files, &conv.shared_files);
+    conv.registration_points = union_lists(
+        &scaffold_conv.registration_points,
+        &conv.registration_points,
+    );
+    conv.e2e_test_globs = union_lists(&scaffold_conv.e2e_test_globs, &conv.e2e_test_globs);
+    conv.e2e_forbidden_patterns = union_lists(
+        &scaffold_conv.e2e_forbidden_patterns,
+        &conv.e2e_forbidden_patterns,
+    );
+    // The smoke command is the scaffold's own (it knows how its app starts).
+    if !scaffold_conv.app_smoke.trim().is_empty() {
+        conv.app_smoke = scaffold_conv.app_smoke.clone();
+    }
+    let pick = |planner: &str, scaffold: &str, key: &str| -> String {
+        if planner.trim().is_empty() || !keep_planner(key) {
+            if scaffold.trim().is_empty() {
+                planner.to_string()
+            } else {
+                scaffold.to_string()
+            }
+        } else {
+            planner.to_string()
+        }
+    };
+    conv.module_naming = pick(
+        &conv.module_naming,
+        &scaffold_conv.module_naming,
+        "conventions.module_naming",
+    );
+    conv.test_location = pick(
+        &conv.test_location,
+        &scaffold_conv.test_location,
+        "conventions.test_location",
+    );
+    conv.test_naming = pick(
+        &conv.test_naming,
+        &scaffold_conv.test_naming,
+        "conventions.test_naming",
+    );
+    outline.gate_commands = union_lists(&defaults.gate_commands, &outline.gate_commands);
+    outline.setup_commands = union_lists(&defaults.setup_commands, &outline.setup_commands);
+    outline.ignore_patterns = union_lists(&defaults.ignore_patterns, &outline.ignore_patterns);
+    let mut prerequisites = defaults.prerequisites.clone();
+    for p in &outline.prerequisites {
+        if !prerequisites.iter().any(|q| q.name == p.name) {
+            prerequisites.push(p.clone());
+        }
+    }
+    outline.prerequisites = prerequisites;
+    if let Some(launch) = defaults.launch.clone() {
+        if outline.launch_config.is_none() || !keep_launch {
+            outline.launch_config = Some(launch);
+        }
+    }
+}
+
+/// Make the scaffold's conventions, gates, setup, prerequisites, ignore patterns and launch
+/// config the plan's defaults: the planner's additions stay, its contradictions (unless it
+/// justified them) give way. Without a usable choice the scaffold is dropped with a warning.
+fn inherit_scaffold(
+    outline: &mut Outline,
+    root: &Path,
+    project_name: &str,
+    warnings: &mut Vec<LintFinding>,
+) {
+    outline.scaffold_choice = None;
+    if chosen_scaffold_id(outline).is_none() {
+        return;
+    }
+    let (scaffold, resolved, defaults) = match resolve_scaffold(outline, root, project_name) {
+        Ok(found) => found,
+        Err(problems) => {
+            warnings.push(LintFinding::new(
+                "scaffold_dropped",
+                "scaffold",
+                lint_text("scaffold_dropped", &[("problems", problems.join("; "))]),
+            ));
+            outline.scaffold = None;
+            return;
+        }
+    };
+    for (key, what) in scaffold_conflicts(outline, &defaults) {
+        warnings.push(LintFinding::new(
+            "scaffold_conflict",
+            "scaffold",
+            lint_text("scaffold_conflict", &[("key", key), ("what", what)]),
+        ));
+    }
+    apply_scaffold_defaults(outline, &defaults);
+    let reason = outline
+        .scaffold
+        .as_ref()
+        .map(|s| s.reason.trim().to_string())
+        .unwrap_or_default();
+    outline.scaffold_choice = Some(ScaffoldChoice {
+        id: scaffold.spec.id.clone(),
+        reason,
+        parameters: resolved.to_json(),
+    });
+}
+
+fn lint_outline(outline: &Outline, root: &Path, project_name: &str) -> Vec<LintFinding> {
+    let mut out = lint_scaffold(outline, root, project_name);
+    // What the scaffold supplies (launch config, gates, source roots) is not missing.
+    let merged;
+    let outline = match resolve_scaffold(outline, root, project_name) {
+        Ok((_, _, defaults)) if chosen_scaffold_id(outline).is_some() => {
+            let mut copy = outline.clone();
+            apply_scaffold_defaults(&mut copy, &defaults);
+            merged = copy;
+            &merged
+        }
+        _ => outline,
+    };
     if outline
         .conventions
         .source_roots
@@ -969,8 +1565,8 @@ fn lint_outline(outline: &Outline) -> Vec<LintFinding> {
                 lint_text(
                     "unknown_milestone",
                     &[
-                        ("a0", epic.id.to_string()),
-                        ("a1", epic.milestone_id.to_string()),
+                        ("epic_id", epic.id.to_string()),
+                        ("milestone_id", epic.milestone_id.to_string()),
                     ],
                 ),
             ));
@@ -982,7 +1578,7 @@ fn lint_outline(outline: &Outline) -> Vec<LintFinding> {
                     epic.id.clone(),
                     lint_text(
                         "unknown_dependency",
-                        &[("a0", epic.id.to_string()), ("dep", dep.to_string())],
+                        &[("epic_id", epic.id.to_string()), ("dep", dep.to_string())],
                     ),
                 ));
             }
@@ -1124,6 +1720,31 @@ fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec
         .filter(|s| !clean(&s.gate_commands).is_empty())
         .count();
     for slice in slices {
+        if slice.ticket_kind() == TicketKind::Component {
+            // A component never touches the shell: it owns no shared file.
+            let owned = clean(&slice.owned_paths);
+            for file in outline
+                .conventions
+                .shared_files
+                .iter()
+                .map(|f| f.trim())
+                .filter(|f| !f.is_empty())
+                .filter(|f| owned.iter().any(|o| path_under(o, f)))
+            {
+                out.push(LintFinding::new(
+                    "shared_file_hot_spot",
+                    label(slice),
+                    lint_text(
+                        "shared_file_hot_spot",
+                        &[
+                            ("path", file.to_string()),
+                            ("kind", "component".to_string()),
+                        ],
+                    ),
+                ));
+            }
+            continue;
+        }
         let mut texts: Vec<&str> = vec![slice.title.as_str(), slice.description.as_str()];
         texts.extend(slice.acceptance_criteria.iter().map(String::as_str));
         for file in unowned_shared_files(&outline.conventions, &texts, &clean(&slice.owned_paths)) {
@@ -1144,7 +1765,7 @@ fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec
                         "path_outside_roots",
                         &[
                             ("path", path.to_string()),
-                            ("a0", roots.join(", ").to_string()),
+                            ("roots", roots.join(", ").to_string()),
                         ],
                     ),
                 ));
@@ -1167,7 +1788,7 @@ fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec
                         &[
                             ("name", name.to_string()),
                             (
-                                "a0",
+                                "prerequisites",
                                 outline
                                     .prerequisites
                                     .iter()
@@ -1200,25 +1821,57 @@ fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec
                         "unknown_layer",
                         &[
                             ("layer", layer.to_string()),
-                            ("a0", outline.architectural_layers.join(" | ").to_string()),
+                            (
+                                "layers",
+                                outline.architectural_layers.join(" | ").to_string(),
+                            ),
                         ],
                     ),
                 ));
             }
         }
-        if !slice
-            .layers_impacted
-            .iter()
-            .any(|l| outputs.contains(l.as_str()))
-        {
-            out.push(LintFinding::new(
-                "not_vertical",
-                label(slice),
-                lint_text(
+        if slice.ticket_kind() != TicketKind::Skeleton {
+            let distinct: HashSet<&str> = slice
+                .layers_impacted
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if distinct.len() < 2 {
+                out.push(LintFinding::new(
+                    "single_layer",
+                    label(slice),
+                    lint_text(
+                        "single_layer",
+                        &[
+                            (
+                                "layer",
+                                distinct
+                                    .iter()
+                                    .next()
+                                    .map(|l| l.to_string())
+                                    .unwrap_or_else(|| "no".to_string()),
+                            ),
+                            ("layers", outline.architectural_layers.join(" | ")),
+                        ],
+                    ),
+                ));
+            }
+            // A preference only: the finding is reported, nothing repairs or blocks on it.
+            if !slice
+                .layers_impacted
+                .iter()
+                .any(|l| outputs.contains(l.as_str()))
+            {
+                out.push(LintFinding::new(
                     "not_vertical",
-                    &[("a0", outline.output_layers.join(" | ").to_string())],
-                ),
-            ));
+                    label(slice),
+                    lint_text(
+                        "not_vertical",
+                        &[("layers", outline.output_layers.join(" | ").to_string())],
+                    ),
+                ));
+            }
         }
         for dep in &slice.depends_on {
             match split_epic_ref(dep) {
@@ -1232,7 +1885,7 @@ fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec
                                 &[
                                     ("other", other.to_string()),
                                     (
-                                        "a0",
+                                        "allowed",
                                         if epic.depends_on.is_empty() {
                                             "(none)".to_string()
                                         } else {
@@ -1276,8 +1929,8 @@ fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec
                                 lint_text(
                                     "overlapping_owned_paths.2",
                                     &[
-                                        ("a0", slices[a].key.to_string()),
-                                        ("a1", slices[b].key.to_string()),
+                                        ("first", slices[a].key.to_string()),
+                                        ("second", slices[b].key.to_string()),
                                         ("pa", pa.to_string()),
                                     ],
                                 ),
@@ -1295,7 +1948,7 @@ fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec
             lint_text(
                 "milestone_too_large.2",
                 &[
-                    ("a0", slices.len().to_string()),
+                    ("count", slices.len().to_string()),
                     (
                         "MAX_SLICES_PER_MILESTONE",
                         MAX_SLICES_PER_MILESTONE.to_string(),
@@ -1741,12 +2394,22 @@ fn normalize_slices(outline: &Outline, epic: &OutlineEpic, slices: &mut [SliceSp
         slice
             .layers_impacted
             .retain(|l| outline.architectural_layers.contains(l));
-        if !slice
-            .layers_impacted
-            .iter()
-            .any(|l| outline.output_layers.contains(l))
-        {
-            slice.layers_impacted.push(outline.output_layers[0].clone());
+        // Never entirely inside one layer (a skeleton spans the structure by itself): add the
+        // user-facing layer, else the first other layer.
+        if slice.ticket_kind() != TicketKind::Skeleton {
+            let mut seen: HashSet<String> = HashSet::new();
+            slice.layers_impacted.retain(|l| seen.insert(l.clone()));
+            if slice.layers_impacted.len() < 2 {
+                let extra = outline
+                    .output_layers
+                    .iter()
+                    .chain(outline.architectural_layers.iter())
+                    .find(|l| !slice.layers_impacted.contains(l))
+                    .cloned();
+                if let Some(layer) = extra {
+                    slice.layers_impacted.push(layer);
+                }
+            }
         }
         let own = slice.key.clone();
         slice.depends_on.retain(|d| match split_epic_ref(d) {
@@ -1837,6 +2500,19 @@ fn merge_plan(
         })
         .collect();
 
+    // The components of each area: what `epic:<id>` means in an `integrates` list.
+    let components: Vec<Vec<String>> = per_epic
+        .iter()
+        .enumerate()
+        .map(|(e, slices)| {
+            slices
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.ticket_kind() == TicketKind::Component)
+                .map(|(i, _)| ids[e][i].clone())
+                .collect()
+        })
+        .collect();
     let mut tickets = Vec::with_capacity(total);
     let mut paths_not_applicable = HashSet::new();
     let mut epics = Vec::with_capacity(outline.epics.len());
@@ -1882,6 +2558,26 @@ fn merge_plan(
                 }
             }
             let id = ids[e][i].clone();
+            let mut integrates: Vec<String> = Vec::new();
+            if slice.ticket_kind() == TicketKind::Integration {
+                for item in &slice.integrates {
+                    let found: Vec<String> = match split_epic_ref(item) {
+                        Some(other) => epic_index
+                            .get(other)
+                            .map(|&o| components[o].clone())
+                            .unwrap_or_default(),
+                        None => key_to_id
+                            .get(item.trim())
+                            .map(|id| vec![id.to_string()])
+                            .unwrap_or_default(),
+                    };
+                    for f in found {
+                        if f != id && !integrates.contains(&f) {
+                            integrates.push(f);
+                        }
+                    }
+                }
+            }
             if slice.owned_paths.is_empty()
                 && slice
                     .no_owned_paths_reason
@@ -1916,6 +2612,8 @@ fn merge_plan(
                 owned_paths: slice.owned_paths.clone(),
                 gate_commands: clean(&slice.gate_commands),
                 requires: clean(&slice.requires),
+                kind: slice.ticket_kind(),
+                integrates,
             });
         }
         epics.push(EpicSummary {
@@ -1975,6 +2673,7 @@ fn merge_plan(
                 .collect(),
             setup_commands: clean(&outline.setup_commands),
             ignore_patterns: clean_ignore_patterns(&outline.ignore_patterns),
+            scaffold: outline.scaffold_choice.clone(),
         },
         epics,
         paths_not_applicable,
@@ -1983,6 +2682,49 @@ fn merge_plan(
 
 /// Apply a merge-repair patch. Each part is taken only when it leaves a valid plan.
 fn apply_merge_patch(dag: &mut TicketDag, patch: MergePatch, warnings: &mut Vec<LintFinding>) {
+    for edit in patch.slices {
+        let ticket = edit.ticket.trim().to_string();
+        let known: HashSet<String> = dag.tickets.iter().map(|t| t.id.clone()).collect();
+        let valid_ids = |ids: &Option<Vec<String>>| {
+            ids.as_ref().is_none_or(|v| {
+                v.iter()
+                    .all(|id| known.contains(id.trim()) && id.trim() != ticket)
+            })
+        };
+        if !known.contains(&ticket) || !valid_ids(&edit.depends_on) || !valid_ids(&edit.integrates)
+        {
+            warnings.push(LintFinding::new(
+                "repair_rejected",
+                ticket.clone(),
+                lint_text("repair_rejected.5", &[("ticket", ticket.to_string())]),
+            ));
+            continue;
+        }
+        let mut candidate = dag.clone();
+        if let Some(t) = candidate.tickets.iter_mut().find(|t| t.id == ticket) {
+            if let Some(kind) = &edit.kind {
+                t.kind = TicketKind::from_word(kind);
+            }
+            if let Some(paths) = &edit.owned_paths {
+                t.owned_paths = clean(paths);
+            }
+            if let Some(deps) = &edit.depends_on {
+                t.depends_on = clean(deps);
+            }
+            if let Some(items) = &edit.integrates {
+                t.integrates = clean(items);
+            }
+        }
+        if candidate.compute_parallel_waves().is_ok() {
+            *dag = candidate;
+        } else {
+            warnings.push(LintFinding::new(
+                "repair_rejected",
+                ticket.clone(),
+                lint_text("repair_rejected.5", &[("ticket", ticket.to_string())]),
+            ));
+        }
+    }
     for dep in patch.add_dependencies {
         let (ticket, on) = (
             dep.ticket.trim().to_string(),
@@ -2228,7 +2970,7 @@ where
             let mut outline = caller
                 .call_parsed("outline", &outline_prompt, parse_outline)
                 .map_err(PlanGenError::Outline)?;
-            let findings = lint_outline(&outline);
+            let findings = lint_outline(&outline, &source.root, &req.project_name);
             if !findings.is_empty() {
                 progress(PlanProgress::Repair {
                     subject: "the outline".into(),
@@ -2244,13 +2986,14 @@ where
                 {
                     outline = repaired;
                 }
-                warnings.extend(lint_outline(&outline));
+                warnings.extend(lint_outline(&outline, &source.root, &req.project_name));
             }
             save_stage(stage_dir, "outline.json", &outline);
             outline
         }
     };
     normalize_outline(&mut outline, &mut warnings);
+    inherit_scaffold(&mut outline, &source.root, &req.project_name, &mut warnings);
     progress(PlanProgress::OutlineReady {
         epics: outline.epics.len(),
         milestones: outline.milestones.len(),
@@ -2298,8 +3041,12 @@ where
                     let result: EpicResult = caller
                         .call_parsed(&label, &prompt, parse_epic_slices)
                         .map(|mut slices| {
-                            let findings = lint_epic(&outline, epic, &slices);
-                            let mut remaining = Vec::new();
+                            let (soft, findings): (Vec<LintFinding>, Vec<LintFinding>) =
+                                lint_epic(&outline, epic, &slices)
+                                    .into_iter()
+                                    .partition(|f| f.code == "not_vertical");
+                            // Preferences are reported but never cause a repair round.
+                            let mut remaining = soft;
                             if !findings.is_empty() {
                                 progress(PlanProgress::Repair {
                                     subject: format!("area {}", epic.id),
@@ -2332,6 +3079,7 @@ where
                                         matches!(
                                             f.code.as_str(),
                                             "unknown_layer"
+                                                | "single_layer"
                                                 | "not_vertical"
                                                 | "unknown_dependency"
                                                 | "dependency_cycle"
@@ -2401,7 +3149,12 @@ where
         paths_not_applicable,
     } = merge_plan(req, &outline, &per_epic, &execution_model);
     dag.validate()?;
-    let findings = lint_plan(&dag, &outline.gate_commands, &paths_not_applicable);
+    let findings = lint_plan_with(
+        &dag,
+        &outline.gate_commands,
+        &paths_not_applicable,
+        config.planning.max_critical_path_ratio,
+    );
     let repairable: Vec<LintFinding> = findings
         .iter()
         .filter(|f| {
@@ -2411,6 +3164,10 @@ where
                     | "milestone_too_large"
                     | "shared_file_unordered"
                     | "shared_file_not_owned"
+                    | "shared_file_hot_spot"
+                    | "integration_missing_component"
+                    | "critical_path_too_long"
+                    | "no_dependencies_overlapping"
             )
         })
         .cloned()
@@ -2424,6 +3181,7 @@ where
         match caller.call("merge (repair)", prompt).and_then(|text| {
             let value = extract_json_with_key(&text, "add_dependencies")
                 .or_else(|| extract_json_with_key(&text, "milestones"))
+                .or_else(|| extract_json_with_key(&text, "slices"))
                 .ok_or_else(|| "the reply holds no repair JSON".to_string())?;
             serde_json::from_value::<MergePatch>(value).map_err(|e| e.to_string())
         }) {
@@ -2436,7 +3194,12 @@ where
         }
         dag.validate()?;
     }
-    for finding in lint_plan(&dag, &outline.gate_commands, &paths_not_applicable) {
+    for finding in lint_plan_with(
+        &dag,
+        &outline.gate_commands,
+        &paths_not_applicable,
+        config.planning.max_critical_path_ratio,
+    ) {
         if !warnings.contains(&finding) {
             warnings.push(finding);
         }
@@ -2475,6 +3238,33 @@ where
             .trim_end(),
         );
     }
+    // ... and the scaffold the project starts from.
+    if let Some(choice) = &dag.scaffold {
+        if let Ok(scaffold) = crate::scaffold::load(&source.root, &choice.id) {
+            spec.push_str(
+                crate::prompts::render(
+                    &source.root,
+                    "plan/spec-scaffold",
+                    &PromptData::new()
+                        .set("scaffold_id", scaffold.spec.id.clone())
+                        .set("scaffold_name", scaffold.spec.name.clone())
+                        .set("scaffold_guide", {
+                            crate::scaffold::resolve_choice(&scaffold, choice)
+                                .and_then(|params| {
+                                    crate::scaffold::render_guide(&scaffold, &params)
+                                })
+                                .map(|text| text.trim().to_string())
+                                .unwrap_or_default()
+                        })
+                        .set(
+                            "scaffold_registration",
+                            dag.conventions.registration_points.join(", "),
+                        ),
+                )
+                .trim_end(),
+            );
+        }
+    }
     spec.push('\n');
 
     progress(PlanProgress::Merged {
@@ -2500,6 +3290,8 @@ where
         setup_commands: dag.setup_commands.clone(),
         prerequisites: dag.prerequisites.clone(),
         conventions: dag.conventions.clone(),
+        stats: dag.plan_stats(),
+        scaffold: dag.scaffold.clone(),
         summary,
         prd_markdown: spec,
         stack: outline.stack.trim().to_string(),
@@ -2917,6 +3709,7 @@ pub fn write_project_workspace(
         }
     }
     crate::prompts::ensure_files(workspace_root);
+    crate::scaffold::ensure_files(workspace_root);
 
     let gitignore = workspace_root.join(".gitignore");
     if !gitignore.exists() {
@@ -3023,6 +3816,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
             ui_default_profile: "facet-mui-vscode-dense".into(),
             test_strategy: strategy,
             spec_path: crate::config::DEFAULT_SPEC_PATH.into(),
+            max_critical_path_ratio: crate::config::DEFAULT_MAX_CRITICAL_PATH_RATIO,
         },
         context_limits,
         git: crate::config::GitConfig {
@@ -3058,6 +3852,69 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn single_layer_slices_are_errors_and_missing_output_layers_are_only_a_preference() {
+        let outline = Outline {
+            architectural_layers: vec!["Data".into(), "Core".into(), "UI".into()],
+            output_layers: vec!["UI".into()],
+            ..Default::default()
+        };
+        let epic = OutlineEpic {
+            id: "e1".into(),
+            title: "E".into(),
+            scope: String::new(),
+            milestone_id: "m1".into(),
+            depends_on: vec![],
+        };
+        let slice = |key: &str, kind: &str, layers: &[&str]| SliceSpec {
+            key: key.into(),
+            title: key.into(),
+            description: "d".into(),
+            acceptance_criteria: vec!["works".into()],
+            owned_paths: vec![format!("src/{key}.rs")],
+            layers_impacted: layers.iter().map(|l| l.to_string()).collect(),
+            kind: kind.into(),
+            ..Default::default()
+        };
+        let slices = vec![
+            slice("one", "component", &["Core"]),
+            slice("two", "component", &["Core", "Data"]),
+            slice("full", "vertical", &["Core", "UI"]),
+            slice("skel", "skeleton", &["Core"]),
+        ];
+        let findings = lint_epic(&outline, &epic, &slices);
+        let codes = |code: &str| -> Vec<&str> {
+            findings
+                .iter()
+                .filter(|f| f.code == code)
+                .map(|f| f.subject.as_str())
+                .collect()
+        };
+        assert_eq!(codes("single_layer"), vec!["e1/one"], "{findings:?}");
+        // Preference only, worded as one: the two-layer component and the one-layer one reach no
+        // user-facing layer; the vertical slice and the skeleton do not warn.
+        assert_eq!(
+            codes("not_vertical"),
+            vec!["e1/one", "e1/two"],
+            "{findings:?}"
+        );
+        let warning = findings.iter().find(|f| f.code == "not_vertical").unwrap();
+        assert!(warning.message.contains("prefer"), "{}", warning.message);
+
+        // The deterministic fix gives every non-skeleton slice a second layer.
+        let mut fixed = slices.clone();
+        normalize_slices(&outline, &epic, &mut fixed);
+        assert_eq!(
+            fixed[0].layers_impacted,
+            vec!["Core".to_string(), "UI".to_string()]
+        );
+        assert_eq!(
+            fixed[1].layers_impacted,
+            vec!["Core".to_string(), "Data".to_string()]
+        );
+        assert_eq!(fixed[3].layers_impacted, vec!["Core".to_string()]);
+    }
+
     use super::*;
 
     #[test]
@@ -3084,6 +3941,8 @@ mod tests {
             owned_paths: owned.iter().map(|o| o.to_string()).collect(),
             gate_commands: vec!["gate".into()],
             requires: vec![],
+            kind: Default::default(),
+            integrates: vec![],
         };
         let mut dag = TicketDag {
             project_id: "p".into(),
@@ -3106,6 +3965,7 @@ mod tests {
             prerequisites: vec![],
             ignore_patterns: vec![],
             setup_commands: vec![],
+            scaffold: None,
         };
         let findings = lint_plan(&dag, &["gate".to_string()], &HashSet::new());
         let codes: Vec<(&str, &str)> = findings

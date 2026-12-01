@@ -1,0 +1,51 @@
+id = "classic-code-review"
+name = "Classic code review"
+description = "Implement, run the automated checks, an agent reviewer reviews the change, then a person approves it."
+best_for = "Teams used to pull-request review who want an agent author and a human sign-off."
+attribution_note = "A composite, not one source. From Google's code-review practice: automated checks come first and a reviewer judges design, correctness, tests and readability, with approval required before merging. From GitHub flow: changes are small and reviewed before they merge. Adapted for PRISM: the author and the first reviewer are agents, the checks are the parameter commands, and the final approval is a PRISM human gate."
+
+[source]
+title = "Composite: Google's code-review practice (Software Engineering at Google, ch. 9) and GitHub flow"
+url = "https://abseil.io/resources/swe-book/html/ch09.html"
+
+[roles]
+implement = "fast"
+reviewer = "planning"
+
+[[parameters]]
+name = "check_commands"
+type = "commands"
+description = "Automated checks every change must pass before review (tests, linters, formatters)."
+default_from = "gate_commands"
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "implement"
+role = "implement"
+label = "Implement"
+agent_spec = ".prism/agents/classic-implement.md"
+
+[[state_machines.implementation.states]]
+id = "checks"
+kind = "commands"
+label = "Automated checks"
+required_commands = ["{{check_commands}}"]
+on_fail = "implement"
+
+[[state_machines.implementation.states]]
+id = "review"
+role = "reviewer"
+label = "Code review"
+agent_spec = ".prism/agents/classic-reviewer.md"
+on_fail = "implement"
+max_rounds = 3
+on_exhausted = "human"
+
+[[state_machines.implementation.states]]
+id = "approve"
+kind = "human_gate"
+label = "Human approval"
+on_fail = "implement"
+description = "Approve to merge. Read the reviewer's summary on the ticket board and the diff; reject with what to change."

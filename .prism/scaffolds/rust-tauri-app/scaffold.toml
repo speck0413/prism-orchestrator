@@ -1,0 +1,96 @@
+id = "rust-tauri-app"
+name = "Rust + Tauri desktop app"
+description = "A cargo workspace (core crate, one feature crate per capability behind one registry, thin Tauri app crate) with a Vite + TypeScript UI (one feature folder per capability, found automatically), an isolated component harness and a Playwright end-to-end harness that drives the real built app through tauri-driver."
+languages = ["rust", "typescript"]
+project_types = ["ui_ux_app"]
+size = "large"
+
+post_commands = ["npm install --no-audit --no-fund", "npm run build", "cargo generate-lockfile"]
+gate_commands = [
+  "npm install --prefer-offline --no-audit --no-fund",
+  "npm run build",
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo test --workspace",
+  "npm run e2e",
+]
+setup_commands = ["npm install --prefer-offline --no-audit --no-fund", "npm run build"]
+ignore_patterns = ["/target", "node_modules/", "dist/", "*.tsbuildinfo", "playwright-report/", "test-results/", "src-tauri/gen/"]
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the project; its slug names the crates and the npm package"
+
+[[parameters]]
+name = "areas"
+type = "list"
+min_items = 1
+description = "The capability areas, one feature crate and one UI feature folder each (names; the first epic's skeleton is not an area)"
+
+[[prerequisites]]
+name = "cargo"
+check = "cargo --version"
+install_hint = "Install Rust from https://rustup.rs (run the installer, then open a new terminal)."
+
+[[prerequisites]]
+name = "rustfmt-clippy"
+check = "cargo fmt --version && cargo clippy --version"
+install_hint = "Run `rustup component add rustfmt clippy` in a terminal."
+
+[[prerequisites]]
+name = "node"
+check = "node -e \"process.exit(Number(process.versions.node.split('.')[0]) >= 20 ? 0 : 1)\" && npm --version"
+install_hint = "Install Node.js 20 or newer (it includes npm) from https://nodejs.org."
+
+[[prerequisites]]
+name = "tauri-system-libraries"
+check = "sh -c 'test \"$(uname -s)\" != Linux || pkg-config --exists webkit2gtk-4.1'"
+install_hint = "On Linux install the WebKitGTK 4.1 development files (for example `sudo apt install libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev librsvg2-dev`); macOS and Windows need nothing extra."
+
+[[prerequisites]]
+name = "tauri-driver"
+check = "command -v tauri-driver"
+install_hint = "Run `cargo install tauri-driver --locked` in a terminal; it lets the end-to-end tests drive the real app."
+
+[[prerequisites]]
+name = "webkit-webdriver"
+check = "sh -c 'test \"$(uname -s)\" != Linux || command -v WebKitWebDriver'"
+install_hint = "On Linux install WebKitGTK's WebDriver (for example `sudo apt install webkit2gtk-driver`); the end-to-end tests need it to drive the real app."
+
+[[prerequisites]]
+name = "xvfb"
+check = "sh -c 'test \"$(uname -s)\" != Linux || command -v xvfb-run'"
+install_hint = "On Linux install Xvfb (for example `sudo apt install xvfb`); the end-to-end tests run the real app in a virtual display."
+
+[[prerequisites]]
+name = "playwright-chromium"
+check = "sh -c 'ls \"${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}\" \"$HOME/Library/Caches/ms-playwright\" 2>/dev/null | grep -q chromium'"
+install_hint = "Run `npx playwright install chromium` once in a terminal; it downloads the browser the component tests use."
+
+[conventions]
+source_roots = ["crates", "src-tauri/src", "ui/src", "e2e", "scripts"]
+module_naming = "Backend: one feature crate per capability, crates/feature-<slug>/ (src/lib.rs implements `Feature` and exports `register`). UI: one folder per capability, ui/src/features/<slug>/ with an index.ts exporting `feature`; its other files stay inside that folder, kebab-case names."
+test_location = "crates/feature-<slug>/tests/ for Rust; e2e/component/ (one feature alone) and e2e/app/ (the real app) for the UI."
+test_naming = "Rust: tests/<behaviour>.rs per feature crate, through its public API (the component harness). UI: e2e/app/<slug>.spec.ts through the real built app (WebDriver); e2e/component/<slug>.spec.ts only for a component alone at /harness.html?feature=<slug>."
+entry_points = ["src-tauri/src/main.rs", "crates/registry/src/lib.rs", "ui/src/main.ts", "ui/src/harness.ts"]
+shared_files = ["crates/registry/Cargo.toml", "crates/registry/src/lib.rs", "crates/core/src/lib.rs", "src-tauri/src/main.rs", "src-tauri/tauri.conf.json", "src-tauri/capabilities/default.json", "Cargo.toml", "package.json", "index.html", "harness.html", "ui/src/main.ts", "ui/src/harness.ts", "ui/src/registry.ts", "ui/src/feature.ts", "ui/src/api.ts", "vite.config.ts", "tsconfig.json", "playwright.config.ts", "playwright.app.config.ts", "scripts/e2e-app.mjs"]
+registration_points = ["crates/registry/Cargo.toml", "crates/registry/src/lib.rs"]
+# PRISM scans these files itself at every merge gate: the app tests must drive the real app, never a
+# fake of its backend (component tests under e2e/component/ may stand in for it, so they are not listed).
+e2e_test_globs = ["e2e/app/**"]
+e2e_forbidden_patterns = ["__TAURI_INTERNALS__", "mockIPC", "window.__TAURI__ =", "vi.mock('@tauri-apps", "fake backend"]
+# At every milestone PRISM runs this, then checks that the screenshot is a real, non-blank picture of the running app.
+app_smoke = "sh scripts/app-smoke.sh {screenshot}"
+
+[launch.stable]
+command = "npm"
+args = ["run", "build"]
+cwd = "."
+description = "Build the UI (the desktop app is a window and does not end by itself)"
+
+[launch.experimental]
+command = "npm"
+args = ["run", "build"]
+cwd = "."
+description = "Build the UI from the current work"

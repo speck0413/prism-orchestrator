@@ -1,0 +1,6 @@
+[project]
+name = "{{project_slug}}"
+version = "0.1.0"
+description = "{{project_slug}}"
+requires-python = ">=3.10"
+dependencies = []

@@ -8,3 +8,5 @@ Your job in this step (`implement`):
 - Record API contracts you introduced, shared files you touched and traps in `notes` — agents of dependent tickets see only that, not your session.
 
 How your output is used: `advance` sends your diff to QA, which decides whether the slice merges.
+- Cannot meet a criterion or a required tool as written? Do not substitute and advance: `escalate_to_planning` with the reason (`blocked` with `"kind": "environment"` if the machine is the cause).
+- Tests drive the real app, never a test double of its own backend; the gate rejects fakes.

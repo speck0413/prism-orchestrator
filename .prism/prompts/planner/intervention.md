@@ -8,7 +8,7 @@ intent_and_context:
 - Product: {{project.summary}}
 - A run is stuck on the subject below and nobody is watching: no human will answer, so ask nothing.
 - Your plan is validated and applied by PRISM, not read by a person. Rust rejects an invalid plan as a whole (unique IDs, known dependencies and layers, no cycles) and the rejection counts as an intervention.
-- Subject: {{#if is_ticket}}ticket{{else}}milestone{{/if}} {{subject.id}} — {{subject.title}}
+- Subject: {{#if is_ticket}}ticket{{else}}{{#if is_base}}integration branch check{{else}}milestone{{/if}}{{/if}} {{subject.id}} — {{subject.title}}
 - Blocked because ({{kind}}): {{reason}}
 {{#if description}}
 - Ticket description: {{description}}
@@ -29,17 +29,24 @@ intent_and_context:
 {{> planner/plan-summary}}
 
 task:
+{{#if is_base}}
+This subject is NOT a blocked ticket: the command above fails on the integration branch itself, so every ticket that runs it fails whatever it changes. Those tickets are waiting for the branch to be fixed and are requeued automatically when the command passes there after a merge. Do not `resume` or `amend` them: it would only fail again and waste interventions. It usually needs a NEW FIX TICKET (`add_tickets`, whose acceptance criteria say when the command passes on the integration branch; a slice that adds provisioning, such as a script fetching gitignored runtimes or models, registers it with `setup_commands_add`) or a change to how the project is set up (also a fix ticket, or `escalate_human` when only a person can do it). Read the two outputs in the Blocked-because text to see what is missing.
+{{/if}}
 Choose the smallest change that gets work moving, as one or more actions:
 - `resume`: the ticket is right and the fix is clear. Give specific guidance in `note`.
-- `amend`: rewrite the description with narrower, testable acceptance criteria.
-- `split`: the ticket is too large (step cap, rework loop). Each replacement is a thin vertical slice that reaches an output layer. `inherit_work` names the one replacement that continues on the original ticket's branch; the others start from the integration branch.
+- `amend`: rewrite the description with narrower, testable acceptance criteria. `amend` requeues a blocked ticket by itself (an optional `note` and `resume_state` guide where it restarts), so do not also `resume` it; a `resume` of a ticket the same plan amended is treated as already done.
+- `split`: the ticket is too large (step cap, rework loop). Each replacement is a thin slice that spans at least two layers. `inherit_work` names the one replacement that continues on the original ticket's branch; the others start from the integration branch.
+- New tickets (`split` replacements and `add_tickets`) get new ids: omit `id` and PRISM generates one. If you name an id that already exists (including the id of the ticket you split), PRISM renames yours to a free one and updates your `depends_on`, `integrates` and `inherit_work` references, so the plan is still applied.
+- New tickets may set `kind` as in plan generation: `vertical` (default; built and proved end to end), `component` (one capability built and proved in its own files), `integration` (wires finished components into the shell; set `integrates` to their ids) or `skeleton`. Splitting a vertical or integration ticket must leave at least one `vertical` or `integration` replacement, so the user-facing behaviour stays covered.
+- Every slice spans at least two layers (no slice lives entirely in one layer); prefer slices that reach the user-facing layer.
 - `add_tickets`: fix tickets for a milestone whose end-to-end check failed (one per defect cluster, each with concrete acceptance criteria).
 - `escalate_human`: only when the decision needs information you cannot get from the repository.
+- An escalation of kind `environment_blocker` or `declared_deviation` is never solved by changing the test strategy (a fake of the backend, a browser page instead of the real app, a skipped criterion): that hides the problem the ticket exists to prove. For a deviation, restore the approach the ticket asked for (`amend` or `resume` with that instruction), or `escalate_human` when it cannot be done.
 
 guardrails:
 - Read code if you need to, but do NOT modify files or fix anything yourself — you work in a throwaway checkout of the integration branch, so changes would be lost.
 - Use `split` with `inherit_work` — without it the original work is discarded.
-- New tickets may carry `acceptance_criteria` (at most 3, each checkable end to end) and `owned_paths` (files or directories to create or modify); omit `id` and PRISM generates one.
+- Every new ticket (each `split` replacement and each `add_tickets` entry) MUST carry `acceptance_criteria` (1 to 3, each checkable end to end): without a definition of done the agent and QA have nothing to check, and PRISM rejects the whole plan. Give `owned_paths` (files or directories to create or modify) too; omit `id` and PRISM generates one.
 
 output_format:
 One fenced JSON block with the plan, then the AgentSignal on its own line:
@@ -47,8 +54,8 @@ One fenced JSON block with the plan, then the AgentSignal on its own line:
 {"rationale": "why", "actions": [
   {"action": "resume", "ticket_id": "T03", "resume_state": "<state id, optional>", "note": "specific guidance"},
   {"action": "amend", "ticket_id": "T03", "description": "rewritten, narrower acceptance criteria"},
-  {"action": "split", "ticket_id": "T03", "inherit_work": "T03a", "into": [{"id": "T03a", "title": "...", "description": "...", "depends_on": ["T01"], "layers_impacted": ["..."]}, {"id": "T03b", "title": "...", "description": "..."}]},
-  {"action": "add_tickets", "milestone_id": "m1", "tickets": [{"title": "...", "description": "...", "depends_on": [], "layers_impacted": ["..."]}]},
+  {"action": "split", "ticket_id": "T03", "inherit_work": "T03a", "into": [{"id": "T03a", "title": "...", "description": "...", "acceptance_criteria": ["..."], "owned_paths": ["..."], "depends_on": ["T01"], "layers_impacted": ["..."]}, {"id": "T03b", "title": "...", "description": "...", "acceptance_criteria": ["..."]}]},
+  {"action": "add_tickets", "milestone_id": "m1", "tickets": [{"title": "...", "description": "...", "acceptance_criteria": ["..."], "depends_on": [], "layers_impacted": ["..."]}]},
   {"action": "escalate_human", "reason": "..."}
 ]}
 ```

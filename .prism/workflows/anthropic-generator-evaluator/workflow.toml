@@ -1,0 +1,49 @@
+id = "anthropic-generator-evaluator"
+name = "Anthropic generator and evaluator"
+description = "A generator builds the slice, a separate evaluator drives the running app and grades it against criteria, failures go back with feedback."
+best_for = "Slices where quality is judged by using the result (UI, interactive apps) and a self-review by the author is not enough."
+attribution_note = "Taken from the source: separate generator and evaluator agents, the evaluator exercises the running application end to end and grades it against explicit criteria, and its failures return to the generator as feedback. The plan generation PRISM already does stands in for the article's planner. Adapted for PRISM: the evaluator's pass is the merge gate (with a round limit), grading criteria are the ticket's acceptance criteria, and the milestone check is PRISM's own."
+
+[source]
+title = "Harness design for long-running application development"
+url = "https://www.anthropic.com/engineering/harness-design-long-running-apps"
+
+[roles]
+generator = "fast"
+evaluator = "planning"
+milestone_e2e = "planning"
+
+[[parameters]]
+name = "gate_commands"
+type = "commands"
+description = "Commands that must pass when the evaluator approves, before the slice merges."
+default_from = "gate_commands"
+optional = true
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+
+[[state_machines.implementation.states]]
+id = "generate"
+role = "generator"
+label = "Generate"
+agent_spec = ".prism/agents/ge-generator.md"
+rework_target = true
+resumable = true
+
+[[state_machines.implementation.states]]
+id = "evaluate"
+role = "evaluator"
+label = "Evaluate (drive the running app)"
+agent_spec = ".prism/agents/ge-evaluator.md"
+merge_gate = true
+resumable = true
+on_fail = "generate"
+max_rounds = 3
+required_commands = ["{{gate_commands}}"]
+
+[[state_machines.implementation.states]]
+id = "vision_e2e"
+role = "milestone_e2e"
+label = "Milestone E2E & Stable release"
+agent_spec = ".prism/agents/vision-e2e.md"

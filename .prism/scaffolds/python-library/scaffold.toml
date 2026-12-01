@@ -1,0 +1,44 @@
+id = "python-library"
+name = "Python library"
+description = "A standard-library Python package with a public API in its __init__ and unittest tests that import it as a user would."
+languages = ["python"]
+project_types = ["library_full_repo"]
+size = "small"
+
+gate_commands = [
+  "python3 -m compileall -q {{project_snake}} tests",
+  "python3 -m unittest discover -s tests -t .",
+]
+setup_commands = []
+ignore_patterns = ["__pycache__/", "*.pyc", ".venv/", "*.egg-info/", "build/", "dist/"]
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the project; its snake_case form names the package"
+
+[[prerequisites]]
+name = "python3"
+check = "python3 -c \"import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)\""
+install_hint = "Install Python 3.10 or newer from https://www.python.org/downloads/."
+
+[conventions]
+source_roots = ["{{project_snake}}", "tests"]
+module_naming = "One snake_case module per capability in {{project_snake}}/<name>.py; public names are re-exported in {{project_snake}}/__init__.py."
+test_location = "tests/"
+test_naming = "tests/test_<capability>.py (unittest); tests import the package and call its public API only."
+entry_points = ["{{project_snake}}/__init__.py"]
+shared_files = ["{{project_snake}}/__init__.py", "pyproject.toml"]
+registration_points = ["{{project_snake}}/__init__.py"]
+
+[launch.stable]
+command = "python3"
+args = ["-m", "unittest", "discover", "-s", "tests", "-t", "."]
+cwd = "."
+description = "Run the library's tests (a library has no program to start)"
+
+[launch.experimental]
+command = "python3"
+args = ["-m", "unittest", "discover", "-s", "tests", "-t", "."]
+cwd = "."
+description = "Run the library's tests on the current work"

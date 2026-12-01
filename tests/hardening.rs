@@ -92,6 +92,13 @@ impl Default for Cfg<'_> {
 }
 
 fn write_config(repo: &Path, cfg: &Cfg<'_>) {
+    // The run ends as soon as only people can move it on (the default waits for them).
+    let extra = if cfg.extra.contains("[runner]\n") {
+        cfg.extra
+            .replacen("[runner]\n", "[runner]\nmax_human_wait_secs = 0\n", 1)
+    } else {
+        format!("{}\n[runner]\nmax_human_wait_secs = 0\n", cfg.extra)
+    };
     let text = format!(
         r#"
 [harness]
@@ -142,7 +149,7 @@ policy = "back_any_forward_one"
 "#,
         harness = cfg.harness,
         git_extra = cfg.git_extra,
-        extra = cfg.extra,
+        extra = extra,
         states = cfg.states,
     );
     fs::write(repo.join("prism.config.toml"), text).unwrap();
@@ -285,6 +292,7 @@ impl FakeHarness {
 fn advance() -> Reply {
     Ok((
         AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "ok".into(),
             notes: None,
@@ -372,12 +380,25 @@ impl FakeCommands {
 
 impl CommandRunner for FakeCommands {
     fn run_command(&self, command: &str, working_dir: &Path) -> CommandExecutionLog {
-        self.log
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((command.to_string(), working_dir.to_path_buf()));
-        let code = (self.exit)(command, working_dir);
+        // The clean integration checkout PRISM uses to tell a broken base from a broken slice is
+        // healthy here and not part of the log.
+        let base_check = working_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("basecheck-"));
+        if !base_check {
+            self.log
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((command.to_string(), working_dir.to_path_buf()));
+        }
+        let code = if base_check {
+            0
+        } else {
+            (self.exit)(command, working_dir)
+        };
         CommandExecutionLog {
+            timed_out_after_secs: None,
             command: command.to_string(),
             exit_code: Some(code),
             success: code == 0,
@@ -986,6 +1007,7 @@ fn b7_resume_rebuilds_ticket_state_machines_from_the_current_config() {
                 AgentSignal::Blocked {
                     reason: "waiting".into(),
                     notes: None,
+                    kind: None,
                 },
                 None,
             ));
@@ -2010,6 +2032,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
     assert_eq!(
         output.signal,
         AgentSignal::Advance {
+            setup_commands_add: Vec::new(),
             target_state: None,
             summary: "done via envelope".into(),
             notes: None,

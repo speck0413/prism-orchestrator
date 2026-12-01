@@ -116,6 +116,25 @@
             "default": [],
             "description": "Files and directories (relative to the workspace root) the slice expects to create or modify, so slices that run in parallel do not collide."
           },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "skeleton",
+              "component",
+              "integration",
+              "vertical"
+            ],
+            "default": "vertical",
+            "description": "The slice's part in the plan: skeleton (structure, shell, registration points, test harnesses), component (one capability or UI component in its own files, proved through its public surface), integration (wires finished components into the shell and carries the end-to-end test), or vertical (a thin end-to-end slice)."
+          },
+          "integrates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "For an integration slice: ids of the component slices it wires in; it must depend on each of them."
+          },
           "depends_on": {
             "type": "array",
             "items": {

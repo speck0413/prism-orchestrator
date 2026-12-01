@@ -21,7 +21,11 @@ intent_and_context:
 task:
 1. Choose the technology stack from the request, its constraints and your role's rules. If the user named a language, runtime or tool, use it. Justify the choice in two to four sentences and name the alternative you considered.
 2. Write `project_summary` and the specification in Markdown: purpose, users, every capability the user asked for, constraints and non-goals, the architecture in a few paragraphs, a "Stack" section (stack, justification, alternative considered) and a "Conventions" section repeating the `conventions` below.
-3. Give the commands for the stack YOU chose:
+3. {{#if has_scaffolds}}Pick a scaffold: PRISM generates a ready project from it before any slice runs. Set `scaffold.id` to the id of the best fit for the stack, project type and size, or to `none` with a one-sentence `scaffold.reason` when none fits; give the `parameters` it declares (PRISM fills in `project_name` and `areas` when you leave them out). A chosen scaffold's conventions, gate, setup, prerequisite, ignore and launch values are already the plan's defaults: add to them, and for anything you set differently justify it under `scaffold.overrides`.{{else}}No scaffolds are installed: set `scaffold.id` to `none`.{{/if}} Available scaffolds:
+{{#each scaffolds}}
+   - `{{id}}` {{name}}: {{description}} (languages: {{languages}}; project types: {{project_types}}; size: {{size}}). Parameters: {{parameters}}
+{{/each}}
+   Then give the commands for the stack YOU chose (with a scaffold, only what it lacks):
    - `gate_commands`: the checks PRISM runs before any slice is merged. Include the build or static check and the command that runs the end-to-end tests.
    - `setup_commands`: what prepares a fresh checkout (install project dependencies, generate code); PRISM runs them in every new worktree and the milestone checkout.
    - `prerequisites`: tools that must already be installed (compilers, runtimes, system libraries). For each: a `name`, a `check` command that exits 0 when present, and `install_hint`, one plain sentence a non-developer can follow.
@@ -29,11 +33,11 @@ task:
    - `launch_config`: how PRISM starts the product for a smoke check, for the last stable release (`stable`) and the current work (`experimental`).
 4. Choose `domain_profile`: `ui_ux_app` (graphical application), `cli_script` (command-line tool or script), `tui_app` (terminal user interface), `library_full_repo` (library with its repository) or `library_spec_only` (specification of a library).
 5. Name the architectural layers from the innermost to the user-facing one (`architectural_layers`) and which of them the user or caller reaches (`output_layers`, a subset).
-6. Fix the layout in `conventions`, once, for the whole project: `source_roots` (every directory that may hold source or tests), `module_naming`, `test_location`, `test_naming`, `entry_points` and `shared_files` (files many slices will touch, such as a main window or a router). Every capability area is planned separately and receives exactly this block.
+6. Fix the layout in `conventions`, once, for the whole project: `source_roots` (every directory that may hold source or tests), `module_naming`, `test_location`, `test_naming`, `entry_points` and `shared_files` (the shell's hot spots, such as a crate's lib.rs, a command table, a main window, a router or a global stylesheet; only the skeleton and integration slices may own them). Size the structure to the project, as your role's "Choosing the structure" says: separate modules, crates or components for a large project, one package for a small one. Every capability area is planned separately and receives exactly this block.
 7. Outline the capability areas ("epics"). Their number comes from the size of the project and nothing else: a script that does one thing is ONE epic; do not pad a small project or squeeze a large one.
    - Each epic has a one-paragraph `scope`, its `milestone_id` and `depends_on` (the minimum).
    - Size an epic to become roughly 3 to 8 slices; a bigger area is several epics.
-   - The FIRST epic is the walking skeleton: bootstrap, the thinnest end-to-end path through the real user-facing surface, and the end-to-end test harness. Every other epic builds on it.
+   - The FIRST epic is the skeleton: with a scaffold, adapt and extend the generated project (wire its harnesses, add the first real behaviour), never recreate its boilerplate; without one, the module/crate layout, the shell, one registration point for every other epic (so none of them edits the shell) and the test harnesses (component and end-to-end). Every other epic builds on it and, where possible, on nothing else, so they can run in parallel; integration of finished components comes in batches, not after each component.
 8. Group the epics into milestones: demoable increments of roughly 4 to 10 slices each; one milestone for a small project.
 
 guardrails:
@@ -70,6 +74,7 @@ Reply with ONE fenced ```json block holding one object with exactly these keys (
     "stable": {"command": "<program>", "args": ["<argument>"], "cwd": ".", "env": {}, "description": "<what it does>"},
     "experimental": {"command": "<program>", "args": ["<argument>"], "cwd": ".", "env": {}, "description": "<what it does>"}
   },
+  "scaffold": {"id": "<scaffold id or none>", "reason": "<one sentence>", "parameters": {}, "overrides": {"<convention or launch_config>": "<why it differs>"}},
   "milestones": [{"id": "m1", "version": "v0.1.0", "label": "<what can be demonstrated>"}],
   "epics": [
     {"id": "E1", "title": "<walking skeleton>", "scope": "<one paragraph>", "milestone_id": "m1", "depends_on": []}
