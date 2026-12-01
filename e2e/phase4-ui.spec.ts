@@ -19,7 +19,7 @@ test.describe('PRISM Phase 4 — agents, fallbacks, usage waits and human gates'
     await expect(section).toContainText('Agents and fallbacks');
 
     // One row per kind of work in the flow, plus planning.
-    for (const role of ['planner', 'implement', 'qa', 'test_author', 'milestone_e2e']) {
+    for (const role of ['planner', 'implement', 'qa', 'test_author', 'milestone_e2e', 'high_stakes_review']) {
       await expect(page.getByTestId(`settings-role-${role}`)).toBeVisible();
     }
     // Nothing configured yet: every role uses the default tool and the table.

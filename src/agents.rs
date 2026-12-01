@@ -187,6 +187,27 @@ pub fn resolve_role_agent(config: &PrismConfig, role: &str, default_model: &str)
     }
 }
 
+/// Role of the high-stakes reviewer (`[roles.high_stakes_review]`): QA of integration and skeleton
+/// slices, and every milestone check, when the role is configured.
+pub const HIGH_STAKES_ROLE: &str = "high_stakes_review";
+
+/// The `high_stakes_review` agent, when `[roles.high_stakes_review]` is configured. Unset parts of
+/// the entry (harness, model) fall back to what the reviewing step would use without the role:
+/// `[harness].active` and `default_model`. A model pinned on the state itself (`pinned_model`)
+/// wins over the role's model.
+pub fn resolve_high_stakes_agent(
+    config: &PrismConfig,
+    default_model: &str,
+    pinned_model: Option<&str>,
+) -> Option<ResolvedAgent> {
+    config.role_config(HIGH_STAKES_ROLE)?;
+    let mut agent = resolve_role_agent(config, HIGH_STAKES_ROLE, default_model);
+    if let Some(pin) = pinned_model.map(str::trim).filter(|m| !m.is_empty()) {
+        agent.pair.model = resolve_model(config, pin);
+    }
+    Some(agent)
+}
+
 /// The agent that runs `state` for `ticket`.
 ///
 /// Order: the `[roles]` entry of the state's role; else `[harness].active` with the state's
@@ -224,6 +245,20 @@ pub fn resolve_state_agent(
         .as_deref()
         .map(|m| resolve_model(config, m))
         .unwrap_or_else(|| ticket_model.clone());
+    // The review of an integration or skeleton slice (where components meet the app) runs as the
+    // high-stakes reviewer when that role is configured; without it nothing changes.
+    if state.has_role(StateRole::Qa)
+        && matches!(
+            ticket.kind,
+            crate::dag::TicketKind::Integration | crate::dag::TicketKind::Skeleton
+        )
+    {
+        if let Some(agent) =
+            resolve_high_stakes_agent(config, &default_model, state.model.as_deref())
+        {
+            return agent;
+        }
+    }
     let mut agent = resolve_role_agent(config, &role, &default_model);
     // A skeleton slice never runs on a fallback agent (a weaker model would lay the wrong
     // foundation): it waits for its own agent unless its role names a fallback explicitly.
@@ -942,6 +977,70 @@ mod tests {
             resolve_state_agent(&config, &implement, &component).role,
             "implement"
         );
+    }
+
+    #[test]
+    fn high_stakes_review_covers_integration_and_skeleton_qa_only_when_the_role_is_set() {
+        use crate::dag::{TicketDag, TicketKind};
+        let mut config = crate::plan_gen::default_starter_config();
+        let mut qa = StateDefinition::agent("check", "Check", "a.md");
+        qa.role = Some(StateRole::Qa);
+        let dag: TicketDag = serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "P", "architectural_layers": ["Core"],
+            "output_layers": ["Core"],
+            "tickets": [{"id": "T1", "title": "t", "description": "d", "status": "queued",
+                "layers_impacted": ["Core"], "implementation_state": "check",
+                "model_assignment": {"model": "m", "rationale": ""}, "kind": "integration"}],
+        }))
+        .unwrap();
+        let mut ticket = dag.tickets[0].clone();
+        // Unset: the QA agent, as before.
+        assert_eq!(resolve_state_agent(&config, &qa, &ticket).role, "qa");
+        config.roles.insert(
+            HIGH_STAKES_ROLE.into(),
+            crate::config::RoleConfig {
+                harness: Some("codex".into()),
+                model: Some("big".into()),
+                fallback: Some(FallbackTarget::None),
+            },
+        );
+        let agent = resolve_state_agent(&config, &qa, &ticket);
+        assert_eq!(agent.role, HIGH_STAKES_ROLE);
+        assert_eq!(
+            (agent.pair.harness.as_str(), agent.pair.model.as_str()),
+            ("codex", "big")
+        );
+        assert_eq!(agent.role_fallback, Some(FallbackTarget::None));
+        // Skeleton too; components and verticals keep the QA agent.
+        ticket.kind = TicketKind::Skeleton;
+        assert_eq!(
+            resolve_state_agent(&config, &qa, &ticket).role,
+            HIGH_STAKES_ROLE
+        );
+        ticket.kind = TicketKind::Component;
+        assert_eq!(resolve_state_agent(&config, &qa, &ticket).role, "qa");
+        // Only the review step is affected, and a model pinned on the state wins.
+        ticket.kind = TicketKind::Integration;
+        let mut implement = StateDefinition::agent("build", "Build", "a.md");
+        implement.role = Some(StateRole::Implement);
+        assert_eq!(
+            resolve_state_agent(&config, &implement, &ticket).role,
+            "implement"
+        );
+        qa.model = Some("pinned".into());
+        let pinned = resolve_state_agent(&config, &qa, &ticket);
+        assert_eq!(
+            (pinned.pair.harness.as_str(), pinned.pair.model.as_str()),
+            ("codex", "pinned")
+        );
+        // A role entry with neither harness nor model uses what the QA step would.
+        config
+            .roles
+            .insert(HIGH_STAKES_ROLE.into(), Default::default());
+        qa.model = None;
+        let bare = resolve_state_agent(&config, &qa, &ticket);
+        assert_eq!(bare.role, HIGH_STAKES_ROLE);
+        assert_eq!(bare.pair.harness, config.harness.active);
     }
 
     #[test]

@@ -378,6 +378,7 @@ pub fn regress(target: &str, reason: &str) -> Reply {
         target_state: target.into(),
         reason: reason.into(),
         notes: None,
+        scope: None,
     })
 }
 

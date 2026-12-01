@@ -56,6 +56,11 @@ base_broken_ticket: {{ticket}} is waiting for the integration branch to be fixed
 base_broken_subject: `{{command}}` fails on the integration branch itself (HEAD {{head}}); first seen by {{ticket}}.
 base_fixed_ticket: {{ticket}} was requeued: `{{command}}` passes on the integration branch again.
 base_fixed: `{{command}}` passes on the integration branch again (HEAD {{head}}); requeued: {{tickets}}.
+review_plan_scope_ticket: Changes requested by the high-stakes reviewer; the problem is outside this slice, so the planner plans the fix ({{subject}}). This ticket waits and is reviewed again afterwards; no failure is counted.\n{{findings}}
+review_plan_scope_subject: {{ticket}} was reviewed and its findings cross slices. The planner may add fix tickets (prerequisites of {{ticket}}), amend tickets or escalate to a human.\n{{findings}}
+review_plan_scope_event: {{ticket}} is held for the planner ({{subject}}): the reviewer's findings cross slices.
+review_plan_scope_milestone: The high-stakes reviewer found problems outside any one slice; the planner plans the fix ({{subject}}). The milestone is checked again when its tickets, fixes included, are verified.\n{{findings}}
+review_fixed: {{ticket}} goes back to review: the tickets the planner created for the findings ({{fix_tickets}}) are verified.
 command_timed_out: timed out after {{secs}} s
 gate_line: {{gate}} `{{command}}` {{verdict}} ({{exit_code}})
 factory_files_upgraded_at_start: These factory files were an untouched older default and were upgraded to the current one when the run started (files you edited are never replaced): {{files}}

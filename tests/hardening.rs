@@ -1678,6 +1678,7 @@ agent_spec = ".prism/agents/vision-e2e.md"
                     target_state: "build".into(),
                     reason: "needs work".into(),
                     notes: None,
+                    scope: None,
                 },
                 None,
             ));

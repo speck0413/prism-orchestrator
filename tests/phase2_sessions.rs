@@ -341,6 +341,7 @@ fn regress(target: &str, reason: &str) -> Result<Reply, HarnessError> {
             target_state: target.into(),
             reason: reason.into(),
             notes: None,
+            scope: None,
         },
         usage: None,
         session_id: None,

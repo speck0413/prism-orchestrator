@@ -1,7 +1,7 @@
 use crate::agents::{
     capture_usage_limit, choose_agent, probe_delay_secs, probe_pair, resolve_role_agent,
     resolve_state_agent, usage_limit_from_error, AgentChoice, HarnessRegistry, ResolvedAgent,
-    SingleAdapterRegistry, UsageLimit, PHASE_USAGE_PROBE,
+    SingleAdapterRegistry, UsageLimit, HIGH_STAKES_ROLE, PHASE_USAGE_PROBE,
 };
 use crate::board::{
     append_board_entry, board_cursor, compact_board, milestone_subject, read_board,
@@ -44,7 +44,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 mod base;
+mod review;
 pub use base::{base_subject, BaseBroken};
+pub use review::{review_subject, ReviewHold};
 
 /// Relative path under the workspace root for crash-recoverable orchestrator run state.
 pub const RUN_STATE_REL_PATH: &str = ".prism/state/run-state.json";
@@ -448,6 +450,11 @@ pub struct RunState {
     /// for the branch to be fixed (see [`BaseBroken`]).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub base_broken: std::collections::BTreeMap<String, BaseBroken>,
+    /// Reviews of the high-stakes reviewer held for the planner, by planner subject
+    /// (`review:<ticket or milestone:id>`); the reviewed ticket or milestone waits (see
+    /// [`ReviewHold`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reviews: std::collections::BTreeMap<String, ReviewHold>,
     /// Prerequisites of the plan that were missing when the run last started.
     #[serde(default)]
     pub missing_prerequisites: Vec<String>,
@@ -1397,6 +1404,7 @@ pub fn init_run_state_from_workspace(
         usage_on_fallback: TokenUsage::default(),
         waiting_for_usage: Vec::new(),
         base_broken: std::collections::BTreeMap::new(),
+        reviews: std::collections::BTreeMap::new(),
         missing_prerequisites: Vec::new(),
         dispatching: HashSet::new(),
         active_steps: Vec::new(),
@@ -1885,6 +1893,12 @@ pub(crate) fn resolve_escalation_in_memory(
     }
     state.needs_human.remove(ticket_id);
     state.planner_feedback.remove(ticket_id);
+    // A review held for the planner ends with the human's decision.
+    let review_key = review_subject(ticket_id);
+    state.reviews.remove(&review_key);
+    state.needs_human.remove(&review_key);
+    state.planner_feedback.remove(&review_key);
+    state.replan_attempts.remove(&review_key);
     state.updated_at_epoch_secs = now_epoch_secs();
     if state.status == RunStatus::Blocked {
         state.status = RunStatus::Paused;
@@ -1963,6 +1977,11 @@ fn apply_milestone_resolution(
     state.needs_human.remove(&subject);
     state.planner_feedback.remove(&subject);
     state.replan_attempts.remove(&subject);
+    let review_key = review_subject(&subject);
+    state.reviews.remove(&review_key);
+    state.needs_human.remove(&review_key);
+    state.planner_feedback.remove(&review_key);
+    state.replan_attempts.remove(&review_key);
     forget_lineage(state, &subject);
     if state.status == RunStatus::Blocked {
         state.status = RunStatus::Paused;
@@ -3223,6 +3242,16 @@ fn milestone_agent(config: &PrismConfig) -> ResolvedAgent {
         .and_then(|s| s.model.as_deref())
         .map(|m| resolve_role_model(config, m))
         .unwrap_or_else(|| config.resolve_model_alias("e2e_vision"));
+    // Every milestone check is a high-stakes review when that role is configured.
+    if state.is_none_or(|s| s.step_kind() != StepKind::Commands) {
+        if let Some(agent) = crate::agents::resolve_high_stakes_agent(
+            config,
+            &default_model,
+            state.and_then(|s| s.model.as_deref()),
+        ) {
+            return agent;
+        }
+    }
     resolve_role_agent(config, &role, &default_model)
 }
 
@@ -3247,6 +3276,7 @@ fn eligible_milestone_ids(rs: &RunState, dag: &TicketDag) -> Vec<String> {
         .filter(|m| {
             !m.vision_e2e_passed
                 && !awaiting_replan.contains(m.id.as_str())
+                && !review::milestone_is_held(rs, &m.id)
                 && dag.milestone_ready_for_e2e(m)
         })
         .map(|m| m.id.clone())
@@ -3850,6 +3880,12 @@ where
                     )?;
                 }
 
+                // Reviews held for the planner: a ticket whose fix tickets are verified goes back
+                // to its review.
+                if !lock_state(&state_lock).0.reviews.is_empty() {
+                    review::release_reviews(workspace_root, &dag_path, &worktree_mgr, &state_lock)?;
+                }
+
                 // Autonomous planner: a job beside the workers resolves planner-resolvable
                 // blocked tickets and failed milestone end-to-end checks.
                 if !pool.planner_running && pool.planner_cooled_down() {
@@ -4105,6 +4141,7 @@ where
                                 .tickets
                                 .get(&ticket.id)
                                 .is_some_and(|ts| ts.waiting_for_base.is_some())
+                            || review::ticket_is_held(rs, &ticket.id)
                         {
                             continue;
                         }
@@ -4296,6 +4333,7 @@ where
                         .any(|t| t.status == TicketStatus::Blocked)
                         || !rs.needs_human.is_empty()
                         || !rs.base_broken.is_empty()
+                        || rs.reviews.values().any(|r| !r.handled)
                         || !rs.pending_milestone_replans.is_empty();
                     // Completed means everything: every ticket done AND every milestone passed its E2E.
                     let all_done =
@@ -4444,6 +4482,12 @@ fn planner_subjects(rs: &RunState, dag: &TicketDag) -> Vec<PlanSubject> {
             subjects.push(PlanSubject::Milestone(replan.milestone_id.clone()));
         }
     }
+    // Findings of the high-stakes reviewer that cross slices, until the planner acted on them.
+    for (key, hold) in &rs.reviews {
+        if !hold.handled && !rs.needs_human.contains_key(key) {
+            subjects.push(PlanSubject::Review(hold.subject.clone()));
+        }
+    }
     // One subject per broken command, however many tickets wait for it.
     for record in rs.base_broken.values() {
         if !record.handled && !rs.needs_human.contains_key(&base_subject(&record.command)) {
@@ -4498,6 +4542,10 @@ fn planner_event(
     match subject {
         PlanSubject::Ticket(id) => event.ticket_id = Some(id.clone()),
         PlanSubject::Milestone(id) => event.milestone_id = Some(id.clone()),
+        PlanSubject::Review(reviewed) => match reviewed.strip_prefix("milestone:") {
+            Some(id) => event.milestone_id = Some(id.to_string()),
+            None => event.ticket_id = Some(reviewed.clone()),
+        },
         PlanSubject::Base(_) => {}
     }
     event.state = Some(PLANNER_ROLE.to_string());
@@ -4596,7 +4644,7 @@ fn mark_needs_human(
                 }),
             }
         }
-        PlanSubject::Base(_) => {}
+        PlanSubject::Base(_) | PlanSubject::Review(_) => {}
     }
     post_board(
         workspace_root,
@@ -5062,6 +5110,45 @@ fn plan_one_subject(
                     parents,
                 )
             }
+            PlanSubject::Review(reviewed) => {
+                let hold = rs.reviews.get(&key);
+                let findings = hold.map(|h| h.findings.clone()).unwrap_or_default();
+                let ticket = dag.tickets.iter().find(|t| &t.id == reviewed);
+                let milestone = reviewed
+                    .strip_prefix("milestone:")
+                    .and_then(|id| dag.milestones.iter().find(|m| m.id == id));
+                let parents: Vec<(String, String)> = match (ticket, milestone) {
+                    (Some(t), _) => t
+                        .depends_on
+                        .iter()
+                        .map(|d| (d.clone(), ticket_title(dag, d)))
+                        .collect(),
+                    (_, Some(m)) => m
+                        .required_tickets
+                        .iter()
+                        .map(|d| (d.clone(), ticket_title(dag, d)))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                (
+                    dag.clone(),
+                    rs.domain_profile.clone(),
+                    match (ticket, milestone) {
+                        (Some(t), _) => t.title.clone(),
+                        (_, Some(m)) => format!("{} ({})", m.label, m.version),
+                        _ => reviewed.clone(),
+                    },
+                    "review_findings".to_string(),
+                    findings,
+                    ticket.map(|t| t.description.clone()),
+                    rs.tickets
+                        .get(reviewed)
+                        .map(|ts| ts.state_machine.current_state().id.clone()),
+                    String::new(),
+                    previous_error,
+                    parents,
+                )
+            }
             PlanSubject::Milestone(id) => {
                 let milestone = dag.milestones.iter().find(|m| &m.id == id);
                 let reason = rs
@@ -5198,6 +5285,11 @@ fn plan_one_subject(
     ];
     if let PlanSubject::Milestone(id) = subject {
         env.push(("PRISM_PLANNER_MILESTONE_ID".to_string(), id.clone()));
+    }
+    if let PlanSubject::Review(reviewed) = subject {
+        if let Some(id) = reviewed.strip_prefix("milestone:") {
+            env.push(("PRISM_PLANNER_MILESTONE_ID".to_string(), id.to_string()));
+        }
     }
     let invocation = HarnessInvocation {
         working_dir: checkout.clone(),
@@ -5477,8 +5569,11 @@ fn plan_one_subject(
     if let PlanSubject::Base(command) = subject {
         if let Some(record) = rs.base_broken.get_mut(command) {
             record.handled = true;
-            record.fix_tickets = new_ticket_ids;
+            record.fix_tickets = new_ticket_ids.clone();
         }
+    }
+    if matches!(subject, PlanSubject::Review(_)) && outcome.escalate_human.is_none() {
+        review::mark_handled(rs, &key, new_ticket_ids);
     }
     for effect in &outcome.effects {
         let mut entry = BoardEntry::new(
@@ -5948,7 +6043,15 @@ where
         } else {
             TicketStatus::InProgress
         };
-        let role_key_owned = current_state.role_key();
+        // The role of the dispatch: `high_stakes_review` when the reviewing step of this ticket
+        // runs as that role (see `resolve_state_agent`), else the state's own role.
+        let role_key_owned = if current_state.has_role(StateRole::Qa)
+            && resolve_state_agent(config, &current_state, &ticket).role == HIGH_STAKES_ROLE
+        {
+            HIGH_STAKES_ROLE.to_string()
+        } else {
+            current_state.role_key()
+        };
         let role_key = role_key_owned.as_str();
         let delivered_note = ts.pending_resolution_note.clone();
 
@@ -5992,6 +6095,7 @@ where
                         target_state: String::new(),
                         reason: render_note(workspace_root, "notes/gate-rejected", &gate_data),
                         notes: None,
+                        scope: None,
                     }
                 };
                 synthetic = Some((signal, "human".to_string()));
@@ -6123,6 +6227,7 @@ where
                             target_state: String::new(),
                             reason,
                             notes: None,
+                            scope: None,
                         }
                     }
                 };
@@ -6265,7 +6370,8 @@ where
                     })
                 }
                 None => {
-                    let agent_spec_content = load_agent_spec(workspace_root, &current_state);
+                    let agent_spec_content =
+                        load_agent_spec_for(workspace_root, &current_state, role_key);
                     let project_summary =
                         lock_state(state_lock).1.summary_for_prompts().to_string();
                     let thread_block = render_prompt_sections_with(
@@ -7312,6 +7418,26 @@ where
                 )?;
                 return Ok(());
             }
+        }
+
+        // The high-stakes reviewer found a problem outside this slice: the planner plans the fix,
+        // the ticket waits for it (no failure is counted) and is reviewed again afterwards.
+        if step_kind == StepKind::Agent
+            && current_state.is_merge_gate()
+            && role_key == HIGH_STAKES_ROLE
+            && output_signal.is_plan_scope()
+        {
+            review::hold_ticket_for_review(
+                workspace_root,
+                dag_path,
+                state_lock,
+                &mut ts,
+                &ticket,
+                role_key,
+                &state_model,
+                output_signal.text(),
+            )?;
+            return Ok(());
         }
 
         // Strict deterministic transition via StateMachine::apply_signal
@@ -8412,6 +8538,7 @@ where
                     target_state: target_state.clone(),
                     reason: regress_reason.clone(),
                     notes: None,
+                    scope: None,
                 })
                 .is_err()
             {
@@ -8591,6 +8718,7 @@ where
                     target_state: target_state.clone(),
                     reason: reason.clone(),
                     notes: None,
+                    scope: None,
                 })
                 .is_err()
             {
@@ -9353,7 +9481,8 @@ where
             let spec_path = Some(config.planning.spec_path.trim())
                 .filter(|p| !p.is_empty() && checkout.join(p).is_file());
             // Role instructions are read from disk for every dispatch.
-            let vision_state_spec = e2e_state.and_then(|s| load_agent_spec(workspace_root, s));
+            let vision_state_spec =
+                e2e_state.and_then(|s| load_agent_spec_for(workspace_root, s, e2e_role));
             let prompt = build_milestone_vision_prompt(
                 workspace_root,
                 &milestone,
@@ -9641,6 +9770,7 @@ where
                                 .set("text", text.trim().to_string()),
                         ),
                         notes: None,
+                        scope: None,
                     };
                 }
                 crate::screening::Screen::Environment { reason, .. } => {
@@ -9722,6 +9852,7 @@ where
                             ],
                         ),
                         notes: None,
+                        scope: None,
                     };
                     break;
                 }
@@ -9759,6 +9890,7 @@ where
                             target_state: String::new(),
                             reason,
                             notes: None,
+                            scope: None,
                         }
                     }
                     Err(err) => return Err(err),
@@ -9769,6 +9901,7 @@ where
             }
         }
 
+        let plan_scope = signal.is_plan_scope();
         match signal {
             AgentSignal::Advance { summary, .. } => {
                 let tag_name = format!("{}{}", config.git.stable_tag_prefix, milestone.version);
@@ -9933,6 +10066,28 @@ where
                 reason,
                 ..
             } => {
+                // The high-stakes reviewer's findings that cross slices go to the planner as a
+                // review subject instead of the plain milestone replan.
+                if plan_scope && e2e_role == HIGH_STAKES_ROLE {
+                    review::hold_milestone_for_review(
+                        workspace_root,
+                        state_lock,
+                        &milestone.id,
+                        e2e_role,
+                        &reason,
+                        milestone_event(
+                            &milestone.id,
+                            "escalation",
+                            &e2e_state_id,
+                            &e2e_model,
+                            format!(
+                                "Milestone {} {e2e_label} found problems outside any one slice (target: {target_planning_state}); the planner plans the fix: {reason}",
+                                milestone.id
+                            ),
+                        ),
+                    )?;
+                    continue;
+                }
                 record_milestone_failure(
                     workspace_root,
                     state_lock,
@@ -10046,6 +10201,27 @@ fn persist_ticket_update(
 /// empty built-in file is written from its factory default first).
 fn load_agent_spec(workspace_root: &Path, state: &StateDefinition) -> Option<String> {
     crate::prompts::read_agent_spec(workspace_root, state.agent_spec.as_deref()?)
+}
+
+/// Workspace file with the high-stakes reviewer's instructions.
+const HIGH_STAKES_AGENT_FILE: &str = ".prism/agents/high-stakes-reviewer.md";
+
+/// [`load_agent_spec`] for a dispatch that runs as `role`: the high-stakes reviewer reads its own
+/// role file after the state's.
+fn load_agent_spec_for(
+    workspace_root: &Path,
+    state: &StateDefinition,
+    role: &str,
+) -> Option<String> {
+    let own = load_agent_spec(workspace_root, state);
+    if role != HIGH_STAKES_ROLE {
+        return own;
+    }
+    let extra = crate::prompts::read_agent_spec(workspace_root, HIGH_STAKES_AGENT_FILE);
+    match (own, extra) {
+        (Some(own), Some(extra)) => Some(format!("{}\n\n{}", own.trim_end(), extra.trim())),
+        (own, extra) => own.or(extra),
+    }
 }
 
 /// The planner guidance of the workspace: the role instructions of every planning state except
@@ -10451,6 +10627,7 @@ fn normalize_signal(sm: &StateMachine, signal: AgentSignal) -> AgentSignal {
             target_state,
             reason,
             notes,
+            scope,
         } if !target_state.trim().is_empty() => {
             let reachable = sm
                 .index_of(&target_state)
@@ -10466,6 +10643,7 @@ fn normalize_signal(sm: &StateMachine, signal: AgentSignal) -> AgentSignal {
                 target_state,
                 reason,
                 notes,
+                scope,
             }
         }
         other => other,

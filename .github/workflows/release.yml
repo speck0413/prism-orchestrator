@@ -76,7 +76,7 @@ jobs:
             arch: arm64
             runner: macos-15
             cli_target: aarch64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -164,10 +164,25 @@ jobs:
           }
           case "$OS" in
             linux) copy appimage AppImage; copy deb deb ;;
-            windows) copy nsis exe ;;
+            windows)
+              # tauri.conf.json builds the per-user installer (installMode currentUser: never asks
+              # for admin). Keep it, then re-bundle the all-users installer (perMachine: always asks).
+              copy nsis exe
+              mv "out/prism-desktop-${VERSION}-${OS}-${ARCH}.exe" "out/prism-desktop-${VERSION}-${OS}-${ARCH}-user-setup.exe"
+              rm -f "$bundle"/nsis/*.exe
+              tauri build --bundles nsis --config '{"bundle":{"windows":{"nsis":{"installMode":"perMachine"}}}}'
+              copy nsis exe
+              mv "out/prism-desktop-${VERSION}-${OS}-${ARCH}.exe" "out/prism-desktop-${VERSION}-${OS}-${ARCH}-allusers-setup.exe"
+              ;;
             macos) copy dmg dmg ;;
           esac
           ls -l out
+
+      # Portable archives: desktop binary + the prism CLI it launches (found next to it).
+      - name: Package portable desktop
+        env:
+          CLI_TARGET: ${{ matrix.cli_target }}
+        run: .github/scripts/package-portable.sh
 
       - uses: actions/upload-artifact@v7.0.2
         with:

@@ -22,6 +22,9 @@ pub enum PlanSubject {
     Milestone(String),
     /// A command (the payload) that fails on the integration branch itself; tickets wait for it.
     Base(String),
+    /// Findings of the high-stakes reviewer that cross slices (payload: the reviewed ticket ID, or
+    /// `milestone:<id>`); the reviewed ticket or milestone waits for the plan's fixes.
+    Review(String),
 }
 
 impl PlanSubject {
@@ -31,6 +34,7 @@ impl PlanSubject {
             PlanSubject::Ticket(id) => id.clone(),
             PlanSubject::Milestone(id) => crate::board::milestone_subject(id),
             PlanSubject::Base(command) => crate::runner::base_subject(command),
+            PlanSubject::Review(subject) => crate::runner::review_subject(subject),
         }
     }
 }
@@ -993,6 +997,17 @@ pub fn apply_plan(
                         })
                         .or_else(|| dag.milestones.first().map(|m| m.id.clone()))
                         .ok_or_else(|| "add_tickets needs a `milestone_id`".to_string())?,
+                    (_, PlanSubject::Review(reviewed)) => match reviewed.strip_prefix("milestone:")
+                    {
+                        Some(id) => id.to_string(),
+                        None => dag
+                            .tickets
+                            .iter()
+                            .find(|t| &t.id == reviewed)
+                            .and_then(|t| t.milestone_id.clone())
+                            .or_else(|| dag.milestones.first().map(|m| m.id.clone()))
+                            .ok_or_else(|| "add_tickets needs a `milestone_id`".to_string())?,
+                    },
                     (_, PlanSubject::Ticket(id)) => dag
                         .tickets
                         .iter()
@@ -1088,6 +1103,29 @@ pub fn apply_plan(
         }
     }
 
+    // The reviewed ticket waits for the tickets the plan added for the findings, whether or not the
+    // plan listed it in `prerequisite_for`.
+    if let PlanSubject::Review(reviewed) = subject {
+        if !reviewed.starts_with("milestone:") && dag.tickets.iter().any(|t| &t.id == reviewed) {
+            let mut wire: Vec<String> = Vec::new();
+            for id in &added_ids {
+                if depends_on_transitively(dag, reviewed, id) {
+                    continue;
+                }
+                if depends_on_transitively(dag, id, reviewed) {
+                    return Err(ptext(
+                        "prerequisite_cycle",
+                        &[("ticket_id", reviewed.clone()), ("new_id", id.clone())],
+                    ));
+                }
+                wire.push(id.clone());
+            }
+            if let Some(ticket) = dag.tickets.iter_mut().find(|t| &t.id == reviewed) {
+                ticket.depends_on.extend(wire);
+            }
+        }
+    }
+
     // The intervention must actually move its subject, or hand it to a human.
     if outcome.escalate_human.is_none() {
         match subject {
@@ -1107,6 +1145,12 @@ pub fn apply_plan(
                     .any(|r| &r.milestone_id == id)
                 {
                     return Err(ptext("the_plan_does_not", &[("id", id.to_string())]));
+                }
+            }
+            // The findings need a fix ticket, an amended ticket or a human.
+            PlanSubject::Review(_) => {
+                if dag.tickets.len() <= tickets_before && amended.is_empty() {
+                    return Err(ptext("review_needs_fix", &[]));
                 }
             }
             // Waiting tickets cannot be resumed: only a fix ticket (or a human) moves the base.
@@ -1254,7 +1298,7 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
     let (is_ticket, id) = match input.subject {
         PlanSubject::Ticket(id) => (true, id),
         PlanSubject::Milestone(id) => (false, id),
-        PlanSubject::Base(_) => (false, &subject_key),
+        PlanSubject::Base(_) | PlanSubject::Review(_) => (false, &subject_key),
     };
     let clipped = |text: Option<&str>, max: usize| {
         text.map(str::trim)
@@ -1265,6 +1309,7 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
     let data = crate::prompts::Data::new()
         .flag("is_ticket", is_ticket)
         .flag("is_base", matches!(input.subject, PlanSubject::Base(_)))
+        .flag("is_review", matches!(input.subject, PlanSubject::Review(_)))
         .set("subject.id", id.clone())
         .set("subject.title", input.subject_title.clone())
         .set("kind", input.kind.clone())

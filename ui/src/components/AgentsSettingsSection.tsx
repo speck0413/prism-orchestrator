@@ -34,6 +34,7 @@ const ROLE_LABELS: Record<string, string> = {
   test_author: 'Writing tests first',
   qa: 'Reviewing (QA)',
   milestone_e2e: 'Milestone check',
+  high_stakes_review: 'High-stakes review (integration slices, milestones)',
 };
 
 /** The role a state plays: its `role`, else the one its legacy ID implies. */
@@ -43,7 +44,8 @@ export function roleOfState(state: StateDefinition): string | null {
 
 /** Roles the settings list: the planner, every role a step of the flow has, and any configured. */
 export function listRoles(config: PrismConfig): string[] {
-  const roles = new Set<string>(['planner']);
+  // `high_stakes_review` is always listed: it is optional and has no step of its own.
+  const roles = new Set<string>(['planner', 'high_stakes_review']);
   for (const state of config.state_machines.implementation.states) {
     const kind = state.kind ?? (state.agent_spec ? 'agent' : 'human_gate');
     const role = roleOfState(state);
@@ -191,7 +193,11 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
               )}
               <TextField
                 size="small"
-                placeholder={role === 'planner' ? 'planning model' : "the step's or slice's model"}
+                placeholder={role === 'planner'
+                  ? 'planning model'
+                  : role === 'high_stakes_review'
+                    ? "the QA agent's model"
+                    : "the step's or slice's model"}
                 value={cfg.model ?? ''}
                 onChange={(e) => setRole(role, { model: e.target.value || null })}
                 inputProps={{ 'data-testid': `settings-role-model-${role}`, list: MODEL_LIST_ID }}

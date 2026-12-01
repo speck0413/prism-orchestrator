@@ -397,6 +397,12 @@ pub enum AgentSignal {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notes: Option<String>,
+        /// Only read from the high-stakes reviewer: `"plan"` means the problem is outside this
+        /// slice (missing wiring, a fake harness, a cross-cutting defect, a criterion that
+        /// cannot be met as written) and goes to the planner; `"slice"` (the default) sends the
+        /// work back to the ticket's implementer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
     },
     /// Cross-machine escalation: Implementation agent detected a spec gap or conflict
     /// and requests user permission to return to a specific Planning state.
@@ -441,6 +447,11 @@ impl AgentSignal {
             | AgentSignal::EscalateToPlanning { reason, .. }
             | AgentSignal::Blocked { reason, .. } => reason,
         }
+    }
+
+    /// True for a `regress` that names `"scope": "plan"` (see [`AgentSignal::Regress`]).
+    pub fn is_plan_scope(&self) -> bool {
+        matches!(self, AgentSignal::Regress { scope: Some(s), .. } if s.trim().eq_ignore_ascii_case("plan"))
     }
 
     /// The agent's note for other agents, when it wrote a non-empty one.
@@ -839,6 +850,7 @@ mod tests {
             target_state: "make_it_red".into(),
             reason: "weak test assertions".into(),
             notes: None,
+            scope: None,
         })
         .unwrap();
         assert_eq!(sm.current_state().id, "make_it_red");

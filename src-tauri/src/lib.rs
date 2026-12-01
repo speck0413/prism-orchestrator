@@ -363,13 +363,15 @@ fn default_context_limits() -> HashMap<String, usize> {
 fn resolve_prism_binary() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            let sibling = parent.join("prism");
+            let sibling = parent.join(format!("prism{}", std::env::consts::EXE_SUFFIX));
             if sibling.is_file() {
                 return sibling;
             }
             if let Some(target_dir) = parent.parent() {
                 for profile in ["release", "debug"] {
-                    let cand = target_dir.join(profile).join("prism");
+                    let cand = target_dir
+                        .join(profile)
+                        .join(format!("prism{}", std::env::consts::EXE_SUFFIX));
                     if cand.is_file() {
                         return cand;
                     }

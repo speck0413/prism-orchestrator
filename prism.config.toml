@@ -217,6 +217,20 @@ resume_max_context_tokens = 150000
 # [roles.skeleton]
 # model = "claude-opus-5"
 #
+# Optional [roles.high_stakes_review] is a separate, stronger reviewer for the reviews where a miss is
+# costly: the QA step of integration and skeleton slices (where components are wired into the app) and
+# every milestone check. Harness and model fall back to what those steps use without the role (the QA
+# agent, the milestone agent), so a config without it behaves as before; a `model` pinned on the state
+# itself still wins. It has a `fallback` like any role, and `prism usage` shows it as its own role.
+# Its findings may end with {"signal":"regress","reason":"...","scope":"plan"}: the problem is outside
+# the slice (missing wiring, a fake harness, a cross-cutting defect, a criterion that cannot be met),
+# so the planner plans fix tickets for it (planner subject `review:<ticket or milestone:id>`) instead
+# of the implementer. The reviewed ticket waits for them, uncharged, and is reviewed again after.
+#
+# [roles.high_stakes_review]
+# harness = "claude"
+# model = "claude-opus-5-5"
+#
 # [[fallbacks]] is a flat one-to-one table used by every role without its own `fallback`. A
 # fallback may have its own row (a chain); cycles are rejected by `prism validate`. `to = "none"`,
 # or no row at all, means: wait for usage to come back.

@@ -35,6 +35,7 @@ created_by_the_planner.2: Created by the planner for milestone {{milestone_id}}:
 planner_added_to_milestone: Planner added {{new_ids}} to milestone {{milestone_id}}; its end-to-end check runs again once they are verified.
 the_plan_leaves_ticket: the plan leaves ticket '{{id}}' blocked: resume, amend or split it, or use escalate_human
 base_needs_fix: the plan does not fix the integration branch: `{{command}}` fails on it, so tickets cannot pass their gate whatever they change. Add a fix ticket with add_tickets (its acceptance criteria say when `{{command}}` passes on the integration branch), or use escalate_human. Do not resume the waiting tickets: they are not the problem.
+review_needs_fix: the plan does not address the reviewer's findings: add fix tickets with add_tickets (they are made prerequisites of the reviewed ticket automatically), amend the ticket or tickets whose acceptance criteria cannot be met as written, or use escalate_human. Do not resume the reviewed ticket: it is not blocked
 the_plan_does_not: the plan does not address milestone '{{id}}': add fix tickets to it with add_tickets, or use escalate_human
 the_resulting_ticket_dag: the resulting ticket DAG is invalid: {{e}}
 planner_rationale: Planner rationale: {{rationale}}

@@ -17,13 +17,23 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a ve
 
 ## What gets built
 
-| Runner | CLI (`prism`) | Desktop (`prism-desktop`) |
+| Runner | CLI (`prism`, portable single binary) | Desktop (`prism-desktop`) |
 | --- | --- | --- |
-| `ubuntu-22.04` (x86_64) | `prism-<v>-linux-x86_64.tar.gz`, fully static `x86_64-unknown-linux-musl` | `prism-desktop-<v>-linux-x86_64.AppImage`, `.deb` (glibc, WebKitGTK 4.1) |
-| `windows-2022` (x86_64) | `prism-<v>-windows-x86_64.zip` (`prism.exe`) | `prism-desktop-<v>-windows-x86_64.exe` (NSIS installer) |
-| `macos-14` (arm64) | `prism-<v>-macos-arm64.tar.gz` | `prism-desktop-<v>-macos-arm64.dmg` |
+| `ubuntu-22.04` (x86_64) | `prism-<v>-linux-x86_64.tar.gz`, fully static `x86_64-unknown-linux-musl` | `.AppImage` (portable), `-linux-x86_64.tar.gz` (portable: `prism-desktop` + `prism` + README), `.deb` (system install) |
+| `windows-2022` (x86_64) | `prism-<v>-windows-x86_64.zip` (`prism.exe`) | `prism-desktop-<v>-windows-x86_64-user-setup.exe` / `prism-desktop-<v>-windows-x86_64-allusers-setup.exe` (NSIS installer, per-user or all-users), `prism-desktop-<v>-windows-x86_64-portable.zip` (`prism-desktop.exe`, `prism.exe`, `README.txt`) |
+| `macos-15` (arm64) | `prism-<v>-macos-arm64.tar.gz` | `prism-desktop-<v>-macos-arm64.dmg`, `prism-desktop-<v>-macos-arm64.app.zip` (portable `.app`, made with `ditto -c -k --keepParent`) |
 
-Every runner builds natively (no GUI cross-compilation). The `release` job (the only job with `contents: write`) downloads all artifacts, writes `SHA256SUMS` over them with `sha256sum`, generates the notes (`.github/scripts/release-notes.sh`, which also appends the unsigned-build caveats and the checksums) and creates the release with `gh release create`.
+## Per-user vs system-wide
+
+- **Windows installers**: two NSIS installers are built from the same binaries. `…-user-setup.exe` installs for the current user under `%LOCALAPPDATA%` and never asks for administrator rights (`installMode: "currentUser"`, the value in `src-tauri/tauri.conf.json`). `…-allusers-setup.exe` installs for everyone under `Program Files` and always asks for administrator rights (the release job re-bundles with `installMode: "perMachine"`). Two files instead of one installer with a choice page, because Tauri's template for `"both"` requests admin rights at start on Administrator accounts even when "just me" is picked.
+- **Windows portable**: extract the zip anywhere; needs the WebView2 runtime (in Windows 10/11).
+- **macOS**: drag PRISM from the `.dmg` to `/Applications` (all users) or `~/Applications` (just you); or unzip the `.app.zip` anywhere.
+- **Linux**: the AppImage and the `.tar.gz` are per-user/portable (no root; the tarball needs WebKitGTK 4.1 and GTK 3 from the distro); the `.deb` is the system install.
+- **CLI**: a single binary; place it in `~/bin` or `/usr/local/bin`.
+
+The desktop app has no bundled resource files; it launches the `prism` CLI found next to its own executable (else on `PATH`), which is why the Linux and Windows portable archives include it. The macOS `.app` does not embed it, so `prism` must be on `PATH`.
+
+Every runner builds natively (no GUI cross-compilation). The `release` job (the only job with `contents: write`) downloads all artifacts, writes `SHA256SUMS` over them with `sha256sum`, portable archives are built by `.github/scripts/package-portable.sh`. `SHA256SUMS` covers every file in the release. The notes (`.github/scripts/release-notes.sh`) list each artifact and also append the unsigned-build caveats and the checksums) and creates the release with `gh release create`.
 
 Toolchain: Rust `1.93.1` (installed with the runners' rustup), Node 22, `@tauri-apps/cli` 2.13.0, `tauri-apps/tauri-action` v0.6.2 (used to build; it does not upload). All third-party actions are pinned to full version tags; pinning to commit SHAs is stronger and is a worthwhile follow-up.
 

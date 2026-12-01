@@ -279,6 +279,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
         false
     ),
     prompt!(
+        "notes",
+        "notes/review-fixed",
+        "Note to the reviewer: the planner's fixes for its findings are merged",
+        false
+    ),
+    prompt!(
         "reasons",
         "reasons/step-cap",
         "Escalation: step cap reached",
@@ -406,6 +412,11 @@ pub const TEMPLATES: &[TemplateDef] = &[
     agent!("e2e-implementer.md", "Role: implement (e2e_only)", false),
     agent!("e2e-qa-reviewer.md", "Role: qa (e2e_only)", false),
     agent!("vision-e2e.md", "Role: milestone check", false),
+    agent!(
+        "high-stakes-reviewer.md",
+        "Role: high-stakes review (integration slices, milestones)",
+        false
+    ),
     agent!("tdd-author.md", "Role: test author (tdd)", false),
     agent!("implementer.md", "Role: implement (tdd)", false),
     agent!("qa-style-reviewer.md", "Role: qa (tdd)", false),

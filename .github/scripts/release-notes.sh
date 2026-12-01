@@ -32,8 +32,25 @@ printf '%s\n\n' "$body"
 cat <<'NOTES'
 ## Downloads
 
-- `prism-<version>-<os>-<arch>.tar.gz` / `.zip`: the `prism` command-line tool (Linux build is a fully static musl binary).
-- `prism-desktop-<version>-<os>-<arch>.<ext>`: the desktop app (Linux AppImage and .deb, Windows NSIS installer, macOS .dmg).
+Command-line tool `prism` (portable single binary, no installer; put it anywhere, per-user or system-wide):
+
+- `prism-<version>-linux-x86_64.tar.gz`: fully static musl binary.
+- `prism-<version>-windows-x86_64.zip`: `prism.exe`.
+- `prism-<version>-macos-arm64.tar.gz`: `prism` for Apple silicon.
+
+Desktop app `prism-desktop`:
+
+| File | Kind | Scope |
+| --- | --- | --- |
+| `prism-desktop-<version>-windows-x86_64-user-setup.exe` | Installer (just me) | Installs for the current user under `%LOCALAPPDATA%`; never asks for administrator rights. |
+| `prism-desktop-<version>-windows-x86_64-allusers-setup.exe` | Installer (all users) | Installs for everyone under `Program Files`; asks for administrator rights. |
+| `prism-desktop-<version>-windows-x86_64-portable.zip` | Portable | Extract anywhere and run `prism-desktop.exe`; no install, no admin. Needs the WebView2 runtime (included in Windows 10/11). |
+| `prism-desktop-<version>-macos-arm64.dmg` | Disk image | Drag PRISM to `/Applications` (all users) or `~/Applications` (just you). |
+| `prism-desktop-<version>-macos-arm64.app.zip` | Portable | The `.app` itself; unzip and run from anywhere. |
+| `prism-desktop-<version>-linux-x86_64.AppImage` | Portable | Self-contained; `chmod +x` and run from anywhere, no root. |
+| `prism-desktop-<version>-linux-x86_64.tar.gz` | Portable | Binary plus the `prism` CLI and a README; needs WebKitGTK 4.1 and GTK 3 from your distro. Extract anywhere, no root. |
+| `prism-desktop-<version>-linux-x86_64.deb` | Installer | System-wide install (needs root). |
+
 - `SHA256SUMS`: SHA-256 of every file above. Verify with `sha256sum -c SHA256SUMS` (Linux), `shasum -a 256 -c SHA256SUMS` (macOS) or `Get-FileHash` (Windows).
 
 ## Unsigned builds

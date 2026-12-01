@@ -8,7 +8,7 @@ intent_and_context:
 - Product: {{project.summary}}
 - A run is stuck on the subject below and nobody is watching: no human will answer, so ask nothing.
 - Your plan is validated and applied by PRISM, not read by a person. Rust rejects an invalid plan as a whole (unique IDs, known dependencies and layers, no cycles) and the rejection counts as an intervention.
-- Subject: {{#if is_ticket}}ticket{{else}}{{#if is_base}}integration branch check{{else}}milestone{{/if}}{{/if}} {{subject.id}} — {{subject.title}}
+- Subject: {{#if is_ticket}}ticket{{else}}{{#if is_base}}integration branch check{{else}}{{#if is_review}}review findings{{else}}milestone{{/if}}{{/if}}{{/if}} {{subject.id}} — {{subject.title}}
 - Blocked because ({{kind}}): {{reason}}
 {{#if description}}
 - Ticket description: {{description}}
@@ -29,6 +29,9 @@ intent_and_context:
 {{> planner/plan-summary}}
 
 task:
+{{#if is_review}}
+This subject is NOT a blocked ticket: the high-stakes reviewer found a problem that crosses slices (missing wiring, a fake harness, a cross-cutting defect, or an acceptance criterion that cannot be met as written). The reviewed ticket or milestone waits for your plan without a failure counted and is reviewed again once the work you add is verified. Do not `resume` it. Add fix tickets with `add_tickets` (one per defect cluster, with concrete acceptance criteria; PRISM makes them prerequisites of the reviewed ticket), `amend` tickets whose criteria cannot be met as written, or `escalate_human` when only a person can decide.
+{{/if}}
 {{#if is_base}}
 This subject is NOT a blocked ticket: the command above fails on the integration branch itself, so every ticket that runs it fails whatever it changes. Those tickets are waiting for the branch to be fixed and are requeued automatically when the command passes there after a merge. Do not `resume` or `amend` them: it would only fail again and waste interventions. It usually needs a NEW FIX TICKET (`add_tickets`, whose acceptance criteria say when the command passes on the integration branch; a slice that adds provisioning, such as a script fetching gitignored runtimes or models, registers it with `setup_commands_add`) or a change to how the project is set up (also a fix ticket, or `escalate_human` when only a person can do it). Read the two outputs in the Blocked-because text to see what is missing.
 {{/if}}

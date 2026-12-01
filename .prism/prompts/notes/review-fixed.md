@@ -1,0 +1,1 @@
+REVIEW AGAIN: your findings went to the planner, and the tickets it created for them ({{fix_tickets}}) are verified and merged; `{{integration_branch}}` is merged into your worktree. Review the whole again from scratch: check that each finding is fixed in the running app, then end the step as usual.

@@ -2621,6 +2621,7 @@ Running tests... ok
                 target_state: "make_it_red".into(),
                 reason: "missing edge case".into(),
                 notes: None,
+                scope: None,
             }
         );
 
@@ -2658,6 +2659,7 @@ Running tests... ok
                 target_state: String::new(),
                 reason: "placeholder found".into(),
                 notes: None,
+                scope: None,
             }
         );
 
