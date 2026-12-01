@@ -174,6 +174,7 @@ fn request(name: &str, workflows: &str) -> PlanRequest {
         planning_model: String::new(),
         execution_model: String::new(),
         discovery_summary: None,
+        clarifications: Vec::new(),
     }
 }
 
@@ -1124,6 +1125,8 @@ fn project_setup_tdd_uses_the_tdd_machine_first_state_and_accept_edits_when_not_
             launch_config: plan.launch_config.as_ref(),
             planning_calls: &[],
             agent_template_root: None,
+            spec_record: None,
+            approved_by: None,
         },
     )
     .unwrap();
@@ -1212,6 +1215,8 @@ fn planner_ignore_patterns_reach_the_projects_gitignore() {
                 launch_config: plan.launch_config.as_ref(),
                 planning_calls: &[],
                 agent_template_root: None,
+                spec_record: None,
+                approved_by: None,
             },
         )
         .unwrap();
@@ -1904,6 +1909,8 @@ fn a_written_project_workspace_holds_the_factory_scaffolds() {
             launch_config: plan.launch_config.as_ref(),
             planning_calls: &[],
             agent_template_root: None,
+            spec_record: None,
+            approved_by: None,
         },
     )
     .unwrap();

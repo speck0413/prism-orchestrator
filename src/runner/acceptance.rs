@@ -1048,6 +1048,8 @@ pub(crate) fn apply_approval(
             message.clone(),
         )
         .meta("outcome", "acceptance_approved")
+        .meta("approved_at", format_epoch_utc(now_epoch_secs()))
+        .meta("approved_at_epoch_secs", now_epoch_secs())
         .meta("ids", wanted),
     );
     if rs.status == RunStatus::Blocked {
@@ -1883,7 +1885,15 @@ fn render_report(
         .set("minor", minor.to_string())
         .rows("issues", issues.iter().map(issue_row).collect())
         .rows("backlog", backlog)
-        .list("unverified", unverified);
+        .list("unverified", unverified)
+        .list(
+            "person_checks",
+            crate::decisions::SpecRecord::load(root)
+                .checks_for_person()
+                .iter()
+                .map(|c| c.text.clone())
+                .collect::<Vec<_>>(),
+        );
     render_prompt(root, "acceptance/report", &data)
 }
 
@@ -1982,7 +1992,26 @@ impl Walkthrough<'_> {
             .map(|s| s.command.clone())
             .unwrap_or_default();
         let agent_spec = crate::prompts::read_agent_spec(root, HIGH_STAKES_AGENT_FILE);
+        // What the person confirmed as "how we will know it works": the reviewer exercises the
+        // checks and leaves the ones the person keeps for themselves to them.
+        let record = crate::decisions::SpecRecord::load(root);
+        let (person_checks, plan_checks): (Vec<_>, Vec<_>) =
+            record.checks.iter().partition(|c| c.user_will_verify);
         let data = PromptData::new()
+            .list(
+                "plan_checks",
+                plan_checks
+                    .iter()
+                    .map(|c| c.text.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .list(
+                "person_checks",
+                person_checks
+                    .iter()
+                    .map(|c| c.text.clone())
+                    .collect::<Vec<_>>(),
+            )
             .set("project.summary", project_summary)
             .set("domain_profile", domain_profile)
             .set("round", self.round.to_string())

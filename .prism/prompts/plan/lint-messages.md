@@ -44,3 +44,4 @@ unknown_scaffold: {{problem}} Choose one of the listed ids, or `none` with a rea
 scaffold_parameters: the scaffold parameters are not valid: {{problem}}
 scaffold_conflict: `{{key}}` is {{what}}. The scaffold's value is the plan's default: drop yours, or keep it and justify it under `scaffold.overrides.{{key}}`.
 scaffold_dropped: the planner's scaffold could not be used and was left out, so the project starts without one: {{problems}}
+decisions_not_sliced: the planner could not carry the confirmed checks and decisions into the slices' acceptance criteria ({{err}}); they are kept in the specification and listed for the release walkthrough.

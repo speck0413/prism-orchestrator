@@ -10,18 +10,18 @@
 .prism/agents/standup-demo.md 8ed6fe6fa51b99fa b09d301a284e31f0
 .prism/agents/tdd-author.md 01006688f2182825 77b0bf9d5d41bb42 9a04577082e1e90f beb6c178d1583e40
 .prism/agents/vision-e2e.md 063d3f9ca81b6481 2734696a46f5bba5 3f9a830b048f9668 578922c27fc77b31 ee0bf5c7b6ee53db
-.prism/prompts/README.md 0b5c74eb8d663fe4 170a0020bf6afdb8 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 5c89eeae715fe000 623af686bc53e2ef 6c4d6c0153b9ef01 78cc9a61cf801a4c 94346acbe7c5cff1 d0fe57923ffea267 da7f3a1df59a6d39 e6bc50e74f19cd56 ef009530b2ab0e88
+.prism/prompts/README.md 0b5c74eb8d663fe4 0e2009f7802434ac 170a0020bf6afdb8 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 5c89eeae715fe000 623af686bc53e2ef 6c4d6c0153b9ef01 78cc9a61cf801a4c 94346acbe7c5cff1 d0fe57923ffea267 da7f3a1df59a6d39 e6bc50e74f19cd56 ef009530b2ab0e88
 .prism/prompts/acceptance/card.md c44f5fd281394fa7
 .prism/prompts/acceptance/messages.md 2fa38837989057c5 6ae2ecc2ab827e20
-.prism/prompts/acceptance/report.md f1633ecc5c6765fc
+.prism/prompts/acceptance/report.md 637c07e6fc4159b2 f1633ecc5c6765fc
 .prism/prompts/acceptance/subject.md c2e39eac5423b30c
-.prism/prompts/acceptance/walkthrough.md d2c9c53791f30a67
+.prism/prompts/acceptance/walkthrough.md a6e69e365c296792 d2c9c53791f30a67
 .prism/prompts/board/human-assigned.md 6161f0b1fc56327f
 .prism/prompts/board/human-gate.md cc98001f4d77b971
 .prism/prompts/board/human-joined.md 34c337b42ba99b84
 .prism/prompts/board/human-request.md 830bf364c541305f
 .prism/prompts/board/missing-prerequisite.md b48a52ef52531d1c
-.prism/prompts/board/records.md 0bb10a8ccf77418a 0f285810549b362c 2878f078d246c368 473a83193367c3f0 524d6363d5983300 5d2feef685f7e5c3 7fe2eede25c0271b 8fcd4a799ff091e2 abc209601c4a0ccf bed14ea42bf156de dac34f70b4b4ac06
+.prism/prompts/board/records.md 0bb10a8ccf77418a 0f285810549b362c 2878f078d246c368 473a83193367c3f0 524d6363d5983300 5d2feef685f7e5c3 7fe2eede25c0271b 8fcd4a799ff091e2 abc209601c4a0ccf bed14ea42bf156de dac34f70b4b4ac06 ffd50b433feb3345
 .prism/prompts/bridge/markers.md 87bc30156cb81a92
 .prism/prompts/bridge/tool-call-repair.md 27afa8b64bc281a1
 .prism/prompts/bridge/tool-protocol.md 215025c362522772
@@ -42,12 +42,16 @@
 .prism/prompts/plan/area.md 0be8fb322d35cd75 620cc5404030ae3c 769d6a0e0d908527 7873d13f6a62ec7e 9220e0653d290100
 .prism/prompts/plan/budget.md 8b5158410f11a5cb
 .prism/prompts/plan/chat.md 10e993e8144292fd
-.prism/prompts/plan/lint-messages.md 2db1d6697c5b431a 7249bbccce9b2da2 a4b81b0cb70c311d bf9881af071df6bb
+.prism/prompts/plan/decisions.md c1b4b0ff0efada51
+.prism/prompts/plan/lint-messages.md 080b5d4533a30952 2db1d6697c5b431a 7249bbccce9b2da2 a4b81b0cb70c311d bf9881af071df6bb
 .prism/prompts/plan/merge-repair.md 2edb694eefae6c0c a8b370a2e7082be6 f46886f1dfb18e19
-.prism/prompts/plan/outline.md 593ac6a19e97fe38 611bb06c20d9ef87 70a8e5141830a0f2 cd1ad9dc6a999047 d4fd23b60c49dca8
+.prism/prompts/plan/outline.md 593ac6a19e97fe38 611bb06c20d9ef87 70a8e5141830a0f2 a371cc409c624bbf cd1ad9dc6a999047 d4fd23b60c49dca8
 .prism/prompts/plan/repair.md 4c3748060ac6e299 87f2efb1ea1ed02c
+.prism/prompts/plan/rewrite.md 45de6845d09c9d50
 .prism/prompts/plan/signal-footer.md 31918b26fb71dbba
+.prism/prompts/plan/spec-checks.md 8076a9fdc8265e45
 .prism/prompts/plan/spec-conventions.md bc561b54e801c14d
+.prism/prompts/plan/spec-decisions.md 0fa201a28179bb0b
 .prism/prompts/plan/spec-scaffold.md 6ac62b024865193b
 .prism/prompts/plan/spec-stack.md e7bec7566615c1f8
 .prism/prompts/planner/host-remedies.md 95b513dad92ba363

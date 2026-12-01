@@ -136,6 +136,9 @@ pub struct CreateProjectRequest {
     /// workspace's config. Unset: no cap is written.
     #[serde(default)]
     pub run_cap_usd: Option<f64>,
+    /// The checks, edge-case decisions and clarifications the person confirmed in the wizard.
+    #[serde(default)]
+    pub spec_record: Option<prism_core::decisions::SpecRecord>,
 }
 
 /// The wizard's brief (see [`prism_core::plan_gen::PlanRequest`]).
@@ -538,6 +541,8 @@ pub fn initialize_project_workspace_with_template(
             launch_config: req.launch_config.as_ref(),
             planning_calls: &req.planning_calls,
             agent_template_root: template_root,
+            spec_record: req.spec_record.as_ref(),
+            approved_by: Some("wizard"),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -2194,6 +2199,112 @@ pub fn generate_workspace_project_plan_with(
     })
 }
 
+/// What the wizard shows after the plan: the person's checks and answers go into the
+/// specification and the slices' acceptance criteria (see
+/// [`prism_core::plan_gen::apply_plan_decisions_with`]).
+pub fn apply_workspace_plan_decisions(
+    workspace_root: &Path,
+    plan: GeneratedProjectPlan,
+    decisions: &prism_core::decisions::PlanDecisions,
+) -> Result<GeneratedProjectPlan, String> {
+    let cfg = load_full_prism_config(workspace_root)?;
+    let planner = prism_core::planner_agent(&cfg);
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let adapter = registry
+        .cli_adapter(&planner.pair.harness)
+        .map_err(|e| e.to_string())?;
+    let scratch = ScratchDir::create()
+        .map_err(|e| format!("failed to create a scratch directory for the planner: {e}"))?;
+    Ok(prism_core::plan_gen::apply_plan_decisions_with(
+        &cfg,
+        adapter.as_ref(),
+        plan,
+        decisions,
+        scratch.path(),
+        &|_| {},
+        &prism_core::PlanOptions {
+            prompt_root: workspace_root,
+            stage_dir: None,
+            resume: false,
+            registry: Some(&registry),
+        },
+    ))
+}
+
+/// Sharper versions of vague discovery answers (at most 3 per wizard session).
+pub fn suggest_workspace_rewrites(
+    workspace_root: &Path,
+    project_name: &str,
+    answers: &[prism_core::decisions::VagueAnswer],
+    already_used: usize,
+) -> Result<Vec<prism_core::decisions::RewriteSuggestion>, String> {
+    let cfg = load_full_prism_config(workspace_root)?;
+    let words = prism_core::decisions::VagueWords::load(workspace_root);
+    // Nothing vague: no model is needed (and none is started).
+    if words
+        .vague_answers(
+            answers,
+            prism_core::decisions::MAX_REWRITES_PER_SESSION.saturating_sub(already_used),
+        )
+        .is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let planner = prism_core::planner_agent(&cfg);
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let adapter = registry
+        .cli_adapter(&planner.pair.harness)
+        .map_err(|e| e.to_string())?;
+    let scratch = ScratchDir::create()
+        .map_err(|e| format!("failed to create a scratch directory for the planner: {e}"))?;
+    prism_core::plan_gen::suggest_rewrites_with(
+        &cfg,
+        adapter.as_ref(),
+        project_name,
+        answers,
+        already_used,
+        scratch.path(),
+        &prism_core::PlanOptions {
+            prompt_root: workspace_root,
+            stage_dir: None,
+            resume: false,
+            registry: Some(&registry),
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn apply_plan_decisions(
+    state: State<'_, AppState>,
+    plan: GeneratedProjectPlan,
+    decisions: prism_core::decisions::PlanDecisions,
+    workspace_root: Option<String>,
+) -> Result<GeneratedProjectPlan, String> {
+    let root = state.resolve_root(workspace_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_workspace_plan_decisions(&root, plan, &decisions)
+    })
+    .await
+    .map_err(|e| format!("applying the decisions failed: {e}"))?
+}
+
+#[tauri::command]
+async fn suggest_rewrites(
+    state: State<'_, AppState>,
+    project_name: String,
+    answers: Vec<prism_core::decisions::VagueAnswer>,
+    already_used: Option<usize>,
+    workspace_root: Option<String>,
+) -> Result<Vec<prism_core::decisions::RewriteSuggestion>, String> {
+    let root = state.resolve_root(workspace_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        suggest_workspace_rewrites(&root, &project_name, &answers, already_used.unwrap_or(0))
+    })
+    .await
+    .map_err(|e| format!("suggesting rewrites failed: {e}"))?
+}
+
 /// The spending cap, what was spent, the planner's proposal and the open budget requests.
 #[tauri::command]
 fn get_budget(
@@ -2717,6 +2828,10 @@ pub struct WindowPrefs {
     pub reopen_maximized: bool,
     #[serde(default)]
     pub last: Option<SavedGeometry>,
+    /// Planning suggestions (sharper answers, edge-case questions, "how we'll know it works")
+    /// are off for experts. An app-wide setting; kept with the window settings file.
+    #[serde(default)]
+    pub skip_suggestions: bool,
 }
 
 pub const MIN_WINDOW_WIDTH: u32 = 1024;
@@ -2740,6 +2855,7 @@ impl Default for WindowPrefs {
             remember_geometry: true,
             reopen_maximized: false,
             last: None,
+            skip_suggestions: false,
         }
     }
 }
@@ -2962,6 +3078,8 @@ pub fn run() {
             open_workspace,
             create_project_workspace,
             generate_project_plan,
+            apply_plan_decisions,
+            suggest_rewrites,
             get_budget,
             set_run_cap,
             approve_budget_proposal,
@@ -3248,6 +3366,7 @@ mod tests {
             planning_calls: Vec::new(),
             budget: None,
             run_cap_usd: None,
+            spec_record: None,
             dag: TicketDag {
                 project_id: id.into(),
                 project_name: name.into(),
@@ -3549,6 +3668,7 @@ mod phase3_tests {
             }],
             budget: None,
             run_cap_usd: None,
+            spec_record: None,
             dag: TicketDag {
                 project_id: "p3".into(),
                 project_name: "Phase 3".into(),
@@ -3803,7 +3923,14 @@ mod phase3_tests {
         let activity = collect_workspace_activity(&ws);
         assert_eq!(activity.active_run_pid, Some(std::process::id()));
         assert_eq!(activity.pending_requests, 4);
-        assert!(activity.board.is_empty(), "the comment waits in the inbox");
+        // Only the plan's approval event (written when the project was created) is on the board.
+        assert!(
+            activity
+                .board
+                .iter()
+                .all(|e| e.entry.meta_str("outcome") == Some("plan_approved")),
+            "the comment waits in the inbox"
+        );
         drop(lock);
 
         // With no run active the same commands apply at once.
@@ -3813,9 +3940,11 @@ mod phase3_tests {
                 .applied
         );
         let activity = collect_workspace_activity(&ws);
-        assert_eq!(activity.board.len(), 1);
-        assert_eq!(activity.board[0].entry.subject, "general");
-        assert_eq!(activity.board[0].entry.author_role, "human");
+        // The plan's approval event, then the comment.
+        assert_eq!(activity.board.len(), 2);
+        assert_eq!(activity.board[1].entry.subject, "general");
+        assert_eq!(activity.board[1].entry.author_role, "human");
+        assert_eq!(activity.board[1].entry.body, "hello everyone");
         let assigned = assign_workspace_ticket(&ws, "T01", None).unwrap();
         assert!(assigned.applied, "{}", assigned.message);
         let dag = TicketDag::load_from_file(ws.join(".prism/tickets-dag.json")).unwrap();
@@ -3949,7 +4078,13 @@ mod phase3_tests {
         post("T01", BoardKind::Attempt, "implement", "implement");
         post("T02", BoardKind::Comment, "human", "");
 
-        let activity = collect_workspace_activity(&ws);
+        let mut activity = collect_workspace_activity(&ws);
+        // The plan's approval event comes first; the dispatches are what this test is about.
+        assert_eq!(
+            activity.board[0].entry.meta_str("outcome"),
+            Some("plan_approved")
+        );
+        activity.board.remove(0);
         let tokens: Vec<Option<u64>> = activity
             .board
             .iter()

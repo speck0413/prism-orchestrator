@@ -80,6 +80,8 @@ export interface WindowPrefs {
   default_height: number;
   remember_geometry: boolean;
   reopen_maximized: boolean;
+  /** Planning suggestions (sharper answers, edge-case questions, checks) are off. */
+  skip_suggestions?: boolean;
   last?: { x: number; y: number; width: number; height: number; maximized: boolean } | null;
 }
 
@@ -383,6 +385,8 @@ export interface CreateProjectRequest {
   budget?: BudgetProposal | null;
   /** The cap the person approved in the wizard (-1 = unlimited); unset writes none. */
   run_cap_usd?: number | null;
+  /** The checks, edge-case decisions and clarifications the person confirmed. */
+  spec_record?: SpecRecord | null;
 }
 
 /** The cap the planner proposes, with the range it expects and how sure it is (0 to 1). */
@@ -465,6 +469,71 @@ export interface GenerateProjectPlanRequest {
   planning_model: string;
   execution_model: string;
   discovery_summary?: string | null;
+  /** Vague answers the person replaced with sharper ones. */
+  clarifications?: Clarification[];
+}
+
+export type CheckSource = 'user-confirmed' | 'agent-proposed';
+
+/** A plain-language check of "how we'll know it works". */
+export interface SpecCheck {
+  text: string;
+  source: CheckSource;
+  user_will_verify: boolean;
+}
+
+export interface ProposedCheck {
+  text: string;
+  why: string;
+}
+
+/** "What should happen when ...?" with 2 or 3 answers; the first is the planner's pick. */
+export interface EdgeQuestion {
+  question: string;
+  why: string;
+  options: string[];
+}
+
+export interface PlanProposals {
+  checks: ProposedCheck[];
+  questions: EdgeQuestion[];
+}
+
+export interface EdgeDecision {
+  question: string;
+  choice: string;
+  user_decided: boolean;
+}
+
+/** A vague answer and the sharper words the person chose. */
+export interface Clarification {
+  field: string;
+  original: string;
+  chosen: string;
+}
+
+export interface PlanDecisions {
+  checks: SpecCheck[];
+  decisions: EdgeDecision[];
+}
+
+export interface SpecRecord {
+  checks: SpecCheck[];
+  decisions: EdgeDecision[];
+  clarifications: Clarification[];
+}
+
+export interface VagueAnswer {
+  field: string;
+  text: string;
+}
+
+export interface RewriteSuggestion {
+  field: string;
+  original: string;
+  vague_terms: string[];
+  rewrites: string[];
+  why: string;
 }
 
 /** Slice counts by kind and how wide a plan can run. */
@@ -499,6 +568,10 @@ export interface GeneratedProjectPlan {
   setup_commands?: string[];
   prerequisites?: Prerequisite[];
   stats?: PlanStats | null;
+  /** Checks and edge-case questions the planner proposes for the person to look at. */
+  proposals?: PlanProposals;
+  /** What the person confirmed so far. */
+  spec_record?: SpecRecord;
 }
 
 export interface AgentSpecFile {

@@ -57,6 +57,8 @@ Usage:
                       [--harness <h>] [--planning-model <m>] [--execution-model <m>]
                       [--test-strategy e2e_only|tdd] [--permission-mode bypassPermissions|acceptEdits]
                       [--workflow <id>] [--param <name>=<value> ...] [--max-parallel <n>]
+                      [--check <text> ...] [--check-self <text> ...] [--decide <N|question>=<choice> ...]
+                      [--answers <file.json>] [--skip-suggestions]
   prism --help | -h
 
 Commands:
@@ -2643,9 +2645,38 @@ struct PlanArgs {
     /// Workflow template the implementation flow comes from (`--workflow`), with its `--param`s.
     workflow: Option<String>,
     workflow_params: Vec<String>,
+    /// Checks the person confirms (`--check`, `--check-self`, the answers file).
+    checks: Vec<crate::decisions::SpecCheck>,
+    /// Answers to the planner's edge-case questions: `(N or question text, choice)`.
+    answers: Vec<(String, String)>,
+    /// Do not ask for or apply any suggestions.
+    skip_suggestions: bool,
 }
 
-fn parse_plan_args(args: &[&str]) -> Result<PlanArgs, CliError> {
+/// The answers file of `prism plan generate --answers`.
+#[derive(Debug, Default, serde::Deserialize)]
+struct PlanAnswersFile {
+    #[serde(default)]
+    checks: Vec<PlanAnswerCheck>,
+    #[serde(default)]
+    decisions: Vec<PlanAnswerDecision>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct PlanAnswerCheck {
+    text: String,
+    #[serde(default)]
+    user_will_verify: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct PlanAnswerDecision {
+    /// The question's number (`"1"`) or its text.
+    question: serde_json::Value,
+    choice: String,
+}
+
+fn parse_plan_args(args: &[&str], cwd: &Path) -> Result<PlanArgs, CliError> {
     let mut parsed = PlanArgs {
         max_parallel: crate::plan_gen::DEFAULT_PLAN_PARALLELISM,
         ..PlanArgs::default()
@@ -2660,6 +2691,11 @@ fn parse_plan_args(args: &[&str]) -> Result<PlanArgs, CliError> {
         }
         if flag == "--resume" {
             parsed.resume = true;
+            i += 1;
+            continue;
+        }
+        if flag == "--skip-suggestions" {
+            parsed.skip_suggestions = true;
             i += 1;
             continue;
         }
@@ -2679,6 +2715,44 @@ fn parse_plan_args(args: &[&str]) -> Result<PlanArgs, CliError> {
             "--harness" => parsed.harness = Some(value.to_string()),
             "--workflow" => parsed.workflow = Some(value.to_string()),
             "--param" => parsed.workflow_params.push(value.to_string()),
+            "--check" | "--check-self" => parsed.checks.push(crate::decisions::SpecCheck {
+                text: value.to_string(),
+                source: crate::decisions::CheckSource::UserConfirmed,
+                user_will_verify: flag == "--check-self",
+            }),
+            "--decide" => {
+                let (question, choice) = value.split_once('=').ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "invalid `--decide` value '{value}'; expected <N or question text>=<choice>"
+                    ))
+                })?;
+                parsed
+                    .answers
+                    .push((question.trim().to_string(), choice.trim().to_string()));
+            }
+            "--answers" => {
+                let path = resolve_path(cwd, value);
+                let text = std::fs::read_to_string(&path).map_err(|e| {
+                    CliError::Usage(format!("cannot read the answers file {}: {e}", path.display()))
+                })?;
+                let file: PlanAnswersFile = serde_json::from_str(&text).map_err(|e| {
+                    CliError::Usage(format!("the answers file {} is not valid: {e}", path.display()))
+                })?;
+                for check in file.checks {
+                    parsed.checks.push(crate::decisions::SpecCheck {
+                        text: check.text,
+                        source: crate::decisions::CheckSource::UserConfirmed,
+                        user_will_verify: check.user_will_verify,
+                    });
+                }
+                for decision in file.decisions {
+                    let question = match decision.question {
+                        serde_json::Value::String(s) => s,
+                        other => other.to_string(),
+                    };
+                    parsed.answers.push((question, decision.choice));
+                }
+            }
             "--planning-model" => parsed.request.planning_model = value.to_string(),
             "--execution-model" => parsed.request.execution_model = value.to_string(),
             "--test-strategy" => {
@@ -2767,7 +2841,7 @@ fn plan_workspace_and_config(
 }
 
 fn cmd_plan_generate(args: &[&str], cwd: &Path) -> Result<String, CliError> {
-    let parsed = parse_plan_args(args)?;
+    let parsed = parse_plan_args(args, cwd)?;
     let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
     let prism_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("prism"));
     // Plan generation runs as role `planner`: `[roles.planner]` may name another harness.
@@ -2797,9 +2871,142 @@ pub fn run_plan_generate_with_adapter<A>(
 where
     A: crate::harness::HarnessAdapter + Sync,
 {
-    let parsed = parse_plan_args(args)?;
+    let parsed = parse_plan_args(args, cwd)?;
     let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
     plan_generate_and_write(&parsed, &workspace, config, adapter, None)
+}
+
+/// What `prism plan generate` carries into the plan. Explicit checks (`--check`, `--check-self`,
+/// the answers file) are user-confirmed; without any, the planner's proposed checks stay
+/// agent-proposed. Each proposed question takes the person's answer (`--decide N=<choice>`, by
+/// number or question text) or, unanswered, the planner's own pick, marked as not decided by a
+/// person. `None`: nothing to carry (no proposals and no input, or `--skip-suggestions`).
+fn plan_decisions_for(
+    parsed: &PlanArgs,
+    proposals: &crate::decisions::Proposals,
+) -> Option<crate::decisions::PlanDecisions> {
+    use crate::decisions::{EdgeDecision, PlanDecisions};
+    let explicit = !parsed.checks.is_empty() || !parsed.answers.is_empty();
+    if parsed.skip_suggestions && !explicit {
+        return None;
+    }
+    let shown = if parsed.skip_suggestions {
+        crate::decisions::Proposals::default()
+    } else {
+        proposals.clone()
+    };
+    let mut out: PlanDecisions = shown.defaults();
+    if !parsed.checks.is_empty() {
+        out.checks = parsed.checks.clone();
+    }
+    let mut used = vec![false; parsed.answers.len()];
+    for (idx, question) in shown.questions.iter().enumerate() {
+        let found = parsed.answers.iter().enumerate().find(|(_, (q, _))| {
+            q.parse::<usize>().ok() == Some(idx + 1)
+                || q.eq_ignore_ascii_case(question.question.trim())
+        });
+        if let Some((at, (_, choice))) = found {
+            used[at] = true;
+            out.decisions.retain(|d| d.question != question.question);
+            out.decisions.insert(
+                idx.min(out.decisions.len()),
+                EdgeDecision {
+                    question: question.question.clone(),
+                    choice: choice.clone(),
+                    user_decided: true,
+                },
+            );
+        }
+    }
+    // An answer to a question the planner did not ask is still the person's decision.
+    for ((question, choice), used) in parsed.answers.iter().zip(used) {
+        if !used && question.parse::<usize>().is_err() {
+            out.decisions.push(EdgeDecision {
+                question: question.clone(),
+                choice: choice.clone(),
+                user_decided: true,
+            });
+        }
+    }
+    let out = out.normalized();
+    (!out.is_empty()).then_some(out)
+}
+
+/// The checks, the questions and how to answer them, as `prism plan generate` prints them.
+fn write_plan_suggestions(
+    out: &mut String,
+    parsed: &PlanArgs,
+    plan: &crate::plan_gen::GeneratedPlan,
+) {
+    if !plan.spec_record.checks.is_empty() {
+        let _ = writeln!(out, "  How we'll know it works:");
+        for check in &plan.spec_record.checks {
+            let _ = writeln!(
+                out,
+                "    - {} [{}{}]",
+                check.text,
+                match check.source {
+                    crate::decisions::CheckSource::UserConfirmed => "user-confirmed",
+                    crate::decisions::CheckSource::AgentProposed => "agent-proposed",
+                },
+                if check.user_will_verify {
+                    ", you will check this one in the final walkthrough"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    if !plan.spec_record.decisions.is_empty() {
+        let _ = writeln!(out, "  Decisions and edge cases:");
+        for decision in &plan.spec_record.decisions {
+            let _ = writeln!(
+                out,
+                "    - {} -> {} [{}]",
+                decision.question,
+                decision.choice,
+                if decision.user_decided {
+                    "decided by you"
+                } else {
+                    "the planner's pick: nobody was asked"
+                }
+            );
+        }
+    }
+    let unanswered: Vec<(usize, &crate::decisions::EdgeQuestion)> = plan
+        .proposals
+        .questions
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| {
+            !plan
+                .spec_record
+                .decisions
+                .iter()
+                .any(|d| d.question == q.question && d.user_decided)
+        })
+        .collect();
+    if !parsed.skip_suggestions && !unanswered.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Questions you can still answer (rerun with `--decide <N>=<choice>`):"
+        );
+        for (idx, question) in unanswered {
+            let _ = writeln!(
+                out,
+                "    {}. {} Options: {}",
+                idx + 1,
+                question.question,
+                question.options.join(" / ")
+            );
+        }
+    }
+    if !parsed.skip_suggestions && parsed.checks.is_empty() && !plan.spec_record.checks.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Replace the checks with your own using `--check <text>` (or `--check-self <text>` for one you will try yourself), or `--answers <file.json>`."
+        );
+    }
 }
 
 fn plan_generate_and_write<A>(
@@ -2843,7 +3050,7 @@ where
     // plan (`--resume` continues from them).
     let stage_dir = workspace.join(crate::plan_gen::PLAN_STAGE_REL_DIR);
     let keep_stages = !parsed.dry_run || parsed.resume;
-    let plan = crate::plan_gen::generate_plan_with(
+    let mut plan = crate::plan_gen::generate_plan_with(
         &config,
         adapter,
         &parsed.request,
@@ -2865,6 +3072,25 @@ where
             );
         }
     })?;
+    // What the person confirmed (flags, answers file), or the planner's own proposals tagged as
+    // such: carried into the specification and the slices' acceptance criteria.
+    let chosen = plan_decisions_for(parsed, &plan.proposals);
+    if let Some(decisions) = &chosen {
+        plan = crate::plan_gen::apply_plan_decisions_with(
+            &config,
+            adapter,
+            plan,
+            decisions,
+            scratch.path(),
+            &|progress| eprintln!("prism plan: {}", progress.describe()),
+            &crate::plan_gen::PlanOptions {
+                prompt_root,
+                stage_dir: None,
+                resume: false,
+                registry,
+            },
+        );
+    }
     drop(scratch);
 
     let (planning_model, execution_model) = resolve_plan_models(&config, &parsed.request);
@@ -2954,6 +3180,7 @@ where
             if usage.estimated { " (estimated)" } else { "" }
         );
     }
+    write_plan_suggestions(&mut out, parsed, &plan);
     if let Some(b) = &plan.budget {
         let _ = writeln!(
             out,
@@ -3046,6 +3273,8 @@ where
             launch_config: plan.launch_config.as_ref(),
             planning_calls: &plan.planning_calls,
             agent_template_root: None,
+            spec_record: Some(&plan.spec_record),
+            approved_by: Some("cli"),
         },
     )?;
     if let Some(b) = &plan.budget {

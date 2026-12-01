@@ -39,6 +39,9 @@ task:
    - Size an epic to become roughly 3 to 8 slices; a bigger area is several epics.
    - The FIRST epic is the skeleton: with a scaffold, adapt and extend the generated project (wire its harnesses, add the first real behaviour), never recreate its boilerplate; without one, the module/crate layout, the shell, one registration point for every other epic (so none of them edits the shell) and the test harnesses (component and end-to-end). Every other epic builds on it and, where possible, on nothing else, so they can run in parallel; integration of finished components comes in batches, not after each component.
 8. Group the epics into milestones: demoable increments of roughly 4 to 10 slices each; one milestone for a small project.
+9. Propose what the person will be asked, for them to confirm with one click each (they are not slices and not part of the specification yet):
+   - `verification_checks`: 3 to 5 plain-language checks, each something a person can try in the finished product and see pass or fail, with a number or an observable result ("Merge two files and the result has every page in the order chosen"). No vague words, no technical terms. Add `why`: one short line.
+   - `edge_case_questions`: at most 3 questions of the form "What should happen when ...?" that are REAL decision points for this kind of product (the behaviour differs between sensible answers and a person, not you, should choose). Skip any the brief already answers. Each has 2 or 3 short `options` in plain words, the one you recommend first, and `why`: one line on why it matters for this product.
 
 guardrails:
 - Do not create or modify any files — the reply is the only thing PRISM reads.
@@ -75,6 +78,8 @@ Reply with ONE fenced ```json block holding one object with exactly these keys (
     "experimental": {"command": "<program>", "args": ["<argument>"], "cwd": ".", "env": {}, "description": "<what it does>"}
   },
   "scaffold": {"id": "<scaffold id or none>", "reason": "<one sentence>", "parameters": {}, "overrides": {"<convention or launch_config>": "<why it differs>"}},
+  "verification_checks": [{"text": "<a check a person can try>", "why": "<one short line>"}],
+  "edge_case_questions": [{"question": "What should happen when <situation>?", "why": "<one line>", "options": ["<recommended answer>", "<another answer>"]}],
   "milestones": [{"id": "m1", "version": "v0.1.0", "label": "<what can be demonstrated>"}],
   "epics": [
     {"id": "E1", "title": "<walking skeleton>", "scope": "<one paragraph>", "milestone_id": "m1", "depends_on": []}

@@ -1,5 +1,5 @@
 import { PlanBudgetProposal } from './BudgetControls';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -27,7 +27,9 @@ import {
 } from '../api/starterDefaults';
 import type { FacetTokens } from '../theme/facetTheme';
 import type {
+  Clarification,
   CreateProjectRequest,
+  EdgeDecision,
   GeneratedProjectPlan,
   GenerateProjectPlanRequest,
   PlanningChatResponse,
@@ -37,10 +39,27 @@ import type {
   TicketDag,
   Prerequisite,
   PrerequisiteStatus,
+  RewriteSuggestion,
+  SpecCheck,
+  VagueAnswer,
   WorkflowSummary,
 } from '../types/prism';
-import { listWorkflows } from '../api/prismClient';
+import {
+  applyPlanDecisions,
+  getWindowPrefs,
+  listWorkflows,
+  setWindowPrefs,
+  suggestRewrites,
+} from '../api/prismClient';
 import { WorkflowDiagram } from './WorkflowSettingsSection';
+import {
+  ChecksCard,
+  EdgeCaseCard,
+  ITEMS_PER_CARD,
+  RewriteCard,
+  SkipSuggestionsToggle,
+  type CheckRow,
+} from './PlanSuggestionCards';
 
 interface SetupWizardModalProps {
   open: boolean;
@@ -170,6 +189,51 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   ]);
   const [submitting, setSubmitting] = useState(false);
 
+  // Suggestions for people who are not specialists: sharper answers, edge-case questions and
+  // "how we'll know it works". One card at a time; "Skip suggestions" turns them all off.
+  const [skipSuggestions, setSkipSuggestions] = useState(false);
+  const [checkingAnswers, setCheckingAnswers] = useState(false);
+  const [rewriteQueue, setRewriteQueue] = useState<RewriteSuggestion[]>([]);
+  const [rewriteIndex, setRewriteIndex] = useState(0);
+  const [rewritesShown, setRewritesShown] = useState(0);
+  const [handledAnswers, setHandledAnswers] = useState<string[]>([]);
+  const [clarifications, setClarifications] = useState<Clarification[]>([]);
+  /** `idle`: nothing to ask; `questions` and `checks`: a card is showing; `applying`: the answers
+   *  are being added to the plan. */
+  const [reviewPhase, setReviewPhase] = useState<'idle' | 'questions' | 'checks' | 'applying'>('idle');
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const [answeredDecisions, setAnsweredDecisions] = useState<EdgeDecision[]>([]);
+  const [checkRows, setCheckRows] = useState<CheckRow[]>([]);
+  const [checkPage, setCheckPage] = useState(0);
+  const [applyNote, setApplyNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    getWindowPrefs()
+      .then((prefs) => {
+        if (!cancelled) setSkipSuggestions(prefs.skip_suggestions === true);
+      })
+      .catch(() => {
+        if (!cancelled) setSkipSuggestions(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const changeSkipSuggestions = (skip: boolean) => {
+    setSkipSuggestions(skip);
+    getWindowPrefs()
+      .then((prefs) => setWindowPrefs({ ...prefs, skip_suggestions: skip }))
+      .catch(() => undefined);
+    if (skip) {
+      // Everything on screen is dropped: the plan goes on as it is.
+      setRewriteQueue([]);
+      setReviewPhase((phase) => (phase === 'applying' ? phase : 'idle'));
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -205,6 +269,13 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setOpenSlices({});
       setPlanningError(null);
       setWizardPlanningResponse(null);
+      setRewriteQueue([]);
+      setRewriteIndex(0);
+      setRewritesShown(0);
+      setHandledAnswers([]);
+      setClarifications([]);
+      setReviewPhase('idle');
+      setApplyNote(null);
       if (initialWorkspaceRoot) {
         setWorkspaceRoot(initialWorkspaceRoot);
         setWorkspaceRootTouched(true);
@@ -379,12 +450,176 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [appliedStackChange, setAppliedStackChange] = useState('');
   const [prerequisites, setPrerequisites] = useState<PrerequisiteStatus[] | null>(null);
 
+  // ---- Sharper answers (step 1) ----
+
+  const answerFields: Record<string, { value: string; set: (v: string) => void }> = {
+    target_user: { value: targetUser, set: setTargetUser },
+    core_workflows: { value: coreWorkflows, set: setCoreWorkflows },
+    constraints: { value: constraints, set: setConstraints },
+  };
+  const answerKey = (field: string, text: string) => `${field}:${text.trim()}`;
+  const rewriteActive = step === 0 && rewriteIndex < rewriteQueue.length;
+
+  /** Next on the first step: vague answers get a card each (at most 3 per session), then on. */
+  const handleNext = async () => {
+    if (step !== 0 || skipSuggestions || rewritesShown >= 3) {
+      setStep((s) => s + 1);
+      return;
+    }
+    const answers: VagueAnswer[] = Object.entries(answerFields)
+      .map(([field, { value }]) => ({ field, text: value.trim() }))
+      .filter((a) => a.text && !handledAnswers.includes(answerKey(a.field, a.text)));
+    if (answers.length === 0) {
+      setStep((s) => s + 1);
+      return;
+    }
+    setCheckingAnswers(true);
+    try {
+      const found = await suggestRewrites(
+        projectName.trim() || 'Untitled Project',
+        answers,
+        rewritesShown,
+        currentWorkspaceRoot,
+      );
+      const usable = found.filter((f) => f.rewrites.length > 0).slice(0, 3 - rewritesShown);
+      if (usable.length > 0) {
+        setRewriteQueue(usable);
+        setRewriteIndex(0);
+        setRewritesShown((n) => n + usable.length);
+        setHandledAnswers((list) => [...list, ...answers.map((a) => answerKey(a.field, a.text))]);
+        return;
+      }
+    } catch {
+      // A suggestion that cannot be made is simply not shown.
+    } finally {
+      setCheckingAnswers(false);
+    }
+    setStep((s) => s + 1);
+  };
+
+  /** The person chose to write an answer themselves: stay on this step afterwards. */
+  const keptOwnWords = useRef(false);
+  const nextRewrite = (goOn: boolean) => {
+    if (!goOn) keptOwnWords.current = true;
+    if (rewriteIndex + 1 < rewriteQueue.length) {
+      setRewriteIndex((i) => i + 1);
+      return;
+    }
+    setRewriteQueue([]);
+    setRewriteIndex(0);
+    const stay = keptOwnWords.current;
+    keptOwnWords.current = false;
+    if (!stay) setStep((s) => s + 1);
+  };
+
+  const chooseRewrite = (suggestion: RewriteSuggestion, chosen: string) => {
+    const field = answerFields[suggestion.field];
+    if (field) {
+      field.set(chosen);
+      setHandledAnswers((list) => [...list, answerKey(suggestion.field, chosen)]);
+    }
+    setClarifications((list) => [
+      ...list.filter((c) => c.field !== suggestion.field),
+      { field: suggestion.field, original: suggestion.original, chosen },
+    ]);
+    nextRewrite(true);
+  };
+
+  // ---- Questions and checks after the plan (step 3) ----
+
+  const startSuggestions = (plan: GeneratedProjectPlan) => {
+    const proposals = plan.proposals;
+    setAnsweredDecisions([]);
+    setQuestionIndex(0);
+    setCheckPage(0);
+    setCheckRows(
+      (proposals?.checks ?? []).slice(0, 5).map((c) => ({
+        text: c.text,
+        why: c.why,
+        own: false,
+        include: true,
+        self: false,
+      })),
+    );
+    const hasQuestions = (proposals?.questions.length ?? 0) > 0;
+    const hasChecks = (proposals?.checks.length ?? 0) > 0;
+    setReviewPhase(
+      skipSuggestions || !(hasQuestions || hasChecks)
+        ? 'idle'
+        : hasQuestions
+          ? 'questions'
+          : 'checks',
+    );
+  };
+
+  /** What the person confirmed goes into the specification and the slices' criteria. */
+  const finishSuggestions = async (decisions: EdgeDecision[], rows: CheckRow[]) => {
+    const checks: SpecCheck[] = rows
+      .filter((r) => r.include && r.text.trim())
+      .map((r) => ({
+        text: r.text.trim(),
+        source: 'user-confirmed',
+        user_will_verify: r.self,
+      }));
+    if (!livePlan || (checks.length === 0 && decisions.length === 0)) {
+      setReviewPhase('idle');
+      return;
+    }
+    setReviewPhase('applying');
+    try {
+      const updated = await applyPlanDecisions(livePlan, { checks, decisions }, currentWorkspaceRoot);
+      setLivePlan({ ...updated, proposals: livePlan.proposals });
+    } catch (err) {
+      // The answers are still kept with the project; the slices simply were not rewritten.
+      setApplyNote(err instanceof Error ? err.message : String(err));
+      setLivePlan({
+        ...livePlan,
+        spec_record: {
+          checks,
+          decisions,
+          clarifications: livePlan.spec_record?.clarifications ?? clarifications,
+        },
+      });
+    } finally {
+      setReviewPhase('idle');
+    }
+  };
+
+  const answerQuestion = (choice: string) => {
+    const questions = livePlan?.proposals?.questions ?? [];
+    const decisions = [
+      ...answeredDecisions,
+      { question: questions[questionIndex].question, choice, user_decided: true },
+    ];
+    setAnsweredDecisions(decisions);
+    if (questionIndex + 1 < questions.length) {
+      setQuestionIndex(questionIndex + 1);
+    } else if (checkRows.length > 0) {
+      setReviewPhase('checks');
+    } else {
+      void finishSuggestions(decisions, checkRows);
+    }
+  };
+
+  const continueChecks = () => {
+    const pages = Math.max(1, Math.ceil(checkRows.length / ITEMS_PER_CARD));
+    if (checkPage + 1 < pages) {
+      setCheckPage(checkPage + 1);
+    } else {
+      void finishSuggestions(answeredDecisions, checkRows);
+    }
+  };
+
+  const reviewing = reviewPhase !== 'idle';
+
   /** `stackInstruction` regenerates the whole plan with that instruction added to the constraints. */
   const handleGeneratePlan = async (options?: { resume?: boolean; stackInstruction?: string }) => {
     if (!onGenerateProjectPlan) return;
     const instruction = (options?.stackInstruction ?? appliedStackChange).trim();
     setGeneratingPlan(true);
     setPlanError(null);
+    setReviewPhase('idle');
+    setApplyNote(null);
     setPrerequisites(null);
     setPlanProgress(['Starting…']);
     let unsubscribe: (() => void) | null = null;
@@ -404,9 +639,11 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         planning_model: planningModel,
         execution_model: executionModel,
         discovery_summary: wizardPlanningResponse?.summary ?? null,
+        clarifications,
       }, options?.resume ?? false);
       if (plan) {
         setLivePlan(plan);
+        startSuggestions(plan);
         setApprovedCap(null);
         setOpenSlices({});
         setAppliedStackChange(instruction);
@@ -456,6 +693,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         planning_calls: livePlan?.planning_calls ?? [],
         budget: livePlan?.budget ?? null,
         run_cap_usd: approvedCap,
+        spec_record: livePlan?.spec_record ?? null,
       });
       onClose();
     } catch (err) {
@@ -542,7 +780,22 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       </Box>
 
       <DialogContent sx={{ flex: 1, minHeight: 0, overflowY: 'auto', py: 2.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
-        {step === 0 && (
+        {rewriteActive && (
+          <Box data-testid="wizard-step-1-card" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <RewriteCard
+              key={`${rewriteIndex}-${rewriteQueue[rewriteIndex].field}`}
+              tokens={tokens}
+              suggestion={rewriteQueue[rewriteIndex]}
+              index={rewriteIndex}
+              total={rewriteQueue.length}
+              skipSuggestions={skipSuggestions}
+              onSkipChange={changeSkipSuggestions}
+              onChoose={(text) => chooseRewrite(rewriteQueue[rewriteIndex], text)}
+              onKeep={() => nextRewrite(false)}
+            />
+          </Box>
+        )}
+        {step === 0 && !rewriteActive && (
           <Box data-testid="wizard-step-1" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
               Describe what you want in your own words. You do not need to know how it will be built:
@@ -722,6 +975,12 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 )}
               </Box>
             )}
+
+            <SkipSuggestionsToggle
+              tokens={tokens}
+              value={skipSuggestions}
+              onChange={changeSkipSuggestions}
+            />
           </Box>
         )}
 
@@ -1062,6 +1321,45 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               )}
             </Box>
 
+            {reviewPhase === 'questions' && livePlan?.proposals?.questions[questionIndex] && (
+              <EdgeCaseCard
+                key={`q-${questionIndex}`}
+                tokens={tokens}
+                question={livePlan.proposals.questions[questionIndex]}
+                index={questionIndex}
+                total={livePlan.proposals.questions.length}
+                skipSuggestions={skipSuggestions}
+                onSkipChange={changeSkipSuggestions}
+                onChoose={answerQuestion}
+              />
+            )}
+            {reviewPhase === 'checks' && (
+              <ChecksCard
+                key={`c-${checkPage}`}
+                tokens={tokens}
+                rows={checkRows}
+                page={checkPage}
+                skipSuggestions={skipSuggestions}
+                onSkipChange={changeSkipSuggestions}
+                onChange={setCheckRows}
+                onContinue={continueChecks}
+              />
+            )}
+            {reviewPhase === 'applying' && (
+              <Box data-testid="wizard-suggestions-applying" sx={cardSx}>
+                <Typography sx={{ fontSize: '13px' }}>
+                  Adding your answers to the plan…
+                </Typography>
+              </Box>
+            )}
+            {applyNote && !reviewing && (
+              <Alert severity="warning" data-testid="wizard-suggestions-note" sx={{ py: 0.5, fontSize: '13px' }}>
+                Your answers are kept, but the planner could not write them into the steps: {applyNote}
+              </Alert>
+            )}
+
+            {!reviewing && (
+              <>
             {livePlan?.budget && (
               <PlanBudgetProposal
                 tokens={tokens}
@@ -1333,6 +1631,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 The project could not be created: {createError}
               </Alert>
             )}
+              </>
+            )}
           </Box>
         )}
       </DialogContent>
@@ -1362,17 +1662,17 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               size="small"
               variant="contained"
               data-testid="wizard-next-btn"
-              disabled={!projectName.trim()}
-              onClick={() => setStep((s) => s + 1)}
+              disabled={!projectName.trim() || checkingAnswers || rewriteActive}
+              onClick={() => void handleNext()}
             >
-              Next
+              {checkingAnswers ? 'Checking…' : 'Next'}
             </Button>
           ) : (
             <Button
               size="small"
               variant="contained"
               data-testid="wizard-create-btn"
-              disabled={submitting || generatingPlan || !projectName.trim() || !canCreate}
+              disabled={submitting || generatingPlan || reviewing || !projectName.trim() || !canCreate}
               onClick={() => void handleConfirmCreate()}
             >
               {submitting ? 'Creating…' : 'Create project'}

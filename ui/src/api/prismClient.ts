@@ -22,8 +22,12 @@ import type {
   ModelCatalog,
   ModelCheckReport,
   ModelsConfig,
+  PlanDecisions,
   PlanningChatResponse,
   PlanProgressEvent,
+  PlanProposals,
+  RewriteSuggestion,
+  VagueAnswer,
   PrismConfig,
   QueuedFeedbackItem,
   RunState,
@@ -1091,6 +1095,9 @@ export async function createProjectWorkspace(
   if (isTauriRuntime()) {
     return invoke<WorkspaceSnapshot>('create_project_workspace', { request });
   }
+  // Preview only: lets the browser tests see what the wizard sent.
+  (window as unknown as { __prismPreviewLastCreate?: CreateProjectRequest }).__prismPreviewLastCreate =
+    structuredClone(request);
   const cfg = createDefaultConfig();
   cfg.harness.active = request.harness;
   cfg.harness.skills = [...request.skills];
@@ -2295,9 +2302,19 @@ const DEFAULT_WINDOW_PREFS: WindowPrefs = {
   default_height: 1080,
   remember_geometry: true,
   reopen_maximized: false,
+  skip_suggestions: false,
   last: null,
 };
-let previewWindowPrefs: WindowPrefs = { ...DEFAULT_WINDOW_PREFS };
+let previewWindowPrefs: WindowPrefs = { ...DEFAULT_WINDOW_PREFS, skip_suggestions: previewSkipSuggestions() };
+
+/** Browser preview: the "skip suggestions" choice outlives a reload, like the app's own file. */
+function previewSkipSuggestions(): boolean {
+  try {
+    return window.localStorage.getItem('prism-preview-skip-suggestions') === '1';
+  } catch {
+    return false;
+  }
+}
 
 export async function getWindowPrefs(): Promise<WindowPrefs> {
   if (isTauriRuntime()) return invoke<WindowPrefs>('get_window_prefs');
@@ -2311,6 +2328,11 @@ export async function setWindowPrefs(prefs: WindowPrefs): Promise<WindowPrefs> {
     default_width: Math.max(1024, prefs.default_width),
     default_height: Math.max(640, prefs.default_height),
   };
+  try {
+    window.localStorage.setItem('prism-preview-skip-suggestions', prefs.skip_suggestions ? '1' : '0');
+  } catch {
+    // Private windows may refuse storage: the choice then lasts until the page closes.
+  }
   return { ...previewWindowPrefs };
 }
 
@@ -2384,6 +2406,8 @@ export async function generateProjectPlan(
     stack: /electron/i.test(request.constraints) ? 'Electron' : 'Rust with Tauri',
     stack_justification: 'A single self-contained executable.',
     budget: previewProposal(),
+    proposals: previewScenario() === 'suggestions' ? previewProposals() : { checks: [], questions: [] },
+    spec_record: { checks: [], decisions: [], clarifications: request.clarifications ?? [] },
     setup_commands: ['npm ci'],
     prerequisites: [
       { name: 'Rust toolchain', check: 'cargo --version', install_hint: 'Install Rust from rustup.rs.' },
@@ -2396,6 +2420,119 @@ export async function generateProjectPlan(
   };
 }
 
+
+/** Browser preview (`?preview=suggestions`): what the planner proposes for the person to look at. */
+function previewProposals(): PlanProposals {
+  return {
+    checks: [
+      { text: 'Open a 50-page PDF, and the first page appears in under 2 seconds.', why: 'Opening a file is the first thing anyone does.' },
+      { text: 'Merge two PDFs, and the result has all pages in the order you chose.', why: 'Merging must never lose or shuffle pages.' },
+      { text: 'Fill in a form field, save, reopen, and your text is still there.', why: 'Saved work has to survive.' },
+      { text: 'Rotate a page, save, and it stays rotated when reopened.', why: 'Page changes should stick.' },
+      { text: 'Search for a word, and every page that has it is listed.', why: 'Finding text is how long files get used.' },
+    ],
+    questions: [
+      {
+        question: 'What should happen when a PDF is password-protected?',
+        why: 'People meet this on the first day, and the answer changes how opening works.',
+        options: ['Ask for the password', 'Refuse to open it', 'Open it read-only'],
+      },
+      {
+        question: 'What should happen when two PDFs have different page sizes?',
+        why: 'Merging mixes sizes, and a wrong choice looks broken.',
+        options: ["Keep each page's size", "Scale every page to the first file's size"],
+      },
+      {
+        question: 'What should happen when a file is too damaged to open?',
+        why: 'A clear message beats a blank window.',
+        options: ['Show what went wrong and offer to try repairing it', 'Show a short error and stay on the home screen'],
+      },
+    ],
+  };
+}
+
+/** Browser preview stand-in for the Rust pre-filter (`.prism/plan/vague-words.toml`). */
+const PREVIEW_VAGUE = /\b(fast|quick(ly)?|easy|easily|simple|modern|good|great|nice|clean|intuitive|smooth)\b|\blike [A-Z]/;
+const PREVIEW_MEASURABLE = /\d|\b(under|within|at least|at most|percent|seconds?)\b/i;
+
+export async function suggestRewrites(
+  projectName: string,
+  answers: VagueAnswer[],
+  alreadyUsed: number,
+  workspaceRoot?: string,
+): Promise<RewriteSuggestion[]> {
+  if (isTauriRuntime()) {
+    return invoke<RewriteSuggestion[]>('suggest_rewrites', {
+      projectName,
+      answers,
+      alreadyUsed,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  if (previewScenario() !== 'suggestions') return [];
+  const room = Math.max(0, 3 - alreadyUsed);
+  return answers
+    .filter((a) => PREVIEW_VAGUE.test(a.text) && !PREVIEW_MEASURABLE.test(a.text))
+    .slice(0, room)
+    .map((a) => {
+      const term = (a.text.match(PREVIEW_VAGUE)?.[0] ?? 'vague').toLowerCase();
+      return {
+        field: a.field,
+        original: a.text,
+        vague_terms: [term],
+        why: `"${term}" has no number or result to check.`,
+        rewrites: [
+          `${a.text.replace(/[.\s]+$/, '')}: opening a 50-page file shows page one in under 2 seconds.`,
+          `${a.text.replace(/[.\s]+$/, '')}: every button responds in under 100 ms.`,
+        ],
+      };
+    });
+}
+
+/** Add what the person confirmed to a generated plan (specification and slice criteria). */
+export async function applyPlanDecisions(
+  plan: GeneratedProjectPlan,
+  decisions: PlanDecisions,
+  workspaceRoot?: string,
+): Promise<GeneratedProjectPlan> {
+  if (isTauriRuntime()) {
+    return invoke<GeneratedProjectPlan>('apply_plan_decisions', {
+      plan,
+      decisions,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const next = structuredClone(plan);
+  const lines: string[] = [];
+  if (decisions.checks.length > 0) {
+    lines.push('', "## How we'll know it works");
+    for (const c of decisions.checks) {
+      lines.push(
+        `- ${c.text} (source: ${c.source}${c.user_will_verify ? '; the person will check this one in the final walkthrough' : ''})`,
+      );
+    }
+  }
+  if (decisions.decisions.length > 0) {
+    lines.push('', '## Decisions and edge cases');
+    for (const d of decisions.decisions) {
+      lines.push(`- Question: ${d.question}`, `  - Choice: ${d.choice}`, `  - user_decided: ${d.user_decided}`);
+    }
+  }
+  next.prd_markdown = `${plan.prd_markdown.trimEnd()}\n${lines.join('\n')}\n`;
+  const first = next.dag.tickets[0] as unknown as { acceptance_criteria?: string[] } | undefined;
+  if (first) {
+    first.acceptance_criteria = [
+      ...(first.acceptance_criteria ?? []),
+      ...decisions.decisions.map((d) => `When ${d.question.replace(/^What should happen when /, '').replace(/\?$/, '')}, then: ${d.choice}`),
+    ].slice(0, 3);
+  }
+  next.spec_record = {
+    checks: decisions.checks,
+    decisions: decisions.decisions,
+    clarifications: plan.spec_record?.clarifications ?? [],
+  };
+  return next;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Spending cap

@@ -50,7 +50,7 @@ export const WindowSettingsSection: React.FC<WindowSettingsSectionProps> = ({ to
       />
     </Box>
   );
-  const toggle = (testId: string, label: string, help: string, key: 'remember_geometry' | 'reopen_maximized') => (
+  const toggle = (testId: string, label: string, help: string, key: 'remember_geometry' | 'reopen_maximized' | 'skip_suggestions') => (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
       <Typography sx={labelSx}>{label}</Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -92,6 +92,14 @@ export const WindowSettingsSection: React.FC<WindowSettingsSectionProps> = ({ to
           'Reopen maximised',
           'Only when it was maximised when you closed it.',
           'reopen_maximized',
+        )}
+      </Box>
+      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 2 }}>
+        {toggle(
+          'settings-skip-suggestions',
+          'Skip planning suggestions',
+          'Turns off the questions, checks and sharper-wording cards when you describe a new project.',
+          'skip_suggestions',
         )}
       </Box>
     </Box>

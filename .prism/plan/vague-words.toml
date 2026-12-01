@@ -1,0 +1,33 @@
+# Words and phrases that make an answer too vague to build or check. PRISM looks for them
+# (case-insensitive, whole words) BEFORE it asks the planner for sharper rewrites, so most answers
+# cost nothing. Edit freely; a missing file falls back to the built-in list.
+#
+# An answer counts as vague only when it has a term below AND no measurable marker AND no edge-case
+# marker: "fast, under 2 seconds" or "easy, but what if the file is empty" are left alone.
+
+[vague]
+words = [
+  "fast", "quick", "quickly", "easy", "easily", "simple", "simply", "modern", "good", "great",
+  "nice", "clean", "intuitive", "powerful", "flexible", "robust", "smooth", "lightweight",
+  "responsive", "user-friendly", "beautiful", "sleek", "seamless", "reliable", "scalable",
+  "efficient", "better", "best",
+]
+# Comparisons to another product. A bare "like" followed by a name ("like Notion") is also found.
+phrases = [
+  "just like", "similar to", "same as", "works like", "look like", "looks like", "feels like",
+  "something like", "alternative to", "clone of", "version of",
+]
+# "I'd like", "we would like", "to like" ask for something; they are not a comparison.
+like_exempt_before = ["i", "we", "you", "they", "i'd", "we'd", "you'd", "they'd", "would", "to", "don't", "dont", "never", "people", "users"]
+
+[measurable]
+# A number, or one of these, means the answer already says how to tell.
+markers = [
+  "%", "percent", "second", "seconds", "ms", "millisecond", "milliseconds", "minute", "minutes",
+  "at least", "at most", "no more than", "no less than", "fewer than", "more than", "less than",
+  "under", "within", "exactly", "per second",
+]
+
+[edge_case]
+# The answer already names a situation to handle.
+markers = ["when the", "when a", "when an", "if the", "if a", "if an", "unless", "otherwise", "in case"]

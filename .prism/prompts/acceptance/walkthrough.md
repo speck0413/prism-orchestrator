@@ -18,6 +18,18 @@ task:
 - Read the specification, list EVERY capability it promises, and make each one an `areas` entry.
 - Launch the real built application the way its documentation says: the README, the specification or `.prism/launch.json`{{#if app_smoke}}, and PRISM's own launch check `{{app_smoke}}`{{/if}}. Drive it through its user-facing surface only: the window or page, the command line, or the public interface a caller imports.
 - For each capability act as a user: do the full task from start to finish, with realistic input. Take a screenshot of the result into `{{shots_dir}}` (absolute path; name each file by its area, for example `03-export.png`) and put its path relative to that folder in the area's `screenshot`.
+{{#if plan_checks}}
+- The person confirmed these checks of "how we will know it works". Exercise each one as written and mention it in the area it belongs to:
+{{#each plan_checks}}
+  - {{item}}
+{{/each}}
+{{/if}}
+{{#if person_checks}}
+- The person keeps these checks for themselves in the final walkthrough. Do not judge them and do not count them in `works_for_user_percent`; instead leave the application in a state where each is easy to try, and put one line per check under `unverified` that starts with "For the person:" and says how to try it:
+{{#each person_checks}}
+  - {{item}}
+{{/each}}
+{{/if}}
 - Check what the application saved or produced (an exported file, a written document, a stored record) with an independent tool that does not use the application's own code (a viewer, `file`, `unzip`, `jq`, `pdfinfo`, a parser), and put the tool and its result in the area's `check`.
 - Status per area: `works` (the user completes the task and the output is right), `partly` (completes with a wrong or missing part), `broken` (starts but gives a wrong result or an error), `unreachable` (no way to reach it from the user-facing surface).
 - Severity per issue: `critical` (the application does not build or start, loses or corrupts the user's data, or a core capability does not work at all), `major` (a promised capability is partly broken, unreachable or gives wrong output), `minor` (cosmetic, polish or a rare edge case).

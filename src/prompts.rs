@@ -183,6 +183,30 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "plan",
+        "plan/decisions",
+        "Plan generation: carry the confirmed checks and decisions into the slices' criteria",
+        true
+    ),
+    prompt!(
+        "plan",
+        "plan/rewrite",
+        "Wizard: sharper rewrites of vague answers",
+        true
+    ),
+    prompt!(
+        "plan",
+        "plan/spec-checks",
+        "Specification section: how we will know it works",
+        false
+    ),
+    prompt!(
+        "plan",
+        "plan/spec-decisions",
+        "Specification section: decisions and edge cases",
+        false
+    ),
+    prompt!(
+        "plan",
         "plan/repair",
         "Plan generation: problems found by the lint",
         false

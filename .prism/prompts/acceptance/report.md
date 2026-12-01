@@ -75,3 +75,12 @@ Result: {{outcome}}
 - {{item}}
 {{/each}}
 {{/if}}
+{{#if person_checks}}
+
+## For you to check
+
+You asked to check these yourself in the final walkthrough. They are not part of the percentage above.
+{{#each person_checks}}
+- [ ] {{item}}
+{{/each}}
+{{/if}}

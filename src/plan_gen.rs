@@ -76,6 +76,10 @@ pub struct PlanRequest {
     pub execution_model: String,
     #[serde(default)]
     pub discovery_summary: Option<String>,
+    /// Vague answers the person replaced with sharper ones (the original is kept in the plan's
+    /// spec record).
+    #[serde(default)]
+    pub clarifications: Vec<crate::decisions::Clarification>,
 }
 
 /// Progress of a plan generation, reported to the caller as it happens.
@@ -270,6 +274,13 @@ pub struct GeneratedPlan {
     /// The deterministic estimate behind the proposal.
     #[serde(default)]
     pub budget_estimate: Option<crate::budget::BaselineEstimate>,
+    /// Checks and edge-case questions the planner proposes for the person to look at (empty when
+    /// the model left them out). Answers are applied with [`apply_plan_decisions_with`].
+    #[serde(default)]
+    pub proposals: crate::decisions::Proposals,
+    /// What the person confirmed so far (written to `.prism/spec-record.json`).
+    #[serde(default)]
+    pub spec_record: crate::decisions::SpecRecord,
 }
 
 #[derive(Debug, Error)]
@@ -364,6 +375,12 @@ struct Outline {
     milestones: Vec<OutlineMilestone>,
     #[serde(default)]
     epics: Vec<OutlineEpic>,
+    /// Checks the planner proposes the person confirms (read leniently by `Proposals`).
+    #[serde(default)]
+    verification_checks: serde_json::Value,
+    /// "What should happen when...?" questions the planner proposes.
+    #[serde(default)]
+    edge_case_questions: serde_json::Value,
     /// The scaffold the planner picked (or `none` with a reason).
     #[serde(default, deserialize_with = "deserialize_scaffold")]
     scaffold: Option<OutlineScaffold>,
@@ -3359,6 +3376,14 @@ where
     );
     let planning_calls = caller.calls.into_inner().unwrap_or_else(|e| e.into_inner());
     Ok(GeneratedPlan {
+        proposals: crate::decisions::Proposals::from_planner(
+            &outline.verification_checks,
+            &outline.edge_case_questions,
+        ),
+        spec_record: crate::decisions::SpecRecord {
+            clarifications: req.clarifications.clone(),
+            ..Default::default()
+        },
         budget: Some(budget),
         budget_estimate: Some(estimate),
         model: planning_model,
@@ -3379,6 +3404,353 @@ where
         warnings,
         planning_calls,
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The person's decisions: checks, edge cases and sharper answers
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct CriteriaPatchItem {
+    #[serde(default)]
+    ticket: String,
+    #[serde(default)]
+    criteria: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct CriteriaPatch {
+    #[serde(default)]
+    ticket_criteria: Vec<CriteriaPatchItem>,
+}
+
+/// `spec` without the section titled `heading` (up to the next heading of its level or higher).
+fn without_section(spec: &str, heading: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in spec.lines() {
+        let trimmed = line.trim_start();
+        let is_heading = trimmed.starts_with("# ") || trimmed.starts_with("## ");
+        if is_heading {
+            skipping = trimmed
+                .trim_start_matches('#')
+                .trim()
+                .eq_ignore_ascii_case(heading);
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
+/// Put the specification sections "How we'll know it works" and "Decisions and edge cases" (from
+/// `plan/spec-checks.md` and `plan/spec-decisions.md`) into `spec`, replacing earlier ones.
+fn spec_with_decisions(root: &Path, spec: &str, record: &crate::decisions::SpecRecord) -> String {
+    let mut text = without_section(spec, "How we'll know it works");
+    text = without_section(&text, "Decisions and edge cases")
+        .trim_end()
+        .to_string();
+    if !record.checks.is_empty() {
+        text.push_str(
+            crate::prompts::render(
+                root,
+                "plan/spec-checks",
+                &PromptData::new().rows(
+                    "checks",
+                    record
+                        .checks
+                        .iter()
+                        .map(|c| {
+                            crate::prompts::row([
+                                ("text", c.text.clone()),
+                                (
+                                    "source",
+                                    match c.source {
+                                        crate::decisions::CheckSource::UserConfirmed => {
+                                            "user-confirmed"
+                                        }
+                                        crate::decisions::CheckSource::AgentProposed => {
+                                            "agent-proposed"
+                                        }
+                                    }
+                                    .to_string(),
+                                ),
+                                (
+                                    "user_will_verify",
+                                    if c.user_will_verify { "true" } else { "" }.to_string(),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            )
+            .trim_end(),
+        );
+    }
+    if !record.decisions.is_empty() {
+        text.push_str(
+            crate::prompts::render(
+                root,
+                "plan/spec-decisions",
+                &PromptData::new().rows(
+                    "decisions",
+                    record
+                        .decisions
+                        .iter()
+                        .map(|d| {
+                            crate::prompts::row([
+                                ("question", d.question.clone()),
+                                ("choice", d.choice.clone()),
+                                ("user_decided", d.user_decided.to_string()),
+                            ])
+                        })
+                        .collect(),
+                ),
+            )
+            .trim_end(),
+        );
+    }
+    text.push('\n');
+    text
+}
+
+fn render_decisions_prompt(
+    source: &PromptSource,
+    dag: &TicketDag,
+    decisions: &crate::decisions::PlanDecisions,
+) -> String {
+    let data = PromptData::new()
+        .set("planner_guidance", source.guidance.clone())
+        .set("project_summary", dag.summary_for_prompts().to_string())
+        .rows(
+            "checks",
+            decisions
+                .checks
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    crate::prompts::row([("n", (i + 1).to_string()), ("text", c.text.clone())])
+                })
+                .collect(),
+        )
+        .rows(
+            "decisions",
+            decisions
+                .decisions
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    crate::prompts::row([
+                        ("n", (i + 1).to_string()),
+                        ("question", d.question.clone()),
+                        ("choice", d.choice.clone()),
+                    ])
+                })
+                .collect(),
+        )
+        .rows(
+            "slices",
+            dag.tickets
+                .iter()
+                .map(|t| {
+                    crate::prompts::row([
+                        ("id", t.id.clone()),
+                        ("kind", t.kind.as_str().to_string()),
+                        ("title", t.title.clone()),
+                        (
+                            "criteria",
+                            if t.acceptance_criteria.is_empty() {
+                                "(none)".to_string()
+                            } else {
+                                t.acceptance_criteria.join(" | ")
+                            },
+                        ),
+                    ])
+                })
+                .collect(),
+        )
+        .set("max_criteria", MAX_ACCEPTANCE_CRITERIA.to_string());
+    crate::prompts::render(&source.root, "plan/decisions", &data)
+}
+
+/// Run `f` with a planner caller set up like plan generation's (role `planner`, the plan's
+/// model, usage waits and fallbacks); returns its result and the calls it made.
+fn with_planner_caller<A, T>(
+    config: &PrismConfig,
+    adapter: &A,
+    model: &str,
+    working_dir: &Path,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    options: &PlanOptions<'_>,
+    f: impl FnOnce(&Caller<'_>) -> T,
+) -> (T, Vec<PlanningCall>)
+where
+    A: HarnessAdapter + Sync,
+{
+    let single = SingleAdapterRegistry(adapter);
+    let registry: &dyn HarnessRegistry = options.registry.unwrap_or(&single);
+    let mut agent = crate::runner::planner_agent(config);
+    if !model.trim().is_empty() {
+        agent.pair.model = model.trim().to_string();
+    }
+    let caller = Caller {
+        config,
+        registry,
+        agent,
+        prompt_root: options.prompt_root,
+        working_dir,
+        calls: Mutex::new(Vec::new()),
+        exhausted: Mutex::new(Vec::new()),
+        progress,
+    };
+    let out = crate::prompts::with_root(options.prompt_root, || f(&caller));
+    let calls = caller.calls.into_inner().unwrap_or_else(|e| e.into_inner());
+    (out, calls)
+}
+
+/// Apply what the person confirmed to a generated plan: the checks and decisions go into the
+/// specification (sections "How we'll know it works" and "Decisions and edge cases") and the
+/// plan's spec record, and one planner call carries them into the slices' acceptance criteria
+/// (at most [`MAX_ACCEPTANCE_CRITERIA`] each). When that call fails the plan is kept as it was and
+/// a `decisions_not_sliced` warning says so: the checks are still listed for the release
+/// walkthrough. With nothing confirmed no call is made.
+pub fn apply_plan_decisions_with<A>(
+    config: &PrismConfig,
+    adapter: &A,
+    mut plan: GeneratedPlan,
+    decisions: &crate::decisions::PlanDecisions,
+    working_dir: &Path,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    options: &PlanOptions<'_>,
+) -> GeneratedPlan
+where
+    A: HarnessAdapter + Sync,
+{
+    let decisions = decisions.normalized();
+    plan.warnings.retain(|w| w.code != "decisions_not_sliced");
+    plan.spec_record.checks = decisions.checks.clone();
+    plan.spec_record.decisions = decisions.decisions.clone();
+    plan.prd_markdown =
+        spec_with_decisions(options.prompt_root, &plan.prd_markdown, &plan.spec_record);
+    if decisions.is_empty() {
+        return plan;
+    }
+    let source = PromptSource::load(options.prompt_root, config);
+    let prompt = render_decisions_prompt(&source, &plan.dag, &decisions);
+    let (patch, calls) = with_planner_caller(
+        config,
+        adapter,
+        &plan.model.clone(),
+        working_dir,
+        progress,
+        options,
+        |caller| {
+            caller.call_parsed("decisions", &prompt, |text| {
+                let value = extract_json_with_key(text, "ticket_criteria").ok_or_else(|| {
+                    "the reply holds no JSON object with `ticket_criteria`".to_string()
+                })?;
+                serde_json::from_value::<CriteriaPatch>(value).map_err(|e| e.to_string())
+            })
+        },
+    );
+    plan.planning_calls.extend(calls);
+    let mut changed = 0;
+    match patch {
+        Ok(patch) => {
+            for item in patch.ticket_criteria {
+                let Some(ticket) = plan.dag.tickets.iter_mut().find(|t| t.id == item.ticket) else {
+                    continue;
+                };
+                let criteria: Vec<String> = clean(&item.criteria)
+                    .into_iter()
+                    .take(MAX_ACCEPTANCE_CRITERIA)
+                    .collect();
+                if !criteria.is_empty() && criteria != ticket.acceptance_criteria {
+                    ticket.acceptance_criteria = criteria;
+                    changed += 1;
+                }
+            }
+            if changed == 0 {
+                plan.warnings.push(LintFinding::new(
+                    "decisions_not_sliced",
+                    "plan",
+                    lint_text(
+                        "decisions_not_sliced",
+                        &[("err", "the reply changed no slice".to_string())],
+                    ),
+                ));
+            }
+        }
+        Err(err) => plan.warnings.push(LintFinding::new(
+            "decisions_not_sliced",
+            "plan",
+            lint_text("decisions_not_sliced", &[("err", err)]),
+        )),
+    }
+    plan
+}
+
+/// Up to [`crate::decisions::MAX_REWRITES_PER_SESSION`] (minus `already_used`) concrete rewrites
+/// of vague discovery answers: Rust finds the vague ones with the editable word list, the
+/// planner writes two sharper versions each. Nothing vague, or a planner that gives nothing
+/// usable, is an empty list.
+pub fn suggest_rewrites_with<A>(
+    config: &PrismConfig,
+    adapter: &A,
+    project_name: &str,
+    answers: &[crate::decisions::VagueAnswer],
+    already_used: usize,
+    working_dir: &Path,
+    options: &PlanOptions<'_>,
+) -> Result<Vec<crate::decisions::RewriteSuggestion>, PlanGenError>
+where
+    A: HarnessAdapter + Sync,
+{
+    let room = crate::decisions::MAX_REWRITES_PER_SESSION.saturating_sub(already_used);
+    let words = crate::decisions::VagueWords::load(options.prompt_root);
+    let asked = words.vague_answers(answers, room);
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let label = |field: &str| match field {
+        "target_user" => "who it is for",
+        "core_workflows" => "what it must do",
+        "constraints" => "limits and what it must not do",
+        _ => "an answer",
+    };
+    let data = PromptData::new()
+        .set("project_name", project_name.trim())
+        .rows(
+            "answers",
+            asked
+                .iter()
+                .map(|(a, terms)| {
+                    crate::prompts::row([
+                        ("field", a.field.clone()),
+                        ("label", label(&a.field).to_string()),
+                        ("text", a.text.trim().to_string()),
+                        ("terms", terms.join(", ")),
+                    ])
+                })
+                .collect(),
+        );
+    let prompt = crate::prompts::render(options.prompt_root, "plan/rewrite", &data);
+    let (model, _) = resolve_plan_models(config, &PlanRequest::default());
+    let (reply, _calls) = with_planner_caller(
+        config,
+        adapter,
+        &model,
+        working_dir,
+        &|_| {},
+        options,
+        |caller| caller.call("rewrite", prompt.clone()),
+    );
+    let text = reply.map_err(PlanGenError::Other)?;
+    let value = extract_json_with_key(&text, "rewrites")
+        .and_then(|v| v.get("rewrites").cloned())
+        .unwrap_or(serde_json::Value::Null);
+    Ok(crate::decisions::parse_rewrites(&value, &asked))
 }
 
 /// A fresh, empty directory for planner calls (removed by [`ScratchDir`]'s drop).
@@ -3644,6 +4016,11 @@ pub struct ProjectFiles<'a> {
     pub planning_calls: &'a [PlanningCall],
     /// A workspace whose `.prism/agents/*.md` are copied first (the built-in ones fill the gaps).
     pub agent_template_root: Option<&'a Path>,
+    /// The checks, decisions and clarifications kept next to the plan.
+    pub spec_record: Option<&'a crate::decisions::SpecRecord>,
+    /// Who approved the plan (`wizard`, `cli`): a logged approval event with the time. `None`
+    /// logs nothing.
+    pub approved_by: Option<&'a str>,
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<String, PlanGenError> {
@@ -3786,6 +4163,12 @@ pub fn write_project_workspace(
     }
     crate::prompts::ensure_files(workspace_root);
     crate::scaffold::ensure_files(workspace_root);
+    crate::decisions::ensure_vague_words_file(workspace_root);
+    if let Some(record) = files.spec_record.filter(|r| !r.is_empty()) {
+        record
+            .save(workspace_root)
+            .map_err(io_err("failed to write .prism/spec-record.json"))?;
+    }
 
     let gitignore = workspace_root.join(".gitignore");
     if !gitignore.exists() {
@@ -3844,7 +4227,56 @@ pub fn write_project_workspace(
         }
         save_run_state(workspace_root, &state).map_err(|e| PlanGenError::Other(e.to_string()))?;
     }
+    if let Some(who) = files.approved_by {
+        log_plan_approval(workspace_root, who, &dag, files.spec_record);
+    }
     Ok(dag)
+}
+
+/// The explicit approval event: a person approved this plan, and when. Written to the ticket
+/// board (author `human`, `metadata.outcome = plan_approved`, `approved_at`); a failed write never
+/// stops project creation.
+fn log_plan_approval(
+    workspace_root: &Path,
+    who: &str,
+    dag: &TicketDag,
+    record: Option<&crate::decisions::SpecRecord>,
+) {
+    let now = epoch_now();
+    let default = crate::decisions::SpecRecord::default();
+    let record = record.unwrap_or(&default);
+    let by_person = record
+        .checks
+        .iter()
+        .filter(|c| c.source == crate::decisions::CheckSource::UserConfirmed)
+        .count()
+        + record.decisions.iter().filter(|d| d.user_decided).count();
+    let body = crate::prompts::phrase(
+        workspace_root,
+        "board/records",
+        "plan_approved",
+        &[
+            ("who", who.to_string()),
+            ("time", crate::runner::format_epoch_utc(now)),
+            ("slices", dag.tickets.len().to_string()),
+            ("checks", record.checks.len().to_string()),
+            ("decisions", record.decisions.len().to_string()),
+            ("by_person", by_person.to_string()),
+        ],
+    );
+    let entry = crate::board::BoardEntry::new(
+        crate::board::GENERAL_SUBJECT,
+        crate::board::BoardKind::Decision,
+        "human",
+        body,
+    )
+    .meta("outcome", "plan_approved")
+    .meta("approved_by", who)
+    .meta("approved_at", crate::runner::format_epoch_utc(now))
+    .meta("approved_at_epoch_secs", now);
+    if let Err(err) = crate::board::append_board_entry(workspace_root, entry) {
+        eprintln!("prism: could not log the plan approval: {err}");
+    }
 }
 
 /// Planner token usage per model, summed over `calls`.

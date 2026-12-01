@@ -5,6 +5,7 @@ pub mod cli;
 pub mod cmdspec;
 pub mod config;
 pub mod dag;
+pub mod decisions;
 pub mod endpoint_bridge;
 pub mod factory_files;
 pub mod fingerprint;
@@ -71,12 +72,12 @@ pub use launcher::{
     LaunchTargetConfig, LauncherError, LAUNCH_CONFIG_REL_PATH,
 };
 pub use plan_gen::{
-    apply_project_setup, default_starter_config, generate_plan, generate_plan_with, lint_plan,
-    lint_plan_with, render_outline_prompt, resolve_plan_models, starter_config,
-    write_project_workspace, EpicSummary, GeneratedPlan, LintFinding, PlanGenError, PlanOptions,
-    PlanProgress, PlanRequest, PlanningCall, ProjectFiles, ProjectSetup, PromptSource, ScratchDir,
-    MAX_ACCEPTANCE_CRITERIA, MAX_SLICES_PER_MILESTONE, PLAN_STAGE_REL_DIR, STARTER_EXECUTION_MODEL,
-    STARTER_HARNESS, STARTER_PLANNING_MODEL,
+    apply_plan_decisions_with, apply_project_setup, default_starter_config, generate_plan,
+    generate_plan_with, lint_plan, lint_plan_with, render_outline_prompt, resolve_plan_models,
+    starter_config, write_project_workspace, EpicSummary, GeneratedPlan, LintFinding, PlanGenError,
+    PlanOptions, PlanProgress, PlanRequest, PlanningCall, ProjectFiles, ProjectSetup, PromptSource,
+    ScratchDir, MAX_ACCEPTANCE_CRITERIA, MAX_SLICES_PER_MILESTONE, PLAN_STAGE_REL_DIR,
+    STARTER_EXECUTION_MODEL, STARTER_HARNESS, STARTER_PLANNING_MODEL,
 };
 pub use planner::{
     apply_plan, parse_planner_plan, NewTicketSpec, PlanAction, PlanSubject, PlannerPlan,

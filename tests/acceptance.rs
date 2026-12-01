@@ -737,6 +737,76 @@ fn minor_issues_alone_complete_the_run_with_a_tag_and_a_listed_backlog() {
 }
 
 #[test]
+fn checks_the_person_confirmed_reach_the_walkthrough_and_the_ones_they_keep_are_called_out() {
+    use prism_core::decisions::{CheckSource, SpecCheck, SpecRecord};
+    let repo = workspace("acc-checks", "", "");
+    SpecRecord {
+        checks: vec![
+            SpecCheck {
+                text: "Merge two files and the result has every page in order".into(),
+                source: CheckSource::UserConfirmed,
+                user_will_verify: false,
+            },
+            SpecCheck {
+                text: "Open a 50-page file and page one shows in under 2 seconds".into(),
+                source: CheckSource::AgentProposed,
+                user_will_verify: false,
+            },
+            SpecCheck {
+                text: "The page thumbnails look right to me".into(),
+                source: CheckSource::UserConfirmed,
+                user_will_verify: true,
+            },
+        ],
+        ..SpecRecord::default()
+    }
+    .save(&repo)
+    .unwrap();
+    let run = run_with(&repo, vec![clean_report()], &Commands::new(|_, _| false), 1);
+    assert_eq!(run.state.status, RunStatus::Completed);
+    let prompt = &run.walkthroughs[0];
+    assert!(prompt.contains("Exercise each one as written"), "{prompt}");
+    assert!(
+        prompt.contains("  - Merge two files and the result has every page in order"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("  - Open a 50-page file and page one shows"),
+        "{prompt}"
+    );
+    let (exercised, kept) = prompt
+        .split_once("keeps these checks for themselves")
+        .unwrap();
+    assert!(!exercised.contains("page thumbnails"), "{prompt}");
+    assert!(
+        kept.contains("  - The page thumbnails look right to me"),
+        "{prompt}"
+    );
+    assert!(kept.contains("For the person:"), "{prompt}");
+    // The report lists the person's own checks for them, outside the percentage.
+    let report_md =
+        std::fs::read_to_string(repo.join(".prism/acceptance/round-1/report.md")).unwrap();
+    assert!(report_md.contains("## For you to check"), "{report_md}");
+    assert!(
+        report_md.contains("- [ ] The page thumbnails look right to me"),
+        "{report_md}"
+    );
+    assert!(!report_md.contains("- [ ] Merge two files"), "{report_md}");
+
+    // Without any confirmed check the walkthrough says nothing about them.
+    let plain = workspace("acc-nochecks", "", "");
+    let run = run_with(
+        &plain,
+        vec![clean_report()],
+        &Commands::new(|_, _| false),
+        1,
+    );
+    assert!(!run.walkthroughs[0].contains("Exercise each one as written"));
+    let _ = std::fs::remove_dir_all(&repo);
+    let _ = std::fs::remove_dir_all(&plain);
+}
+
+#[test]
 fn reaching_max_rounds_with_issues_open_completes_without_a_tag_and_with_a_card() {
     let repo = workspace("acc-max", "max_rounds = 2", "max_replans_per_subject = 3");
     let always_broken: ReportFn = Box::new(|round| {
@@ -855,6 +925,21 @@ fn approval_mode_waits_for_a_person_and_only_the_approved_ids_are_planned() {
     // The person approves A-02 only, from the terminal.
     let out = run_cli(["acceptance", "approve", "A-02"], &repo).unwrap();
     assert!(out.contains("Approved A-02"), "{out}");
+    // ... and the approval is a logged event with its time.
+    let approval = read_board(&repo)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.meta_str("outcome") == Some("acceptance_approved"))
+        .expect("an approval event");
+    assert_eq!(approval.author_role, "human");
+    assert!(approval.timestamp_epoch_secs > 0);
+    assert!(
+        approval
+            .meta_str("approved_at")
+            .is_some_and(|t| t.contains("UTC") || t.contains('T')),
+        "{:?}",
+        approval.metadata
+    );
     let run2 = run_with(
         &repo,
         vec![
