@@ -412,6 +412,8 @@ struct SmokeResult {
 struct Deterministic {
     commands: Vec<CommandResult>,
     inventory: E2eInventory,
+    /// The globs the end-to-end specs were looked for under.
+    e2e_globs: Vec<String>,
     smoke: Option<SmokeResult>,
     issues: Vec<AcceptanceIssue>,
 }
@@ -596,6 +598,48 @@ fn run_deterministic<C: CommandRunner + Sync>(
     // The whole end-to-end suite, not only the newest files.
     let (globs, patterns) = e2e_lint_settings(config, &conventions);
     out.inventory = crate::real_app::inventory_e2e_files(checkout, &globs, &patterns);
+    out.e2e_globs = if globs
+        .iter()
+        .any(|g| !g.trim().is_empty() && !g.starts_with('!'))
+    {
+        globs.clone()
+    } else {
+        crate::real_app::DEFAULT_E2E_GLOBS
+            .iter()
+            .map(|g| g.to_string())
+            .collect()
+    };
+    // An application whose plan or configuration expects end-to-end specs but has none found is
+    // not a clean result.
+    let expects_e2e = globs_were_configured(config, &conventions)
+        || crate::real_app::test_location_names_e2e(&conventions.test_location)
+        || !conventions.app_smoke.trim().is_empty()
+        || config
+            .runner_config()
+            .app_smoke
+            .is_some_and(|c| !c.trim().is_empty());
+    if out.inventory.total == 0 && expects_e2e {
+        out.issues.push(AcceptanceIssue {
+            id: "D-E2E-NONE".to_string(),
+            title: msg(
+                workspace_root,
+                "issue_no_e2e_title",
+                &[("globs", out.e2e_globs.join(", "))],
+            ),
+            severity: Severity::Major,
+            area: msg(workspace_root, "area_harness", &[]),
+            repro_steps: vec![msg(workspace_root, "issue_no_e2e_repro", &[])],
+            expected: msg(workspace_root, "issue_no_e2e_expected", &[]),
+            actual: msg(
+                workspace_root,
+                "issue_no_e2e_actual",
+                &[("globs", out.e2e_globs.join(", "))],
+            ),
+            evidence: String::new(),
+            suspected_files: Vec::new(),
+            origin: ORIGIN_DETERMINISTIC.to_string(),
+        });
+    }
     if !out.inventory.stand_in.is_empty() {
         let files: Vec<String> = out
             .inventory
@@ -1209,6 +1253,28 @@ where
                     deterministic.inventory.stand_in.len().to_string(),
                 ),
                 ("e2e_total", deterministic.inventory.total.to_string()),
+                (
+                    "e2e_summary",
+                    if deterministic.inventory.total == 0 {
+                        msg(
+                            workspace_root,
+                            "e2e_none_summary",
+                            &[("globs", deterministic.e2e_globs.join(", "))],
+                        )
+                    } else {
+                        msg(
+                            workspace_root,
+                            "e2e_found_summary",
+                            &[
+                                (
+                                    "stand_in",
+                                    deterministic.inventory.stand_in.len().to_string(),
+                                ),
+                                ("e2e_total", deterministic.inventory.total.to_string()),
+                            ],
+                        )
+                    },
+                ),
                 ("issues", deterministic.issues.len().to_string()),
             ],
         );

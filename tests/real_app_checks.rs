@@ -264,6 +264,106 @@ fn the_gate_lint_rejects_a_fake_backend_in_the_app_tests_but_not_in_component_te
     let _ = fs::remove_dir_all(repo);
 }
 
+/// A workspace whose committed history already holds a stand-in spec; the one ticket then runs
+/// `write` in its worktree (attempt number given) and the result is the dispatched states plus
+/// the prompt of the second implement dispatch, if any.
+fn lint_with_old_stand_in(
+    tag: &str,
+    write: fn(&Path, usize),
+) -> (Vec<String>, Option<String>, RunStatus) {
+    let repo = workspace(tag, LINT_RUNNER, None);
+    fs::create_dir_all(repo.join("e2e/app")).unwrap();
+    fs::write(
+        repo.join("e2e/app/old.spec.ts"),
+        "import { mockIPC } from '@tauri-apps/api/mocks';\nmockIPC(() => 1);\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-q", "-m", "an old stand-in spec"]);
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(move |inv, n| {
+            if env_val(inv, "PRISM_STATE_ID") == "implement" {
+                write(&inv.working_dir, n);
+            }
+            advance("done")
+        }),
+    );
+    let state = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    let second = harness
+        .dispatches()
+        .into_iter()
+        .filter(|c| c.state == "implement")
+        .nth(1)
+        .map(|c| c.prompt);
+    let states = harness
+        .states_for("T01")
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
+    let _ = fs::remove_dir_all(repo);
+    (states, second, state.status)
+}
+
+#[test]
+fn the_merge_gate_lint_ignores_stand_in_specs_the_ticket_did_not_touch() {
+    let (states, _, status) = lint_with_old_stand_in("lint-untouched", |dir, _| {
+        fs::write(dir.join("notes.txt"), "unrelated\n").unwrap();
+    });
+    assert_eq!(status, RunStatus::Completed);
+    assert_eq!(states, vec!["implement", "perform_qa"]);
+}
+
+#[test]
+fn the_merge_gate_lint_fails_a_ticket_that_adds_a_stand_in_spec() {
+    let (states, second, _) = lint_with_old_stand_in("lint-added", |dir, n| {
+        let text = if n == 0 {
+            "mockIPC(() => 1);\n"
+        } else {
+            "real\n"
+        };
+        fs::write(dir.join("e2e/app/new.spec.ts"), text).unwrap();
+    });
+    assert_eq!(
+        states,
+        vec!["implement", "perform_qa", "implement", "perform_qa"]
+    );
+    let second = second.unwrap();
+    assert!(
+        second.contains("e2e/app/new.spec.ts:1 matches `mockIPC`"),
+        "{second}"
+    );
+    assert!(!second.contains("old.spec.ts:"), "{second}");
+}
+
+#[test]
+fn the_merge_gate_lint_fails_an_edit_of_an_old_stand_in_that_keeps_it_and_passes_a_conversion() {
+    let (states, second, _) = lint_with_old_stand_in("lint-edited", |dir, n| {
+        let text = if n == 0 {
+            "import { mockIPC } from '@tauri-apps/api/mocks';\nmockIPC(() => 2);\n"
+        } else {
+            "// drives the real window\n"
+        };
+        fs::write(dir.join("e2e/app/old.spec.ts"), text).unwrap();
+    });
+    assert_eq!(
+        states,
+        vec!["implement", "perform_qa", "implement", "perform_qa"]
+    );
+    assert!(second
+        .unwrap()
+        .contains("e2e/app/old.spec.ts:1 matches `mockIPC`"));
+    let (states, _, status) = lint_with_old_stand_in("lint-converted", |dir, _| {
+        fs::write(
+            dir.join("e2e/app/old.spec.ts"),
+            "// drives the real window\n",
+        )
+        .unwrap();
+    });
+    assert_eq!(status, RunStatus::Completed);
+    assert_eq!(states, vec!["implement", "perform_qa"]);
+}
+
 #[test]
 fn the_lint_uses_the_plan_test_location_when_no_globs_are_configured() {
     let repo = workspace(

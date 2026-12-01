@@ -10,9 +10,9 @@
 .prism/agents/standup-demo.md 8ed6fe6fa51b99fa b09d301a284e31f0
 .prism/agents/tdd-author.md 01006688f2182825 77b0bf9d5d41bb42 9a04577082e1e90f beb6c178d1583e40
 .prism/agents/vision-e2e.md 063d3f9ca81b6481 2734696a46f5bba5 3f9a830b048f9668 578922c27fc77b31 ee0bf5c7b6ee53db
-.prism/prompts/README.md 170a0020bf6afdb8 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 5c89eeae715fe000 623af686bc53e2ef 6c4d6c0153b9ef01 78cc9a61cf801a4c 94346acbe7c5cff1 d0fe57923ffea267 da7f3a1df59a6d39 e6bc50e74f19cd56
+.prism/prompts/README.md 0b5c74eb8d663fe4 170a0020bf6afdb8 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 5c89eeae715fe000 623af686bc53e2ef 6c4d6c0153b9ef01 78cc9a61cf801a4c 94346acbe7c5cff1 d0fe57923ffea267 da7f3a1df59a6d39 e6bc50e74f19cd56
 .prism/prompts/acceptance/card.md c44f5fd281394fa7
-.prism/prompts/acceptance/messages.md 2fa38837989057c5
+.prism/prompts/acceptance/messages.md 2fa38837989057c5 6ae2ecc2ab827e20
 .prism/prompts/acceptance/report.md f1633ecc5c6765fc
 .prism/prompts/acceptance/subject.md c2e39eac5423b30c
 .prism/prompts/acceptance/walkthrough.md d2c9c53791f30a67

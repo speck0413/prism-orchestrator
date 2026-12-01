@@ -1,6 +1,6 @@
 # Wording of the records of the release-acceptance stage (key: text). `\n` is a line break.
 round_started: Release acceptance round {{round}} of {{max_rounds}} started on {{head}}.
-deterministic_done: Acceptance round {{round}}: {{commands_ok}} of {{commands_total}} checks passed; {{stand_in}} of {{e2e_total}} end-to-end specs drive a stand-in; {{issues}} issue(s) found by PRISM.
+deterministic_done: Acceptance round {{round}}: {{commands_ok}} of {{commands_total}} checks passed; {{e2e_summary}}; {{issues}} issue(s) found by PRISM.
 walkthrough_skipped: Acceptance round {{round}}: the walk-through was not dispatched because a deterministic check failed (critical); the failing checks are the issues of this round.
 walkthrough_dispatch: Dispatching the acceptance walk-through of round {{round}} to {{model}} at {{head}} in {{checkout}}.
 walkthrough_invalid: The acceptance walk-through of round {{round}} returned a report PRISM cannot use ({{attempt}}/2): {{error}}
@@ -32,6 +32,12 @@ issue_standin_title: {{stand_in}} of {{total}} end-to-end specs drive a stand-in
 issue_standin_expected: Every end-to-end spec drives the real, built application and fails on a wrong result.
 issue_standin_actual: These specs match a stand-in pattern: {{files}}
 issue_standin_repro: Run PRISM's e2e inventory over the whole suite, or open the listed files and look for the matching lines.
+e2e_found_summary: {{stand_in}} of {{e2e_total}} end-to-end specs drive a stand-in
+e2e_none_summary: no end-to-end specs found under {{globs}}
+issue_no_e2e_title: No end-to-end specs were found under {{globs}}
+issue_no_e2e_expected: The end-to-end suite exists and its specs drive the real, built application.
+issue_no_e2e_actual: PRISM found no end-to-end specs under {{globs}}, so nothing proves the application works for a user. Name the real spec folders in `e2e_test_globs` or fix `conventions.test_location`.
+issue_no_e2e_repro: List the files matching the globs in the checkout; none is an end-to-end spec.
 issue_smoke_title: The launch check of the real application failed
 issue_smoke_expected: The application starts and its screenshot is not blank.
 issue_smoke_actual: {{problem}}

@@ -1100,11 +1100,40 @@ fn e2e_lint_settings(
         }
     }
     if !globs.iter().any(|g| !g.trim_start().starts_with('!')) {
-        globs.extend(crate::real_app::globs_from_test_location(
+        globs.extend(crate::real_app::e2e_globs_from_conventions(
             &conventions.test_location,
+            &conventions.test_naming,
         ));
     }
     (globs, patterns)
+}
+
+/// Whether the configuration or the plan names end-to-end globs itself.
+fn globs_were_configured(config: &PrismConfig, conventions: &crate::dag::Conventions) -> bool {
+    config
+        .runner_config()
+        .e2e_test_globs
+        .iter()
+        .chain(conventions.e2e_test_globs.iter())
+        .any(|g| !g.trim().is_empty() && !g.trim_start().starts_with('!'))
+}
+
+/// The files (relative, forward slashes) a worktree added or changed against `base`, committed or
+/// not. `None` when git cannot tell (the lint then covers everything).
+fn files_touched_since(worktree: &Path, base: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for args in [
+        vec!["diff", "--name-only", base, "--"],
+        vec!["ls-files", "--others", "--exclude-standard"],
+    ] {
+        let text = run_git_in(worktree, &args).ok()?;
+        out.extend(
+            text.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty()),
+        );
+    }
+    Some(out)
 }
 
 /// Run the end-to-end lint over `root`; a failing log when any forbidden pattern is found.
@@ -1113,9 +1142,14 @@ fn e2e_lint_log(
     config: &PrismConfig,
     conventions: &crate::dag::Conventions,
     root: &Path,
+    only: Option<&[String]>,
 ) -> Option<CommandExecutionLog> {
     let (globs, patterns) = e2e_lint_settings(config, conventions);
-    let findings = crate::real_app::lint_e2e_files(root, &globs, &patterns);
+    let mut findings = crate::real_app::lint_e2e_files(root, &globs, &patterns);
+    // Pre-existing stand-ins are the acceptance stage's job; a ticket answers for what it touched.
+    if let Some(only) = only {
+        findings.retain(|f| only.contains(&f.file));
+    }
     if findings.is_empty() {
         return None;
     }
@@ -8655,7 +8689,14 @@ where
         }
 
         // 1c. Gate lint: the end-to-end tests must drive the real app, not a fake of it.
-        if let Some(log) = e2e_lint_log(workspace_root, config, &conventions, wt_path) {
+        let touched = files_touched_since(wt_path, &integration_branch);
+        if let Some(log) = e2e_lint_log(
+            workspace_root,
+            config,
+            &conventions,
+            wt_path,
+            touched.as_deref(),
+        ) {
             gate_logs.push(log);
             break 'merge MergeAttemptResult::GateFailed { integration_branch };
         }

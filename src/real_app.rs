@@ -78,36 +78,116 @@ pub fn glob_matches(glob: &str, rel_path: &str) -> bool {
     segments_match(&pattern, &path)
 }
 
+/// Whether `text` (a convention sentence) mentions end-to-end tests outside its path words.
+fn mentions_e2e(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ':'))
+        .filter(|w| !w.contains('/'))
+        .any(|w| w.contains("e2e") || w.contains("end-to-end"))
+        || lower.contains("end to end")
+}
+
+/// Whether a `conventions.test_location` text has a clause about end-to-end tests.
+pub fn test_location_names_e2e(test_location: &str) -> bool {
+    test_location
+        .split([',', ';'])
+        .any(|clause| mentions_e2e(clause) && clause.contains('/'))
+}
+
 /// The globs a `conventions.test_location` text names when nothing is configured: every path-like
-/// word, `<placeholder>` becoming `*`, component-harness locations left out.
+/// word, `<placeholder>` becoming `*`, component-harness locations left out. A bare folder
+/// (`tests/e2e`) becomes `tests/e2e/**`. When some clause (split at `,` and `;`) is about
+/// end-to-end tests, only the paths of those clauses count (Rust integration tests are not specs).
 pub fn globs_from_test_location(test_location: &str) -> Vec<String> {
+    let clauses: Vec<&str> = test_location.split([',', ';']).collect();
+    let e2e_only = clauses.iter().any(|c| mentions_e2e(c) && c.contains('/'));
     let mut out = Vec::new();
-    for word in
-        test_location.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')'))
+    for clause in clauses {
+        if e2e_only && !mentions_e2e(clause) {
+            continue;
+        }
+        for word in clause.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+            let word = word.trim_matches(|c: char| matches!(c, '.' | '`' | '"' | '\''));
+            if !word.contains('/') {
+                continue;
+            }
+            let lower = word.to_ascii_lowercase();
+            if lower.contains("component") || lower.contains("harness") || lower.contains("unit") {
+                continue;
+            }
+            let mut glob = String::new();
+            let mut in_placeholder = false;
+            for c in word.chars() {
+                match c {
+                    '<' => {
+                        in_placeholder = true;
+                        glob.push('*');
+                    }
+                    '>' => in_placeholder = false,
+                    _ if in_placeholder => {}
+                    _ => glob.push(c),
+                }
+            }
+            let last = glob.rsplit('/').next().unwrap_or("");
+            if !glob.ends_with('/') && !last.contains(['.', '*', '?']) {
+                glob.push_str("/**");
+            }
+            if !out.contains(&glob) {
+                out.push(glob);
+            }
+        }
+    }
+    out
+}
+
+/// The end-to-end globs the conventions imply: the folders of [`globs_from_test_location`], each
+/// narrowed to the end-to-end file naming of `test_naming` (`<feature>.e2e.ts` gives
+/// `**/*.e2e.ts`) when it names one and the location has an end-to-end clause.
+pub fn e2e_globs_from_conventions(test_location: &str, test_naming: &str) -> Vec<String> {
+    let dirs = globs_from_test_location(test_location);
+    if !test_location_names_e2e(test_location) {
+        return dirs;
+    }
+    let mut names = Vec::new();
+    for word in test_naming.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')'))
     {
-        let word = word.trim_matches(|c: char| matches!(c, '.' | '`' | '"' | '\''));
-        if !word.contains('/') {
+        let word = word.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '.'));
+        if word.contains('/') || !word.contains('.') || !word.to_ascii_lowercase().contains("e2e") {
             continue;
         }
-        let lower = word.to_ascii_lowercase();
-        if lower.contains("component") || lower.contains("harness") || lower.contains("unit") {
-            continue;
-        }
-        let mut glob = String::new();
+        let mut name = String::new();
         let mut in_placeholder = false;
         for c in word.chars() {
             match c {
                 '<' => {
                     in_placeholder = true;
-                    glob.push('*');
+                    name.push('*');
                 }
                 '>' => in_placeholder = false,
                 _ if in_placeholder => {}
-                _ => glob.push(c),
+                _ => name.push(c),
             }
         }
-        if !out.contains(&glob) {
-            out.push(glob);
+        if !name.starts_with('*') {
+            name.insert(0, '*');
+        }
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return dirs;
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        match dir.strip_suffix("/**") {
+            Some(base) => {
+                for name in &names {
+                    out.push(format!("{base}/**/{name}"));
+                }
+            }
+            None => out.push(dir),
         }
     }
     out
@@ -236,9 +316,176 @@ pub struct E2eInventory {
     pub stand_in: Vec<(String, Vec<LintFinding>)>,
 }
 
+/// Folders of helpers, fixtures and mocks: their files are never specs.
+const HELPER_DIRS: &[&str] = &[
+    "support",
+    "helpers",
+    "helper",
+    "fixtures",
+    "fixture",
+    "__mocks__",
+    "__fixtures__",
+    "utils",
+];
+
+/// Whether `rel` is a helper, configuration or data file rather than a spec.
+fn is_not_a_spec(rel: &str) -> bool {
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    let name = parts.pop().unwrap_or("").to_ascii_lowercase();
+    if parts.iter().any(|p| HELPER_DIRS.contains(p)) || name.contains(".config.") {
+        return true;
+    }
+    let ext = name.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext,
+        "json"
+            | "md"
+            | "txt"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "svg"
+            | "pdf"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "csv"
+            | "html"
+            | "css"
+            | "snap"
+            | "lock"
+    )
+}
+
+const SOURCE_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+
+/// The quoted relative module names a script imports (`from './x'`, `import './x'`,
+/// `require('./x')`, `import('./x')`), with the 1-based line of each.
+fn relative_imports(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let mut at = 0;
+        while let Some(i) = line[at..].find(['\'', '"']) {
+            let start = at + i;
+            let quote = line.as_bytes()[start] as char;
+            let Some(len) = line[start + 1..].find(quote) else {
+                break;
+            };
+            let spec = &line[start + 1..start + 1 + len];
+            let before = line[..start].trim_end();
+            at = start + len + 2;
+            let is_import = before.ends_with("from")
+                || before.ends_with("import")
+                || before.ends_with("require(")
+                || before.ends_with("import(")
+                || before.ends_with("require (");
+            if is_import && (spec.starts_with("./") || spec.starts_with("../")) {
+                out.push((n + 1, spec.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Resolve the relative import `spec` of `from_rel` to a file inside `root` (as a `root`-relative
+/// path), trying the usual script extensions and `index` files. Never leaves `root`.
+fn resolve_import(root: &Path, from_rel: &str, spec: &str) -> Option<String> {
+    let mut parts: Vec<&str> = from_rel.split('/').collect();
+    parts.pop();
+    for seg in spec.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    let base = parts.join("/");
+    let mut candidates = vec![base.clone()];
+    for ext in SOURCE_EXTENSIONS {
+        candidates.push(format!("{base}.{ext}"));
+    }
+    for ext in SOURCE_EXTENSIONS {
+        candidates.push(format!("{base}/index.{ext}"));
+    }
+    let canonical_root = root.canonicalize().ok()?;
+    candidates.into_iter().find(|c| {
+        let path = root.join(c);
+        path.is_file()
+            && path
+                .canonicalize()
+                .map(|p| p.starts_with(&canonical_root))
+                .unwrap_or(false)
+    })
+}
+
+fn first_pattern_hits(text: &str, patterns: &[(String, String)]) -> Vec<(usize, String)> {
+    let mut hits = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let lower = line.to_lowercase();
+        for (shown, needle) in patterns {
+            if lower.contains(needle.as_str()) {
+                hits.push((n + 1, shown.clone()));
+            }
+        }
+    }
+    hits
+}
+
+/// Findings of the local files `rel` imports (up to `depth` levels): a spec that imports a helper
+/// defining the stand-in drives a stand-in. The pattern names the helper.
+fn imported_findings(
+    root: &Path,
+    rel: &str,
+    patterns: &[(String, String)],
+    depth: usize,
+    seen: &mut Vec<String>,
+) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    let Some(ext) = rel.rsplit('.').next() else {
+        return out;
+    };
+    if depth == 0 || !SOURCE_EXTENSIONS.contains(&ext) {
+        return out;
+    }
+    let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
+        return out;
+    };
+    for (line, spec) in relative_imports(&text) {
+        let Some(target) = resolve_import(root, rel, &spec) else {
+            continue;
+        };
+        if seen.contains(&target) {
+            continue;
+        }
+        seen.push(target.clone());
+        let Ok(meta) = std::fs::metadata(root.join(&target)) else {
+            continue;
+        };
+        if meta.len() > 2_000_000 {
+            continue;
+        }
+        if let Ok(helper) = std::fs::read_to_string(root.join(&target)) {
+            if let Some((_, pattern)) = first_pattern_hits(&helper, patterns).into_iter().next() {
+                out.push(LintFinding {
+                    file: rel.to_string(),
+                    line,
+                    pattern: format!("{pattern} (defined in the imported helper {target})"),
+                });
+                continue;
+            }
+        }
+        out.extend(imported_findings(root, &target, patterns, depth - 1, seen));
+    }
+    out
+}
+
 /// Classify every end-to-end spec file below `root` (the whole suite, not only new files): a
-/// file is a stand-in when any of `patterns` appears in it. Empty `globs` or `patterns` fall back
-/// to [`DEFAULT_E2E_GLOBS`] and [`DEFAULT_STAND_IN_PATTERNS`].
+/// file is a stand-in when any of `patterns` appears in it or in a local helper it imports (two
+/// levels deep, inside `root`). Helper, fixture and configuration files are not specs. Empty
+/// `globs` or `patterns` fall back to [`DEFAULT_E2E_GLOBS`] and [`DEFAULT_STAND_IN_PATTERNS`].
 pub fn inventory_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -> E2eInventory {
     let globs: Vec<String> = if globs
         .iter()
@@ -266,6 +513,12 @@ pub fn inventory_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -
         .map(|g| g.trim())
         .filter_map(|g| g.strip_prefix('!'))
         .collect();
+    let pairs: Vec<(String, String)> = patterns
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(|p| (p.to_string(), p.to_lowercase()))
+        .collect();
     let mut files = Vec::new();
     walk(root, root, &mut files);
     let mut findings = lint_e2e_files(root, &globs, &patterns);
@@ -273,6 +526,7 @@ pub fn inventory_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -
     for rel in files {
         if !includes.iter().any(|g| glob_matches(g, &rel))
             || excludes.iter().any(|g| glob_matches(g, &rel))
+            || is_not_a_spec(&rel)
         {
             continue;
         }
@@ -284,9 +538,13 @@ pub fn inventory_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -
             continue;
         }
         inventory.total += 1;
-        let (mine, rest): (Vec<LintFinding>, Vec<LintFinding>) =
+        let (mut mine, rest): (Vec<LintFinding>, Vec<LintFinding>) =
             findings.into_iter().partition(|f| f.file == rel);
         findings = rest;
+        if mine.is_empty() {
+            let mut seen = vec![rel.clone()];
+            mine = imported_findings(root, &rel, &pairs, 2, &mut seen);
+        }
         if mine.is_empty() {
             inventory.real.push(rel);
         } else {
@@ -808,6 +1066,154 @@ mod tests {
             "crates/feature-<slug>/tests/ for Rust; e2e/component/ (one feature alone) and e2e/app/ (the real app) for the UI.",
         );
         assert_eq!(globs, vec!["crates/feature-*/tests/", "e2e/app/"]);
+    }
+
+    const REAL_LOCATION: &str =
+        "src-tauri/tests for Rust, tests/components for UI components, tests/e2e for end-to-end";
+    const REAL_NAMING: &str = "<feature>_<topic>.rs; <component>.test.ts; <feature>.e2e.ts";
+
+    #[test]
+    fn a_bare_e2e_folder_becomes_a_recursive_glob_and_rust_tests_are_left_out() {
+        assert_eq!(
+            globs_from_test_location(REAL_LOCATION),
+            vec!["tests/e2e/**"]
+        );
+        assert_eq!(
+            e2e_globs_from_conventions(REAL_LOCATION, REAL_NAMING),
+            vec!["tests/e2e/**/*.e2e.ts"]
+        );
+        // Without an end-to-end clause every path stays.
+        assert_eq!(
+            globs_from_test_location("src-tauri/tests for Rust, tests/ui for the UI"),
+            vec!["src-tauri/tests/**", "tests/ui/**"]
+        );
+        assert!(test_location_names_e2e(REAL_LOCATION));
+        assert!(!test_location_names_e2e("tests/e2e, src/tests"));
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn real_layout(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("prism-inv-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write(
+            &root,
+            "tests/e2e/support/driver.ts",
+            "export function start() { (window as any).__TAURI_INTERNALS__ = {}; }\n",
+        );
+        write(
+            &root,
+            "tests/e2e/support/driver.e2e.ts",
+            "// the driver's own test\nit('x', () => {});\n",
+        );
+        write(
+            &root,
+            "tests/e2e/helpers/binary.ts",
+            "export const APP = 'x';\n",
+        );
+        write(&root, "tests/e2e/e2e.config.ts", "export default {};\n");
+        write(&root, "tests/e2e/fixtures/a.json", "{}\n");
+        write(
+            &root,
+            "tests/e2e/shell.e2e.ts",
+            "import { start } from './support/driver';\nit('a', () => start());\n",
+        );
+        write(
+            &root,
+            "tests/e2e/viewer.e2e.ts",
+            "import { start } from \"./support/driver\";\n",
+        );
+        write(
+            &root,
+            "tests/e2e/smoke.e2e.ts",
+            "import { APP } from './helpers/binary';\nit('b', () => APP);\n",
+        );
+        write(
+            &root,
+            "tests/e2e/nested/deep.e2e.ts",
+            "const d = require('../support/driver');\n",
+        );
+        write(
+            &root,
+            "src-tauri/tests/feature_topic.rs",
+            "// __TAURI_INTERNALS__ in rust\n",
+        );
+        write(&root, "tests/components/a.test.ts", "mockIPC();\n");
+        root
+    }
+
+    #[test]
+    fn the_inventory_counts_specs_finds_stand_ins_through_imports_and_skips_helpers() {
+        let root = real_layout("inv");
+        let globs = e2e_globs_from_conventions(REAL_LOCATION, REAL_NAMING);
+        let inv = inventory_e2e_files(&root, &globs, &[]);
+        assert_eq!(inv.total, 4, "{inv:#?}");
+        assert_eq!(inv.real, vec!["tests/e2e/smoke.e2e.ts"]);
+        let names: Vec<&str> = inv.stand_in.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "tests/e2e/nested/deep.e2e.ts",
+                "tests/e2e/shell.e2e.ts",
+                "tests/e2e/viewer.e2e.ts"
+            ]
+        );
+        let shell = &inv
+            .stand_in
+            .iter()
+            .find(|(f, _)| f.ends_with("shell.e2e.ts"))
+            .unwrap()
+            .1;
+        assert_eq!(shell[0].line, 1);
+        assert!(
+            shell[0].pattern.contains("tests/e2e/support/driver.ts"),
+            "{}",
+            shell[0].pattern
+        );
+        // The bare folder alone (no naming glob) still ignores helpers, config and data.
+        let bare = inventory_e2e_files(&root, &globs_from_test_location(REAL_LOCATION), &[]);
+        assert_eq!(bare.total, 4, "{bare:#?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn imports_never_leave_the_checkout() {
+        let root = std::env::temp_dir().join(format!("prism-inv-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write(&root, "outside.ts", "__TAURI_INTERNALS__\n");
+        write(
+            &root.join("proj"),
+            "e2e/a.spec.ts",
+            "import '../../outside';\n",
+        );
+        let inv = inventory_e2e_files(&root.join("proj"), &["e2e/**".to_string()], &[]);
+        assert_eq!((inv.total, inv.stand_in.len()), (1, 0));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Reads a real project; run with `PRISM_REAL_PROJECT=<dir> cargo test real_project -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_project_inventory() {
+        let root = PathBuf::from(std::env::var("PRISM_REAL_PROJECT").expect("PRISM_REAL_PROJECT"));
+        let globs = e2e_globs_from_conventions(REAL_LOCATION, REAL_NAMING);
+        let inv = inventory_e2e_files(&root, &globs, &[]);
+        println!(
+            "globs {globs:?}: total {}, stand-in {}, real {}",
+            inv.total,
+            inv.stand_in.len(),
+            inv.real.len()
+        );
+        for (f, findings) in &inv.stand_in {
+            println!("STAND-IN {f}: {}", findings[0].pattern);
+        }
+        for f in &inv.real {
+            println!("REAL {f}");
+        }
     }
 
     /// A 24x24 RGB PNG compressed by zlib with dynamic Huffman codes (made by Python's zlib).

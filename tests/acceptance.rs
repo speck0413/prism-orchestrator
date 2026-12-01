@@ -1101,6 +1101,36 @@ fn the_whole_e2e_suite_is_counted_including_a_stand_in_spec_written_before_accep
 }
 
 #[test]
+fn zero_end_to_end_specs_in_an_application_is_a_major_issue_not_a_clean_result() {
+    let repo = workspace(
+        "acc-no-e2e",
+        "max_rounds = 1",
+        "max_replans_per_subject = 3\ne2e_test_globs = [\"tests/e2e/**/*.e2e.ts\"]",
+    );
+    let run = run_with(&repo, vec![clean_report()], &Commands::new(|_, _| false), 1);
+    let issues: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(repo.join(".prism/acceptance/round-1/issues.json")).unwrap(),
+    )
+    .unwrap();
+    let none = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "D-E2E-NONE")
+        .expect("the no-specs issue");
+    assert_eq!(none["severity"], "major");
+    assert!(none["title"]
+        .as_str()
+        .unwrap()
+        .contains("No end-to-end specs were found under tests/e2e/**/*.e2e.ts"));
+    assert!(run.state.events.iter().any(
+        |e| format!("{e:?}").contains("no end-to-end specs found under tests/e2e/**/*.e2e.ts")
+    ));
+    assert!(tags(&repo, "prism-release-*").is_empty());
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
 fn a_later_release_gets_the_next_version_when_the_tag_exists() {
     let repo = workspace("acc-version", "", "max_replans_per_subject = 3");
     run_git(&repo, &["tag", "prism-release-v0.1.0"]);
