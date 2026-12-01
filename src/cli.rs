@@ -25,10 +25,12 @@ Usage:
   prism status [--config <path>] [--dag <path>]
   prism worktree prepare <ticket_id> [--config <path>]
   prism worktree clean <ticket_id> [--config <path>]
-  prism run [--dag <path>] [--config <path>] [--max-parallel <n>]
+  prism run [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]
   prism pause [--workspace <path>]
   prism stop [--workspace <path>]
-  prism resume [--dag <path>] [--config <path>] [--max-parallel <n>]
+  prism resume [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]
+  prism budget show | estimate | set <usd|-1|unlimited> | approve [<request_id>] [<usd>] | raise [--workspace <path>]
+  prism budget request <usd|-1> --reason <text> [--by <role>] | decline <request_id> [--workspace <path>]
   prism review generate <milestone_id> [--dag <path>] [--config <path>] [--manifest <path>] [--workspace <path>]
   prism models list [--refresh] [--config <path>]
   prism models check <model_or_alias> [--config <path>]
@@ -67,6 +69,8 @@ Commands:
   pause                          Ask the active run to pause once the agent steps in progress finish
   stop                           Stop the active run now: agents are killed, their steps are requeued
   resume                         Start a run again (refuses while one is active)
+  budget                         The run's spending cap: show it, estimate the plan, set it (-1 = unlimited),
+                                 approve the planner's proposal or a request, raise it after a pause
   review generate <milestone_id> Verify milestone slice coverage and generate a stand-up review reel
   models list                    Discover/list effective models, aliases, and endpoints (with cache)
   models check <model_or_alias>  Run pre-flight policy and endpoint liveness check on a model or alias
@@ -156,6 +160,7 @@ where
         ["pause", rest @ ..] => cmd_pause(rest, cwd),
         ["stop", rest @ ..] => cmd_stop(rest, cwd),
         ["resume", rest @ ..] => cmd_resume(rest, cwd),
+        ["budget", rest @ ..] => cmd_budget(rest, cwd),
         ["review", "generate", rest @ ..] => cmd_review_generate(rest, cwd),
         ["review", ..] => Err(CliError::Usage(
             "unknown `review` subcommand; expected `prism review generate <milestone_id> [--dag <path>] [--config <path>]`"
@@ -489,19 +494,20 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut out = String::new();
     let _ = writeln!(out, "PRISM Status");
     write_run_control_lines(&mut out, workspace_root);
-    if let Some(cap) = config.runner_config().max_run_usd {
-        let spent = load_run_state(workspace_root)
-            .ok()
-            .flatten()
-            .map_or(0.0, |s| crate::runner::run_spent_micro(&s) as f64 / 1e6);
+    {
+        let run_state = load_run_state(workspace_root).ok().flatten();
+        let spent = run_state
+            .as_ref()
+            .map_or(0.0, |s| crate::runner::run_spent_micro(s) as f64 / 1e6);
+        let cap = config.run_cap().map_err(CliError::ConfigValidation)?;
         let _ = writeln!(
             out,
-            "  Spend: ${spent:.2} of ${cap:.2} (`[runner] max_run_usd`){}",
-            if spent >= cap {
-                "; the cap is reached, raise it in the config and `prism run` again"
-            } else {
-                ""
-            }
+            "  {}",
+            crate::budget::spend_line(
+                spent,
+                cap,
+                run_state.as_ref().and_then(|s| s.max_run_usd_override)
+            )
         );
     }
     let _ = writeln!(out, "  Harness: {}", config.harness.active);
@@ -1142,6 +1148,7 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut dag_arg: Option<&str> = None;
     let mut config_arg: Option<&str> = None;
     let mut max_parallel: usize = 2;
+    let mut max_usd: Option<f64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -1174,6 +1181,15 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
                 config_arg = Some(val);
                 i += 2;
             }
+            "--max-usd" => {
+                let Some(&val) = args.get(i + 1) else {
+                    return Err(CliError::Usage(
+                        "missing value for `--max-usd` in `prism run`".into(),
+                    ));
+                };
+                max_usd = Some(crate::budget::parse_cap(val).map_err(CliError::Usage)?);
+                i += 2;
+            }
             "--max-parallel" => {
                 let Some(&val) = args.get(i + 1) else {
                     return Err(CliError::Usage(
@@ -1194,7 +1210,7 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             }
             unexpected => {
                 return Err(CliError::Usage(format!(
-                    "unexpected argument '{unexpected}' for `prism run`; expected `prism run [--dag <path>] [--config <path>] [--max-parallel <n>]`"
+                    "unexpected argument '{unexpected}' for `prism run`; expected `prism run [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]`"
                 )));
             }
         }
@@ -1222,6 +1238,7 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         config_path: Some(config_path.clone()),
         max_parallel,
         pause_flag: None,
+        max_run_usd: max_usd,
     };
 
     let state = crate::runner::run_orchestrator_with_registry(
@@ -2937,6 +2954,26 @@ where
             if usage.estimated { " (estimated)" } else { "" }
         );
     }
+    if let Some(b) = &plan.budget {
+        let _ = writeln!(
+            out,
+            "  Proposed spending cap: ${:.2} (range ${:.2} to ${:.2}, confidence {:.0}%{}): {}",
+            b.proposed_usd,
+            b.low_usd,
+            b.high_usd,
+            b.confidence * 100.0,
+            if b.source == "planner" {
+                ""
+            } else {
+                ", estimated by PRISM"
+            },
+            b.rationale
+        );
+        let _ = writeln!(
+            out,
+            "    Not applied: `prism budget approve` in the workspace sets it (or `prism budget set <usd|-1>`)."
+        );
+    }
     if plan.warnings.is_empty() {
         let _ = writeln!(out, "  Warnings: none");
     } else {
@@ -2999,6 +3036,7 @@ where
     if let Some((template, _)) = &chosen_workflow {
         crate::workflow::write_agent_files(workspace, template)?;
     }
+    crate::budget::ensure_defaults_file(workspace);
     write_project_workspace(
         workspace,
         &config,
@@ -3010,6 +3048,10 @@ where
             agent_template_root: None,
         },
     )?;
+    if let Some(b) = &plan.budget {
+        crate::budget::store_proposal(workspace, b)
+            .map_err(crate::plan_gen::PlanGenError::Other)?;
+    }
     if let Some((template, values)) = &chosen_workflow {
         crate::workflow::record_applied(
             workspace,
@@ -3254,4 +3296,187 @@ fn format_validation_errors(errors: &[ConfigValidationError]) -> String {
         .map(|e| format!("  - {e}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `prism budget show | estimate | set | approve | raise | request | decline`: the run's spending
+/// cap. Only the person-run commands (`set`, `approve`, `raise`) change `max_run_usd`; `request`
+/// (for agents) files a request that waits for an `approve`.
+fn cmd_budget(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let usage = |m: &str| CliError::Usage(m.to_string());
+    let mut rest: Vec<&str> = Vec::new();
+    let mut workspace: Option<&str> = None;
+    let mut reason: Option<&str> = None;
+    let mut by: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            flag @ ("--workspace" | "--reason" | "--by") => {
+                let Some(&value) = args.get(i + 1) else {
+                    return Err(CliError::Usage(format!(
+                        "missing value for `{flag}` in `prism budget`"
+                    )));
+                };
+                match flag {
+                    "--workspace" => workspace = Some(value),
+                    "--reason" => reason = Some(value),
+                    _ => by = Some(value),
+                }
+                i += 2;
+            }
+            other => {
+                rest.push(other);
+                i += 1;
+            }
+        }
+    }
+    let root = board_workspace_root(cwd, workspace);
+    let money = |v: f64| {
+        if v == -1.0 {
+            "unlimited".to_string()
+        } else {
+            format!("${v:.2}")
+        }
+    };
+    let to_cli = CliError::RunControl;
+    match rest.as_slice() {
+        ["show"] | [] => {
+            let v = crate::budget::view(&root);
+            let mut out = String::new();
+            let _ = writeln!(out, "PRISM Budget");
+            let cap_text = match v.mode.as_str() {
+                "capped" => format!("{} (`[runner] max_run_usd`)", money(v.cap_usd.unwrap_or(0.0))),
+                "unlimited" => "unlimited (-1)".to_string(),
+                _ => "not set (no cap)".to_string(),
+            };
+            let _ = writeln!(out, "  Cap: {cap_text}");
+            if let Some(problem) = &v.problem {
+                let _ = writeln!(out, "  Problem: {problem}");
+            }
+            if let Some(o) = v.run_override_usd {
+                let _ = writeln!(out, "  This run only (`--max-usd`): {}", money(o));
+            }
+            let _ = writeln!(out, "  Spent: ${:.2}", v.spent_usd);
+            if let Some(p) = &v.proposal {
+                let _ = writeln!(
+                    out,
+                    "  Proposed by the planner: ${:.2} (range ${:.2} to ${:.2}, confidence {:.0}%): {}",
+                    p.proposed_usd,
+                    p.low_usd,
+                    p.high_usd,
+                    p.confidence * 100.0,
+                    p.rationale
+                );
+                let _ = writeln!(out, "    `prism budget approve` applies it.");
+            }
+            for r in &v.requests {
+                let _ = writeln!(
+                    out,
+                    "  Request {}: {} asks for {} ({}). `prism budget approve {}` or `prism budget decline {}`.",
+                    r.id,
+                    r.requested_by,
+                    money(r.proposed_usd),
+                    r.reason,
+                    r.id,
+                    r.id
+                );
+            }
+            if v.paused_at_cap {
+                let _ = writeln!(
+                    out,
+                    "  The run is paused at the cap: `prism budget raise` sets {}, then `prism resume`.",
+                    money(v.raise_to_usd)
+                );
+            }
+            Ok(out)
+        }
+        ["estimate"] => {
+            let dag_path = crate::runner::default_dag_path(&root);
+            let dag = TicketDag::load_from_file(&dag_path)
+                .map_err(|e| CliError::RunControl(format!("{}: {e}", dag_path.display())))?;
+            let defaults = crate::budget::Defaults::load(&root);
+            let e = crate::budget::baseline_estimate(&root, &dag, &defaults);
+            let mut out = String::new();
+            let _ = writeln!(out, "{}", estimate_text(&e));
+            Ok(out)
+        }
+        ["set", value] => {
+            let v = crate::budget::parse_cap(value).map_err(CliError::Usage)?;
+            crate::budget::set_cap(&root, v).map_err(to_cli)?;
+            Ok(format!("Spending cap set to {}.\n", money(v)))
+        }
+        ["approve"] => {
+            let v = crate::budget::approve_proposal(&root, None).map_err(to_cli)?;
+            Ok(format!("Proposed spending cap approved: {}.\n", money(v)))
+        }
+        ["approve", id] if id.to_ascii_uppercase().starts_with("BR-") => {
+            let v = crate::budget::approve_request(&root, id, None).map_err(to_cli)?;
+            Ok(format!("Request {id} approved: spending cap {}.\n", money(v)))
+        }
+        ["approve", id, amount] if id.to_ascii_uppercase().starts_with("BR-") => {
+            let amount = crate::budget::parse_cap(amount).map_err(CliError::Usage)?;
+            let v = crate::budget::approve_request(&root, id, Some(amount)).map_err(to_cli)?;
+            Ok(format!("Request {id} approved: spending cap {}.\n", money(v)))
+        }
+        ["approve", amount] => {
+            let amount = crate::budget::parse_cap(amount).map_err(CliError::Usage)?;
+            let v = crate::budget::approve_proposal(&root, Some(amount)).map_err(to_cli)?;
+            Ok(format!("Spending cap approved: {}.\n", money(v)))
+        }
+        ["decline", id] => {
+            crate::budget::decline_request(&root, id).map_err(to_cli)?;
+            Ok(format!("Request {id} declined; the cap is unchanged.\n"))
+        }
+        ["raise"] => {
+            let v = crate::budget::raise_cap(&root).map_err(to_cli)?;
+            Ok(format!(
+                "Spending cap raised to {}. `prism resume` continues the run.\n",
+                money(v)
+            ))
+        }
+        ["request", amount] => {
+            let amount = crate::budget::parse_cap(amount).map_err(CliError::Usage)?;
+            let reason = reason.ok_or_else(|| usage("missing `--reason <text>` for `prism budget request`"))?;
+            let r = crate::budget::file_request(&root, amount, reason, by.unwrap_or("agent"))
+                .map_err(to_cli)?;
+            Ok(format!(
+                "Budget request {} filed for {}. Nothing changed: a person approves it (`prism budget approve {}`).\n",
+                r.id,
+                money(amount),
+                r.id
+            ))
+        }
+        _ => Err(usage(
+            "unknown `prism budget` command; expected `show`, `estimate`, `set <usd|-1|unlimited>`, `approve [<request_id>] [<usd>]`, `decline <request_id>`, `raise` or `request <usd|-1> --reason <text>`",
+        )),
+    }
+}
+
+/// The estimate as the CLI prints it (`prism budget estimate`, `prism plan generate`).
+pub fn estimate_text(e: &crate::budget::BaselineEstimate) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Estimated cost: ${:.2} (range ${:.2} to ${:.2}, confidence {:.0}%, priced from {})",
+        e.total_usd,
+        e.low_usd,
+        e.high_usd,
+        e.confidence * 100.0,
+        if e.source == "history" {
+            format!("{} finished slices of this workspace", e.history_tickets)
+        } else {
+            "the built-in averages".to_string()
+        }
+    );
+    for l in &e.lines {
+        let _ = writeln!(
+            out,
+            "  {}: {} x ${:.2} = ${:.2}",
+            l.label(),
+            l.count,
+            l.each_usd,
+            l.usd
+        );
+    }
+    let _ = write!(out, "  A cap with headroom would be ${:.2}", e.proposed_usd);
+    out
 }

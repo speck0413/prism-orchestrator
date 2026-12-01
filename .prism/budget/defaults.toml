@@ -1,0 +1,61 @@
+# What a run costs, in USD, when a workspace has no history of its own yet. Edit freely: PRISM
+# reads this file every time it estimates a plan (`prism budget estimate`, plan generation); a
+# missing file is written again from the factory copy. Once a workspace has finished tickets,
+# its own run history takes the place of these averages (see `prism budget estimate`).
+#
+# Seeded from a real run: the "PDF project" (141-slice plan, Claude agents: haiku implements,
+# sonnet reviews/plans, opus walks through the finished app), 125 verified tickets:
+#   implement $21.96 + QA $20.57 = $42.53 over 125 verified tickets = $0.340 per ticket;
+#   planner (replans during the run) $5.79 = $0.046 per verified ticket;
+#   milestone end-to-end checks $1.06 over 11 dispatches = $0.096 per check;
+#   release acceptance round 1 (that run chose Opus for it) $18.16 over its 17 capability areas
+#   = $1.07 per area.
+# The per-kind split weights that $0.340 average by the mean context size of the verified
+# tickets of each kind (component 111k tokens, skeleton 118k, vertical 172k, integration 247k
+# against a 141k mean), which reproduces the $42.5 total for the real mix of kinds.
+
+# Implement + QA + merge of one ticket, by kind.
+[per_ticket_usd]
+skeleton = 0.29
+component = 0.27
+integration = 0.59
+vertical = 0.41
+
+[overhead_usd]
+# Planner interventions during the run, per ticket of the plan.
+planner_per_ticket = 0.046
+# The end-to-end check of one milestone.
+milestone_check = 0.10
+# Release acceptance: cost per capability area of the plan (milestones when a plan has no areas
+# yet) x expected rounds, never below the floor. The seed is the real Opus round above ($1.07 per
+# area); PRISM's default reviewer is the milestone agent (Sonnet-class), not Opus, so it is
+# converted down by the ratio below. When the configured acceptance model (`[acceptance].model`,
+# else the `high_stakes_review` or `milestone_e2e` role) is Opus-class, the Opus figure is used.
+acceptance_area_usd_opus = 1.07
+# ASSUMPTION, not measured: PRISM has no price table. This is the Opus : Sonnet list-price ratio
+# for both input and output tokens (claude-opus-5-5 $4 / $20 per million tokens, claude-sonnet-5-5
+# $2 / $10 = 2x; Anthropic list prices as of 2026-11). Change it if the prices or models change; it
+# is applied only to convert the Opus seed to a cheaper reviewer.
+acceptance_opus_to_default_ratio = 2.0
+acceptance_expected_rounds = 1.5
+acceptance_floor_usd = 0.50
+# Extra tickets that acceptance and the planner add, as a share of the ticket cost.
+rework_share = 0.10
+
+# The range around the estimate.
+[range]
+low = 0.7
+high = 1.6
+# The proposed cap is the estimate times this, so the run is not stopped by an ordinary overrun.
+headroom = 1.25
+
+[confidence]
+# With no history: how sure an estimate from these defaults is.
+without_history = 0.35
+# With this many verified tickets of the workspace's own: the most it can reach.
+with_full_history = 0.85
+full_history_tickets = 60
+
+[history]
+# Fewer verified tickets than this and the workspace's own numbers are ignored.
+min_verified_tickets = 5

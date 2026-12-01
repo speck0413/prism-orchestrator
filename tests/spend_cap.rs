@@ -160,7 +160,10 @@ fn a_run_with_no_cap_is_not_paused_and_a_cap_crossed_before_the_milestone_check_
     assert_eq!(done.status, RunStatus::Completed);
     assert!(cards(&repo).is_empty());
     let status = run_cli(["status"], &repo).unwrap();
-    assert!(!status.contains("Spend:"), "{status}");
+    assert!(
+        status.contains("Spend: $") && status.contains("(no cap set)"),
+        "{status}"
+    );
     let _ = fs::remove_dir_all(&repo);
 
     // A cap crossed before the milestone check ran leaves that check to do: pause, and finish

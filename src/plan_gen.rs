@@ -263,6 +263,13 @@ pub struct GeneratedPlan {
     /// The scaffold the plan starts from (also in `dag.scaffold`).
     #[serde(default)]
     pub scaffold: Option<ScaffoldChoice>,
+    /// What the build is expected to cost and the spending cap proposed for it (a person
+    /// approves it; see `budget`).
+    #[serde(default)]
+    pub budget: Option<crate::budget::BudgetProposal>,
+    /// The deterministic estimate behind the proposal.
+    #[serde(default)]
+    pub budget_estimate: Option<crate::budget::BaselineEstimate>,
 }
 
 #[derive(Debug, Error)]
@@ -748,6 +755,55 @@ fn render_merge_repair_prompt(
         )
         .set("max_slices", MAX_SLICES_PER_MILESTONE.to_string());
     crate::prompts::render(&source.root, "plan/merge-repair", &data)
+}
+
+/// Budget prompt (`plan/budget.md`): the plan priced mechanically, for the planner to judge.
+fn render_budget_prompt(
+    source: &PromptSource,
+    dag: &TicketDag,
+    outline: &Outline,
+    estimate: &crate::budget::BaselineEstimate,
+    warnings: &[LintFinding],
+) -> String {
+    let data = PromptData::new()
+        .set("project_name", dag.project_name.trim())
+        .set("project_summary", outline.project_summary.trim())
+        .set("slices", dag.tickets.len().to_string())
+        .flag("has_history", estimate.source == "history")
+        .set("history_tickets", estimate.history_tickets.to_string())
+        .rows(
+            "lines",
+            estimate
+                .lines
+                .iter()
+                .map(|l| {
+                    crate::prompts::row([
+                        ("item", l.item.clone()),
+                        ("count", l.count.to_string()),
+                        ("price", format!("{:.2}", l.each_usd)),
+                        ("usd", format!("{:.2}", l.usd)),
+                    ])
+                })
+                .collect(),
+        )
+        .set("baseline_total", format!("{:.2}", estimate.total_usd))
+        .set("baseline_low", format!("{:.2}", estimate.low_usd))
+        .set("baseline_high", format!("{:.2}", estimate.high_usd))
+        .set("baseline_confidence", format!("{:.2}", estimate.confidence))
+        .set("stack", outline.stack.trim())
+        .set(
+            "warnings",
+            if warnings.is_empty() {
+                "none".to_string()
+            } else {
+                warnings
+                    .iter()
+                    .map(|w| w.code.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        );
+    crate::prompts::render(&source.root, "plan/budget", &data)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3283,8 +3339,28 @@ where
             format!(", with {} warning(s)", warnings.len())
         }
     );
+    // The cost: a deterministic estimate from the plan, then the planner's judgement of it.
+    let defaults = crate::budget::Defaults::load(&source.root);
+    let estimate = crate::budget::baseline_estimate_with_areas(
+        &source.root,
+        &dag,
+        &defaults,
+        Some(epics.len()),
+    );
+    let budget_prompt = render_budget_prompt(&source, &dag, &outline, &estimate, &warnings);
+    let reply = caller
+        .call("budget", budget_prompt)
+        .ok()
+        .and_then(|text| extract_json_with_key(&text, "budget"));
+    let budget = crate::budget::resolve_proposal(
+        &estimate,
+        &defaults,
+        reply.as_ref().and_then(|v| v.get("budget")),
+    );
     let planning_calls = caller.calls.into_inner().unwrap_or_else(|e| e.into_inner());
     Ok(GeneratedPlan {
+        budget: Some(budget),
+        budget_estimate: Some(estimate),
         model: planning_model,
         harness: adapter.name().to_string(),
         setup_commands: dag.setup_commands.clone(),

@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod board;
+pub mod budget;
 pub mod cli;
 pub mod cmdspec;
 pub mod config;

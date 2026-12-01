@@ -177,6 +177,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "plan",
+        "plan/budget",
+        "Plan generation: the proposed spending cap with confidence",
+        true
+    ),
+    prompt!(
+        "plan",
         "plan/repair",
         "Plan generation: problems found by the lint",
         false

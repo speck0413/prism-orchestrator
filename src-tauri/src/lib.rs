@@ -129,6 +129,13 @@ pub struct CreateProjectRequest {
     /// Planner calls that produced the plan; their token usage is recorded in the new workspace.
     #[serde(default)]
     pub planning_calls: Vec<PlanningCall>,
+    /// The planner's proposed spending cap; kept with the workspace so Settings can still apply it.
+    #[serde(default)]
+    pub budget: Option<prism_core::budget::BudgetProposal>,
+    /// The cap the person approved in the wizard (`-1` = unlimited); written to the new
+    /// workspace's config. Unset: no cap is written.
+    #[serde(default)]
+    pub run_cap_usd: Option<f64>,
 }
 
 /// The wizard's brief (see [`prism_core::plan_gen::PlanRequest`]).
@@ -537,6 +544,14 @@ pub fn initialize_project_workspace_with_template(
     if let Some((template, values, gate)) = &chosen_workflow {
         prism_core::workflow::record_applied(&root, &template.spec.id, gate, values)
             .map_err(|e| e.to_string())?;
+    }
+    prism_core::budget::ensure_defaults_file(&root);
+    if let Some(proposal) = &req.budget {
+        prism_core::budget::store_proposal(&root, proposal)?;
+    }
+    // The person's own choice in the wizard (Approve cap, an edited amount, or Unlimited).
+    if let Some(cap) = req.run_cap_usd {
+        prism_core::budget::set_cap(&root, cap)?;
     }
 
     build_workspace_snapshot(&root, None, LaunchMode::Stable, vec![])
@@ -1620,6 +1635,7 @@ pub fn start_workspace_run(
             config_path: Some(bg_root.join("prism.config.toml")),
             max_parallel: max_p,
             pause_flag: Some(pause_flag),
+            max_run_usd: None,
         };
         if let Err(err) = prism_core::run_orchestrator_with_registry(
             &bg_root,
@@ -2176,6 +2192,69 @@ pub fn generate_workspace_project_plan_with(
     .map_err(|e| {
         format!("{e}. What was finished is kept; choose \"Continue\" to pick up from there.")
     })
+}
+
+/// The spending cap, what was spent, the planner's proposal and the open budget requests.
+#[tauri::command]
+fn get_budget(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::budget::BudgetView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    Ok(prism_core::budget::view(&root))
+}
+
+/// Settings save: `usd` is the cap, `-1` unlimited. A person's action.
+#[tauri::command]
+fn set_run_cap(
+    state: State<'_, AppState>,
+    usd: f64,
+    workspace_root: Option<String>,
+) -> Result<prism_core::budget::BudgetView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    prism_core::budget::set_cap(&root, usd)?;
+    Ok(prism_core::budget::view(&root))
+}
+
+/// "Approve cap" on the planner's proposal (optionally with an edited amount). A person's action.
+#[tauri::command]
+fn approve_budget_proposal(
+    state: State<'_, AppState>,
+    usd: Option<f64>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::budget::BudgetView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    prism_core::budget::approve_proposal(&root, usd)?;
+    Ok(prism_core::budget::view(&root))
+}
+
+/// The pause card's "Raise cap to $Y". A person's action; Resume continues the run.
+#[tauri::command]
+fn raise_run_cap(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::budget::BudgetView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    prism_core::budget::raise_cap(&root)?;
+    Ok(prism_core::budget::view(&root))
+}
+
+/// Approve (optionally with another amount) or decline an agent's budget request.
+#[tauri::command]
+fn decide_budget_request(
+    state: State<'_, AppState>,
+    id: String,
+    approve: bool,
+    usd: Option<f64>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::budget::BudgetView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    if approve {
+        prism_core::budget::approve_request(&root, &id, usd)?;
+    } else {
+        prism_core::budget::decline_request(&root, &id)?;
+    }
+    Ok(prism_core::budget::view(&root))
 }
 
 #[tauri::command]
@@ -2883,6 +2962,11 @@ pub fn run() {
             open_workspace,
             create_project_workspace,
             generate_project_plan,
+            get_budget,
+            set_run_cap,
+            approve_budget_proposal,
+            raise_run_cap,
+            decide_budget_request,
             load_full_config,
             save_full_config,
             list_agent_specs,
@@ -3162,6 +3246,8 @@ mod tests {
             workflow: None,
             workflow_params: BTreeMap::new(),
             planning_calls: Vec::new(),
+            budget: None,
+            run_cap_usd: None,
             dag: TicketDag {
                 project_id: id.into(),
                 project_name: name.into(),
@@ -3461,6 +3547,8 @@ mod phase3_tests {
                     ..TokenUsage::default()
                 },
             }],
+            budget: None,
+            run_cap_usd: None,
             dag: TicketDag {
                 project_id: "p3".into(),
                 project_name: "Phase 3".into(),

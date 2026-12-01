@@ -201,7 +201,12 @@ policy = "back_any_forward_one"
     )
 }
 
-fn write_dag(repo: &Path, first_state: &str, tickets: &[(&str, &[&str])], milestone: Option<&str>) {
+pub fn write_dag(
+    repo: &Path,
+    first_state: &str,
+    tickets: &[(&str, &[&str])],
+    milestone: Option<&str>,
+) {
     let ticket_values: Vec<serde_json::Value> = tickets
         .iter()
         .map(|(id, deps)| {

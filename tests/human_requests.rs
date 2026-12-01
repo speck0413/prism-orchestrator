@@ -736,3 +736,172 @@ fn a_transient_emfile_that_passes_on_the_retry_costs_no_planner_pass_and_no_card
     assert!(cards(&run.repo).is_empty());
     let _ = fs::remove_dir_all(&run.repo);
 }
+
+fn wait_until(repo: &Path, what: &str, mut cond: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !cond() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "timed out waiting for {what}: {:#?}",
+            prism_core::load_run_state(repo).ok().flatten().map(|s| (
+                s.tickets
+                    .iter()
+                    .map(|(id, t)| (id.clone(), t.status))
+                    .collect::<Vec<_>>(),
+                s.events
+                    .iter()
+                    .map(|e| e.message.clone())
+                    .collect::<Vec<_>>()
+            ))
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A live run (it waits up to a minute for a person) where A and B each raise `signal` until a
+/// person answers; the person answers through `resolve_ticket_escalation` (what `prism ticket
+/// resolve` and the GUI's Resolve button call) while the run is still running.
+fn live_answer_case(
+    tag: &str,
+    runner: &str,
+    stuck: &[&str],
+    parked: TicketStatus,
+    requests: usize,
+    plan: Option<serde_json::Value>,
+    signal: fn(&str) -> AgentSignal,
+) {
+    let repo = init_workspace(
+        tag,
+        &Cfg {
+            runner: &format!("max_human_wait_secs = 60\n{runner}"),
+            ..Cfg::default()
+        },
+        "implement",
+        &[("A", &[]), ("B", &[])],
+        Some("m1"),
+    );
+    let answered = Arc::new(AtomicBool::new(false));
+    let answered_c = Arc::clone(&answered);
+    let stuck_owned: Vec<String> = stuck.iter().map(|s| s.to_string()).collect();
+    let mut harness = FakeHarness::new(
+        "opencode",
+        Box::new(move |inv, _| {
+            if env_val(inv, "PRISM_STATE_ID") == "planner" {
+                return advance("planned");
+            }
+            let id = env_val(inv, "PRISM_TICKET_ID");
+            if answered_c.load(Ordering::SeqCst) || !stuck_owned.contains(&id) {
+                return advance("ok");
+            }
+            Ok(signal(&id))
+        }),
+    );
+    if let Some(plan) = plan {
+        harness = harness.with_stdout_prefix(Box::new(move |inv| {
+            if env_val(inv, "PRISM_STATE_ID") == "planner" {
+                fenced(plan.clone())
+            } else {
+                String::new()
+            }
+        }));
+    }
+    let commands = FakeCommands::all_pass();
+    let done = std::thread::scope(|scope| {
+        let run = scope.spawn(|| run_orchestrator(&repo, &opts(1), &harness, &commands));
+        wait_until(&repo, "the tickets wait for a person", || {
+            prism_core::load_run_state(&repo)
+                .ok()
+                .flatten()
+                .is_some_and(|s| {
+                    // Parked, and the card is out (the planner's pass is over).
+                    stuck
+                        .iter()
+                        .all(|id| s.tickets.get(*id).is_some_and(|t| t.status == parked))
+                        && s.human_requests.len() == requests
+                        && (requests > 0 || !s.needs_human.is_empty())
+                })
+        });
+        let waiting = prism_core::load_run_state(&repo).unwrap().unwrap();
+        assert_eq!(waiting.human_requests.len(), requests);
+        assert!(!run.is_finished(), "the run is still alive");
+        answered.store(true, Ordering::SeqCst);
+        resolve_ticket_escalation(&repo, "A", "Option 1: I fixed it.", None, None).unwrap();
+        run.join().unwrap().expect("run finishes")
+    });
+    assert_eq!(done.status, RunStatus::Completed, "{:#?}", done.events);
+    for id in ["A", "B"] {
+        assert_eq!(done.tickets[id].status, TicketStatus::Verified, "{id}");
+    }
+    assert!(done.human_requests.is_empty());
+    assert!(
+        !done
+            .events
+            .iter()
+            .any(|e| e.message.contains("Ignored escalation resolution")),
+        "{:#?}",
+        done.events
+    );
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_live_run_takes_the_answer_to_an_environment_request_and_releases_both_tickets() {
+    live_answer_case(
+        "hr-live-env",
+        "",
+        &["A", "B"],
+        TicketStatus::AwaitingHuman,
+        1,
+        None,
+        |who| {
+            AgentSignal::Blocked {
+        reason: format!(
+            "vitest fails for {who} with EMFILE: too many open files, watch; same on a clean checkout of master. Failing command: `npx vitest run`."
+        ),
+        notes: None,
+        kind: Some("environment".into()),
+    }
+        },
+    );
+}
+
+#[test]
+fn a_live_run_takes_the_answer_to_an_escalation_routed_to_a_person_and_releases_the_ticket() {
+    live_answer_case(
+        "hr-live-escalate",
+        "max_replans_per_subject = 3",
+        &["A"],
+        TicketStatus::Blocked,
+        0,
+        Some(serde_json::json!({
+            "rationale": "only a person can settle the contradiction",
+            "actions": [{"action": "escalate_human", "reason": "The spec contradicts itself", "options": []}]
+        })),
+        |_| AgentSignal::EscalateToPlanning {
+            target_planning_state: "spec_prd".into(),
+            reason: "The spec contradicts itself about export formats.".into(),
+            notes: None,
+        },
+    );
+}
+
+#[test]
+fn a_live_run_takes_the_answer_to_a_decision_the_planner_handed_to_a_person() {
+    live_answer_case(
+        "hr-live-decision",
+        "max_replans_per_subject = 3",
+        &["A"],
+        TicketStatus::AwaitingHuman,
+        1,
+        Some(serde_json::json!({
+            "rationale": "only a person can choose a licence",
+            "actions": [{"action": "escalate_human", "reason": "The choice changes the licence",
+                "options": [{"label": "pdfium-render", "detail": "BSD"}, {"label": "mupdf", "detail": "AGPL"}]}]
+        })),
+        |_| AgentSignal::Blocked {
+            reason: "Which PDF library renders pages?\n1. pdfium-render\n2. mupdf".into(),
+            notes: None,
+            kind: Some("decision".into()),
+        },
+    );
+}

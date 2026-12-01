@@ -7,6 +7,10 @@ import {
 } from './starterDefaults';
 import sampleDagJson from '../../../.prism/tickets-dag.json';
 import type {
+  BudgetProposal,
+  BudgetRequest,
+  BudgetView,
+  RunnerConfig,
   AgentSpecFile,
   ControlResult,
   CreateProjectRequest,
@@ -424,6 +428,8 @@ interface BrowserWorkspaceRecord {
   run_state: RunState;
   last_modified_epoch_secs: number;
   is_open: boolean;
+  /** Browser preview: the proposal and requests of the budget screen. */
+  budget_state?: { proposal: BudgetProposal | null; requests: BudgetRequest[] };
 }
 
 function createInitialRunState(dag: TicketDag, config: PrismConfig): RunState {
@@ -690,6 +696,30 @@ const browserWorkspaces = new Map<string, BrowserWorkspaceRecord>([
 
 let activeBrowserWorkspaceRoot = primaryWorkspaceRoot;
 
+const DEFAULT_PREVIEW_RUNNER: RunnerConfig = {
+  max_steps_per_ticket: 16,
+  backoff_secs: [30, 120, 480],
+  thread_budget_chars: 6000,
+  max_qa_rounds: 3,
+  max_replans_per_subject: 3,
+  max_budget_usd_per_dispatch: null,
+  session_reuse: 'resume',
+  resume_max_idle_secs: 3300,
+  resume_max_context_tokens: 150000,
+};
+
+function previewProposal(): BudgetProposal {
+  return {
+    proposed_usd: 40,
+    low_usd: 28,
+    high_usd: 64,
+    confidence: 0.55,
+    rationale: 'Eight component slices and one integration pass; the OCR runtime is unproven here.',
+    baseline_usd: 32,
+    source: 'planner',
+  };
+}
+
 /** Browser preview only: `?preview=phase4` shows a usage wait, a human gate and fallback usage. */
 function previewScenario(): string | null {
   try {
@@ -774,6 +804,45 @@ if (!isTauriRuntime() && previewAcceptance()) {
         { id: 'A-04', severity: 'minor' },
       ],
       outcome: null,
+    };
+  }
+}
+
+/** `?preview=spendcap`: the run paused at its spending cap, with a proposal and an open request. */
+if (!isTauriRuntime() && previewScenario() === 'spendcap') {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    const now = Math.floor(Date.now() / 1000);
+    record.config = { ...record.config, runner: { ...(record.config.runner ?? DEFAULT_PREVIEW_RUNNER), max_run_usd: 10 } };
+    record.run_state.status = 'paused';
+    record.run_state.usage_by_model = { 'claude-haiku-5-5': { ...emptyUsage(), cost_micro_usd: 10_400_000, dispatches: 40 } };
+    record.run_state.events = [
+      ...record.run_state.events,
+      {
+        timestamp_epoch_secs: now,
+        ticket_id: null,
+        milestone_id: null,
+        event_type: 'spend_cap',
+        state: null,
+        model: null,
+        command: null,
+        exit_code: null,
+        tokens: null,
+        message: 'The run is paused: it has spent $10.40 and `[runner] max_run_usd` is $10.00.',
+      },
+    ];
+    record.budget_state = {
+      proposal: previewProposal(),
+      requests: [
+        {
+          id: 'BR-1',
+          proposed_usd: 30,
+          reason: 'The OCR slices need more retries than planned.',
+          requested_by: 'implement',
+          created_epoch_secs: now,
+          status: 'pending',
+        },
+      ],
     };
   }
 }
@@ -1028,6 +1097,9 @@ export async function createProjectWorkspace(
   cfg.harness.mcp_servers = [...request.mcp_servers];
   cfg.planning.default_model = request.planning_model;
   cfg.planning.generic_prompt_due_diligence = request.generic_prompt_due_diligence;
+  if (request.run_cap_usd != null) {
+    cfg.runner = { ...DEFAULT_PREVIEW_RUNNER, ...(cfg.runner ?? {}), max_run_usd: request.run_cap_usd };
+  }
 
   const files = makeDefaultFiles(request.project_name, request.dag);
   files['docs/PRD.md'] = {
@@ -1058,6 +1130,7 @@ export async function createProjectWorkspace(
     run_state: createInitialRunState(structuredClone(request.dag), cfg),
     last_modified_epoch_secs: Math.floor(Date.now() / 1000),
     is_open: true,
+    budget_state: { proposal: request.budget ?? null, requests: [] },
   };
   browserWorkspaces.set(request.workspace_root, record);
   activeBrowserWorkspaceRoot = request.workspace_root;
@@ -2310,6 +2383,7 @@ export async function generateProjectPlan(
     launch_config: null,
     stack: /electron/i.test(request.constraints) ? 'Electron' : 'Rust with Tauri',
     stack_justification: 'A single self-contained executable.',
+    budget: previewProposal(),
     setup_commands: ['npm ci'],
     prerequisites: [
       { name: 'Rust toolchain', check: 'cargo --version', install_hint: 'Install Rust from rustup.rs.' },
@@ -2322,6 +2396,116 @@ export async function generateProjectPlan(
   };
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Spending cap
+// ---------------------------------------------------------------------------------------------
+
+function browserBudgetView(record: BrowserWorkspaceRecord): BudgetView {
+  const raw = record.config.runner?.max_run_usd ?? null;
+  const spent = Object.values(record.run_state.usage_by_model ?? {}).reduce(
+    (sum, u) => sum + u.cost_micro_usd,
+    0,
+  ) / 1e6;
+  const state = record.budget_state ?? { proposal: null, requests: [] };
+  const niceUp = (v: number) => (v < 10 ? Math.ceil(v * 2) / 2 : v < 100 ? Math.ceil(v) : Math.ceil(v / 5) * 5);
+  let raise = niceUp(Math.max(state.proposal?.high_usd ?? 0, spent * 1.25));
+  if (raw !== null && raw > 0 && raise <= raw) raise = niceUp(raw * 1.25);
+  return {
+    mode: raw === null ? 'unset' : raw === -1 ? 'unlimited' : 'capped',
+    cap_usd: raw !== null && raw > 0 ? raw : null,
+    spent_usd: Math.round(spent * 100) / 100,
+    run_override_usd: null,
+    paused_at_cap:
+      record.run_state.status === 'paused' &&
+      record.run_state.events.some((e) => e.event_type === 'spend_cap'),
+    raise_to_usd: raise,
+    proposal: state.proposal,
+    requests: state.requests.filter((r) => r.status === 'pending'),
+    problem: null,
+  };
+}
+
+function setBrowserCap(record: BrowserWorkspaceRecord, usd: number) {
+  if (!(usd === -1 || (Number.isFinite(usd) && usd > 0))) {
+    throw new Error('Use a positive amount in USD, or -1 for unlimited.');
+  }
+  record.config = {
+    ...record.config,
+    runner: { ...(record.config.runner ?? DEFAULT_PREVIEW_RUNNER), max_run_usd: usd },
+  };
+}
+
+/** The spending cap, what was spent, the planner's proposal and the open budget requests. */
+export async function getBudget(workspaceRoot?: string): Promise<BudgetView> {
+  if (isTauriRuntime()) {
+    return invoke<BudgetView>('get_budget', { workspaceRoot: workspaceRoot ?? null });
+  }
+  return browserBudgetView(getBrowserWorkspace(workspaceRoot));
+}
+
+/** A person saves the cap: a positive amount in USD, or -1 for unlimited. */
+export async function setRunCap(usd: number, workspaceRoot?: string): Promise<BudgetView> {
+  if (isTauriRuntime()) {
+    return invoke<BudgetView>('set_run_cap', { usd, workspaceRoot: workspaceRoot ?? null });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  setBrowserCap(record, usd);
+  return browserBudgetView(record);
+}
+
+/** A person approves the planner's proposed cap, optionally with another amount. */
+export async function approveBudgetProposal(
+  usd?: number | null,
+  workspaceRoot?: string,
+): Promise<BudgetView> {
+  if (isTauriRuntime()) {
+    return invoke<BudgetView>('approve_budget_proposal', {
+      usd: usd ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const amount = usd ?? record.budget_state?.proposal?.proposed_usd;
+  if (amount === undefined) throw new Error('There is no proposed cap.');
+  setBrowserCap(record, amount);
+  return browserBudgetView(record);
+}
+
+/** The pause card's "Raise cap": sets the larger of the proposal's high end and spent x 1.25. */
+export async function raiseRunCap(workspaceRoot?: string): Promise<BudgetView> {
+  if (isTauriRuntime()) {
+    return invoke<BudgetView>('raise_run_cap', { workspaceRoot: workspaceRoot ?? null });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const view = browserBudgetView(record);
+  setBrowserCap(record, view.raise_to_usd);
+  // The preview run resumes where it paused once the cap allows it.
+  return browserBudgetView(record);
+}
+
+/** Approve (optionally with another amount) or decline an agent's budget request. */
+export async function decideBudgetRequest(
+  id: string,
+  approve: boolean,
+  usd?: number | null,
+  workspaceRoot?: string,
+): Promise<BudgetView> {
+  if (isTauriRuntime()) {
+    return invoke<BudgetView>('decide_budget_request', {
+      id,
+      approve,
+      usd: usd ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const request = record.budget_state?.requests.find((r) => r.id === id && r.status === 'pending');
+  if (!request) throw new Error(`No open budget request ${id}.`);
+  if (approve) setBrowserCap(record, usd ?? request.proposed_usd);
+  request.status = approve ? 'approved' : 'declined';
+  return browserBudgetView(record);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Workflow templates

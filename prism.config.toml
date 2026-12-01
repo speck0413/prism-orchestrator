@@ -153,9 +153,13 @@ max_replans_per_subject = 3
 # Optional spend cap per agent dispatch (Claude Code `--max-budget-usd`). A dispatch stopped by it
 # escalates with kind "budget_exceeded" (planner-resolvable, like the step cap).
 # max_budget_usd_per_dispatch = 5.0
-# Optional spend cap for the whole run (the cost the harnesses reported, summed). Once reached no
-# new dispatch starts, those in flight finish, and the run pauses with a card for you. Raise it here
-# and run `prism run` again to continue.
+# Spend cap for the whole run (the cost the harnesses reported, summed). Once reached no new
+# dispatch starts, those in flight finish, and the run pauses with a card for you. -1 = unlimited
+# (on purpose); a positive number = the cap in USD; unset = unlimited, shown as "not set"; 0 and
+# other negatives are an error. Change it in Settings > Automation, or `prism budget set <usd|-1>`;
+# `prism budget approve` applies the planner's proposal and `prism budget raise` lifts a reached cap.
+# Only a person changes it: an agent can only file a request (`prism budget request`).
+# `prism run --max-usd <usd|-1>` overrides it for that run only.
 # max_run_usd = 50.0
 # Long-lived agent sessions. "resume": when the same role (implement, qa, test_author) is dispatched
 # again for a ticket, PRISM continues that agent's harness session and sends only a short delta

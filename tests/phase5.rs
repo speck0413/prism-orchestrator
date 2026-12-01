@@ -466,6 +466,8 @@ fn with_every_template_a_sentinel_no_dispatch_kind_carries_text_from_rust() {
             "plan/outline"
         } else if step.starts_with("epic") {
             "plan/area"
+        } else if step == "budget" {
+            "plan/budget"
         } else {
             "plan/merge-repair"
         };
@@ -474,7 +476,7 @@ fn with_every_template_a_sentinel_no_dispatch_kind_carries_text_from_rust() {
             "{step}"
         );
         assert_no_rust_text(&format!("plan step {step}"), &prompt);
-        if template != "plan/merge-repair" {
+        if template != "plan/merge-repair" && template != "plan/budget" {
             assert!(
                 prompt.contains("[[AGENT:.prism/agents/spec-architect.md]]")
                     && prompt.contains("[[AGENT:.prism/agents/slice-planner.md]]"),
@@ -1145,7 +1147,7 @@ fn a_failed_capability_area_keeps_the_finished_stages_and_resume_continues_from_
     .expect("resumed plan");
     assert_eq!(
         fixed.steps(),
-        vec!["epic:E2"],
+        vec!["epic:E2", "budget"],
         "outline and E1 were not dispatched again"
     );
     assert_eq!(plan.dag.tickets.len(), 2);
@@ -1202,7 +1204,13 @@ fn a_failed_capability_area_keeps_the_finished_stages_and_resume_continues_from_
             "--resume",
         ],
         &repo,
-        &TextHarness::new(|step, _, _| panic!("everything is kept, yet {step} was dispatched")),
+        &TextHarness::new(|step, _, _| {
+            // The budget step runs after the kept stages; it has no stage of its own.
+            if step == "budget" {
+                return Ok("{}".to_string());
+            }
+            panic!("everything is kept, yet {step} was dispatched")
+        }),
     )
     .expect("dry run from kept stages");
     assert!(out.contains("slices: 2"), "{out}");
@@ -1248,7 +1256,7 @@ fn a_usage_limit_during_plan_generation_waits_and_continues_or_falls_back() {
     .expect("the plan is generated after the wait");
     assert_eq!(
         planner.steps(),
-        vec!["outline", "usage_probe", "outline", "epic:E1"]
+        vec!["outline", "usage_probe", "outline", "epic:E1", "budget"]
     );
     assert!(progress
         .lock()
@@ -1341,7 +1349,7 @@ fn a_usage_limit_during_plan_generation_waits_and_continues_or_falls_back() {
         vec!["outline"],
         "one failed call, then never again"
     );
-    assert_eq!(registry.1.steps(), vec!["outline", "epic:E1"]);
+    assert_eq!(registry.1.steps(), vec!["outline", "epic:E1", "budget"]);
     assert!(plan.planning_calls.iter().all(|c| c.model == "alt"));
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_dir_all(&scratch);

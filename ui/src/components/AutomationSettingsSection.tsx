@@ -2,6 +2,7 @@ import React from 'react';
 import { Box, Switch, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { PrismConfig, RunnerConfig, TestStrategy } from '../types/prism';
+import { RunCapSettings } from './BudgetControls';
 
 interface AutomationSettingsSectionProps {
   tokens: FacetTokens;
@@ -18,6 +19,7 @@ export const DEFAULT_RUNNER: RunnerConfig = {
   max_qa_rounds: 3,
   max_replans_per_subject: 3,
   max_budget_usd_per_dispatch: null,
+  max_run_usd: null,
   session_reuse: 'resume',
   resume_max_idle_secs: 3300,
   resume_max_context_tokens: 150000,
@@ -90,6 +92,12 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
       <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
         Unattended runs: sessions, limits, agent permissions and testing
       </Typography>
+
+      {/* [runner] max_run_usd: saved at once to the workspace config, the rest of the file kept */}
+      <RunCapSettings
+        tokens={tokens}
+        onSaved={(cap) => setRunner({ max_run_usd: cap })}
+      />
 
       {/* [runner] */}
       <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>

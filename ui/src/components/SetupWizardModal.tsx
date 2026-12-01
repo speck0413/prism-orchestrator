@@ -1,3 +1,4 @@
+import { PlanBudgetProposal } from './BudgetControls';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -138,6 +139,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [planError, setPlanError] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [livePlan, setLivePlan] = useState<GeneratedProjectPlan | null>(null);
+  /** The spending cap the person approved on the review step (-1 = unlimited). */
+  const [approvedCap, setApprovedCap] = useState<number | null>(null);
   const [openSlices, setOpenSlices] = useState<Record<string, boolean>>({});
   const [projectName, setProjectName] = useState('');
   const [workspaceRoot, setWorkspaceRoot] = useState(`${baseFolder}/new-project`);
@@ -404,6 +407,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       }, options?.resume ?? false);
       if (plan) {
         setLivePlan(plan);
+        setApprovedCap(null);
         setOpenSlices({});
         setAppliedStackChange(instruction);
         setStackChangeOpen(false);
@@ -450,6 +454,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         e2e_vision_model: null,
         advisor_model: null,
         planning_calls: livePlan?.planning_calls ?? [],
+        budget: livePlan?.budget ?? null,
+        run_cap_usd: approvedCap,
       });
       onClose();
     } catch (err) {
@@ -1055,6 +1061,15 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </Typography>
               )}
             </Box>
+
+            {livePlan?.budget && (
+              <PlanBudgetProposal
+                tokens={tokens}
+                proposal={livePlan.budget}
+                approved={approvedCap}
+                onApprove={setApprovedCap}
+              />
+            )}
 
             {stackChangeOpen && livePlan && (
               <Box data-testid="wizard-stack-change" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 1 }}>

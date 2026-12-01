@@ -9,6 +9,7 @@ import {
   type Ticket,
 } from '../types/prism';
 import { formatResumeTime } from '../utils/format';
+import { SpendCapCard } from './BudgetControls';
 
 /** Colour of "waiting for usage": distinct from blocked (red) and waiting on you (purple). */
 export const USAGE_WAIT_COLOR = '#4fc1ff';
@@ -134,7 +135,13 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
   }, [tickets, milestones, runState]);
 
   const usageWaiting = usageWaits.length > 0 && usageWaitCount > 0;
+  // The run paused because the spending cap was reached (the last cap event after the last start).
+  const spendCapReached =
+    runState?.status === 'paused' &&
+    !runActive &&
+    (runState?.events ?? []).some((e) => e.event_type === 'spend_cap');
   const nothing =
+    !spendCapReached &&
     waiting.length === 0 &&
     planner.length === 0 &&
     needsYou.length === 0 &&
@@ -144,7 +151,9 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
 
   const usageHeadline = `Waiting for usage — resumes at ${formatResumeTime(earliestResume)}`;
   const headline =
-    needsYou.length > 0
+    spendCapReached && needsYou.length === 0
+      ? 'Paused: spending cap reached'
+      : needsYou.length > 0
       ? 'Needs you'
       : waiting.length > 0
         ? runActive
@@ -257,6 +266,10 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
           </Button>
         )}
       </Box>
+
+      {spendCapReached && (
+        <SpendCapCard tokens={tokens} refreshKey={runState?.updated_at_epoch_secs ?? 0} />
+      )}
 
       {open && (
         <Box

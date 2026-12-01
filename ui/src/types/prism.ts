@@ -134,6 +134,8 @@ export interface RunnerConfig {
   max_qa_rounds: number;
   max_replans_per_subject: number;
   max_budget_usd_per_dispatch?: number | null;
+  /** Spending cap for the whole run: -1 = unlimited, positive = USD, unset/null = not set. */
+  max_run_usd?: number | null;
   session_reuse: 'resume' | 'fresh';
   resume_max_idle_secs: number;
   resume_max_context_tokens: number;
@@ -377,6 +379,45 @@ export interface CreateProjectRequest {
   /** Values for the template's parameters; unset ones default to the plan's gate commands. */
   workflow_params?: Record<string, string[]>;
   planning_calls?: PlanningCall[];
+  /** The planner's proposed spending cap, kept with the workspace for Settings. */
+  budget?: BudgetProposal | null;
+  /** The cap the person approved in the wizard (-1 = unlimited); unset writes none. */
+  run_cap_usd?: number | null;
+}
+
+/** The cap the planner proposes, with the range it expects and how sure it is (0 to 1). */
+export interface BudgetProposal {
+  proposed_usd: number;
+  low_usd: number;
+  high_usd: number;
+  confidence: number;
+  rationale: string;
+  baseline_usd: number;
+  /** `planner` (its numbers, validated) or `baseline` (PRISM's own estimate). */
+  source: string;
+}
+
+/** An agent's ask for another cap; it changes nothing until a person approves it. */
+export interface BudgetRequest {
+  id: string;
+  proposed_usd: number;
+  reason: string;
+  requested_by: string;
+  created_epoch_secs: number;
+  status: 'pending' | 'approved' | 'declined';
+}
+
+export interface BudgetView {
+  mode: 'unset' | 'unlimited' | 'capped';
+  cap_usd: number | null;
+  spent_usd: number;
+  /** A one-off cap of the current run (`prism run --max-usd`). */
+  run_override_usd: number | null;
+  paused_at_cap: boolean;
+  raise_to_usd: number;
+  proposal: BudgetProposal | null;
+  requests: BudgetRequest[];
+  problem: string | null;
 }
 
 export interface TokenUsage {
@@ -453,6 +494,8 @@ export interface GeneratedProjectPlan {
   /** Lint findings still true after the automatic repair round. */
   warnings?: LintFinding[];
   planning_calls?: PlanningCall[];
+  /** What the build is expected to cost and the cap proposed for it. */
+  budget?: BudgetProposal | null;
   setup_commands?: string[];
   prerequisites?: Prerequisite[];
   stats?: PlanStats | null;

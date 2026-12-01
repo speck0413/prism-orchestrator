@@ -31,6 +31,10 @@ struct FakePlanner {
     active: AtomicUsize,
     max_active: AtomicUsize,
     delay_ms: u64,
+    /// The planner's reply to the final `budget` step (none: it gives no budget).
+    budget_reply: Mutex<Option<String>>,
+    /// Prompts of the `budget` step, kept apart from `calls` (which is the plan's own steps).
+    budget_prompts: Mutex<Vec<String>>,
 }
 
 impl FakePlanner {
@@ -43,7 +47,14 @@ impl FakePlanner {
             active: AtomicUsize::new(0),
             max_active: AtomicUsize::new(0),
             delay_ms: 0,
+            budget_reply: Mutex::new(None),
+            budget_prompts: Mutex::new(Vec::new()),
         }
+    }
+
+    fn with_budget(self, reply: &str) -> Self {
+        *self.budget_reply.lock().unwrap() = Some(reply.to_string());
+        self
     }
 
     fn calls(&self) -> Vec<Call> {
@@ -76,7 +87,13 @@ impl HarnessAdapter for FakePlanner {
             .find(|(k, _)| k == "PRISM_PLAN_STEP")
             .map(|(_, v)| v.clone())
             .unwrap_or_default();
-        let nth = {
+        let nth = if step == "budget" {
+            self.budget_prompts
+                .lock()
+                .unwrap()
+                .push(invocation.prompt.clone());
+            0
+        } else {
             let mut calls = self.calls.lock().unwrap();
             let nth = calls.iter().filter(|c| c.step == step).count();
             calls.push(Call {
@@ -91,7 +108,16 @@ impl HarnessAdapter for FakePlanner {
         if self.delay_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(self.delay_ms));
         }
-        let reply = (self.script)(&step, &invocation.prompt, nth);
+        let reply = if step == "budget" {
+            Ok(self
+                .budget_reply
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "{\"note\": \"no estimate\"}".to_string()))
+        } else {
+            (self.script)(&step, &invocation.prompt, nth)
+        };
         self.active.fetch_sub(1, Ordering::SeqCst);
         let text = reply?;
         let signal = AgentSignal::Advance {
@@ -283,7 +309,7 @@ fn tiny_brief_yields_a_one_to_three_slice_plan() {
         .all(|t| t.model_assignment.model == "small-model"));
     // One outline call and one decomposition call: nothing more for a small project.
     assert_eq!(planner.steps(), vec!["outline", "epic:E1"]);
-    assert_eq!(plan.planning_calls.len(), 2);
+    assert_eq!(plan.planning_calls.len(), 3);
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
@@ -479,7 +505,7 @@ fn lint_findings_trigger_exactly_one_repair_round() {
         .iter()
         .any(|e| matches!(e, PlanProgress::Repair { findings: 2, .. })));
     // The repair call's tokens are accounted for too.
-    assert_eq!(plan.planning_calls.len(), 3);
+    assert_eq!(plan.planning_calls.len(), 4);
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
@@ -1034,15 +1060,15 @@ fn cli_plan_generate_writes_an_unattended_ready_workspace_and_records_planner_us
     let usage = run_cli(["usage"], &ws).expect("usage");
     assert!(usage.contains("planner"), "{usage}");
     assert!(usage.contains("big-model"), "{usage}");
-    assert!(usage.contains("Dispatches: 2 (planner 2)"), "{usage}");
+    assert!(usage.contains("Dispatches: 3 (planner 3)"), "{usage}");
     assert!(
-        usage.contains("Total: 2400 tokens, $0.0030 reported cost"),
+        usage.contains("Total: 3600 tokens, $0.0045 reported cost"),
         "{usage}"
     );
     let events = std::fs::read_to_string(ws.join(".prism/state/events.jsonl")).unwrap();
     assert_eq!(
         events.lines().filter(|l| l.contains("\"usage\"")).count(),
-        2
+        3
     );
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -1953,4 +1979,87 @@ fn cli_plan_generate_with_a_workflow_writes_its_machine_agent_files_and_gate_def
         "stripe-minions"
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn the_planner_proposes_a_spending_cap_with_confidence_that_is_shown_stored_and_never_applied() {
+    let base = temp_dir("budget-proposal");
+    let ws = base.join("line-counter");
+    let planner = tiny_planner().with_budget(
+        r#"{"budget": {"proposed_usd": 12.0, "low_usd": 8.0, "high_usd": 20.0, "confidence": 0.62, "rationale": "Small CLI, but the OCR runtime is unproven."}}"#,
+    );
+    let workspace_arg = ws.display().to_string();
+    let out = run_plan_generate_with_adapter(
+        &args_with(&[
+            "--workspace",
+            &workspace_arg,
+            "--harness",
+            "custom",
+            "--planning-model",
+            "big-model",
+            "--execution-model",
+            "small-model",
+        ]),
+        &base,
+        &planner,
+    )
+    .expect("plan written");
+    assert!(
+        out.contains("Proposed spending cap: $12.00 (range $8.00 to $20.00, confidence 62%): Small CLI, but the OCR runtime is unproven."),
+        "{out}"
+    );
+    // The planner was given the deterministic baseline to judge.
+    let prompt = planner.budget_prompts.lock().unwrap()[0].clone();
+    assert!(
+        prompt.contains("Baseline estimate: $") && prompt.contains("vertical: 2 x $0.41"),
+        "{prompt}"
+    );
+    // Kept for approval; the config has no cap until a person approves it.
+    let view = prism_core::budget::view(&ws);
+    assert_eq!(view.proposal.as_ref().unwrap().proposed_usd, 12.0);
+    assert_eq!(view.proposal.as_ref().unwrap().source, "planner");
+    assert_eq!(view.mode, "unset");
+    assert!(
+        ws.join(".prism/budget/defaults.toml").is_file(),
+        "the editable averages are written"
+    );
+    run_cli(["budget", "approve"], &ws).unwrap();
+    assert_eq!(prism_core::budget::view(&ws).cap_usd, Some(12.0));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_planner_that_gives_no_usable_budget_leaves_the_baseline_proposal() {
+    let scratch = temp_dir("budget-fallback");
+    // No reply at all, and a reply that breaks low <= proposed <= high.
+    for reply in [
+        None,
+        Some(
+            r#"{"budget": {"proposed_usd": 9.0, "low_usd": 12.0, "high_usd": 20.0, "confidence": 0.5}}"#,
+        ),
+    ] {
+        let planner = match reply {
+            Some(r) => tiny_planner().with_budget(r),
+            None => tiny_planner(),
+        };
+        let plan = generate_plan(
+            &config(),
+            &planner,
+            &request("Line Counter", "Count lines"),
+            &scratch,
+            4,
+            &no_progress,
+        )
+        .expect("plan");
+        let budget = plan.budget.expect("a proposal is always made");
+        let estimate = plan.budget_estimate.expect("the baseline is kept");
+        assert_eq!(budget.source, "baseline");
+        assert_eq!(budget.proposed_usd, estimate.proposed_usd);
+        assert_eq!(
+            budget.confidence, 0.35,
+            "no history: the default confidence"
+        );
+        assert!(budget.low_usd <= budget.proposed_usd && budget.proposed_usd <= budget.high_usd);
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
 }

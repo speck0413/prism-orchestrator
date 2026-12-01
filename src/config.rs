@@ -16,8 +16,43 @@ pub enum ConfigError {
     Serialize(#[from] toml::ser::Error),
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+/// `[runner] max_run_usd` as written in the configuration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RunCap {
+    /// Not written: unlimited, shown as "not set".
+    Unset,
+    /// `-1`: unlimited on purpose.
+    Unlimited,
+    /// A positive cap in USD.
+    Usd(f64),
+}
+
+impl RunCap {
+    /// Interpret the raw value; the error text is what the person sees.
+    pub fn from_raw(raw: Option<f64>) -> Result<Self, String> {
+        match raw {
+            None => Ok(RunCap::Unset),
+            Some(v) if v.is_finite() && v == -1.0 => Ok(RunCap::Unlimited),
+            Some(v) if v.is_finite() && v > 0.0 => Ok(RunCap::Usd(v)),
+            Some(v) => Err(format!(
+                "`[runner] max_run_usd = {v}` is not valid: use a positive amount in USD (for example 50.0), -1 for unlimited, or remove the line"
+            )),
+        }
+    }
+
+    /// The limit in USD, when there is one.
+    pub fn limit(self) -> Option<f64> {
+        match self {
+            RunCap::Usd(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Error, PartialEq)]
 pub enum ConfigValidationError {
+    #[error("{message}")]
+    InvalidRunCap { message: String },
     #[error("state machine '{machine}' has no states configured")]
     EmptyStates { machine: String },
     #[error("state machine '{machine}' contains an empty state id")]
@@ -407,9 +442,12 @@ pub struct RunnerConfig {
     /// by the budget escalates with kind `budget_exceeded` (planner-resolvable, like the step cap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_budget_usd_per_dispatch: Option<f64>,
-    /// When set, the most the run may spend (the sum of the cost the harnesses reported for it):
-    /// once reached no new dispatch starts, the ones in flight finish, and the run pauses with a
-    /// card for a person. Raise it (or remove it) in the config and run again to continue.
+    /// The most the run may spend (the sum of the cost the harnesses reported for it): once
+    /// reached no new dispatch starts, the ones in flight finish, and the run pauses with a card
+    /// for a person. `-1` = unlimited (explicit), a positive number = the cap in USD, unset =
+    /// unlimited too (shown as "not set"). `0` and other negative numbers are a configuration
+    /// error. Only a person changes it (Settings, `prism budget set|approve|raise`); an agent can
+    /// only file a budget request (see `budget`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_run_usd: Option<f64>,
     /// `"resume"` (default): when the same role is dispatched again for a ticket, continue that
@@ -1035,8 +1073,17 @@ impl PrismConfig {
         cfg.max_budget_usd_per_dispatch = cfg
             .max_budget_usd_per_dispatch
             .filter(|b| b.is_finite() && *b > 0.0);
+        // The effective cap: only a positive number limits the run (-1 and unset are unlimited;
+        // other values are rejected by `validate` and `run_cap`).
         cfg.max_run_usd = cfg.max_run_usd.filter(|b| b.is_finite() && *b > 0.0);
         cfg
+    }
+
+    /// The run spending cap as configured: unset, explicitly unlimited (`-1`) or a USD amount.
+    /// `0`, other negative numbers and non-numbers are an error with a message that says what
+    /// to write instead.
+    pub fn run_cap(&self) -> Result<RunCap, String> {
+        RunCap::from_raw(self.runner.as_ref().and_then(|r| r.max_run_usd))
     }
 
     /// Binary configured for `harness`: `[harnesses.<kind>].binary_path`, else `[harness].binary_path`
@@ -1323,6 +1370,9 @@ impl PrismConfig {
         );
         validate_implementation_flow(&self.state_machines.implementation.states, &mut errors);
         self.validate_agents(&mut errors);
+        if let Err(message) = self.run_cap() {
+            errors.push(ConfigValidationError::InvalidRunCap { message });
+        }
 
         let agents_dir = root.join(".prism").join("agents");
         let mut additional_agent_files = Vec::new();

@@ -511,6 +511,10 @@ pub struct RunState {
     /// interrupted steps are requeued. Cleared when a run starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// A spending cap for this run only (`prism run --max-usd`): `-1` = unlimited, positive =
+    /// USD. It takes the place of `[runner] max_run_usd` until a person sets the cap again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_run_usd_override: Option<f64>,
     /// Agent steps running right now, persisted so `prism status`, `prism stop` and the desktop
     /// app (other processes) can show them. Empty whenever no run is active.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -648,6 +652,9 @@ pub struct RunnerOptions {
     pub config_path: Option<PathBuf>,
     pub max_parallel: usize,
     pub pause_flag: Option<Arc<AtomicBool>>,
+    /// One-off spending cap for this run (`-1` = unlimited, positive = USD); kept in the run
+    /// state. `None` keeps whatever the run already has, else `[runner] max_run_usd`.
+    pub max_run_usd: Option<f64>,
 }
 
 impl Default for RunnerOptions {
@@ -657,6 +664,7 @@ impl Default for RunnerOptions {
             config_path: None,
             max_parallel: 2,
             pause_flag: None,
+            max_run_usd: None,
         }
     }
 }
@@ -699,6 +707,8 @@ pub enum RunnerError {
     AlreadyRunning { pid: u32 },
     #[error("{0}")]
     TicketAction(String),
+    #[error("{0}")]
+    InvalidRunCap(String),
 }
 
 /// Deterministic boundary for executing state `required_commands` (tests/linters).
@@ -1486,6 +1496,7 @@ pub fn init_run_state_from_workspace(
         active_steps: Vec::new(),
         in_flight: HashSet::new(),
         stopped: false,
+        max_run_usd_override: None,
     })
 }
 
@@ -2215,7 +2226,7 @@ fn apply_inbox_requests(
             }) => {
                 let status = rs.tickets.get(&ticket_id).map(|t| t.status);
                 match status {
-                    Some(TicketStatus::Blocked | TicketStatus::Queued) => {
+                    Some(TicketStatus::Blocked | TicketStatus::Queued | TicketStatus::AwaitingHuman) => {
                         apply_escalation_resolution(
                             workspace_root,
                             rs,
@@ -3672,6 +3683,12 @@ where
         .clone()
         .unwrap_or_else(|| workspace_root.join("prism.config.toml"));
     let config = PrismConfig::load_from_file(&config_path)?;
+    config.run_cap().map_err(RunnerError::InvalidRunCap)?;
+    if let Some(cap) = options.max_run_usd {
+        crate::config::RunCap::from_raw(Some(cap)).map_err(|e| {
+            RunnerError::InvalidRunCap(e.replace("`[runner] max_run_usd = ", "`--max-usd "))
+        })?;
+    }
     crate::process_util::set_command_timeout_secs(
         config.runner_config().command_timeout_secs.unwrap_or(0),
     );
@@ -3731,11 +3748,14 @@ where
         }
     };
 
+    let mut run_state = run_state;
+    if options.max_run_usd.is_some() {
+        run_state.max_run_usd_override = options.max_run_usd;
+    }
     save_run_state(workspace_root, &run_state)?;
 
     let worktree_mgr = WorktreeManager::new(workspace_root, &config.git.worktree_root);
     // A ticket waiting for a human needs its worktree; if that is gone, prepare it again.
-    let mut run_state = run_state;
     // One summary event when opening the workspace wrote prompt or role files, so a file the
     // user deleted is visibly back.
     if !populated_prompt_files.is_empty() {
@@ -4029,7 +4049,8 @@ where
                 // Spend cap for the whole run: once the recorded cost reaches it nothing new starts
                 // (no planner pass, milestone check, ticket or acceptance round), what is in flight
                 // finishes, and the run pauses with one card for a person.
-                if let Some(cap) = spend_cap_micro(&config) {
+                let cap_now = spend_cap_micro(&config, &lock_state(&state_lock).0);
+                if let Some(cap) = cap_now {
                     let guard = lock_state(&state_lock);
                     if run_spent_micro(&guard.0) >= cap && !run_has_nothing_left(&config, &guard) {
                         drop(guard);
@@ -11048,12 +11069,15 @@ pub(crate) fn log_exit_text(workspace_root: &Path, log: &CommandExecutionLog) ->
 }
 
 /// The wording of a board record or stop reason: `board/records.md`, by key.
-/// `[runner] max_run_usd` in millionths of a dollar, when set.
-fn spend_cap_micro(config: &PrismConfig) -> Option<u64> {
-    config
-        .runner_config()
-        .max_run_usd
-        .map(|usd| (usd * 1_000_000.0).round() as u64)
+/// The run's spending cap in millionths of a dollar, when there is one: this run's own override
+/// (`prism run --max-usd`) when set, else `[runner] max_run_usd`; `-1` and unset are unlimited.
+pub(crate) fn spend_cap_micro(config: &PrismConfig, rs: &RunState) -> Option<u64> {
+    let usd = match rs.max_run_usd_override {
+        Some(v) if v.is_finite() && v > 0.0 => Some(v),
+        Some(_) => None,
+        None => config.runner_config().max_run_usd,
+    };
+    usd.map(|usd| (usd * 1_000_000.0).round() as u64)
 }
 
 /// What the harnesses reported as cost for this run so far, in millionths of a dollar.

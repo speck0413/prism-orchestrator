@@ -1,0 +1,142 @@
+import { expect, test } from '@playwright/test';
+
+// The run's spending cap in the browser preview: Settings field and Unlimited switch, the
+// planner's proposal on the wizard's review step (approve, edit, unlimited) and the one-click raise
+// on the pause card (`?preview=spendcap`). The real commands are covered by the Rust tests.
+test.describe('PRISM spending cap', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+  });
+
+  async function openAutomationSettings(page: import('@playwright/test').Page) {
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('command-palette-input').fill('Settings');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('settings-section-automation')).toBeVisible();
+  }
+
+  test('Settings: the cap starts as "not set", saves an amount, then Unlimited, and shows spend', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('facet-shell')).toBeVisible();
+    await openAutomationSettings(page);
+    await expect(page.getByTestId('settings-run-cap-state')).toContainText('Not set');
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('');
+    await expect(page.getByTestId('settings-run-cap-spent')).toContainText('Spent so far: $');
+
+    // An invalid amount cannot be saved.
+    await page.getByTestId('settings-run-cap').fill('0');
+    await expect(page.getByTestId('settings-run-cap-save')).toBeDisabled();
+    await page.getByTestId('settings-run-cap').fill('25');
+    await page.getByTestId('settings-run-cap-save').click();
+    await expect(page.getByTestId('settings-run-cap-saved')).toBeVisible();
+    await expect(page.getByTestId('settings-run-cap-state')).toContainText('$25 for the whole run');
+
+    // Unlimited writes -1 (shown as "Unlimited") and disables the amount.
+    await page.getByTestId('settings-run-cap-unlimited').check();
+    await expect(page.getByTestId('settings-run-cap')).toBeDisabled();
+    await page.getByTestId('settings-run-cap-save').click();
+    await expect(page.getByTestId('settings-run-cap-state')).toContainText('Unlimited');
+
+    // Back to an amount.
+    await page.getByTestId('settings-run-cap-unlimited').uncheck();
+    await page.getByTestId('settings-run-cap').fill('12.5');
+    await page.getByTestId('settings-run-cap-save').click();
+    await expect(page.getByTestId('settings-run-cap-state')).toContainText('$12.50');
+
+    // The saved value is still there after leaving Settings and coming back.
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('command-palette-input').fill('Settings');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('12.5');
+  });
+
+  async function reachReview(page: import('@playwright/test').Page) {
+    await page.goto('/');
+    await page.getByTestId('activity-home-btn').click();
+    await page.getByTestId('home-new-project-btn').click();
+    await page.getByTestId('wizard-project-name').fill('Recipe Box');
+    await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
+    await page.getByTestId('wizard-next-btn').click();
+    await page.getByTestId('wizard-next-btn').click();
+    await page.getByTestId('wizard-generate-spec-btn').click();
+    await expect(page.getByTestId('plan-budget-proposal')).toBeVisible();
+  }
+
+  test('Wizard review: the proposed cap shows its range, confidence and rationale; one click approves it', async ({
+    page,
+  }) => {
+    await reachReview(page);
+    await expect(page.getByTestId('plan-budget-summary')).toContainText(
+      'Proposed spending cap: $40 (range $28–$64, confidence 55%)',
+    );
+    await expect(page.getByTestId('plan-budget-rationale')).toContainText('OCR runtime');
+    await expect(page.getByTestId('plan-budget-amount')).toHaveValue('40');
+    await page.getByTestId('plan-budget-approve').click();
+    await expect(page.getByTestId('plan-budget-approved')).toContainText('Cap of $40 will be set');
+
+    // Editing the amount withdraws the approval until it is approved again.
+    await page.getByTestId('plan-budget-amount').fill('55');
+    await expect(page.getByTestId('plan-budget-approved')).toHaveCount(0);
+    await page.getByTestId('plan-budget-amount').fill('abc');
+    await expect(page.getByTestId('plan-budget-approve')).toBeDisabled();
+    await page.getByTestId('plan-budget-amount').fill('55');
+    await page.getByTestId('plan-budget-approve').click();
+    await expect(page.getByTestId('plan-budget-approved')).toContainText('$55');
+
+    // Unlimited is an option too.
+    await page.getByTestId('plan-budget-unlimited').check();
+    await expect(page.getByTestId('plan-budget-amount')).toBeDisabled();
+    await page.getByTestId('plan-budget-approve').click();
+    await expect(page.getByTestId('plan-budget-approved')).toContainText('unlimited');
+  });
+
+  test('An approved cap becomes the new project\'s cap in Settings; unapproved leaves it unset', async ({
+    page,
+  }) => {
+    await reachReview(page);
+    await page.getByTestId('plan-budget-amount').fill('33');
+    await page.getByTestId('plan-budget-approve').click();
+    await page.getByTestId('wizard-create-btn').click();
+    await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
+    await openAutomationSettings(page);
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('33');
+    // The planner's proposal stays available in Settings.
+    await expect(page.getByTestId('settings-budget-proposal')).toContainText('Proposed spending cap: $40');
+  });
+
+  test('Pause card: "Raise cap" is one click; requests wait for Approve, Edit or Decline', async ({
+    page,
+  }) => {
+    await page.goto('/?preview=spendcap');
+    await expect(page.getByTestId('facet-shell')).toBeVisible();
+    await expect(page.getByTestId('run-status-headline')).toContainText('spending cap reached');
+    await expect(page.getByTestId('run-spend-cap-text')).toContainText('spent $10.40 of $10');
+    // The proposal's high end ($64) is larger than spent x 1.25 ($13).
+    await expect(page.getByTestId('run-spend-cap-raise')).toHaveText('Raise cap to $64');
+    await page.getByTestId('run-spend-cap-raise').click();
+    await expect(page.getByTestId('run-spend-cap-raised')).toContainText('Cap raised to $64');
+
+    await openAutomationSettings(page);
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('64');
+
+    // An agent's request: nothing changed until approved; Edit changes the amount first.
+    await expect(page.getByTestId('budget-request-BR-1')).toContainText('implement asks for a cap of $30');
+    await expect(page.getByTestId('budget-request-BR-1')).toContainText('Nothing changes until you approve');
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('64');
+    await page.getByTestId('budget-request-amount-BR-1').fill('80');
+    await page.getByTestId('budget-request-approve-BR-1').click();
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('80');
+    await expect(page.getByTestId('budget-request-BR-1')).toHaveCount(0);
+  });
+
+  test('A declined request leaves the cap alone', async ({ page }) => {
+    await page.goto('/?preview=spendcap');
+    await openAutomationSettings(page);
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('10');
+    await page.getByTestId('budget-request-decline-BR-1').click();
+    await expect(page.getByTestId('budget-request-BR-1')).toHaveCount(0);
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('10');
+  });
+});
