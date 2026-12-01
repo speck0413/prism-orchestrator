@@ -11,6 +11,7 @@ pub mod factory_files;
 pub mod fingerprint;
 pub mod fs_util;
 pub mod harness;
+pub mod import;
 pub mod launcher;
 pub mod plan_gen;
 pub mod planner;

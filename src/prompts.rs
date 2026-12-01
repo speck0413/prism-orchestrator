@@ -165,6 +165,24 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "plan",
+        "plan/import-spec",
+        "Importing a project: the existing-project rules of plan generation",
+        false
+    ),
+    prompt!(
+        "plan",
+        "plan/import-dossier",
+        "Importing a project: the project dossier the scan writes",
+        false
+    ),
+    prompt!(
+        "plan",
+        "plan/import-discovery",
+        "Importing a project: discovery chat that asks only what the docs do not answer",
+        true
+    ),
+    prompt!(
+        "plan",
         "plan/area",
         "Plan generation, step 2: slices of one capability area",
         true

@@ -391,6 +391,43 @@ export interface CreateProjectRequest {
   run_cap_usd?: number | null;
   /** The checks, edge-case decisions and clarifications the person confirmed. */
   spec_record?: SpecRecord | null;
+  /** The folder already holds the project: it is imported in place, not created. */
+  import?: boolean;
+}
+
+/** One command the scan of an imported folder found (`setup`, `build`, `test`, `lint`, `e2e`, `launch`). */
+export interface DetectedCommand {
+  role: string;
+  command: string;
+  source: string;
+}
+
+/** What PRISM found by reading a folder that is being imported (no agent involved). */
+export interface ProjectDossier {
+  name: string;
+  root: string;
+  kind: 'app' | 'cli' | 'library' | 'unknown';
+  stack: string[];
+  languages: { name: string; files: number }[];
+  manifests: { path: string; kind: string; summary: string[] }[];
+  docs: { path: string; text: string; truncated: boolean }[];
+  commands: DetectedCommand[];
+  tests: {
+    test_files: number;
+    folders: string[];
+    runners: string[];
+    naming: string[];
+    e2e_globs: string[];
+    e2e_total: number;
+    e2e_real: number;
+    e2e_stand_in: number;
+    stand_in_files: string[];
+  };
+  conventions: { source_roots: string[]; test_location: string; test_naming: string };
+  tree: string[];
+  recent_commits: string[];
+  skipped_sensitive: number;
+  needs_e2e_harness: boolean;
 }
 
 /** The cap the planner proposes, with the range it expects and how sure it is (0 to 1). */
@@ -541,6 +578,8 @@ export interface GenerateProjectPlanRequest {
   discovery_summary?: string | null;
   /** Vague answers the person replaced with sharper ones. */
   clarifications?: Clarification[];
+  /** An existing project folder to plan changes for (imported, not created). */
+  import_root?: string | null;
 }
 
 export type CheckSource = 'user-confirmed' | 'agent-proposed';

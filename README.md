@@ -11,6 +11,10 @@ supported. It ships as a Rust CLI (`prism`) and a Tauri desktop app (`prism-desk
 ## Highlights
 - **Size-driven planning**: a brief becomes as many slices as the project needs, each with at most
   three acceptance criteria and its own files (`prism plan generate`).
+- **Import an existing project**: `prism import <dir>` (or Home > Import existing project) reads the
+  folder (docs, manifests, CI, tests, tree, recent history; secrets are never read), asks only what
+  the files do not answer, and plans just the changes you want, with the project's own commands as
+  gates. If nothing drives the real app, the first change builds a test that does.
 - **Agent Chat**: a durable per-ticket thread of attempts, reviews, gate results and handoffs that
   every agent reads, and that you can read and write.
 - **Unattended by design**: an autonomous planner re-scopes stuck tickets, usage limits are waited

@@ -80,6 +80,10 @@ pub struct PlanRequest {
     /// spec record).
     #[serde(default)]
     pub clarifications: Vec<crate::decisions::Clarification>,
+    /// An existing project folder to plan changes for (`prism import`): it is scanned for the
+    /// project dossier, no scaffold is used and only the requested changes are sliced.
+    #[serde(default)]
+    pub import_root: Option<String>,
 }
 
 /// Progress of a plan generation, reported to the caller as it happens.
@@ -387,6 +391,9 @@ struct Outline {
     /// The planner's choice after validation, with every parameter resolved (set by Rust).
     #[serde(default)]
     scaffold_choice: Option<ScaffoldChoice>,
+    /// The plan is for an existing project (set by Rust, never read from the reply).
+    #[serde(skip)]
+    import: bool,
 }
 
 /// The planner's scaffold pick: an id (or `none`), why, the parameter values and a justification
@@ -549,6 +556,8 @@ pub struct PromptSource {
     pub root: PathBuf,
     /// The workspace's planner markdown (see [`crate::runner::planner_guidance`]).
     pub guidance: String,
+    /// The dossier of the folder being imported (`None` for a new project).
+    pub import: Option<crate::import::Dossier>,
 }
 
 impl PromptSource {
@@ -556,7 +565,31 @@ impl PromptSource {
         Self {
             root: root.to_path_buf(),
             guidance: crate::runner::planner_guidance(root, config),
+            import: None,
         }
+    }
+}
+
+/// The import values of a plan prompt: the `import` flags (always set, so a template can test
+/// them) and the dossier text, cut to `doc_chars` per documentation file.
+fn import_data(
+    data: PromptData,
+    source: &PromptSource,
+    doc_chars: usize,
+    max_docs: usize,
+) -> PromptData {
+    match &source.import {
+        None => data
+            .flag("import", false)
+            .flag("import_needs_harness", false)
+            .set("import_dossier", ""),
+        Some(dossier) => data
+            .flag("import", true)
+            .flag("import_needs_harness", dossier.needs_e2e_harness)
+            .set(
+                "import_dossier",
+                dossier.markdown(&source.root, doc_chars, max_docs),
+            ),
     }
 }
 
@@ -601,7 +634,7 @@ pub fn render_outline_prompt(
 ) -> String {
     let (findings, previous) = repair.unwrap_or((&[], ""));
     let registry = crate::scaffold::registry(&source.root);
-    let data = brief_data(req)
+    let data = import_data(brief_data(req), source, 3_000, 8)
         .set("planner_guidance", source.guidance.clone())
         .rows("scaffolds", crate::scaffold::prompt_rows(&registry))
         .flag("has_scaffolds", !registry.scaffolds.is_empty())
@@ -638,69 +671,72 @@ fn render_epic_prompt(
             ])
         })
         .collect();
-    let data = conventions_data(brief_data(req), &outline.conventions)
-        .set(
-            "project.summary",
-            if outline.project_summary.trim().is_empty() {
-                req.project_name.trim()
-            } else {
-                outline.project_summary.trim()
-            },
-        )
-        .set("stack", outline.stack.trim())
-        .set("domain_profile", outline.domain_profile.clone())
-        .set("layers", outline.architectural_layers.join(" | "))
-        .set("output_layers", outline.output_layers.join(" | "))
-        .set(
-            "gate_commands",
-            outline
-                .gate_commands
-                .iter()
-                .map(|c| format!("`{c}`"))
-                .collect::<Vec<_>>()
-                .join(", "),
-        )
-        .set(
-            "prerequisites",
-            outline
-                .prerequisites
-                .iter()
-                .map(|p| p.name.trim().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-        )
-        .set(
-            "spec",
-            spec.chars().take(SPEC_EXCERPT_CHARS).collect::<String>(),
-        )
-        .flag("spec_truncated", truncated)
-        .rows("areas", areas)
-        .set("area.id", epic.id.clone())
-        .set("area.title", epic.title.trim())
-        .set("area.scope", epic.scope.trim())
-        .set("area.depends_on", epic.depends_on.join(", "))
-        .flag("is_first", epic_index == 0)
-        .set(
-            "scaffold_id",
-            scaffold_value(source, outline, |_, s| s.spec.id.clone()),
-        )
-        .set(
-            "scaffold_name",
-            scaffold_value(source, outline, |_, s| s.spec.name.clone()),
-        )
-        .set(
-            "scaffold_guide",
-            scaffold_value(source, outline, rendered_guide),
-        )
-        .set(
-            "scaffold_registration",
-            scaffold_value(source, outline, |o, _| {
-                o.conventions.registration_points.join(", ")
-            }),
-        )
-        .set("planner_guidance", source.guidance.clone())
-        .rows("findings", finding_rows(findings))
-        .set("previous_json", previous);
+    let data = conventions_data(
+        import_data(brief_data(req), source, 600, 4),
+        &outline.conventions,
+    )
+    .set(
+        "project.summary",
+        if outline.project_summary.trim().is_empty() {
+            req.project_name.trim()
+        } else {
+            outline.project_summary.trim()
+        },
+    )
+    .set("stack", outline.stack.trim())
+    .set("domain_profile", outline.domain_profile.clone())
+    .set("layers", outline.architectural_layers.join(" | "))
+    .set("output_layers", outline.output_layers.join(" | "))
+    .set(
+        "gate_commands",
+        outline
+            .gate_commands
+            .iter()
+            .map(|c| format!("`{c}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+    .set(
+        "prerequisites",
+        outline
+            .prerequisites
+            .iter()
+            .map(|p| p.name.trim().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+    .set(
+        "spec",
+        spec.chars().take(SPEC_EXCERPT_CHARS).collect::<String>(),
+    )
+    .flag("spec_truncated", truncated)
+    .rows("areas", areas)
+    .set("area.id", epic.id.clone())
+    .set("area.title", epic.title.trim())
+    .set("area.scope", epic.scope.trim())
+    .set("area.depends_on", epic.depends_on.join(", "))
+    .flag("is_first", epic_index == 0)
+    .set(
+        "scaffold_id",
+        scaffold_value(source, outline, |_, s| s.spec.id.clone()),
+    )
+    .set(
+        "scaffold_name",
+        scaffold_value(source, outline, |_, s| s.spec.name.clone()),
+    )
+    .set(
+        "scaffold_guide",
+        scaffold_value(source, outline, rendered_guide),
+    )
+    .set(
+        "scaffold_registration",
+        scaffold_value(source, outline, |o, _| {
+            o.conventions.registration_points.join(", ")
+        }),
+    )
+    .set("planner_guidance", source.guidance.clone())
+    .rows("findings", finding_rows(findings))
+    .set("previous_json", previous);
     crate::prompts::render(&source.root, "plan/area", &data)
 }
 
@@ -1573,6 +1609,58 @@ fn inherit_scaffold(
         reason,
         parameters: resolved.to_json(),
     });
+}
+
+/// What the scan knows about an existing project replaces what the planner would guess: no
+/// scaffold, the detected commands as gates and setup, the detected layout as conventions.
+fn apply_import_facts(outline: &mut Outline, dossier: &crate::import::Dossier) {
+    outline.import = true;
+    outline.scaffold = None;
+    outline.scaffold_choice = None;
+    let gates = dossier.gate_commands();
+    if !gates.is_empty() {
+        outline.gate_commands = gates;
+    }
+    let setup = dossier.setup_commands();
+    if !setup.is_empty() {
+        outline.setup_commands = setup;
+    }
+    let found = &dossier.conventions;
+    let conv = &mut outline.conventions;
+    if !found.source_roots.is_empty() {
+        conv.source_roots = found.source_roots.clone();
+    }
+    if !found.test_location.trim().is_empty() {
+        conv.test_location = found.test_location.clone();
+    }
+    if !found.test_naming.trim().is_empty() {
+        conv.test_naming = found.test_naming.clone();
+    }
+    conv.entry_points = union_lists(&found.entry_points, &conv.entry_points);
+    if !found.e2e_test_globs.is_empty() {
+        conv.e2e_test_globs = found.e2e_test_globs.clone();
+    }
+}
+
+/// An import without a real-app end-to-end harness starts with building one.
+fn lint_import_outline(outline: &Outline, dossier: &crate::import::Dossier) -> Vec<LintFinding> {
+    if !dossier.needs_e2e_harness {
+        return Vec::new();
+    }
+    let names_harness = outline.epics.first().is_some_and(|epic| {
+        let text = format!("{} {}", epic.title, epic.scope).to_ascii_lowercase();
+        ["e2e", "end-to-end", "end to end", "harness"]
+            .iter()
+            .any(|w| text.contains(w))
+    });
+    if names_harness {
+        return Vec::new();
+    }
+    vec![LintFinding::new(
+        "import_missing_harness",
+        "plan",
+        lint_text("import_missing_harness", &[]),
+    )]
 }
 
 fn lint_outline(outline: &Outline, root: &Path, project_name: &str) -> Vec<LintFinding> {
@@ -2469,6 +2557,10 @@ fn normalize_slices(outline: &Outline, epic: &OutlineEpic, slices: &mut [SliceSp
     let keys: HashSet<String> = slices.iter().map(|s| s.key.clone()).collect();
     let allowed: HashSet<&str> = epic.depends_on.iter().map(String::as_str).collect();
     for slice in slices.iter_mut() {
+        // An existing project has its structure already: no skeleton slices.
+        if outline.import && slice.ticket_kind() == TicketKind::Skeleton {
+            slice.kind = TicketKind::Vertical.as_str().to_string();
+        }
         slice
             .layers_impacted
             .retain(|l| outline.architectural_layers.contains(l));
@@ -2970,7 +3062,10 @@ pub fn generate_plan_with<A>(
 where
     A: HarnessAdapter + Sync,
 {
-    if req.core_workflows.trim().is_empty() && req.target_user.trim().is_empty() {
+    if req.core_workflows.trim().is_empty()
+        && req.target_user.trim().is_empty()
+        && req.import_root.is_none()
+    {
         return Err(PlanGenError::EmptyBrief);
     }
     crate::prompts::ensure_files(options.prompt_root);
@@ -3001,7 +3096,13 @@ fn generate_plan_scoped<A>(
 where
     A: HarnessAdapter + Sync,
 {
-    let source = PromptSource::load(options.prompt_root, config);
+    let mut source = PromptSource::load(options.prompt_root, config);
+    // An import is planned from what the folder says about itself (no agent reads it).
+    let dossier: Option<crate::import::Dossier> = match req.import_root.as_deref() {
+        Some(root) => Some(crate::import::scan(Path::new(root)).map_err(PlanGenError::Other)?),
+        None => None,
+    };
+    source.import = dossier.clone();
     let (planning_model, execution_model) = resolve_plan_models(config, req);
     let single = SingleAdapterRegistry(adapter);
     let registry: &dyn HarnessRegistry = options.registry.unwrap_or(&single);
@@ -3031,6 +3132,20 @@ where
         .then(|| load_stage(stage_dir, "outline.json"))
         .flatten();
     let mut warnings: Vec<LintFinding> = Vec::new();
+    // The outline's own problems, and for an import the ones about the existing project.
+    let lint_all = |outline: &Outline| -> Vec<LintFinding> {
+        let mut findings = lint_outline(outline, &source.root, &req.project_name);
+        if let Some(dossier) = &dossier {
+            findings.extend(lint_import_outline(outline, dossier));
+        }
+        findings
+    };
+    let with_import = |mut outline: Outline| -> Outline {
+        if let Some(dossier) = &dossier {
+            apply_import_facts(&mut outline, dossier);
+        }
+        outline
+    };
 
     // Stage 1: specification and outline (reused when resuming).
     let mut outline = match resumed_outline {
@@ -3038,17 +3153,19 @@ where
             progress(PlanProgress::Resumed {
                 what: "outline".into(),
             });
-            outline
+            with_import(outline)
         }
         None => {
             progress(PlanProgress::OutlineStarted {
                 model: planning_model.clone(),
             });
             let outline_prompt = render_outline_prompt(&source, req, None);
-            let mut outline = caller
-                .call_parsed("outline", &outline_prompt, parse_outline)
-                .map_err(PlanGenError::Outline)?;
-            let findings = lint_outline(&outline, &source.root, &req.project_name);
+            let mut outline = with_import(
+                caller
+                    .call_parsed("outline", &outline_prompt, parse_outline)
+                    .map_err(PlanGenError::Outline)?,
+            );
+            let findings = lint_all(&outline);
             if !findings.is_empty() {
                 progress(PlanProgress::Repair {
                     subject: "the outline".into(),
@@ -3062,9 +3179,9 @@ where
                     .call("outline (repair)", repair_prompt)
                     .and_then(|text| parse_outline(&text))
                 {
-                    outline = repaired;
+                    outline = with_import(repaired);
                 }
-                warnings.extend(lint_outline(&outline, &source.root, &req.project_name));
+                warnings.extend(lint_all(&outline));
             }
             save_stage(stage_dir, "outline.json", &outline);
             outline

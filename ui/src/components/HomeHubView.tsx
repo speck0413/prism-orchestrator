@@ -18,6 +18,8 @@ interface HomeHubViewProps {
   tokens: FacetTokens;
   workspaces: WorkspaceSummary[];
   onOpenWizard: () => void;
+  /** Bring an existing project folder into PRISM (a short wizard that reads the folder first). */
+  onOpenImport?: () => void;
   onOpenWorkspace: (workspaceRoot: string) => void;
   onCloseHome: () => void;
 }
@@ -35,6 +37,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   tokens,
   workspaces,
   onOpenWizard,
+  onOpenImport,
   onOpenWorkspace,
   onCloseHome,
 }) => {
@@ -98,6 +101,17 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
             >
               New project
             </Button>
+            {onOpenImport && (
+              <Button
+                variant="outlined"
+                size="small"
+                startIcon={<FolderOpenOutlinedIcon sx={{ fontSize: 16 }} />}
+                data-testid="home-import-project-btn"
+                onClick={onOpenImport}
+              >
+                Import existing project
+              </Button>
+            )}
             <Button
               variant="outlined"
               size="small"

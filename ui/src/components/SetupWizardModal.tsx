@@ -39,6 +39,7 @@ import type {
   TicketDag,
   Prerequisite,
   PrerequisiteStatus,
+  ProjectDossier,
   RewriteSuggestion,
   SpecCheck,
   VagueAnswer,
@@ -48,6 +49,7 @@ import {
   applyPlanDecisions,
   getWindowPrefs,
   listWorkflows,
+  scanImportFolder,
   setWindowPrefs,
   suggestRewrites,
 } from '../api/prismClient';
@@ -63,6 +65,12 @@ import {
 
 interface SetupWizardModalProps {
   open: boolean;
+  /**
+   * Bring an existing project folder into PRISM instead of starting a new one: the folder is read
+   * first ("What we found"), only what the files do not answer is asked, and only the changes
+   * the person wants are planned.
+   */
+  importMode?: boolean;
   tokens: FacetTokens;
   initialConfig: PrismConfig | null;
   effectiveModels?: string[];
@@ -81,6 +89,7 @@ interface SetupWizardModalProps {
     prompt: string,
     ticketIds?: string[],
     contextKind?: string,
+    importDir?: string,
   ) => Promise<PlanningChatResponse | null>;
   onGenerateProjectPlan?: (
     request: GenerateProjectPlanRequest,
@@ -115,6 +124,7 @@ const KNOWN_SKILLS = [
 const KNOWN_MCPS = ['filesystem', 'git-audit', 'playwright-e2e', 'sqlite'];
 
 const STEP_LABELS = ['Describe your app', 'Who builds it', 'Review the plan'];
+const IMPORT_STEP_LABELS = ['Your project', 'Who builds it', 'Review the plan'];
 
 function slugify(name: string): string {
   return (
@@ -134,6 +144,7 @@ function parentFolder(path: string | undefined): string {
 
 export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   open,
+  importMode = false,
   tokens,
   initialConfig,
   effectiveModels = [],
@@ -188,6 +199,32 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     'playwright-e2e',
   ]);
   const [submitting, setSubmitting] = useState(false);
+
+  // Importing an existing project: what the scan of the folder found, how the person runs it,
+  // and the checks PRISM will run before a change is merged (editable on the review step).
+  const [dossier, setDossier] = useState<ProjectDossier | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [runHow, setRunHow] = useState('');
+  const [gateText, setGateText] = useState('');
+  const stepLabels = importMode ? IMPORT_STEP_LABELS : STEP_LABELS;
+
+  const scanFolder = async () => {
+    const path = workspaceRoot.trim();
+    if (!path) return;
+    setScanning(true);
+    setScanError(null);
+    setDossier(null);
+    try {
+      const found = await scanImportFolder(path);
+      setDossier(found);
+      if (!projectName.trim()) setProjectName(found.name);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScanning(false);
+    }
+  };
 
   // Suggestions for people who are not specialists: sharper answers, edge-case questions and
   // "how we'll know it works". One card at a time; "Skip suggestions" turns them all off.
@@ -276,7 +313,14 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setClarifications([]);
       setReviewPhase('idle');
       setApplyNote(null);
-      if (initialWorkspaceRoot) {
+      setDossier(null);
+      setScanError(null);
+      setRunHow('');
+      setGateText('');
+      if (importMode) {
+        setWorkspaceRoot(initialWorkspaceRoot ?? '');
+        setWorkspaceRootTouched(true);
+      } else if (initialWorkspaceRoot) {
         setWorkspaceRoot(initialWorkspaceRoot);
         setWorkspaceRootTouched(true);
       } else {
@@ -309,7 +353,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           : ['filesystem', 'git-audit'],
       );
     }
-  }, [open, initialConfig, initialWorkspaceRoot]);
+  }, [open, importMode, initialConfig, initialWorkspaceRoot]);
 
   const availableModels = useMemo(() => {
     if (effectiveModels.length > 0) {
@@ -434,7 +478,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const activeDag = livePlan?.dag ?? placeholderDag;
   const activePrdMarkdown = livePlan?.prd_markdown ?? placeholderPrdMarkdown;
   const warnings = livePlan?.warnings ?? [];
-  const briefReady = coreWorkflows.trim().length > 0;
+  const briefReady = importMode ? dossier !== null : coreWorkflows.trim().length > 0;
   const canCreate = !requireGeneratedPlan || livePlan !== null;
 
   const toggleItem = (
@@ -633,9 +677,14 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         project_name: projectName.trim() || 'Untitled Project',
         target_user: targetUser.trim(),
         core_workflows: coreWorkflows.trim(),
-        constraints: instruction
-          ? `${constraints.trim()}\nChange requested to the stack: ${instruction}`
-          : constraints.trim(),
+        constraints: [
+          constraints.trim(),
+          importMode && runHow.trim() ? `How to run and verify it: ${runHow.trim()}` : '',
+          instruction ? `Change requested to the stack: ${instruction}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        import_root: importMode ? workspaceRoot.trim() : null,
         planning_model: planningModel,
         execution_model: executionModel,
         discovery_summary: wizardPlanningResponse?.summary ?? null,
@@ -643,6 +692,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       }, options?.resume ?? false);
       if (plan) {
         setLivePlan(plan);
+        setGateText((plan.qa_required_commands ?? []).join('\n'));
         startSuggestions(plan);
         setApprovedCap(null);
         setOpenSlices({});
@@ -683,7 +733,13 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         generic_prompt_due_diligence: genericDueDiligence,
         prd_markdown: activePrdMarkdown,
         dag: activeDag,
-        qa_required_commands: livePlan?.qa_required_commands ?? null,
+        qa_required_commands: importMode
+          ? gateText
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean)
+          : (livePlan?.qa_required_commands ?? null),
+        import: importMode,
         launch_config: livePlan?.launch_config ?? null,
         test_strategy: workflowId === 'prism-tdd' ? 'tdd' : 'e2e_only',
         workflow: workflowId,
@@ -750,7 +806,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       } as object}
     >
       <DialogTitle>
-        Start a new project
+        {importMode ? 'Import an existing project' : 'Start a new project'}
       </DialogTitle>
 
       <Box
@@ -762,7 +818,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         }}
       >
         <Stepper activeStep={step} alternativeLabel={false}>
-          {STEP_LABELS.map((label) => (
+          {stepLabels.map((label) => (
             <Step key={label}>
               <StepLabel
                 sx={{
@@ -797,6 +853,102 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         )}
         {step === 0 && !rewriteActive && (
           <Box data-testid="wizard-step-1" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {importMode ? (
+              <>
+                <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
+                  Point PRISM at a project you already have. It reads the folder first (the
+                  documents, the build files, the tests) and only asks what it could not work out
+                  by itself. Nothing in your project is changed until you create it.
+                </Typography>
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                  <TextField
+                    label="Project folder"
+                    size="small"
+                    fullWidth
+                    placeholder="e.g. /home/me/projects/my-app"
+                    value={workspaceRoot}
+                    onChange={(e) => {
+                      setWorkspaceRoot(e.target.value);
+                      setDossier(null);
+                      setScanError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void scanFolder();
+                    }}
+                    InputLabelProps={{ shrink: true }}
+                    inputProps={{ 'data-testid': 'wizard-workspace-root' }}
+                  />
+                  <Button
+                    size="small"
+                    variant="contained"
+                    data-testid="wizard-import-scan-btn"
+                    disabled={scanning || !workspaceRoot.trim()}
+                    onClick={() => void scanFolder()}
+                    sx={{ height: 40, flexShrink: 0 }}
+                  >
+                    {scanning ? 'Reading…' : 'Look at the project'}
+                  </Button>
+                </Box>
+                {scanError && (
+                  <Alert severity="error" data-testid="wizard-import-error" sx={{ py: 0.5, fontSize: '13px' }}>
+                    {scanError}
+                  </Alert>
+                )}
+                {dossier && (
+                  <Box data-testid="wizard-import-found" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                    <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>What we found</Typography>
+                    <Typography data-testid="wizard-import-stack" sx={{ fontSize: '13px' }}>
+                      <strong>{dossier.name}</strong> · {dossier.kind === 'unknown' ? 'kind not clear' : dossier.kind}
+                      {dossier.stack.length > 0 ? ` · ${dossier.stack.join(', ')}` : ''}
+                      {dossier.languages.length > 0
+                        ? ` · ${dossier.languages
+                            .slice(0, 3)
+                            .map((l) => `${l.name} (${l.files} files)`)
+                            .join(', ')}`
+                        : ''}
+                    </Typography>
+                    <Typography data-testid="wizard-import-commands" sx={{ fontSize: '13px' }}>
+                      {dossier.commands.filter((c) => c.role !== 'setup').length > 0
+                        ? `Commands: ${dossier.commands
+                            .filter((c) => c.role !== 'setup')
+                            .map((c) => `${c.role}: ${c.command}`)
+                            .join(' · ')}`
+                        : 'No build or test commands found.'}
+                    </Typography>
+                    <Typography data-testid="wizard-import-tests" sx={{ fontSize: '13px' }}>
+                      Tests: {dossier.tests.e2e_total} end-to-end spec{dossier.tests.e2e_total === 1 ? '' : 's'},{' '}
+                      {dossier.tests.e2e_real} driving the real app
+                      {dossier.tests.e2e_stand_in > 0
+                        ? ` (${dossier.tests.e2e_stand_in} use a stand-in)`
+                        : ''}
+                      {dossier.tests.test_files > 0 ? ` · ${dossier.tests.test_files} test files in all` : ''}
+                    </Typography>
+                    {dossier.needs_e2e_harness && (
+                      <Typography data-testid="wizard-import-harness-note" sx={{ fontSize: '13px', color: tokens.textMuted }}>
+                        Nothing drives the real app yet, so the first step of the plan builds a test
+                        that does. Later changes can then be checked the way you would check them.
+                      </Typography>
+                    )}
+                    <Typography sx={helpSx}>
+                      {dossier.docs.length} document{dossier.docs.length === 1 ? '' : 's'} read
+                      {dossier.skipped_sensitive > 0
+                        ? `; ${dossier.skipped_sensitive} file${dossier.skipped_sensitive === 1 ? '' : 's'} that may hold secrets left unread`
+                        : ''}
+                      .
+                    </Typography>
+                  </Box>
+                )}
+                <TextField
+                  label="What should we call it?"
+                  size="small"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  inputProps={{ 'data-testid': 'wizard-project-name' }}
+                />
+              </>
+            ) : (
+              <>
             <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
               Describe what you want in your own words. You do not need to know how it will be built:
               the planner chooses the technology and explains its choice before anything starts.
@@ -833,6 +985,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               />
             </Box>
 
+              </>
+            )}
+
+            {!importMode && (
             <TextField
               label="Who is it for, and what problem does it solve?"
               size="small"
@@ -845,15 +1001,28 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               InputLabelProps={{ shrink: true }}
               inputProps={{ 'data-testid': 'wizard-q1-user' }}
             />
+            )}
 
             <TextField
-              label="What should people be able to do with it?"
+              label={
+                importMode
+                  ? 'What do you want to change or add next?'
+                  : 'What should people be able to do with it?'
+              }
               size="small"
               fullWidth
               multiline
               minRows={3}
-              placeholder="e.g. Save a recipe, search recipes by ingredient, print a shopping list"
-              helperText="List the main things, separated by commas. Small or large: the plan is sized to match."
+              placeholder={
+                importMode
+                  ? 'e.g. Let notes be tagged, and filter the list by tag'
+                  : 'e.g. Save a recipe, search recipes by ingredient, print a shopping list'
+              }
+              helperText={
+                importMode
+                  ? 'Only these changes are planned; what already works is left alone. Leave it empty and the planner proposes the next steps it can see in your documents.'
+                  : 'List the main things, separated by commas. Small or large: the plan is sized to match.'
+              }
               value={coreWorkflows}
               onChange={(e) => setCoreWorkflows(e.target.value)}
               InputLabelProps={{ shrink: true }}
@@ -862,15 +1031,42 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             />
 
             <TextField
-              label="Anything it must or must not do? (optional)"
+              label={
+                importMode
+                  ? 'What must not break? (optional)'
+                  : 'Anything it must or must not do? (optional)'
+              }
               size="small"
               fullWidth
-              placeholder="e.g. Works without internet; no accounts or sign-in"
+              placeholder={
+                importMode
+                  ? 'e.g. Existing notes keep opening; saving stays instant'
+                  : 'e.g. Works without internet; no accounts or sign-in'
+              }
               value={constraints}
               onChange={(e) => setConstraints(e.target.value)}
               InputLabelProps={{ shrink: true }}
               inputProps={{ 'data-testid': 'wizard-q3-constraints' }}
             />
+
+            {importMode && (
+              <TextField
+                label="How do you run it and check that it works? (optional)"
+                size="small"
+                fullWidth
+                placeholder={
+                  dossier?.commands.find((c) => c.role === 'launch')
+                    ? `e.g. ${dossier.commands.find((c) => c.role === 'launch')?.command}, then open the home page`
+                    : 'e.g. Start it, open the home page and add a note'
+                }
+                helperText="Skip it if the documents already say."
+                value={runHow}
+                onChange={(e) => setRunHow(e.target.value)}
+                InputLabelProps={{ shrink: true }}
+                FormHelperTextProps={{ sx: { fontSize: '12px', ml: 0 } }}
+                inputProps={{ 'data-testid': 'wizard-import-run' }}
+              />
+            )}
 
             <Box sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 1 }}>
               <FormControlLabel
@@ -931,9 +1127,12 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       setPlanningError(null);
                       try {
                         const res = await onDispatchPlanningChat(
-                          `Discovery scoping for ${projectName}: user=${targetUser}; workflows=${coreWorkflows}; constraints=${constraints}`,
+                          importMode
+                            ? `Import discovery for ${projectName}: wants=${coreWorkflows}; must not break=${constraints}; how to run and verify=${runHow}`
+                            : `Discovery scoping for ${projectName}: user=${targetUser}; workflows=${coreWorkflows}; constraints=${constraints}`,
                           [],
                           'setup_wizard',
+                          importMode ? workspaceRoot.trim() : undefined,
                         );
                         setWizardPlanningResponse(res);
                       } catch (err) {
@@ -1287,7 +1486,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   {activeDag.tickets.length === 1 ? '' : 's'} ·{' '}
                   <strong>{warnings.length}</strong> warning{warnings.length === 1 ? '' : 's'}
                   {livePlan.stack ? ` · built with ${livePlan.stack}` : ''}
-                  {livePlan.stack && (
+                  {livePlan.stack && !importMode && (
                     <>
                       {' '}
                       <Box
@@ -1320,6 +1519,27 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </Typography>
               )}
             </Box>
+
+            {importMode && livePlan && (
+              <Box data-testid="wizard-import-gates-card" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
+                  Checks that run before a change is merged
+                </Typography>
+                <Typography sx={helpSx}>
+                  These come from the project&rsquo;s own build files. Change them if you check the
+                  project differently; one command per line.
+                </Typography>
+                <TextField
+                  size="small"
+                  fullWidth
+                  multiline
+                  minRows={2}
+                  value={gateText}
+                  onChange={(e) => setGateText(e.target.value)}
+                  inputProps={{ 'data-testid': 'wizard-import-gates', style: { fontFamily: 'monospace', fontSize: '13px' } }}
+                />
+              </Box>
+            )}
 
             {reviewPhase === 'questions' && livePlan?.proposals?.questions[questionIndex] && (
               <EdgeCaseCard
@@ -1642,7 +1862,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           Cancel
         </Button>
         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-          {step === STEP_LABELS.length - 1 && !canCreate && (
+          {step === stepLabels.length - 1 && !canCreate && (
             <Typography data-testid="wizard-create-hint" sx={{ fontSize: '12px', color: tokens.textMuted }}>
               Build the plan first.
             </Typography>
@@ -1657,12 +1877,17 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               Back
             </Button>
           )}
-          {step < STEP_LABELS.length - 1 ? (
+          {step < stepLabels.length - 1 ? (
             <Button
               size="small"
               variant="contained"
               data-testid="wizard-next-btn"
-              disabled={!projectName.trim() || checkingAnswers || rewriteActive}
+              disabled={
+                !projectName.trim() ||
+                checkingAnswers ||
+                rewriteActive ||
+                (importMode && dossier === null)
+              }
               onClick={() => void handleNext()}
             >
               {checkingAnswers ? 'Checking…' : 'Next'}

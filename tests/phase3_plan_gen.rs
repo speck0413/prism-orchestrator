@@ -174,6 +174,7 @@ fn request(name: &str, workflows: &str) -> PlanRequest {
         planning_model: String::new(),
         execution_model: String::new(),
         discovery_summary: None,
+        import_root: None,
         clarifications: Vec::new(),
     }
 }

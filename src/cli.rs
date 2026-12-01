@@ -61,6 +61,9 @@ Usage:
                       [--workflow <id>] [--param <name>=<value> ...] [--max-parallel <n>]
                       [--check <text> ...] [--check-self <text> ...] [--decide <N|question>=<choice> ...]
                       [--answers <file.json>] [--skip-suggestions]
+  prism import <dir> [--want <text>] [--answers <file.json>] [--dry-run] [--force]
+                     [--harness <h>] [--planning-model <m>] [--execution-model <m>] [--resume]
+                     [--check <text> ...] [--decide <N|question>=<choice> ...] [--skip-suggestions]
   prism --help | -h
 
 Commands:
@@ -98,6 +101,9 @@ Commands:
                                  Implementation flow templates (PRISM's, Stripe's, Anthropic's, ...): list
                                  them, show one, apply one to this project, save the current flow as a
                                  template, share templates as a folder or zip
+  import <dir>                   Bring an existing project into PRISM: scan it (docs, manifests, commands,
+                                 tests), plan only the changes you want, take the project's own commands
+                                 as gates (--dry-run prints the plan and writes nothing)
   plan generate                  Plan a new project from a brief: write the spec, ticket DAG, launch
                                  config and prism.config.toml into the workspace (--dry-run prints them)";
 
@@ -131,6 +137,8 @@ pub enum CliError {
     Workflow(#[from] crate::workflow::WorkflowError),
     #[error("plan generation failed: {0}")]
     Plan(#[from] crate::plan_gen::PlanGenError),
+    #[error("{0}")]
+    Import(String),
     #[error("{0}")]
     Scaffold(#[from] crate::scaffold::ScaffoldError),
     #[error("file error: {0}")]
@@ -199,6 +207,7 @@ where
         ["ticket", "reject", rest @ ..] => cmd_ticket_gate(rest, cwd, false),
         ["ticket", "resolve", rest @ ..] => cmd_ticket_resolve(rest, cwd),
         ["plan", "generate", rest @ ..] => cmd_plan_generate(rest, cwd),
+        ["import", rest @ ..] => cmd_import(rest, cwd),
         ["plan", ..] => Err(CliError::Usage(
             "unknown `prism plan` subcommand; expected `prism plan generate ...`".into(),
         )),
@@ -2658,6 +2667,10 @@ struct PlanArgs {
     answers: Vec<(String, String)>,
     /// Do not ask for or apply any suggestions.
     skip_suggestions: bool,
+    /// `prism import`: the folder of the existing project (also the workspace).
+    import_dir: Option<PathBuf>,
+    /// `prism import --force`: import a folder that is a PRISM project already.
+    force: bool,
 }
 
 /// The answers file of `prism plan generate --answers`.
@@ -2683,7 +2696,7 @@ struct PlanAnswerDecision {
     choice: String,
 }
 
-fn parse_plan_args(args: &[&str], cwd: &Path) -> Result<PlanArgs, CliError> {
+fn parse_plan_args(args: &[&str], cwd: &Path, import: bool) -> Result<PlanArgs, CliError> {
     let mut parsed = PlanArgs {
         max_parallel: crate::plan_gen::DEFAULT_PLAN_PARALLELISM,
         ..PlanArgs::default()
@@ -2706,6 +2719,11 @@ fn parse_plan_args(args: &[&str], cwd: &Path) -> Result<PlanArgs, CliError> {
             i += 1;
             continue;
         }
+        if import && flag == "--force" {
+            parsed.force = true;
+            i += 1;
+            continue;
+        }
         let value = args.get(i + 1).copied().ok_or_else(|| {
             CliError::Usage(format!(
                 "missing value for `{flag}` in `prism plan generate`"
@@ -2715,6 +2733,7 @@ fn parse_plan_args(args: &[&str], cwd: &Path) -> Result<PlanArgs, CliError> {
             "--name" => parsed.request.project_name = value.to_string(),
             "--user" => parsed.request.target_user = value.to_string(),
             "--workflows" => parsed.request.core_workflows = value.to_string(),
+            "--want" if import => parsed.request.core_workflows = value.to_string(),
             "--constraints" => parsed.request.constraints = value.to_string(),
             "--discovery" => parsed.request.discovery_summary = Some(value.to_string()),
             "--workspace" => parsed.workspace = Some(value.to_string()),
@@ -2800,6 +2819,9 @@ fn parse_plan_args(args: &[&str], cwd: &Path) -> Result<PlanArgs, CliError> {
         }
         i += 2;
     }
+    if import {
+        return Ok(parsed);
+    }
     for (flag, value) in [
         ("--name", &parsed.request.project_name),
         ("--user", &parsed.request.target_user),
@@ -2848,7 +2870,7 @@ fn plan_workspace_and_config(
 }
 
 fn cmd_plan_generate(args: &[&str], cwd: &Path) -> Result<String, CliError> {
-    let parsed = parse_plan_args(args, cwd)?;
+    let parsed = parse_plan_args(args, cwd, false)?;
     let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
     let prism_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("prism"));
     // Plan generation runs as role `planner`: `[roles.planner]` may name another harness.
@@ -2888,7 +2910,78 @@ pub fn run_plan_generate_with_adapter<A>(
 where
     A: crate::harness::HarnessAdapter + Sync,
 {
-    let parsed = parse_plan_args(args, cwd)?;
+    let parsed = parse_plan_args(args, cwd, false)?;
+    let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
+    plan_generate_and_write(&parsed, &workspace, config, adapter, None)
+}
+
+/// `prism import <dir> ...`: the arguments, checked, with the folder as workspace.
+fn parse_import_args(args: &[&str], cwd: &Path) -> Result<PlanArgs, CliError> {
+    let Some((dir, rest)) = args.split_first().filter(|(d, _)| !d.starts_with("--")) else {
+        return Err(CliError::Usage(
+            "`prism import` needs the folder of the project: `prism import <dir> [--want <text>] ...`"
+                .into(),
+        ));
+    };
+    let mut parsed = parse_plan_args(rest, cwd, true)?;
+    let dir = resolve_path(cwd, dir);
+    crate::import::check_importable(&dir, parsed.force).map_err(CliError::Import)?;
+    // A dry run writes nothing, so it may look at a project with work in progress.
+    if !parsed.dry_run {
+        crate::import::check_clean_tree(&dir).map_err(CliError::Import)?;
+    }
+    if parsed.request.project_name.trim().is_empty() {
+        parsed.request.project_name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "project".to_string());
+    }
+    parsed.request.import_root = Some(dir.display().to_string());
+    parsed.workspace = Some(dir.display().to_string());
+    parsed.import_dir = Some(dir);
+    Ok(parsed)
+}
+
+/// `prism import <dir>`: scan an existing project, plan the changes the person wants and, unless
+/// `--dry-run`, make it a PRISM project in place.
+fn cmd_import(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let parsed = parse_import_args(args, cwd)?;
+    let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
+    let prism_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("prism"));
+    let planner = crate::runner::planner_agent(&config);
+    let registry = crate::agents::CliHarnessRegistry::from_prism_config(&config, prism_bin);
+    let harness = match parsed.harness.as_deref() {
+        Some(_) => config.harness.active.clone(),
+        None => planner.pair.harness.clone(),
+    };
+    let adapter = registry.cli_adapter(&harness)?;
+    if config.budget_enabled() {
+        let _ = crate::pricing::PriceBook::load(
+            &workspace,
+            &config,
+            crate::pricing::Refresh::IfStale,
+            &crate::pricing::Env::for_user(),
+        );
+    }
+    plan_generate_and_write(
+        &parsed,
+        &workspace,
+        config,
+        adapter.as_ref(),
+        Some(&registry),
+    )
+}
+
+/// `prism import` with the harness adapter supplied by the caller (tests pass a fake).
+pub fn run_import_with_adapter<A>(
+    args: &[&str],
+    cwd: &Path,
+    adapter: &A,
+) -> Result<String, CliError>
+where
+    A: crate::harness::HarnessAdapter + Sync,
+{
+    let parsed = parse_import_args(args, cwd)?;
     let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
     plan_generate_and_write(&parsed, &workspace, config, adapter, None)
 }
@@ -3058,7 +3151,8 @@ where
     // writes nothing there: its templates are populated in the scratch directory instead.
     let has_own_prompts = workspace.join(crate::prompts::PROMPTS_REL_DIR).is_dir()
         || workspace.join(crate::prompts::AGENTS_REL_DIR).is_dir();
-    let prompt_root: &Path = if parsed.dry_run && !has_own_prompts {
+    let prompt_root: &Path = if (parsed.dry_run || parsed.import_dir.is_some()) && !has_own_prompts
+    {
         scratch.path()
     } else {
         workspace
@@ -3108,6 +3202,12 @@ where
             },
         );
     }
+    // The folder as it is now (the plan read the same scan), for the report and the files.
+    let dossier = match &parsed.import_dir {
+        Some(dir) => Some(crate::import::scan(dir).map_err(CliError::Import)?),
+        None => None,
+    };
+    let dossier_text = dossier.as_ref().map(|d| d.markdown(prompt_root, 1_500, 6));
     drop(scratch);
 
     let (planning_model, execution_model) = resolve_plan_models(&config, &parsed.request);
@@ -3129,6 +3229,10 @@ where
         run_without_asking,
     };
     apply_project_setup(&mut config, &setup, &plan.qa_required_commands);
+    if let Some(dir) = &parsed.import_dir {
+        // The imported project keeps its own documents: the specification goes where nothing is.
+        config.planning.spec_path = crate::import::spec_path(dir);
+    }
     let chosen_workflow = match early_workflow {
         Some(template) => {
             let given = crate::workflow::params_from_pairs(&parsed.workflow_params)
@@ -3145,6 +3249,31 @@ where
     };
 
     let mut out = String::new();
+    if let Some(d) = &dossier {
+        let _ = writeln!(
+            out,
+            "Found in {}: {} project, {}; tests: {} file(s), {} end-to-end spec(s), {} driving the real app",
+            d.name,
+            d.kind,
+            if d.stack.is_empty() { "stack not detected".to_string() } else { d.stack.join(", ") },
+            d.tests.test_files,
+            d.tests.e2e_total,
+            d.tests.e2e_real
+        );
+        let _ = writeln!(
+            out,
+            "  Detected commands: {}",
+            if d.commands.is_empty() {
+                "(none)".to_string()
+            } else {
+                d.commands
+                    .iter()
+                    .map(|c| format!("{}: {}", c.role, c.command))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            }
+        );
+    }
     let _ = writeln!(
         out,
         "PRISM plan for {} ({} via {})",
@@ -3244,6 +3373,14 @@ where
             ticket.implementation_state = first_state.clone();
         }
         let _ = writeln!(out, "\nDry run: nothing was written.");
+        if let Some(text) = &dossier_text {
+            let _ = writeln!(
+                out,
+                "\n--- {}/dossier.md ---\n{}",
+                crate::import::IMPORT_REL_DIR,
+                text.trim_end()
+            );
+        }
         let _ = writeln!(
             out,
             "\n--- {} ---\n{}",
@@ -3273,6 +3410,9 @@ where
         return Ok(out);
     }
 
+    // A folder that is a repository already gets one commit of PRISM's files at the end; a new
+    // repository is committed by `write_project_workspace`.
+    let had_git = parsed.import_dir.is_some() && workspace.join(".git").exists();
     std::fs::create_dir_all(workspace).map_err(|source| crate::plan_gen::PlanGenError::Io {
         context: format!("failed to create {}", workspace.display()),
         source,
@@ -3294,6 +3434,15 @@ where
             approved_by: Some("cli"),
         },
     )?;
+    if let Some(d) = &dossier {
+        crate::import::write_dossier(workspace, d).map_err(CliError::Import)?;
+        crate::import::ensure_prism_ignores(workspace);
+        let _ = writeln!(
+            out,
+            "  Project dossier: {}/dossier.md and dossier.json",
+            crate::import::IMPORT_REL_DIR
+        );
+    }
     if let Some(b) = &plan.budget {
         crate::budget::store_proposal(workspace, b)
             .map_err(crate::plan_gen::PlanGenError::Other)?;
@@ -3310,6 +3459,22 @@ where
             "  Workflow: {} ({})",
             template.spec.name, template.spec.id
         );
+    }
+    if had_git {
+        match crate::import::commit_prism_files(workspace, &config.planning.spec_path)
+            .map_err(CliError::Import)?
+        {
+            Some(id) => {
+                let _ = writeln!(
+                    out,
+                    "  Committed {id} on the current branch: \"{}\" (PRISM's files only). Tickets branch from it.",
+                    crate::import::IMPORT_COMMIT_MESSAGE
+                );
+            }
+            None => {
+                let _ = writeln!(out, "  Nothing new to commit.");
+            }
+        }
     }
     let _ = writeln!(
         out,

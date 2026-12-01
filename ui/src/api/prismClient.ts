@@ -17,6 +17,7 @@ import type {
   AgentSpecFile,
   ControlResult,
   CreateProjectRequest,
+  ProjectDossier,
   GeneratedProjectPlan,
   GenerateProjectPlanRequest,
   GitDiffReport,
@@ -2106,6 +2107,7 @@ export async function dispatchPlanningChat(
   ticketIds?: string[],
   contextKind?: string,
   workspaceRoot?: string,
+  importDir?: string,
 ): Promise<PlanningChatResponse> {
   if (isTauriRuntime()) {
     return invoke<PlanningChatResponse>('dispatch_planning_chat', {
@@ -2113,6 +2115,7 @@ export async function dispatchPlanningChat(
       ticketIds: ticketIds ?? null,
       contextKind: contextKind ?? null,
       workspaceRoot: workspaceRoot ?? null,
+      importDir: importDir ?? null,
     });
   }
   const record = getBrowserWorkspace(workspaceRoot);
@@ -2339,6 +2342,67 @@ export async function setWindowPrefs(prefs: WindowPrefs): Promise<WindowPrefs> {
   return { ...previewWindowPrefs };
 }
 
+/**
+ * Read a folder the person wants to import (nothing is written). Browser preview: a sample
+ * dossier; a path containing `already-prism` is refused like a folder that has a `.prism`.
+ */
+export async function scanImportFolder(path: string): Promise<ProjectDossier> {
+  if (isTauriRuntime()) {
+    return invoke<ProjectDossier>('scan_import_folder', { path });
+  }
+  if (/already-prism/.test(path)) {
+    throw new Error(
+      `${path} is already a PRISM project (it has a .prism folder or a prism.config.toml). Open it instead.`,
+    );
+  }
+  if (/uncommitted/.test(path)) {
+    throw new Error(
+      `${path} has uncommitted changes (M src/App.tsx). Commit or stash your changes first; PRISM won't touch uncommitted work.`,
+    );
+  }
+  const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'project';
+  const real = /real-e2e/.test(path) ? 4 : 0;
+  return {
+    name,
+    root: path,
+    kind: 'app',
+    stack: ['TypeScript', 'React', 'Vite'],
+    languages: [
+      { name: 'TypeScript', files: 120 },
+      { name: 'CSS', files: 12 },
+    ],
+    manifests: [{ path: 'package.json', kind: 'package.json', summary: ['scripts: build, test, lint, test:e2e'] }],
+    docs: [{ path: 'README.md', text: '# Notes\n', truncated: false }],
+    commands: [
+      { role: 'setup', command: 'npm ci', source: 'package.json' },
+      { role: 'build', command: 'npm run build', source: 'package.json' },
+      { role: 'lint', command: 'npm run lint', source: 'package.json' },
+      { role: 'test', command: 'npm test', source: 'package.json' },
+      { role: 'e2e', command: 'npm run test:e2e', source: 'package.json' },
+    ],
+    tests: {
+      test_files: 24 + real,
+      folders: ['src', 'e2e'],
+      runners: ['Vitest', 'Playwright'],
+      naming: ['*.test.ts', '*.e2e.ts'],
+      e2e_globs: ['e2e/**'],
+      e2e_total: 6 + real,
+      e2e_real: real,
+      e2e_stand_in: 6,
+      stand_in_files: [],
+    },
+    conventions: {
+      source_roots: ['src', 'e2e'],
+      test_location: 'unit and integration tests: src; end-to-end specs: e2e',
+      test_naming: '*.test.ts, *.e2e.ts',
+    },
+    tree: ['src/ (120 files)', 'e2e/ (6 files)', 'package.json'],
+    recent_commits: ['feat: first notes'],
+    skipped_sensitive: 1,
+    needs_e2e_harness: real === 0,
+  };
+}
+
 export async function generateProjectPlan(
   request: GenerateProjectPlanRequest,
   workspaceRoot?: string,
@@ -2361,13 +2425,20 @@ export async function generateProjectPlan(
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  const imported = Boolean(request.import_root);
+  const titles = [
+    ...(imported && !/real-e2e/.test(request.import_root ?? '')
+      ? ['Build an end-to-end test that drives the real app']
+      : []),
+    ...(workflows.length > 0 ? workflows : ['Core workflow']),
+  ];
   const dag: TicketDag = {
     project_id: projectId,
     project_name: request.project_name,
     domain_profile: 'ui_ux_app',
     architectural_layers: ['Core Engine', 'Document Services', 'UI / Viewport'],
     output_layers: ['UI / Viewport'],
-    tickets: (workflows.length > 0 ? workflows : ['Core workflow']).map((wf, idx) => ({
+    tickets: titles.map((wf, idx) => ({
       id: `T0${idx + 1}`,
       title: wf,
       description: `Vertical slice for ${wf} under constraints: ${request.constraints}.`,
@@ -2389,9 +2460,7 @@ export async function generateProjectPlan(
         id: 'm1-core',
         version: 'v0.1.0',
         label: 'Initial Release',
-        required_tickets: (workflows.length > 0 ? workflows : ['Core workflow']).map(
-          (_, idx) => `T0${idx + 1}`,
-        ),
+        required_tickets: titles.map((_, idx) => `T0${idx + 1}`),
         vision_e2e_passed: false,
         stable_git_tag: null,
         standup_review_artifact: null,
@@ -2404,9 +2473,15 @@ export async function generateProjectPlan(
     summary: `Generated PRD and ${dag.tickets.length} vertical slice(s) on ${request.planning_model}.`,
     prd_markdown: `# PRD — ${request.project_name}\n\n## Overview\n${request.target_user}\n\n## Workflows\n${workflows.map((w) => `- ${w}`).join('\n')}\n`,
     dag,
-    qa_required_commands: ['npm test'],
+    qa_required_commands: imported
+      ? ['npm run build', 'npm run lint', 'npm test', 'npm run test:e2e']
+      : ['npm test'],
     launch_config: null,
-    stack: /electron/i.test(request.constraints) ? 'Electron' : 'Rust with Tauri',
+    stack: imported
+      ? 'TypeScript, React, Vite (existing)'
+      : /electron/i.test(request.constraints)
+        ? 'Electron'
+        : 'Rust with Tauri',
     stack_justification: 'A single self-contained executable.',
     budget: record.config.budget?.enabled === false ? null : previewProposal(),
     proposals: previewScenario() === 'suggestions' ? previewProposals() : { checks: [], questions: [] },

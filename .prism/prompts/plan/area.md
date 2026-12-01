@@ -32,6 +32,10 @@ intent_and_context:
   - Test naming: {{conv.test_naming}}
   - Shared entry points: {{conv.entry_points}}
   - Shared hot-spot files (slices touching one are ordered by dependency): {{conv.shared_files}}
+{{#if import}}
+- This is an EXISTING project and the plan holds only the requested changes. Slices extend the code that is there: `owned_paths` name the existing files and folders they change (see the tree below) or the new files next to them; never recreate or restructure what exists, and add no skeleton slice. What the scan found:
+{{import_dossier}}
+{{/if}}
 - Specification:
 {{spec}}
 {{#if spec_truncated}}
@@ -54,10 +58,16 @@ task:
 {{scaffold_guide}}
 {{/if}}
 {{#if is_first}}
+{{#if import}}
+{{#if import_needs_harness}}
+- This is the FIRST capability area: it builds the end-to-end harness the project lacks (`"kind": "vertical"`): one thin slice that sets up the end-to-end test framework and one test that starts the real app and drives an existing flow through it, never a stand-in or a mocked backend. Nothing more.
+{{/if}}
+{{else}}
 {{#if scaffold_id}}
 - This is the FIRST capability area: its first slice (or first few) is the skeleton (`"kind": "skeleton"`). The scaffold already created the structure, so the skeleton slices ADAPT and EXTEND it: wire what the project needs into its harnesses and registration points, add the first real behaviour end to end. They never recreate manifests, configs or folders the scaffold made.
 {{else}}
 - This is the FIRST capability area: its first slice (or first few) is the skeleton (`"kind": "skeleton"`) — the module/crate layout, the shell, one registration point for every capability area listed above, and both test harnesses (an isolated component harness and the end-to-end harness the gate commands run). Nothing more. For a small project the skeleton is the thinnest end-to-end path.
+{{/if}}
 {{/if}}
 {{/if}}
 - The number of slices comes from the scope of this capability area and nothing else: one slice if the area is one capability, more only when it holds more.

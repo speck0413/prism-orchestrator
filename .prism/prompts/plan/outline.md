@@ -17,16 +17,19 @@ intent_and_context:
 {{#if discovery}}
   - Discovery notes: {{discovery}}
 {{/if}}
+{{#if import}}
+{{> plan/import-spec}}
+{{/if}}
 
 task:
-1. Choose the technology stack from the request, its constraints and your role's rules. If the user named a language, runtime or tool, use it. Justify the choice in two to four sentences and name the alternative you considered.
+1. {{#if import}}The stack is the existing project's (see the dossier): name it and say so in `stack_justification`.{{else}}Choose the technology stack from the request, its constraints and your role's rules. If the user named a language, runtime or tool, use it. Justify the choice in two to four sentences and name the alternative you considered.{{/if}}
 2. Write `project_summary` and the specification in Markdown: purpose, users, every capability the user asked for, constraints and non-goals, the architecture in a few paragraphs, a "Stack" section (stack, justification, alternative considered) and a "Conventions" section repeating the `conventions` below.
-3. {{#if has_scaffolds}}Pick a scaffold: PRISM generates a ready project from it before any slice runs. Set `scaffold.id` to the id of the best fit for the stack, project type and size, or to `none` with a one-sentence `scaffold.reason` when none fits; give the `parameters` it declares (PRISM fills in `project_name` and `areas` when you leave them out). A chosen scaffold's conventions, gate, setup, prerequisite, ignore and launch values are already the plan's defaults: add to them, and for anything you set differently justify it under `scaffold.overrides`.{{else}}No scaffolds are installed: set `scaffold.id` to `none`.{{/if}} Available scaffolds:
+3. {{#if import}}Set `scaffold.id` to `none` with the reason "existing project".{{else}}{{#if has_scaffolds}}Pick a scaffold: PRISM generates a ready project from it before any slice runs. Set `scaffold.id` to the id of the best fit for the stack, project type and size, or to `none` with a one-sentence `scaffold.reason` when none fits; give the `parameters` it declares (PRISM fills in `project_name` and `areas` when you leave them out). A chosen scaffold's conventions, gate, setup, prerequisite, ignore and launch values are already the plan's defaults: add to them, and for anything you set differently justify it under `scaffold.overrides`.{{else}}No scaffolds are installed: set `scaffold.id` to `none`.{{/if}}{{/if}} Available scaffolds:
 {{#each scaffolds}}
    - `{{id}}` {{name}}: {{description}} (languages: {{languages}}; project types: {{project_types}}; size: {{size}}). Parameters: {{parameters}}
 {{/each}}
    Then give the commands for the stack YOU chose (with a scaffold, only what it lacks):
-   - `gate_commands`: the checks PRISM runs before any slice is merged. Include the build or static check and the command that runs the end-to-end tests.
+   - `gate_commands`: the checks PRISM runs before any slice is merged. Include the build or static check and the command that runs the end-to-end tests.{{#if import}} For an existing project PRISM uses the detected gate shown in the dossier.{{/if}}
    - `setup_commands`: what prepares a fresh checkout (install project dependencies, generate code); PRISM runs them in every new worktree and the milestone checkout.
    - `prerequisites`: tools that must already be installed (compilers, runtimes, system libraries). For each: a `name`, a `check` command that exits 0 when present, and `install_hint`, one plain sentence a non-developer can follow.
    - `ignore_patterns`: `.gitignore` patterns for everything the stack generates (build output, dependency folders, caches, bytecode). One per entry; no PRISM folders or source files.
@@ -37,7 +40,11 @@ task:
 7. Outline the capability areas ("epics"). Their number comes from the size of the project and nothing else: a script that does one thing is ONE epic; do not pad a small project or squeeze a large one.
    - Each epic has a one-paragraph `scope`, its `milestone_id` and `depends_on` (the minimum).
    - Size an epic to become roughly 3 to 8 slices; a bigger area is several epics.
+{{#if import}}
+   - Only the requested changes become epics, on top of the existing code: no skeleton and no epic for what already exists.{{#if import_needs_harness}} The FIRST epic builds the real-app end-to-end harness (see the dossier); every other epic depends on it.{{/if}} Epics that touch different parts of the project can run in parallel.
+{{else}}
    - The FIRST epic is the skeleton: with a scaffold, adapt and extend the generated project (wire its harnesses, add the first real behaviour), never recreate its boilerplate; without one, the module/crate layout, the shell, one registration point for every other epic (so none of them edits the shell) and the test harnesses (component and end-to-end). Every other epic builds on it and, where possible, on nothing else, so they can run in parallel; integration of finished components comes in batches, not after each component.
+{{/if}}
 8. Group the epics into milestones: demoable increments of roughly 4 to 10 slices each; one milestone for a small project.
 9. Propose what the person will be asked, for them to confirm with one click each (they are not slices and not part of the specification yet):
    - `verification_checks`: 3 to 5 plain-language checks, each something a person can try in the finished product and see pass or fail, with a number or an observable result ("Merge two files and the result has every page in the order chosen"). No vague words, no technical terms. Add `why`: one short line.

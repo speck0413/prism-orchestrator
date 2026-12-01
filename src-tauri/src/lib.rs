@@ -139,6 +139,10 @@ pub struct CreateProjectRequest {
     /// The checks, edge-case decisions and clarifications the person confirmed in the wizard.
     #[serde(default)]
     pub spec_record: Option<prism_core::decisions::SpecRecord>,
+    /// The project folder already exists and is being imported: it keeps its files, its
+    /// specification goes where nothing is, and the project dossier is written next to the plan.
+    #[serde(default)]
+    pub import: bool,
 }
 
 /// The wizard's brief (see [`prism_core::plan_gen::PlanRequest`]).
@@ -476,6 +480,15 @@ pub fn initialize_project_workspace_with_template(
     req.dag.validate().map_err(|e| e.to_string())?;
 
     let root = PathBuf::from(req.workspace_root.trim());
+    // An import reads the folder as it is before PRISM writes anything into it.
+    let dossier = if req.import {
+        prism_core::import::check_importable(&root, false)?;
+        prism_core::import::check_clean_tree(&root)?;
+        Some(prism_core::import::scan(&root)?)
+    } else {
+        None
+    };
+    let had_git = dossier.is_some() && root.join(".git").exists();
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
 
     // Start from the template workspace's configuration (endpoints, context limits, UI), then
@@ -510,6 +523,9 @@ pub fn initialize_project_workspace_with_template(
         req.qa_required_commands.as_deref().unwrap_or(&[]),
     );
 
+    if dossier.is_some() {
+        cfg.planning.spec_path = prism_core::import::spec_path(&root);
+    }
     let chosen_workflow = match req
         .workflow
         .as_deref()
@@ -546,6 +562,10 @@ pub fn initialize_project_workspace_with_template(
         },
     )
     .map_err(|e| e.to_string())?;
+    if let Some(dossier) = &dossier {
+        prism_core::import::write_dossier(&root, dossier)?;
+        prism_core::import::ensure_prism_ignores(&root);
+    }
     if let Some((template, values, gate)) = &chosen_workflow {
         prism_core::workflow::record_applied(&root, &template.spec.id, gate, values)
             .map_err(|e| e.to_string())?;
@@ -557,6 +577,10 @@ pub fn initialize_project_workspace_with_template(
     // The person's own choice in the wizard (Approve cap, an edited amount, or Unlimited).
     if let Some(cap) = req.run_cap_usd {
         prism_core::budget::set_cap(&root, cap)?;
+    }
+    // An existing repository gets one commit of PRISM's files: tickets branch from it.
+    if had_git {
+        prism_core::import::commit_prism_files(&root, &cfg.planning.spec_path)?;
     }
 
     build_workspace_snapshot(&root, None, LaunchMode::Stable, vec![])
@@ -1030,6 +1054,7 @@ pub fn dispatch_workspace_planning_chat(
     prompt: &str,
     queued_items: &[QueuedFeedbackItem],
     context_kind: Option<&str>,
+    import_dir: Option<&Path>,
 ) -> Result<PlanningChatResponse, String> {
     let cfg = load_full_prism_config(workspace_root)?;
     let dag_path = workspace_root.join(".prism").join("tickets-dag.json");
@@ -1049,29 +1074,47 @@ pub fn dispatch_workspace_planning_chat(
     // Prompt text comes from the workspace's files (`plan/chat.md` and the role instructions).
     let spec_content =
         prism_core::prompts::read_agent_spec(workspace_root, spec_rel).unwrap_or_default();
-    let full_prompt = prism_core::prompts::render(
-        workspace_root,
-        "plan/chat",
-        &prism_core::prompts::Data::new()
-            .set("context", context_kind.unwrap_or("kanban_feedback"))
-            .set("domain_profile", domain_profile.clone())
-            .set("model", planning_model.clone())
-            .set("request", prompt.trim())
-            .rows(
-                "feedback",
-                queued_items
-                    .iter()
-                    .map(|item| {
-                        prism_core::prompts::row([
-                            ("ticket", item.ticket_id.clone()),
-                            ("source", item.source.clone()),
-                            ("message", item.message.clone()),
-                        ])
-                    })
-                    .collect(),
-            )
-            .set("agent_spec", spec_content.trim()),
-    );
+    // Importing a project: the discovery reads the dossier of the folder first and asks only what
+    // the documentation does not answer.
+    let dossier = match import_dir {
+        Some(dir) => Some(prism_core::import::scan(dir)?),
+        None => None,
+    };
+    let full_prompt = match &dossier {
+        Some(dossier) => prism_core::prompts::render(
+            workspace_root,
+            "plan/import-discovery",
+            &prism_core::prompts::Data::new()
+                .set("domain_profile", domain_profile.clone())
+                .set("model", planning_model.clone())
+                .set("request", prompt.trim())
+                .set("agent_spec", spec_content.trim())
+                .set("import_dossier", dossier.markdown(workspace_root, 3_000, 8)),
+        ),
+        None => prism_core::prompts::render(
+            workspace_root,
+            "plan/chat",
+            &prism_core::prompts::Data::new()
+                .set("context", context_kind.unwrap_or("kanban_feedback"))
+                .set("domain_profile", domain_profile.clone())
+                .set("model", planning_model.clone())
+                .set("request", prompt.trim())
+                .rows(
+                    "feedback",
+                    queued_items
+                        .iter()
+                        .map(|item| {
+                            prism_core::prompts::row([
+                                ("ticket", item.ticket_id.clone()),
+                                ("source", item.source.clone()),
+                                ("message", item.message.clone()),
+                            ])
+                        })
+                        .collect(),
+                )
+                .set("agent_spec", spec_content.trim()),
+        ),
+    };
 
     let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
     let adapter = registry
@@ -2450,6 +2493,19 @@ fn decide_budget_request(
     Ok(prism_core::budget::view(&root))
 }
 
+/// What PRISM found in a folder the person wants to import (nothing is written).
+#[tauri::command]
+async fn scan_import_folder(path: String) -> Result<prism_core::import::Dossier, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(path.trim());
+        prism_core::import::check_importable(&root, false)?;
+        prism_core::import::check_clean_tree(&root)?;
+        prism_core::import::scan(&root)
+    })
+    .await
+    .map_err(|e| format!("scanning the folder failed: {e}"))?
+}
+
 #[tauri::command]
 async fn generate_project_plan(
     app: tauri::AppHandle,
@@ -2494,6 +2550,7 @@ async fn dispatch_planning_chat(
     ticket_ids: Option<Vec<String>>,
     context_kind: Option<String>,
     workspace_root: Option<String>,
+    import_dir: Option<String>,
 ) -> Result<PlanningChatResponse, String> {
     let root = state.resolve_root(workspace_root)?;
     let is_wizard_context = matches!(
@@ -2527,8 +2584,15 @@ async fn dispatch_planning_chat(
     let bg_prompt = prompt.clone();
     let bg_queue = queued_to_send.clone();
     let bg_ctx = context_kind.clone();
+    let bg_import = import_dir.map(PathBuf::from);
     let mut response = tauri::async_runtime::spawn_blocking(move || {
-        dispatch_workspace_planning_chat(&bg_root, &bg_prompt, &bg_queue, bg_ctx.as_deref())
+        dispatch_workspace_planning_chat(
+            &bg_root,
+            &bg_prompt,
+            &bg_queue,
+            bg_ctx.as_deref(),
+            bg_import.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("planning chat task failed: {e}"))??;
@@ -3222,6 +3286,7 @@ pub fn run() {
             get_workspace_activity,
             get_run_state,
             dispatch_planning_chat,
+            scan_import_folder,
             update_standup_review_config,
             generate_standup_review
         ])
@@ -3465,6 +3530,7 @@ mod tests {
             budget: None,
             run_cap_usd: None,
             spec_record: None,
+            import: false,
             dag: TicketDag {
                 project_id: id.into(),
                 project_name: name.into(),
@@ -3767,6 +3833,7 @@ mod phase3_tests {
             budget: None,
             run_cap_usd: None,
             spec_record: None,
+            import: false,
             dag: TicketDag {
                 project_id: "p3".into(),
                 project_name: "Phase 3".into(),
@@ -3874,6 +3941,35 @@ mod phase3_tests {
         for dir in [template, ws, ws2] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn an_imported_folder_keeps_its_files_gains_the_dossier_and_is_not_imported_twice() {
+        let ws = temp_workspace("import-create");
+        std::fs::write(
+            ws.join("package.json"),
+            r#"{"name":"x","scripts":{"build":"vite build"}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(ws.join("docs")).unwrap();
+        std::fs::write(ws.join("docs/PRD.md"), "# mine\n").unwrap();
+        std::fs::write(ws.join(".env"), "TOKEN=abcdefghijklmnop1234\n").unwrap();
+        std::fs::write(ws.join(".gitignore"), "node_modules/\n").unwrap();
+        let mut req = request(&ws, "claude");
+        req.import = true;
+        initialize_project_workspace(&req).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws.join("docs/PRD.md")).unwrap(),
+            "# mine\n"
+        );
+        assert!(ws.join("docs/PRISM-SPEC.md").is_file());
+        let dossier = std::fs::read_to_string(ws.join(".prism/import/dossier.md")).unwrap();
+        assert!(dossier.contains("npm run build") && !dossier.contains("abcdefghijklmnop"));
+        let ignore = std::fs::read_to_string(ws.join(".gitignore")).unwrap();
+        assert!(ignore.contains("node_modules/") && ignore.contains(".prism/worktrees/"));
+        let again = initialize_project_workspace(&req).unwrap_err();
+        assert!(again.contains("already a PRISM project"), "{again}");
+        let _ = std::fs::remove_dir_all(ws);
     }
 
     #[test]

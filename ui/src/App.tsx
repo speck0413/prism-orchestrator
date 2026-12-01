@@ -156,6 +156,8 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [homeHubOpen, setHomeHubOpen] = useState<boolean>(false);
   const [wizardOpen, setWizardOpen] = useState<boolean>(false);
+  /** The wizard brings an existing folder into PRISM instead of starting a new project. */
+  const [wizardImport, setWizardImport] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [reviewMilestone, setReviewMilestone] = useState<ReleaseMilestone | null>(
@@ -584,12 +586,14 @@ export const App: React.FC = () => {
       prompt: string,
       ticketIds?: string[],
       contextKind?: string,
+      importDir?: string,
     ): Promise<PlanningChatResponse | null> => {
       const res = await dispatchPlanningChat(
         prompt,
         ticketIds,
         contextKind,
         snapshot?.workspace_root,
+        importDir,
       );
       setLastPlanningResponse(res);
       setSnapshot((prev) =>
@@ -956,7 +960,14 @@ export const App: React.FC = () => {
                 <HomeHubView
                   tokens={tokens}
                   workspaces={allWorkspaces}
-                  onOpenWizard={() => setWizardOpen(true)}
+                  onOpenWizard={() => {
+                    setWizardImport(false);
+                    setWizardOpen(true);
+                  }}
+                  onOpenImport={() => {
+                    setWizardImport(true);
+                    setWizardOpen(true);
+                  }}
                   onOpenWorkspace={(root) => void handleSwitchWorkspace(root)}
                   onCloseHome={() => setHomeHubOpen(false)}
                 />
@@ -964,7 +975,10 @@ export const App: React.FC = () => {
                 <EmptyWorkspaceState
                   tokens={tokens}
                   folder={missingFolder}
-                  onStartProject={() => setWizardOpen(true)}
+                  onStartProject={() => {
+                    setWizardImport(false);
+                    setWizardOpen(true);
+                  }}
                   onOpenFolder={() => setHomeHubOpen(true)}
                 />
               ) : (
@@ -1144,7 +1158,10 @@ export const App: React.FC = () => {
             setSettingsOpen(false);
             setHomeHubOpen(true);
           }}
-          onOpenWizard={() => setWizardOpen(true)}
+          onOpenWizard={() => {
+            setWizardImport(false);
+            setWizardOpen(true);
+          }}
           onOpenSettings={() => {
             setHomeHubOpen(false);
             setSettingsOpen(true);
@@ -1160,6 +1177,7 @@ export const App: React.FC = () => {
         {/* Unified New Project Setup Wizard Modal */}
         <SetupWizardModal
           open={wizardOpen}
+          importMode={wizardImport}
           tokens={tokens}
           initialConfig={fullConfig}
           effectiveModels={
