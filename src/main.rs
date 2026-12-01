@@ -43,8 +43,51 @@ mod signals {
     }
 }
 
+/// Windows: Ctrl-C / Ctrl-Break / console close via `SetConsoleCtrlHandler` (declared directly,
+/// no extra crate). Children are not in separate process groups here; they are killed as process
+/// trees with `taskkill` by `terminate_all_children` (best-effort).
+#[cfg(windows)]
+mod signals {
+    use super::INTERRUPTED_EXIT_CODE;
+    use std::time::Duration;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn on_ctrl(_event: u32) -> i32 {
+        if prism_core::shutdown_requested() {
+            std::process::exit(INTERRUPTED_EXIT_CODE as i32);
+        }
+        prism_core::request_shutdown();
+        1 // handled: do not run the default handler (which would end the process at once)
+    }
+
+    pub fn install() {
+        // SAFETY: registers a handler that only stores an atomic or exits.
+        unsafe {
+            SetConsoleCtrlHandler(Some(on_ctrl), 1);
+        }
+        std::thread::spawn(|| loop {
+            if prism_core::shutdown_requested() {
+                eprintln!("prism: interrupted; terminating child agent processes...");
+                let killed = prism_core::terminate_all_children();
+                eprintln!("prism: terminated {killed} child process(es).");
+                std::thread::sleep(Duration::from_secs(5));
+                prism_core::terminate_all_children();
+                std::process::exit(INTERRUPTED_EXIT_CODE as i32);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        });
+    }
+}
+
 fn main() -> ExitCode {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     signals::install();
 
     let cwd = match std::env::current_dir() {

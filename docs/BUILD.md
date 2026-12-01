@@ -53,6 +53,10 @@ npm run build && cargo run --release --bin prism-desktop
 WEBKIT_DISABLE_DMABUF_RENDERER=0 cargo run --release --bin prism-desktop
 ```
 
+## Releases
+
+Release binaries for Linux, Windows and macOS (Apple silicon) are built by GitHub Actions; see [RELEASING.md](RELEASING.md). The desktop bundler needs the icons in `src-tauri/icons/` (`.ico` for Windows, `.icns` for macOS); regenerate them from a 1024px PNG with `cargo tauri icon`.
+
 ## 4. Verification & Test Suite
 
 ```bash

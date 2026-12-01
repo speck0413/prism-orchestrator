@@ -123,11 +123,30 @@ pub fn terminate_all_children() -> usize {
             send_signal_to_pgid(pgid, libc::SIGKILL);
         }
     }
+    #[cfg(windows)]
+    {
+        // Windows has no process groups here: kill each registered child's process tree.
+        for &pid in &groups {
+            kill_process_tree_windows(pid);
+        }
+    }
     groups.len()
 }
 
-/// True if a process with this PID currently exists (Unix). On other platforms a PID is assumed
-/// alive unless it is `0`.
+/// Best-effort kill of a process and its descendants with the system `taskkill` (no extra
+/// crates). Windows only; child cleanup there is best-effort (no job objects).
+#[cfg(windows)]
+pub(crate) fn kill_process_tree_windows(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// True if a process with this PID currently exists (Unix `kill(pid, 0)`, Windows `tasklist`). On other
+/// platforms a PID is assumed alive unless it is `0`.
 pub fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -143,7 +162,21 @@ pub fn pid_is_alive(pid: u32) -> bool {
         }
         std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // `tasklist` prints the matching row (containing the PID) or an "INFO: No tasks" line.
+        // If it cannot be run, assume the process is alive (the safe answer for a run lock).
+        match Command::new("tasklist")
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")),
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         true
     }
@@ -215,6 +248,7 @@ pub fn run_command_isolated(
     .stderr(Stdio::piped());
 
     let (mut child, _registration) = spawn_registered(cmd)?;
+    #[cfg(any(unix, windows))]
     let pid = child.id();
 
     // Feed stdin from its own thread so a child that writes a lot before reading cannot deadlock us.
@@ -266,6 +300,8 @@ pub fn run_command_isolated(
                 if shutting_down || over_time {
                     #[cfg(unix)]
                     terminate_process_group(pid);
+                    #[cfg(windows)]
+                    kill_process_tree_windows(pid);
                     let _ = child.kill();
                     let _ = child.wait();
                     break (None, over_time && !shutting_down, shutting_down);

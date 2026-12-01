@@ -571,7 +571,29 @@ fn send_terminate(pid: u32) -> Result<(), RunnerError> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// Windows cannot deliver a graceful signal to another console process without extra crates, so
+/// the run is stopped forcibly with `taskkill /T /F`; the run lock it leaves behind is recovered
+/// on the next start because the PID is no longer alive.
+#[cfg(windows)]
+fn send_terminate(pid: u32) -> Result<(), RunnerError> {
+    let status = std::process::Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(RunnerError::TicketAction(format!(
+            "could not stop process {pid}: taskkill exited with {s}"
+        ))),
+        Err(e) => Err(RunnerError::TicketAction(format!(
+            "could not stop process {pid}: {e}"
+        ))),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn send_terminate(pid: u32) -> Result<(), RunnerError> {
     Err(RunnerError::TicketAction(format!(
         "stopping process {pid} from another process is not supported on this platform"
