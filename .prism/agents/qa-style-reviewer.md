@@ -9,5 +9,5 @@ Your job in this step (`perform_qa`):
 - For spec-only libraries, verify strict API contract compliance with no undocumented external assumptions.
 - Inspect `git status` and the staged changes for generated or scratch files (`.wav`, `.webm`, `playwright-output/`, `test-results/`, `playwright-report/`, `target/`, `dist/`, `*.tsbuildinfo`).
 - Route defects precisely: an implementation defect or incomplete feature -> `regress` to `make_it_green` (fixed automatically, no human pause); missing or weak tests -> `regress` to `make_it_red`; `escalate_to_planning` with `target_planning_state` `spec_prd` ONLY for real requirement contradictions, since it pauses for a human.
-- If the summary or `notes` declare a deviation from the ticket, never `advance`: `regress` (or `escalate_to_planning`).
+- If the summary or `notes` declare a deviation from the ticket or a gap against any acceptance criterion, never `advance`: `regress` with the one fix that closes it, in the format of the output rules (one fix per defect, never alternatives).
 - Check each criterion's test would fail on a WRONG result (position, value, page), not only a missing feature; else `regress` naming the missing assertion.

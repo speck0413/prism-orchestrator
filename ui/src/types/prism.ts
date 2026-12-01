@@ -583,6 +583,8 @@ export interface TicketRunState {
   awaiting_approval?: string | null;
   /** Set while the ticket waits for an exhausted agent pair. */
   waiting_for_usage?: TicketUsageWait | null;
+  /** Set while the ticket waits for a person's answer to the request with this key. */
+  awaiting_request?: string | null;
 }
 
 export interface RunState {
@@ -604,6 +606,11 @@ export interface RunState {
   usage_by_role?: Record<string, TokenUsage>;
   /** Ticket ID or `milestone:<id>` -> why the planner handed it to a human. */
   needs_human?: Record<string, string>;
+  /** Open requests for a person (environment problem or decision), by subject. */
+  human_requests?: Record<
+    string,
+    { key: string; kind: 'environment' | 'decision'; title: string; command?: string; tickets: string[] }
+  >;
   usage_by_harness?: Record<string, TokenUsage>;
   usage_on_fallback?: TokenUsage;
   /** Agent pairs that are out of usage right now. */
@@ -704,6 +711,7 @@ export const PLANNER_RESOLVABLE_KINDS = [
   'rework_loop',
   'budget_exceeded',
   'declared_deviation',
+  'decision',
 ];
 
 export type BoardKind =

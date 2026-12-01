@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// `gate` passes where `FIXED` exists; `ticket-only` fails only where `broken.flag` exists.
+/// `gate` passes where `FIXED` exists (the setup command `bash scripts/provision.sh` creates it); `ticket-only` fails only where `broken.flag` exists.
 #[derive(Default)]
 struct Gate {
     runs: Mutex<Vec<(String, bool)>>,
@@ -43,6 +43,10 @@ impl CommandRunner for Gate {
     fn run_command(&self, command: &str, dir: &Path) -> CommandExecutionLog {
         let base = is_base_check(dir);
         self.runs.lock().unwrap().push((command.to_string(), base));
+        // The committed provisioning script a setup command runs.
+        if command == "bash scripts/provision.sh" {
+            fs::write(dir.join("FIXED"), "yes").unwrap();
+        }
         let ok = match command {
             "gate" => dir.join("FIXED").exists(),
             "ticket-only" => !dir.join("broken.flag").exists(),
@@ -84,7 +88,7 @@ fn a_gate_that_fails_on_the_integration_branch_too_parks_every_ticket_raises_one
     let repo = init_workspace(
         "bb-required",
         &Cfg {
-            runner: "max_replans_per_subject = 2",
+            runner: "max_replans_per_subject = 2\nmax_human_wait_secs = 0",
             states: &states,
             ..Cfg::default()
         },
@@ -92,26 +96,23 @@ fn a_gate_that_fails_on_the_integration_branch_too_parks_every_ticket_raises_one
         &[("A", &[]), ("B", &[])],
         Some("m1"),
     );
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    fs::write(repo.join("scripts/provision.sh"), "#!/bin/sh\ntrue\n").unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-q", "-m", "provisioning script"]);
     let subjects: Arc<Mutex<Vec<String>>> = Arc::default();
     let planner_prompts: Arc<Mutex<Vec<String>>> = Arc::default();
     let (subjects_c, prompts_c) = (Arc::clone(&subjects), Arc::clone(&planner_prompts));
     let harness = FakeHarness::new(
         "opencode",
         Box::new(move |inv, _| {
-            let (t, s) = (
-                env_val(inv, "PRISM_TICKET_ID"),
-                env_val(inv, "PRISM_STATE_ID"),
-            );
+            let s = env_val(inv, "PRISM_STATE_ID");
             if s == "planner" {
                 subjects_c
                     .lock()
                     .unwrap()
                     .push(env_val(inv, "PRISM_PLANNER_SUBJECT"));
                 prompts_c.lock().unwrap().push(inv.prompt.clone());
-            }
-            // The fix ticket provisions what the gate needs.
-            if t.starts_with("FIX") && s == "implement" {
-                fs::write(inv.working_dir.join("FIXED"), "yes").unwrap();
             }
             advance("ok")
         }),
@@ -122,13 +123,7 @@ fn a_gate_that_fails_on_the_integration_branch_too_parks_every_ticket_raises_one
         }
         fenced(serde_json::json!({
             "rationale": "the base needs the missing models",
-            "actions": [{"action": "add_tickets", "milestone_id": "m1", "tickets": [{
-                "id": "FIX1", "title": "Provision the OCR models",
-                "description": "Make `gate` pass on the integration branch",
-                "acceptance_criteria": ["`gate` passes on the integration branch"],
-                "owned_paths": ["scripts/"], "depends_on": [],
-                "layers_impacted": ["Core", "CLI"]
-            }]}]
+            "actions": [{"action": "setup_commands_add", "commands": ["bash scripts/provision.sh"]}]
         }))
     }));
     let gate = Gate::default();
@@ -161,9 +156,12 @@ fn a_gate_that_fails_on_the_integration_branch_too_parks_every_ticket_raises_one
         "both tickets are named: {prompt}"
     );
     assert!(
-        prompt.contains("NEW FIX TICKET") && prompt.contains("not a resume")
-            || prompt.contains("Do not `resume`"),
-        "the planner is told what such a subject needs: {prompt}"
+        prompt.contains("ONE pass") && prompt.contains("`setup_commands_add`"),
+        "the planner is told it has one pass and what it may do: {prompt}"
+    );
+    assert!(
+        !prompt.contains("`add_tickets`: fix tickets"),
+        "no ticket-editing actions are offered for an environment subject: {prompt}"
     );
     // The tickets were never charged for it.
     for id in ["A", "B"] {
@@ -236,7 +234,10 @@ fn a_gate_that_fails_only_in_the_ticket_is_the_tickets_failure() {
 fn a_merge_gate_that_fails_on_the_integration_branch_too_does_not_count_against_the_slice() {
     let repo = init_workspace(
         "bb-merge-gate",
-        &Cfg::default(),
+        &Cfg {
+            runner: "max_human_wait_secs = 0",
+            ..Cfg::default()
+        },
         "implement",
         &[("A", &[])],
         None,
@@ -255,12 +256,102 @@ fn a_merge_gate_that_fails_on_the_integration_branch_too_does_not_count_against_
     let a = &done.tickets["A"];
     assert_eq!(a.merge_gate_failures, 0, "not counted");
     assert!(a.escalation.is_none());
-    assert_eq!(a.waiting_for_base.as_deref(), Some("gate"));
-    assert_eq!(a.status, TicketStatus::InProgress);
+    // The planner's one pass produced no environment fix (the fake answers without a plan), so
+    // the ticket waits for a person: awaiting_human, on one request about `gate`.
+    assert_eq!(a.status, TicketStatus::AwaitingHuman);
+    assert_eq!(a.awaiting_request.as_deref(), Some("base:gate"));
     assert!(done.base_broken.contains_key("gate"));
-    // Nothing else can move: the run stops as blocked, and says so in the status text.
+    assert!(done.human_requests["base:gate"]
+        .tickets
+        .contains(&"A".to_string()));
+    // Nothing else can move: the run stops as blocked.
     assert_ne!(done.status, RunStatus::Completed);
-    let status = prism_core::run_control::run_control_status(&repo).unwrap();
-    assert_eq!(status.waiting_for_base, vec!["A".to_string()]);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+/// A base broken by CODE: one planner pass may add a fix ticket owning the broken files.
+fn code_broken_run(tag: &str, owned: &str) -> (prism_core::RunState, std::path::PathBuf, usize) {
+    let states = qa_gate("gate");
+    let repo = init_workspace(
+        tag,
+        &Cfg {
+            runner: "max_replans_per_subject = 3\nmax_human_wait_secs = 0",
+            states: &states,
+            ..Cfg::default()
+        },
+        "implement",
+        &[("A", &[]), ("B", &[])],
+        Some("m1"),
+    );
+    let passes: Arc<Mutex<usize>> = Arc::default();
+    let passes_c = Arc::clone(&passes);
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(move |inv, _| {
+            let t = env_val(inv, "PRISM_TICKET_ID");
+            let s = env_val(inv, "PRISM_STATE_ID");
+            if s == "planner" {
+                *passes_c.lock().unwrap() += 1;
+            }
+            if t.starts_with("FIX") && s == "implement" {
+                fs::write(inv.working_dir.join("FIXED"), "yes").unwrap();
+            }
+            advance("ok")
+        }),
+    )
+    .with_stdout_prefix(Box::new({
+        let owned = owned.to_string();
+        move |inv| {
+            if env_val(inv, "PRISM_STATE_ID") != "planner" {
+                return String::new();
+            }
+            fenced(serde_json::json!({
+                "rationale": "the integration branch does not compile",
+                "actions": [{"action": "add_tickets", "milestone_id": "m1", "tickets": [{
+                    "id": "FIX1", "title": "Fix the broken integration branch",
+                    "description": "Make `gate` pass on the integration branch",
+                    "acceptance_criteria": ["`gate` passes on the integration branch"],
+                    "owned_paths": [owned], "depends_on": [],
+                    "layers_impacted": ["Core", "CLI"]
+                }]}]
+            }))
+        }
+    }));
+    let done = run_orchestrator(&repo, &opts(2), &harness, &Gate::default()).unwrap();
+    let n = *passes.lock().unwrap();
+    (done, repo, n)
+}
+
+#[test]
+fn a_base_broken_by_code_gets_one_pass_that_adds_a_fix_ticket_and_the_parked_tickets_are_released()
+{
+    let (done, repo, passes) = code_broken_run("bb-code-fix", "src/");
+    assert_eq!(passes, 1);
+    assert_eq!(
+        done.status,
+        RunStatus::Completed,
+        "{:#?}",
+        done.events.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+    assert!(done.human_requests.is_empty());
+    assert!(done
+        .tickets
+        .values()
+        .all(|t| t.status == TicketStatus::Verified));
+    assert!(done.tickets.contains_key("FIX1"));
+    assert!(read_board(&repo)
+        .unwrap()
+        .iter()
+        .all(|e| e.meta_str("outcome") != Some("human_request")));
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_fix_ticket_that_owns_tests_is_a_workaround_and_is_rejected_for_a_person() {
+    let (done, repo, passes) = code_broken_run("bb-code-tests", "src-tauri/tests/");
+    assert_eq!(passes, 1);
+    assert!(!done.tickets.contains_key("FIX1"));
+    assert_eq!(done.tickets["A"].status, TicketStatus::AwaitingHuman);
+    assert_eq!(done.human_requests.len(), 1);
     let _ = fs::remove_dir_all(&repo);
 }

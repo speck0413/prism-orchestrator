@@ -91,11 +91,11 @@ pub use runner::{
     record_planner_usage_on, request_pause_run, resolve_milestone_block, resolve_role_model,
     resolve_ticket_escalation, run_orchestrator, run_orchestrator_with_registry, run_state_path,
     save_run_state, submit_ticket, AgentUse, CommandExecutionLog, CommandRunner, ControlRequest,
-    EscalationRecord, GateDecision, MilestoneReplan, PrerequisiteStatus, RunEvent, RunLock,
-    RunState, RunStatus, RunnerError, RunnerOptions, SessionRecord, SessionUse, ShellCommandRunner,
-    TicketRunState, TicketUsageWait, UsageWait, EVENTS_LOG_REL_PATH, INBOX_REL_PATH,
-    MAX_EVENTS_IN_RUN_STATE, MAX_REPLANS_PER_SUBJECT, PLANNER_RESOLVABLE_KINDS, PROBE_ROLE,
-    RUN_LOCK_REL_PATH, RUN_STATE_REL_PATH,
+    EscalationRecord, GateDecision, HumanHint, HumanOption, HumanRequest, MilestoneReplan,
+    PrerequisiteStatus, RunEvent, RunLock, RunState, RunStatus, RunnerError, RunnerOptions,
+    SessionRecord, SessionUse, ShellCommandRunner, TicketRunState, TicketUsageWait, UsageWait,
+    EVENTS_LOG_REL_PATH, INBOX_REL_PATH, MAX_EVENTS_IN_RUN_STATE, MAX_REPLANS_PER_SUBJECT,
+    PLANNER_RESOLVABLE_KINDS, PROBE_ROLE, RUN_LOCK_REL_PATH, RUN_STATE_REL_PATH,
 };
 pub use standup::{
     build_tts_adapter, default_manifest_path, generate_milestone_review, load_demo_manifest,

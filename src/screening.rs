@@ -18,11 +18,21 @@ pub const KIND_DECLARED_DEVIATION: &str = "declared_deviation";
 /// Escalation kind of a problem with the machine; goes to a person, never to the planner.
 pub const KIND_ENVIRONMENT_BLOCKER: &str = "environment_blocker";
 
+/// Escalation kind of a blocker that needs a choice the ticket does not settle (a library, an
+/// approach): one planner pass at most, then a person.
+pub const KIND_DECISION: &str = "decision";
+
 /// The phrases of `deviation-markers.md`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Markers {
     pub deviation: Vec<String>,
     pub environment: Vec<String>,
+    /// Signatures of host failures in a gate's output (a file-watch limit, a crashed GPU
+    /// process): such a failure is the machine's, whatever the ticket changed.
+    pub host_error: Vec<String>,
+    /// Host faults only the machine's owner can fix (no disk space, no display): straight to a
+    /// person, no planner pass.
+    pub host_fatal: Vec<String>,
     pub negation: Vec<String>,
 }
 
@@ -54,6 +64,8 @@ impl Markers {
             match kind.trim() {
                 "deviation" => out.deviation.push(phrase),
                 "environment" => out.environment.push(phrase),
+                "host_error" => out.host_error.push(phrase),
+                "host_fatal" => out.host_fatal.push(phrase),
                 "negation" => out.negation.push(phrase),
                 _ => {}
             }
@@ -69,6 +81,16 @@ impl Markers {
     /// The first environment phrase in `text`.
     pub fn find_environment(&self, text: &str) -> Option<String> {
         self.find(&self.environment, text, false)
+    }
+
+    /// The first host-failure signature in a gate's output.
+    pub fn find_host_error(&self, text: &str) -> Option<String> {
+        self.find(&self.host_error, text, false)
+    }
+
+    /// The first owner-only host-fault signature in a gate's output.
+    pub fn find_host_fatal(&self, text: &str) -> Option<String> {
+        self.find(&self.host_fatal, text, false)
     }
 
     fn find(&self, phrases: &[String], text: &str, honour_negation: bool) -> Option<String> {
@@ -117,6 +139,8 @@ pub enum Screen {
         reason: String,
         from_advance: bool,
     },
+    /// A `blocked` of kind `decision`: a choice a person must make (the planner gets one pass).
+    Decision,
 }
 
 fn joined(first: &str, notes: Option<&str>) -> String {
@@ -153,6 +177,12 @@ pub fn screen(markers: &Markers, signal: &AgentSignal) -> Screen {
                     reason: reason.clone(),
                     from_advance: false,
                 };
+            }
+            if kind
+                .as_deref()
+                .is_some_and(|k| k.trim().eq_ignore_ascii_case("decision"))
+            {
+                return Screen::Decision;
             }
             match markers.find_environment(&joined(reason, signal.notes())) {
                 Some(marker) => Screen::Environment {
@@ -225,6 +255,42 @@ mod tests {
             ),
             Screen::Deviation { .. }
         ));
+    }
+
+    #[test]
+    fn an_advance_that_discloses_a_gap_is_not_approved_and_host_errors_and_decisions_are_found() {
+        let m = markers();
+        assert!(matches!(
+            screen(
+                &m,
+                &advance("done; the UI tests still use the IPC stand-in")
+            ),
+            Screen::Deviation { .. }
+        ));
+        assert_eq!(
+            screen(
+                &m,
+                &advance("no stand-in left: the e2e drives the real app")
+            ),
+            Screen::Pass
+        );
+        assert_eq!(
+            m.find_host_error("Error: EMFILE: too many open files, watch")
+                .as_deref(),
+            Some("emfile")
+        );
+        assert!(m
+            .find_host_error("GPU process exited unexpectedly: exit_code=5")
+            .is_some());
+        assert!(m
+            .find_host_error("assertion failed: left == right")
+            .is_none());
+        let decision = AgentSignal::Blocked {
+            reason: "1. a\n2. b".into(),
+            notes: None,
+            kind: Some("Decision".into()),
+        };
+        assert_eq!(screen(&m, &decision), Screen::Decision);
     }
 
     #[test]

@@ -34,7 +34,12 @@ ticket_id_already_exists.2: ticket id '{{id}}' already exists
 created_by_the_planner.2: Created by the planner for milestone {{milestone_id}}: {{title}}
 planner_added_to_milestone: Planner added {{new_ids}} to milestone {{milestone_id}}; its end-to-end check runs again once they are verified.
 the_plan_leaves_ticket: the plan leaves ticket '{{id}}' blocked: resume, amend or split it, or use escalate_human
-base_needs_fix: the plan does not fix the integration branch: `{{command}}` fails on it, so tickets cannot pass their gate whatever they change. Add a fix ticket with add_tickets (its acceptance criteria say when `{{command}}` passes on the integration branch), or use escalate_human. Do not resume the waiting tickets: they are not the problem.
+base_needs_fix: the plan does not fix the environment: `{{command}}` fails on the integration branch, so tickets cannot pass their gate whatever they change. Use `setup_commands_add` (each entry runs a committed script that provisions what is missing), `add_tickets` (a fix ticket owning the broken product files), or `escalate_human`. Nothing else is allowed here.
+environment_plan_restricted: this subject is an environment problem or a decision, not a ticket to rework: the only allowed actions are `setup_commands_add` (each entry runs a committed script that provisions what is missing), for a broken integration branch `add_tickets` (a fix ticket owning the broken product files), and `escalate_human` (with `options` and `recommended`). Do not resume, amend, split or add tickets, and do not instruct test edits or workarounds.
+setup_commands_add_empty: setup_commands_add has no commands
+setup_command_already_runs: `{{command}}` is already one of the plan's setup commands; it did not fix the problem, so use `escalate_human`
+planner_added_setup_commands: Planner added setup commands that now run in every worktree: {{commands}}
+setup_commands_added_note: PRISM added these setup commands to the project: {{commands}}. They run in every worktree before work starts; continue with the ticket as written. Do not edit tests outside your owned paths; if the gate still fails for a reason outside the ticket, emit `blocked` with kind `environment`.
 review_needs_fix: the plan does not address the reviewer's findings: add fix tickets with add_tickets (they are made prerequisites of the reviewed ticket automatically), amend the ticket or tickets whose acceptance criteria cannot be met as written, or use escalate_human. Do not resume the reviewed ticket: it is not blocked
 the_plan_does_not: the plan does not address milestone '{{id}}': add fix tickets to it with add_tickets, or use escalate_human
 the_resulting_ticket_dag: the resulting ticket DAG is invalid: {{e}}
@@ -49,3 +54,4 @@ prerequisite_for_done: ticket '{{ticket_id}}' is {{status}}; a finished ticket c
 prerequisite_cycle: prerequisite_for '{{ticket_id}}' would create a cycle: new ticket '{{new_id}}' already depends on it (directly or through other tickets)
 planner_made_prerequisite: Planner made {{new_ids}} prerequisites of {{ticket_id}}: it is not dispatched until they are verified.
 prerequisites_not_wired: WARNING: this plan added {{new_ids}} but {{ticket_id}} does not wait for them, so it is dispatched again at once, before they are merged. If they are prerequisites of {{ticket_id}}, list it in the action's `prerequisite_for`.
+base_fix_owned_paths: a fix ticket for a broken integration branch must list `owned_paths` (the broken product files) and must not own tests or e2e files: editing, skipping or weakening tests is a workaround, not a fix

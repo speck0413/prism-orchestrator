@@ -80,7 +80,9 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
     .sort((a, b) => a - b)[0];
 
   const { waiting, planner, needsYou } = useMemo(() => {
-    const waiting: Ticket[] = tickets.filter((t) => t.status === 'awaiting_human');
+    const waiting: Ticket[] = tickets.filter(
+      (t) => t.status === 'awaiting_human' && !runState?.tickets[t.id]?.awaiting_request,
+    );
     const planner: AttentionItem[] = [];
     const needsYou: AttentionItem[] = [];
     const needsHuman = runState?.needs_human ?? {};
@@ -103,6 +105,18 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
         escalation !== undefined &&
         PLANNER_RESOLVABLE_KINDS.includes(escalation.kind);
       (plannerCanTry ? planner : needsYou).push(item);
+    }
+    // One entry per request for a person (an environment problem or a decision); answering it
+    // through its first ticket releases every ticket with the same cause.
+    for (const request of Object.values(runState?.human_requests ?? {})) {
+      const first = request.tickets[0];
+      if (!first) continue;
+      const more = request.tickets.length > 1 ? ` +${request.tickets.length - 1}` : '';
+      needsYou.push({
+        subject: first,
+        label: `${first}${more} — ${request.kind}`,
+        reason: request.title,
+      });
     }
     for (const milestone of milestones) {
       const subject = `milestone:${milestone.id}`;

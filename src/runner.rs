@@ -44,8 +44,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 mod base;
+mod human;
 mod review;
 pub use base::{base_subject, BaseBroken};
+pub use human::{HumanHint, HumanOption, HumanRequest};
 pub use review::{review_subject, ReviewHold};
 
 /// Relative path under the workspace root for crash-recoverable orchestrator run state.
@@ -93,6 +95,7 @@ pub const PLANNER_RESOLVABLE_KINDS: &[&str] = &[
     "rework_loop",
     "budget_exceeded",
     "declared_deviation",
+    "decision",
 ];
 
 /// Board/usage role of the autonomous planner.
@@ -327,6 +330,14 @@ pub struct TicketRunState {
     /// on the integration branch itself (see `base_broken` in the run state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_base: Option<String>,
+    /// Set while the ticket waits (status `awaiting_human`) for a person to answer the request
+    /// with this key (see `human_requests` in the run state).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_request: Option<String>,
+    /// The host-fault signature this ticket already got one plain retry for: only a repeat of
+    /// the same fault counts (see `base::park_if_base_broken`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_retry: Option<String>,
     /// Setup commands the agents of this ticket registered with `setup_commands_add` and PRISM
     /// accepted; they join the plan's `setup_commands` when the ticket merges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -391,6 +402,8 @@ pub fn new_ticket_run_state(
         missing_prerequisites: Vec::new(),
         setup_commands_add: Vec::new(),
         waiting_for_base: None,
+        awaiting_request: None,
+        host_retry: None,
     })
 }
 
@@ -450,6 +463,13 @@ pub struct RunState {
     /// for the branch to be fixed (see [`BaseBroken`]).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub base_broken: std::collections::BTreeMap<String, BaseBroken>,
+    /// Open requests for a person (an environment problem or a decision), by subject; every
+    /// ticket with the same cause waits on the same one (see [`HumanRequest`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub human_requests: std::collections::BTreeMap<String, HumanRequest>,
+    /// What was tried and which options the planner offered, by subject, for the request.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub human_hints: std::collections::BTreeMap<String, HumanHint>,
     /// Reviews of the high-stakes reviewer held for the planner, by planner subject
     /// (`review:<ticket or milestone:id>`); the reviewed ticket or milestone waits (see
     /// [`ReviewHold`]).
@@ -1404,6 +1424,8 @@ pub fn init_run_state_from_workspace(
         usage_on_fallback: TokenUsage::default(),
         waiting_for_usage: Vec::new(),
         base_broken: std::collections::BTreeMap::new(),
+        human_requests: std::collections::BTreeMap::new(),
+        human_hints: std::collections::BTreeMap::new(),
         reviews: std::collections::BTreeMap::new(),
         missing_prerequisites: Vec::new(),
         dispatching: HashSet::new(),
@@ -1459,6 +1481,11 @@ fn apply_ticket_submission(
         return Err(RunnerError::TicketAction(format!(
             "ticket {ticket_id} is {}, not awaiting_human; there is nothing to submit",
             ts.status.as_str()
+        )));
+    }
+    if ts.awaiting_request.is_some() {
+        return Err(RunnerError::TicketAction(format!(
+            "ticket {ticket_id} waits for your answer to a request (see its card in Agent Chat), not for work; answer it with `prism ticket resolve {ticket_id} --note \"...\"`"
         )));
     }
     if !ts.missing_prerequisites.is_empty() {
@@ -1916,6 +1943,24 @@ fn apply_escalation_resolution(
     resolution_note: &str,
     resume_state: Option<&str>,
 ) -> Result<(), RunnerError> {
+    // A ticket that waits on a request for a person: the answer releases everything with that
+    // cause, not just this ticket.
+    if human::answer(workspace_root, state, dag, ticket_id, resolution_note)? {
+        state.updated_at_epoch_secs = now_epoch_secs();
+        let mut event = info_event(
+            Some(ticket_id),
+            "escalation",
+            format!(
+                "Request for a human answered through {ticket_id}: {}",
+                resolution_note.trim()
+            ),
+        );
+        event.state = state
+            .tickets
+            .get(ticket_id)
+            .map(|t| t.state_machine.current_state().id.clone());
+        return record_event(workspace_root, state, event);
+    }
     let next_state_id =
         resolve_escalation_in_memory(state, dag, ticket_id, resolution_note, resume_state)?;
     // A human decision gives the planner a fresh allowance for this ticket.
@@ -3765,7 +3810,12 @@ where
             }
             continue;
         }
+        let awaits_request = run_state
+            .tickets
+            .get(&ticket.id)
+            .is_some_and(|ts| ts.awaiting_request.is_some());
         if ticket.status == TicketStatus::AwaitingHuman
+            && !awaits_request
             && !worktree_mgr
                 .worktree_path_for(&ticket.id)
                 .is_ok_and(|p| p.is_dir())
@@ -3879,6 +3929,14 @@ where
                         &state_lock,
                     )?;
                 }
+
+                // Environment problems and decisions that wait for a person: one request each.
+                human::raise_pending(
+                    workspace_root,
+                    &dag_path,
+                    &state_lock,
+                    config.runner_config().max_replans_per_subject > 0,
+                )?;
 
                 // Reviews held for the planner: a ticket whose fix tickets are verified goes back
                 // to its review.
@@ -4362,10 +4420,10 @@ where
                         .filter(|t| {
                             t.status == TicketStatus::AwaitingHuman
                                 && !at_gate(&t.id)
-                                && rs
-                                    .tickets
-                                    .get(&t.id)
-                                    .is_none_or(|ts| ts.missing_prerequisites.is_empty())
+                                && rs.tickets.get(&t.id).is_none_or(|ts| {
+                                    ts.missing_prerequisites.is_empty()
+                                        && ts.awaiting_request.is_none()
+                                })
                         })
                         .map(|t| t.id.as_str())
                         .collect();
@@ -4717,6 +4775,19 @@ fn reject_plan(
         ),
     )?;
     if attempt >= max_attempts {
+        if subject.is_restricted(rs) {
+            rs.human_hints.insert(
+                key.clone(),
+                HumanHint {
+                    tried: vec![rec(
+                        workspace_root,
+                        "human_request_tried_planner_rejected",
+                        &[("error", error.to_string())],
+                    )],
+                    ..HumanHint::default()
+                },
+            );
+        }
         mark_needs_human(
             workspace_root,
             rs,
@@ -4862,18 +4933,25 @@ fn run_planner_pass(
             return Ok(());
         }
     }
+    let configured_attempts = max_attempts;
     for subject in subjects {
         if stop.requested() {
             break;
         }
         let key = subject.key();
-        let attempt = {
+        let (attempt, max_attempts) = {
             let mut guard = lock_state(state_lock);
             let (ref mut rs, ref dag) = *guard;
             // An earlier plan in this pass may already have dealt with this subject.
             if !planner_subjects(rs, dag).contains(&subject) {
                 continue;
             }
+            // An environment problem or a decision gets ONE pass, never the full allowance.
+            let max_attempts = if subject.is_restricted(rs) {
+                configured_attempts.min(1)
+            } else {
+                configured_attempts
+            };
             let used = rs.replan_attempts.get(&key).copied().unwrap_or(0);
             if used >= max_attempts {
                 mark_needs_human(
@@ -4918,7 +4996,7 @@ fn run_planner_pass(
             rs.lineage_interventions.insert(root, lineage_used + 1);
             rs.replan_attempts.insert(key.clone(), used + 1);
             save_run_state(workspace_root, rs)?;
-            used + 1
+            (used + 1, max_attempts)
         };
         plan_one_subject(
             workspace_root,
@@ -5218,6 +5296,14 @@ fn plan_one_subject(
         attempt,
         max_attempts,
         previous_error,
+        signature: match subject {
+            PlanSubject::Base(command) => lock_state(state_lock)
+                .0
+                .base_broken
+                .get(command)
+                .and_then(|b| b.signature.clone()),
+            _ => None,
+        },
     });
 
     let prepared = run_git_in(workspace_root, &["rev-parse", "HEAD"])
@@ -5460,6 +5546,8 @@ fn plan_one_subject(
                 rationale: String::new(),
                 actions: vec![crate::planner::PlanAction::EscalateHuman {
                     reason: reason.clone(),
+                    options: Vec::new(),
+                    recommended: None,
                 }],
             },
             _ => {
@@ -5508,6 +5596,33 @@ fn plan_one_subject(
                     ],
                 )
             })?;
+        }
+        // The setup commands must run a committed script and change nothing on the machine.
+        if !outcome.setup_commands_added.is_empty() {
+            let (_, rejected) = crate::provisioning::partition(
+                &outcome.setup_commands_added,
+                &checkout,
+                workspace_root,
+            );
+            if !rejected.is_empty() {
+                let rows = rejected
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "`{}`: {}",
+                            r.command,
+                            crate::prompts::phrase(
+                                workspace_root,
+                                "reasons/setup-command-rejected",
+                                r.reason,
+                                &[],
+                            )
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(rows);
+            }
         }
         Ok(outcome)
     });
@@ -5570,7 +5685,34 @@ fn plan_one_subject(
         if let Some(record) = rs.base_broken.get_mut(command) {
             record.handled = true;
             record.fix_tickets = new_ticket_ids.clone();
+            if !outcome.setup_commands_added.is_empty() {
+                // Checked again on the next tick, with the new setup commands.
+                record.setup_fix_applied = true;
+                record.head_sha.clear();
+            }
         }
+    }
+    if let Some(reason) = outcome.escalate_human.as_deref() {
+        let tried = vec![rec(
+            workspace_root,
+            "human_request_tried_planner_said",
+            &[("reason", reason.to_string())],
+        )];
+        rs.human_hints.insert(
+            key.clone(),
+            HumanHint {
+                options: outcome
+                    .escalate_options
+                    .iter()
+                    .map(|o| HumanOption {
+                        label: o.label.trim().to_string(),
+                        detail: o.detail.trim().to_string(),
+                    })
+                    .collect(),
+                recommended: outcome.escalate_recommended.unwrap_or(1),
+                tried,
+            },
+        );
     }
     if matches!(subject, PlanSubject::Review(_)) && outcome.escalate_human.is_none() {
         review::mark_handled(rs, &key, new_ticket_ids);
@@ -7110,6 +7252,10 @@ where
                             reason,
                             notes: None,
                         }
+                    }
+                    crate::screening::Screen::Decision => {
+                        screened_kind = Some(crate::screening::KIND_DECISION);
+                        output_signal
                     }
                     crate::screening::Screen::Environment {
                         marker,
@@ -9784,7 +9930,7 @@ where
                         kind: Some("environment".into()),
                     };
                 }
-                crate::screening::Screen::Pass => {}
+                crate::screening::Screen::Pass | crate::screening::Screen::Decision => {}
             }
         }
         if matches!(signal, AgentSignal::Advance { .. }) && !required_commands.is_empty() {

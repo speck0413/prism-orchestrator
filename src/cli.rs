@@ -334,7 +334,10 @@ fn write_environment_lines(out: &mut String, state: &crate::runner::RunState) {
     let mut environment: Vec<(&str, String)> = state
         .tickets
         .values()
-        .filter(|t| t.status == TicketStatus::Blocked)
+        .filter(|t| {
+            t.status == TicketStatus::Blocked
+                || (t.status == TicketStatus::AwaitingHuman && t.awaiting_request.is_some())
+        })
         .filter(|t| {
             t.escalation.as_ref().is_some_and(|e| {
                 !e.resolved && e.kind == crate::screening::KIND_ENVIRONMENT_BLOCKER
@@ -1199,10 +1202,24 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut awaiting: Vec<&str> = state
         .tickets
         .values()
-        .filter(|t| t.status == TicketStatus::AwaitingHuman && t.awaiting_approval.is_none())
+        .filter(|t| {
+            t.status == TicketStatus::AwaitingHuman
+                && t.awaiting_approval.is_none()
+                && t.awaiting_request.is_none()
+        })
         .map(|t| t.ticket_id.as_str())
         .collect();
     awaiting.sort_unstable();
+    for request in state.human_requests.values() {
+        let _ = writeln!(
+            out,
+            "  Needs your answer ({}): {} Affects {}. The card is in Agent Chat; answer with `prism ticket resolve {} --note \"<option number and what you did or decided>\"`.",
+            request.kind,
+            request.title,
+            request.tickets.join(", "),
+            request.tickets.first().map(String::as_str).unwrap_or("<ticket_id>")
+        );
+    }
     if !awaiting.is_empty() {
         let _ = writeln!(
             out,

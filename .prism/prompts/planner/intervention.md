@@ -32,10 +32,15 @@ task:
 {{#if is_review}}
 This subject is NOT a blocked ticket: the high-stakes reviewer found a problem that crosses slices (missing wiring, a fake harness, a cross-cutting defect, or an acceptance criterion that cannot be met as written). The reviewed ticket or milestone waits for your plan without a failure counted and is reviewed again once the work you add is verified. Do not `resume` it. Add fix tickets with `add_tickets` (one per defect cluster, with concrete acceptance criteria; PRISM makes them prerequisites of the reviewed ticket), `amend` tickets whose criteria cannot be met as written, or `escalate_human` when only a person can decide.
 {{/if}}
-{{#if is_base}}
-This subject is NOT a blocked ticket: the command above fails on the integration branch itself, so every ticket that runs it fails whatever it changes. Those tickets are waiting for the branch to be fixed and are requeued automatically when the command passes there after a merge. Do not `resume` or `amend` them: it would only fail again and waste interventions. It usually needs a NEW FIX TICKET (`add_tickets`, whose acceptance criteria say when the command passes on the integration branch; a slice that adds provisioning, such as a script fetching gitignored runtimes or models, registers it with `setup_commands_add`) or a change to how the project is set up (also a fix ticket, or `escalate_human` when only a person can do it). Read the two outputs in the Blocked-because text to see what is missing.
+{{#if is_restricted}}
+This subject is an environment problem or a decision, NOT a ticket to rework. {{#if is_base}}The command above fails on the integration branch itself, so every ticket that runs it fails whatever it changes; those tickets are waiting and are released when the command passes there.{{else}}The agent could not go on without a choice or a fix outside the ticket's reach.{{/if}} You have ONE pass; after it a person is asked. You may only:
+- `setup_commands_add`: add commands to the project's setup (each runs a script already committed to the repository and provisions what is missing: a runtime, a model, a fixture). Only when the output shows exactly what is missing and a committed script provides it; PRISM checks again afterwards and asks a person if it still fails.
+{{#if signature}}{{> planner/host-remedies}}
+{{/if}}{{#if is_base}}- `add_tickets` (only when the command fails on the integration branch because of CODE, with no host-fault signature): ONE fix ticket owning the broken product files (never tests), with criteria saying when the command passes there. PRISM makes it a prerequisite of every waiting ticket and releases them when it passes; do not amend, resume or re-scope the waiting tickets.
+{{/if}}- `escalate_human`: for everything else. Give `reason` (what is wrong and why it is not the code's fault), 1 to 3 concrete `options` ({"label": "...", "detail": "..."}) and `recommended` (the number of the option you recommend).
+Never instruct test edits, skips, fakes or other workarounds, and never amend, split or resume tickets{{#if is_base}} (a fix ticket for the broken base is the only ticket you may add){{else}} or add any: {{/if}}. PRISM rejects such a plan and asks a person.
 {{/if}}
-Choose the smallest change that gets work moving, as one or more actions:
+{{#if is_restricted}}{{else}}Choose the smallest change that gets work moving, as one or more actions:
 - `resume`: the ticket is right and the fix is clear. Give specific guidance in `note`.
 - `amend`: rewrite the description with narrower, testable acceptance criteria. `amend` requeues a blocked ticket by itself (an optional `note` and `resume_state` guide where it restarts), so do not also `resume` it; a `resume` of a ticket the same plan amended is treated as already done.
 - `split`: the ticket is too large (step cap, rework loop). Each replacement is a thin slice that spans at least two layers. `inherit_work` names the one replacement that continues on the original ticket's branch; the others start from the integration branch.
@@ -46,6 +51,7 @@ Choose the smallest change that gets work moving, as one or more actions:
 - `prerequisite_for` (a list of existing ticket ids, on `add_tickets` and on `split`): the new tickets must be merged BEFORE those tickets. PRISM adds the new ids to their `depends_on` (a cycle rejects the plan), so a ticket you also `resume` or `amend` is not dispatched until they are verified. Without it, a resumed ticket is dispatched at once, before the new tickets exist in the integration branch, and fails again: always list the blocked subject when the new tickets are what it is missing. A new ticket's own `depends_on` only orders that ticket after others; it never makes an existing ticket wait.
 - `escalate_human`: only when the decision needs information you cannot get from the repository.
 - An escalation of kind `environment_blocker` or `declared_deviation` is never solved by changing the test strategy (a fake of the backend, a browser page instead of the real app, a skipped criterion): that hides the problem the ticket exists to prove. For a deviation, restore the approach the ticket asked for (`amend` or `resume` with that instruction), or `escalate_human` when it cannot be done.
+{{/if}}
 
 guardrails:
 - Read code if you need to, but do NOT modify files or fix anything yourself — you work in a throwaway checkout of the integration branch, so changes would be lost.
@@ -60,7 +66,8 @@ One fenced JSON block with the plan, then the AgentSignal on its own line:
   {"action": "amend", "ticket_id": "T03", "description": "rewritten, narrower acceptance criteria"},
   {"action": "split", "ticket_id": "T03", "inherit_work": "T03a", "into": [{"id": "T03a", "title": "...", "description": "...", "acceptance_criteria": ["..."], "owned_paths": ["..."], "depends_on": ["T01"], "layers_impacted": ["..."]}, {"id": "T03b", "title": "...", "description": "...", "acceptance_criteria": ["..."]}]},
   {"action": "add_tickets", "milestone_id": "m1", "prerequisite_for": ["T03"], "tickets": [{"title": "...", "description": "...", "acceptance_criteria": ["..."], "depends_on": [], "layers_impacted": ["..."]}]},
-  {"action": "escalate_human", "reason": "..."}
+  {"action": "setup_commands_add", "commands": ["bash scripts/fetch-runtime.sh"]},
+  {"action": "escalate_human", "reason": "...", "options": [{"label": "...", "detail": "..."}], "recommended": 1}
 ]}
 ```
 {"signal": "advance", "summary": "one line: what you decided"}

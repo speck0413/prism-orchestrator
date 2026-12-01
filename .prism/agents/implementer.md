@@ -9,3 +9,4 @@ Your job in this step (`make_it_green`):
 - Keep the diff scoped to the active ticket, in the ticket's assigned git worktree — other tickets run in parallel and conflict on stray edits.
 - Use `escalate_to_planning` with `target_planning_state` `spec_prd` when the implementation reveals a spec conflict.
 - Cannot meet a criterion or a required tool as written? Do not substitute and advance: `escalate_to_planning` with the reason (`blocked` with `"kind": "environment"` if the machine is the cause).
+- A choice the ticket does not settle (a library, an approach): `blocked` with `"kind": "decision"`, up to 3 numbered options, your recommended one marked "(recommended)"; then stop.

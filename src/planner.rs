@@ -37,6 +37,22 @@ impl PlanSubject {
             PlanSubject::Review(subject) => crate::runner::review_subject(subject),
         }
     }
+
+    /// An environment or decision subject: the planner has one pass, and may only add setup
+    /// commands or hand it to a human (never instruct test edits or workarounds).
+    pub fn is_restricted(&self, rs: &RunState) -> bool {
+        match self {
+            PlanSubject::Base(_) => true,
+            PlanSubject::Ticket(id) => rs
+                .tickets
+                .get(id)
+                .and_then(|ts| ts.escalation.as_ref())
+                .is_some_and(|e| {
+                    !e.resolved && matches!(e.kind.as_str(), "decision" | "environment_blocker")
+                }),
+            PlanSubject::Milestone(_) | PlanSubject::Review(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,8 +127,26 @@ pub enum PlanAction {
         #[serde(default)]
         prerequisite_for: Vec<String>,
     },
-    /// Hand the subject to a human.
-    EscalateHuman { reason: String },
+    /// Hand the subject to a human. `options` (1 to 3) and `recommended` (1-based) fill the
+    /// human's card.
+    EscalateHuman {
+        reason: String,
+        #[serde(default)]
+        options: Vec<HumanOptionSpec>,
+        #[serde(default)]
+        recommended: Option<usize>,
+    },
+    /// Add commands to the plan's `setup_commands` (each runs a committed script that provisions
+    /// what the environment lacks). The only fix an environment or decision subject allows.
+    SetupCommandsAdd { commands: Vec<String> },
+}
+
+/// One option offered to a human.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanOptionSpec {
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +250,11 @@ pub struct PlanOutcome {
     pub splits: Vec<SplitGitOp>,
     /// Set when the plan hands the subject to a human.
     pub escalate_human: Option<String>,
+    /// The options and the recommended one (1-based) of that hand-over.
+    pub escalate_options: Vec<HumanOptionSpec>,
+    pub escalate_recommended: Option<usize>,
+    /// Setup commands the plan added (the runner validates them against a checkout).
+    pub setup_commands_added: Vec<String>,
 }
 
 fn valid_ticket_id(id: &str) -> bool {
@@ -661,8 +700,44 @@ pub fn apply_plan(
     let mut amended: HashSet<String> = HashSet::new();
     // Tickets the plan created (split replacements and added tickets).
     let mut added_ids: Vec<String> = Vec::new();
+    let restricted = subject.is_restricted(rs);
 
     for action in &plan.actions {
+        let base_fix = matches!(subject, PlanSubject::Base(_))
+            && matches!(action, PlanAction::AddTickets { .. });
+        if restricted
+            && !base_fix
+            && !matches!(
+                action,
+                PlanAction::SetupCommandsAdd { .. } | PlanAction::EscalateHuman { .. }
+            )
+        {
+            return Err(ptext("environment_plan_restricted", &[]));
+        }
+        // A fix ticket for a broken base owns the broken files: never tests (that would be a
+        // workaround for the parked tickets), and it must say what it owns.
+        if let (true, PlanAction::AddTickets { tickets, .. }) = (base_fix, action) {
+            for spec in tickets {
+                // Config files of the test tools are the fix for a host fault; test files are not.
+                let touches_tests = spec.owned_paths.iter().any(|p| {
+                    let p = p.to_lowercase();
+                    let name = p.rsplit('/').next().unwrap_or(&p).to_string();
+                    if name.contains("config") || name.starts_with('.') {
+                        return false;
+                    }
+                    p.starts_with("test")
+                        || p.contains("/test")
+                        || p.contains("__tests__")
+                        || p.contains(".test.")
+                        || p.contains(".spec.")
+                        || p.contains("_test.")
+                        || p.contains("e2e")
+                });
+                if spec.owned_paths.is_empty() || touches_tests {
+                    return Err(ptext("base_fix_owned_paths", &[]));
+                }
+            }
+        }
         match action {
             PlanAction::Resume {
                 ticket_id,
@@ -1073,7 +1148,27 @@ pub fn apply_plan(
                     // New work invalidates an earlier pass.
                     milestone.vision_e2e_passed = false;
                 }
-                wire_prerequisites(dag, &new_ids, prerequisite_for, &mut outcome.effects)?;
+                let mut prerequisite_for = prerequisite_for.clone();
+                if let PlanSubject::Base(command) = subject {
+                    for id in rs
+                        .base_broken
+                        .get(command)
+                        .into_iter()
+                        .flat_map(|b| b.tickets.iter())
+                    {
+                        // A ticket being worked on right now is left alone: it parks by itself
+                        // and is released with the others when the base passes.
+                        let open = !rs.in_flight.contains(id)
+                            && dag
+                                .tickets
+                                .iter()
+                                .any(|t| &t.id == id && !t.status.is_done());
+                        if open && !prerequisite_for.contains(id) {
+                            prerequisite_for.push(id.clone());
+                        }
+                    }
+                }
+                wire_prerequisites(dag, &new_ids, &prerequisite_for, &mut outcome.effects)?;
                 added_ids.extend(new_ids.iter().cloned());
                 rs.milestones_completed.retain(|m| m != &milestone_id);
                 rs.pending_milestone_replans
@@ -1094,11 +1189,52 @@ pub fn apply_plan(
                     .insert("added_tickets".into(), new_ids.into());
                 outcome.effects.push(added);
             }
-            PlanAction::EscalateHuman { reason } => {
+            PlanAction::EscalateHuman {
+                reason,
+                options,
+                recommended,
+            } => {
                 if reason.trim().is_empty() {
                     return Err("escalate_human needs a `reason`".to_string());
                 }
                 outcome.escalate_human = Some(reason.trim().to_string());
+                outcome.escalate_options = options
+                    .iter()
+                    .filter(|o| !o.label.trim().is_empty())
+                    .take(3)
+                    .cloned()
+                    .collect();
+                outcome.escalate_recommended = *recommended;
+            }
+            PlanAction::SetupCommandsAdd { commands } => {
+                let commands: Vec<String> = commands
+                    .iter()
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
+                    .collect();
+                if commands.is_empty() {
+                    return Err(ptext("setup_commands_add_empty", &[]));
+                }
+                for command in commands {
+                    let plain = crate::cmdspec::command_of(&command).trim().to_string();
+                    let known = dag
+                        .setup_commands
+                        .iter()
+                        .any(|c| crate::cmdspec::command_of(c).trim() == plain);
+                    if known {
+                        return Err(ptext("setup_command_already_runs", &[("command", plain)]));
+                    }
+                    dag.setup_commands.push(command.clone());
+                    outcome.setup_commands_added.push(command);
+                }
+                outcome.effects.push(effect(
+                    &subject_key,
+                    BoardKind::PlanChange,
+                    ptext(
+                        "planner_added_setup_commands",
+                        &[("commands", outcome.setup_commands_added.join(", "))],
+                    ),
+                ));
             }
         }
     }
@@ -1124,6 +1260,35 @@ pub fn apply_plan(
                 ticket.depends_on.extend(wire);
             }
         }
+    }
+
+    // A decision blocker whose plan added setup commands goes back to work with them.
+    if let (PlanSubject::Ticket(id), true, None, false) = (
+        subject,
+        restricted,
+        outcome.escalate_human.as_ref(),
+        outcome.setup_commands_added.is_empty(),
+    ) {
+        let note = ptext(
+            "setup_commands_added_note",
+            &[("commands", outcome.setup_commands_added.join(", "))],
+        );
+        resume_ticket(rs, dag, id, &note, None)?;
+        outcome.effects.push(effect(
+            id,
+            BoardKind::Decision,
+            ptext(
+                "planner_resumed_at",
+                &[
+                    ("ticket_id", id.to_string()),
+                    (
+                        "state",
+                        rs.tickets[id].state_machine.current_state().id.clone(),
+                    ),
+                    ("note", note),
+                ],
+            ),
+        ));
     }
 
     // The intervention must actually move its subject, or hand it to a human.
@@ -1155,7 +1320,7 @@ pub fn apply_plan(
             }
             // Waiting tickets cannot be resumed: only a fix ticket (or a human) moves the base.
             PlanSubject::Base(command) => {
-                if dag.tickets.len() <= tickets_before {
+                if outcome.setup_commands_added.is_empty() && dag.tickets.len() <= tickets_before {
                     return Err(ptext("base_needs_fix", &[("command", command.to_string())]));
                 }
             }
@@ -1237,6 +1402,8 @@ pub struct PlannerPromptInput<'a> {
     pub max_attempts: u32,
     /// Why the previous plan for this subject was rejected.
     pub previous_error: Option<String>,
+    /// The host-fault signature found in a broken base command's output, if any.
+    pub signature: Option<String>,
 }
 
 /// The wording of a plan rejection or planner effect: `planner/messages.md`, by key.
@@ -1308,7 +1475,12 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
     };
     let data = crate::prompts::Data::new()
         .flag("is_ticket", is_ticket)
+        .opt("signature", input.signature.as_deref())
         .flag("is_base", matches!(input.subject, PlanSubject::Base(_)))
+        .flag(
+            "is_restricted",
+            matches!(input.subject, PlanSubject::Base(_)) || input.kind == "decision",
+        )
         .flag("is_review", matches!(input.subject, PlanSubject::Review(_)))
         .set("subject.id", id.clone())
         .set("subject.title", input.subject_title.clone())

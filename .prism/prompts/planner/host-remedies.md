@@ -1,0 +1,5 @@
+The output carries a host-fault signature (`{{signature}}`). The project can usually fix it in its own test or tool configuration; use `add_tickets` for ONE fix ticket that owns that config (never test files, and never an instruction to a waiting ticket to work around it):
+- `gpu process exited unexpectedly`, or GPU crashes of a headless browser in a test runner: software rendering in the project's browser test config (Chromium launch args `--disable-gpu` and `--use-gl=swiftshader`, or the runner's browser launch options) and/or fewer workers.
+- `EMFILE` / `too many open files` from file watchers: stop watching large or generated folders (`resources/`, `target/`, models, `dist/`) in the test tool's config, run in non-watch (run-once) mode, and limit workers (for example `--maxWorkers=2`).
+- Several signatures in the output: fix the real cause, not its symptom (EMFILE before GPU lines that follow from it).
+- Anything that needs the machine's owner (disk space, root or sudo, a display server or drivers): `escalate_human`.

@@ -104,3 +104,27 @@ app_smoke_passed: The real app was launched at {{head_sha}} and its screenshot i
 app_smoke_failed: The real-app smoke check failed at {{head_sha}}: {{problem}}\nCommand: `{{command}}` ({{exit_code}}). Screenshot expected at {{screenshot}}.\n{{output}}
 app_smoke_regress: The agent reported success but the real-app smoke check did not pass: {{problem}} (command `{{command}}`, screenshot {{screenshot}}). A product whose real window nobody has seen is not verified: make the real app start and render, do not change the check.
 e2e_lint_failed: The end-to-end tests drive a fake of the app instead of the real app: {{findings}}
+human_request_title_base: `{{command}}` fails the same way in this project's setup and on a clean checkout of the integration branch
+human_request_title_host: `{{command}}` fails with `{{marker}}`, which is a limit or fault of this machine
+human_request_title_decision: {{ticket}} needs a decision the ticket does not settle
+human_request_what_base: Every ticket that runs `{{command}}` fails it whatever it changes, so none of them can pass. The failure is not in their code.
+human_request_what_host: The gate output shows a fault of the machine (`{{marker}}`), not of the code: running it again or editing tests would not fix it.
+human_request_what_environment: {{reason}}
+human_request_what_decision: {{reason}}
+human_request_tried_planner_setup: The planner added the setup command(s) {{commands}}; the failure came back.
+human_request_tried_planner_none: The planner looked once and could not fix it with a setup command.
+human_request_tried_planner_said: The planner's conclusion: {{reason}}
+human_request_tried_planner_rejected: The planner's one pass produced no valid environment fix: {{error}}
+human_request_tried_none: Nothing was changed: PRISM does not edit tests or add workarounds for this kind of failure.
+human_request_not_reproduced: it passed on the clean checkout in this run, so the fault is intermittent or depends on the load of this machine
+human_option_environment_1: Fix the machine or the project setup so that `{{command}}` passes on a clean checkout (install or provision what is missing, raise the limit), then resolve.
+human_option_environment_2: Add a setup script to the repository, list it in `setup_commands` of `.prism/tickets-dag.json`, then resolve.
+human_option_environment_3: Change the gate in `prism.config.toml` (for example run it with fewer workers or leave out the test that needs the missing piece), then resolve.
+human_option_decision_1: Answer in the note which option to take; the ticket then continues with it.
+human_request_joined: {{ticket}} joined the open request {{subject}} (same cause).
+human_request_resolved: Human answered {{subject}}: {{note}}. Released: {{tickets}}.
+human_request_event: {{subject}} needs a human: {{title}} (affects {{tickets}}).
+needs_human_host_error: the gate output shows a fault of this machine (`{{marker}}`); no change to the ticket or its tests can fix that
+needs_human_setup_did_not_help: the setup commands the planner added did not make the command pass on the integration branch
+needs_human_planner_off: the autonomous planner is switched off, so this goes to a person at once
+host_fault_retry: {{ticket}}: `{{command}}` failed with `{{marker}}`, a fault of this machine that did not show on a clean checkout. It runs once more as it is; only a repeat is acted on.

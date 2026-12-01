@@ -87,6 +87,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "shared",
+        "shared/regress",
+        "What a regress reason must contain (one fix per defect)",
+        false
+    ),
+    prompt!(
+        "shared",
         "shared/efficiency",
         "How to spend few tokens",
         false
@@ -108,6 +114,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
         "planner/intervention",
         "Autonomous planner prompt and its action format",
         true
+    ),
+    prompt!(
+        "planner",
+        "planner/host-remedies",
+        "Planner: how to fix a host-fault signature inside the project",
+        false
     ),
     prompt!(
         "planner",
@@ -348,6 +360,18 @@ pub const TEMPLATES: &[TemplateDef] = &[
         "board",
         "board/human-assigned",
         "Board text for a ticket a person builds",
+        false
+    ),
+    prompt!(
+        "board",
+        "board/human-request",
+        "The one card a person gets for an environment problem or a decision",
+        false
+    ),
+    prompt!(
+        "board",
+        "board/human-joined",
+        "Board text for a ticket that joins an open request",
         false
     ),
     prompt!(

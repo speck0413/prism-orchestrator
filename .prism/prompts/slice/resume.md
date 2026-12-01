@@ -20,6 +20,6 @@ output_format:
 End with ONE single-line JSON AgentSignal on its own line. Valid signals for this step: {{#if can_regress}}`advance`, `regress`, `escalate_to_planning`{{else}}`advance`, `escalate_to_planning` (this is the first step: there is nothing to `regress` to){{/if}}.
 - {"signal": "advance", "summary": "...", "notes": "optional", "setup_commands_add": ["optional: committed script that provisions gitignored files every worktree needs"]}
 {{#if can_regress}}
-- {"signal": "regress", "target_state": "{{regress_target}}", "reason": "specific actionable defects to fix"}
-{{/if}}
+- {"signal": "regress", "target_state": "{{regress_target}}", "reason": "per defect: where, the one fix, evidence, how-to, don'ts"}
+{{> shared/regress}}{{/if}}
 - {"signal": "escalate_to_planning", "reason": "..."}
