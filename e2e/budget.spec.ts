@@ -139,4 +139,117 @@ test.describe('PRISM spending cap', () => {
     await expect(page.getByTestId('budget-request-BR-1')).toHaveCount(0);
     await expect(page.getByTestId('settings-run-cap')).toHaveValue('10');
   });
+
+  // --- model prices and the cost tracking switch ---------------------------------------------
+
+  test('Settings: the price source picker, last refresh time and the roles price table', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('facet-shell')).toBeVisible();
+    await openAutomationSettings(page);
+    await expect(page.getByTestId('settings-pricing-source')).toHaveValue('models.dev');
+    // The cached table is shown at once and refreshed when due: fetched now, with prices.
+    await expect(page.getByTestId('settings-pricing-fetched')).toContainText('Fetched just now');
+    await expect(page.getByTestId('pricing-input-planner')).toHaveText('$4');
+    await expect(page.getByTestId('pricing-output-planner')).toHaveText('$20');
+    await expect(page.getByTestId('pricing-row-implement')).toContainText('claude-haiku');
+
+    // A custom URL source needs a URL.
+    await page.getByTestId('settings-pricing-source').selectOption('url');
+    await expect(page.getByTestId('settings-pricing-save')).toBeDisabled();
+    await page.getByTestId('settings-pricing-url').fill('https://example.test/prices.json');
+    await page.getByTestId('settings-pricing-save').click();
+    await expect(page.getByTestId('settings-pricing-saved')).toBeVisible();
+    await expect(page.getByTestId('settings-pricing-source')).toHaveValue('url');
+
+    // AWS without the CLI says so and falls back.
+    await page.getByTestId('settings-pricing-source').selectOption('aws');
+    await page.getByTestId('settings-pricing-save').click();
+    await expect(page.getByTestId('settings-pricing-note')).toContainText('`aws` CLI is not installed');
+
+    // `none` and `file`: no online source, no refresh, no prices (the built-in averages stand in).
+    await page.getByTestId('settings-pricing-source').selectOption('none');
+    await page.getByTestId('settings-pricing-save').click();
+    await expect(page.getByTestId('settings-pricing-fetched')).toContainText('No online source');
+    await expect(page.getByTestId('settings-pricing-refresh')).toBeDisabled();
+    await expect(page.getByTestId('pricing-none-planner')).toContainText('no price');
+    await page.getByTestId('settings-pricing-source').selectOption('file');
+    await page.getByTestId('settings-pricing-save').click();
+    await expect(page.getByTestId('settings-pricing-refresh')).toBeDisabled();
+
+    // Back to models.dev and a manual refresh.
+    await page.getByTestId('settings-pricing-source').selectOption('models.dev');
+    await page.getByTestId('settings-pricing-save').click();
+    await expect(page.getByTestId('settings-pricing-refresh')).toBeEnabled();
+    await page.getByTestId('settings-pricing-refresh').click();
+    await expect(page.getByTestId('settings-pricing-fetched')).toContainText('Fetched just now');
+    await expect(page.getByTestId('pricing-output-planner')).toHaveText('$20');
+  });
+
+  test('Settings: one switch turns cost tracking and limits off and back on, keeping the cap', async ({
+    page,
+  }) => {
+    await page.goto('/?preview=phase4');
+    await expect(page.getByTestId('facet-shell')).toBeVisible();
+    // On: cost is shown in the status bar and the usage panel, with a projection.
+    await expect(page.getByTestId('status-usage-summary')).toContainText(/^\$\d/);
+    await page.getByTestId('status-usage-summary').click();
+    await expect(page.getByTestId('usage-total')).toContainText('Cost so far: $');
+    await expect(page.getByTestId('usage-projection')).toContainText('Still to come');
+    await page.keyboard.press('Escape');
+
+    await openAutomationSettings(page);
+    await page.getByTestId('settings-run-cap').fill('25');
+    await page.getByTestId('settings-run-cap-save').click();
+    await expect(page.getByTestId('settings-run-cap-state')).toContainText('$25');
+    await expect(page.getByTestId('settings-cost-tracking')).toBeChecked();
+    await expect(page.getByTestId('settings-pricing')).toBeVisible();
+
+    await page.getByTestId('settings-cost-tracking').uncheck();
+    await expect(page.getByTestId('settings-cost-tracking-help')).toContainText('Off:');
+    for (const gone of ['settings-run-cap', 'settings-run-cap-save', 'settings-pricing', 'settings-budget-proposal']) {
+      await expect(page.getByTestId(gone)).toHaveCount(0);
+    }
+
+    // Off: no money anywhere, tokens still counted.
+    await expect(page.getByTestId('status-usage-summary')).not.toContainText('$');
+    await expect(page.getByTestId('status-usage-summary')).toContainText('tokens');
+    await page.getByTestId('status-usage-summary').click();
+    await expect(page.getByTestId('usage-total')).not.toContainText('Cost so far');
+    await expect(page.getByTestId('usage-projection')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="usage-cost-"]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // On again: the history and the cap are back.
+    await page.getByTestId('settings-cost-tracking').check();
+    await expect(page.getByTestId('settings-run-cap')).toHaveValue('25');
+    await expect(page.getByTestId('settings-pricing')).toBeVisible();
+    await expect(page.getByTestId('status-usage-summary')).toContainText(/^\$\d/);
+  });
+
+  test('With cost tracking off a reached cap is not shown, and the wizard has no budget card', async ({
+    page,
+  }) => {
+    await page.goto('/?preview=spendcap');
+    await expect(page.getByTestId('run-spend-cap-text')).toBeVisible();
+    await openAutomationSettings(page);
+    await expect(page.getByTestId('budget-request-BR-1')).toBeVisible();
+    await page.getByTestId('settings-cost-tracking').uncheck();
+    await expect(page.getByTestId('budget-request-BR-1')).toHaveCount(0);
+    // Leave Settings for the board: no cap card, no "spending cap reached" headline.
+    await page.getByTestId('activity-home-btn').click();
+    await expect(page.getByTestId('run-spend-cap')).toHaveCount(0);
+    await expect(page.getByTestId('run-status-headline')).toHaveCount(0);
+
+    // The wizard's review step has no proposal to approve.
+    await page.getByTestId('home-new-project-btn').click();
+    await page.getByTestId('wizard-project-name').fill('Recipe Box');
+    await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
+    await page.getByTestId('wizard-next-btn').click();
+    await page.getByTestId('wizard-next-btn').click();
+    await page.getByTestId('wizard-generate-spec-btn').click();
+    await expect(page.getByTestId('wizard-create-btn')).toBeVisible();
+    await expect(page.getByTestId('plan-budget-proposal')).toHaveCount(0);
+  });
 });

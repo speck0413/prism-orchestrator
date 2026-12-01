@@ -23,6 +23,8 @@ interface RunStatusBannerProps {
   pendingRequests: number;
   tickets: Ticket[];
   milestones: ReleaseMilestone[];
+  /** False with cost tracking and limits off: a spending-cap pause is never shown. */
+  costEnabled?: boolean;
   /** Last "requested, not yet applied" message, shown until the run catches up. */
   requestNotice: string | null;
   onDismissNotice: () => void;
@@ -45,6 +47,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
   pendingRequests,
   tickets,
   milestones,
+  costEnabled = true,
   requestNotice,
   onDismissNotice,
   onSelectTicket,
@@ -137,6 +140,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
   const usageWaiting = usageWaits.length > 0 && usageWaitCount > 0;
   // The run paused because the spending cap was reached (the last cap event after the last start).
   const spendCapReached =
+    costEnabled &&
     runState?.status === 'paused' &&
     !runActive &&
     (runState?.events ?? []).some((e) => e.event_type === 'spend_cap');

@@ -1,13 +1,17 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
-import type { TokenUsage, WorkspaceActivity } from '../types/prism';
+import type { CostProjection, TokenUsage, WorkspaceActivity } from '../types/prism';
+import { getCostProjection } from '../api/prismClient';
+import { formatUsd } from './BudgetControls';
 import { costUsd, formatCost, formatTokens, sumUsage, totalTokens } from '../utils/format';
 
 interface UsagePanelProps {
   open: boolean;
   tokens: FacetTokens;
   activity: WorkspaceActivity | null;
+  /** False with cost tracking and limits off: tokens only, no money. */
+  costEnabled?: boolean;
   onClose: () => void;
 }
 
@@ -24,7 +28,28 @@ function average(usage: TokenUsage): number {
   return usage.dispatches > 0 ? Math.round(totalTokens(usage) / usage.dispatches) : 0;
 }
 
-export const UsagePanel: React.FC<UsagePanelProps> = ({ open, tokens, activity, onClose }) => {
+export const UsagePanel: React.FC<UsagePanelProps> = ({
+  open,
+  tokens,
+  activity,
+  costEnabled = true,
+  onClose,
+}) => {
+  const [projection, setProjection] = useState<CostProjection | null>(null);
+  useEffect(() => {
+    if (!open || !costEnabled) {
+      setProjection(null);
+      return;
+    }
+    let live = true;
+    getCostProjection()
+      .then((p) => live && setProjection(p))
+      .catch(() => live && setProjection(null));
+    return () => {
+      live = false;
+    };
+  }, [open, costEnabled, activity]);
+
   const byModel = activity?.usage_by_model ?? {};
   const byRole = activity?.usage_by_role ?? {};
   const total = sumUsage(byModel);
@@ -44,7 +69,8 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({ open, tokens, activity, 
     // Cost first: sorted by cost, then by tokens, so rows without a reported cost keep a stable order.
     const sorted = Object.entries(rows).sort(
       (a, b) =>
-        b[1].cost_micro_usd - a[1].cost_micro_usd || totalTokens(b[1]) - totalTokens(a[1]),
+        (costEnabled ? b[1].cost_micro_usd - a[1].cost_micro_usd : 0) ||
+        totalTokens(b[1]) - totalTokens(a[1]),
     );
     const tableCost = sorted.reduce((sum, [, u]) => sum + u.cost_micro_usd, 0);
     return (
@@ -53,14 +79,19 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({ open, tokens, activity, 
         <Box
           sx={{
             display: 'grid',
-            gridTemplateColumns: 'minmax(140px, 2fr) 80px 1.5fr 80px 70px 90px',
+            gridTemplateColumns: costEnabled
+              ? 'minmax(140px, 2fr) 80px 1.5fr 80px 70px 90px'
+              : 'minmax(140px, 2fr) 80px 70px 90px',
             columnGap: 1,
             rowGap: 0.5,
             fontSize: '12px',
             alignItems: 'center',
           }}
         >
-          {['', 'Cost', 'Share of cost', 'Tokens', 'Runs', 'Avg per run'].map((h) => (
+          {(costEnabled
+            ? ['', 'Cost', 'Share of cost', 'Tokens', 'Runs', 'Avg per run']
+            : ['', 'Tokens', 'Runs', 'Avg per run']
+          ).map((h) => (
             <span key={h} style={{ color: tokens.textMuted, fontSize: 11, paddingLeft: h === 'Tokens' ? 12 : 0 }}>
               {h}
             </span>
@@ -75,9 +106,12 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({ open, tokens, activity, 
                 >
                   {label(key)}
                 </span>
+                {costEnabled && (
                 <span data-testid={`usage-cost-${kind}-${key}`} style={{ fontWeight: 600 }}>
                   {formatCost(costUsd(usage))}
                 </span>
+                )}
+                {costEnabled && (
                 <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span
                     style={{
@@ -102,6 +136,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({ open, tokens, activity, 
                     {share.toFixed(1)}%
                   </span>
                 </span>
+                )}
                 <span style={{ paddingLeft: 12 }}>
                   {formatTokens(totalTokens(usage))}
                   {usage.estimated ? '*' : ''}
@@ -138,11 +173,25 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({ open, tokens, activity, 
         ) : (
           <>
             <Typography data-testid="usage-total" sx={{ fontSize: '13px' }}>
-              Cost so far: <strong>{formatCost(costUsd(total))}</strong> ·{' '}
+              {costEnabled && (
+                <>
+                  Cost so far: <strong>{formatCost(costUsd(total))}</strong> ·{' '}
+                </>
+              )}
               <strong>{formatTokens(grand)}</strong> tokens ·{' '}
               <strong>{total.dispatches}</strong> agent runs (about{' '}
               {formatTokens(average(total))} tokens per run)
             </Typography>
+            {costEnabled && projection && (
+              <Typography data-testid="usage-projection" sx={{ fontSize: '12px' }}>
+                Still to come: about <strong>{formatUsd(projection.remaining_usd)}</strong> for the{' '}
+                {projection.remaining_slices} unfinished slices, so about{' '}
+                <strong>{formatUsd(projection.projected_total_usd)}</strong> in all (likely{' '}
+                {formatUsd(projection.low_usd)}–{formatUsd(projection.high_usd)}). Estimated from{' '}
+                {projection.source === 'history' ? 'this build’s own history' : 'built-in averages'}
+                {projection.price_basis ? `, ${projection.price_basis}` : ''}.
+              </Typography>
+            )}
             {table('By model', 'model', byModel, (key) => key)}
             {table('By kind of work', 'role', byRole, (key) => ROLE_LABELS[key] ?? key)}
             {Object.keys(byHarness).length > 0 &&

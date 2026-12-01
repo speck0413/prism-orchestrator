@@ -45,12 +45,13 @@ fn cap_literal(value: f64) -> String {
     }
 }
 
-/// Write `max_run_usd = <value>` into the `[runner]` table of the config text, leaving every
-/// other line (comments included) as it is.
-pub fn set_cap_in_text(text: &str, value: f64) -> String {
-    let line = format!("max_run_usd = {}", cap_literal(value));
+/// Write `key = <literal>` into the `[table]` of the config text, leaving every other line
+/// (comments included) as it is. The table is added at the end when it is missing.
+pub fn set_value_in_text(text: &str, table: &str, key: &str, literal: &str) -> String {
+    let line = format!("{key} = {literal}");
+    let header_line = format!("[{table}]");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let header = lines.iter().position(|l| l.trim() == "[runner]");
+    let header = lines.iter().position(|l| l.trim() == header_line);
     match header {
         Some(h) => {
             let end = lines[h + 1..]
@@ -59,8 +60,7 @@ pub fn set_cap_in_text(text: &str, value: f64) -> String {
                 .map_or(lines.len(), |i| h + 1 + i);
             let existing = (h + 1..end).find(|&i| {
                 let t = lines[i].trim_start();
-                t.starts_with("max_run_usd")
-                    && t["max_run_usd".len()..].trim_start().starts_with('=')
+                t.starts_with(key) && t[key.len()..].trim_start().starts_with('=')
             });
             match existing {
                 Some(i) => lines[i] = line,
@@ -71,13 +71,18 @@ pub fn set_cap_in_text(text: &str, value: f64) -> String {
             if lines.last().is_some_and(|l| !l.trim().is_empty()) {
                 lines.push(String::new());
             }
-            lines.push("[runner]".to_string());
+            lines.push(header_line);
             lines.push(line);
         }
     }
     let mut out = lines.join("\n");
     out.push('\n');
     out
+}
+
+/// Write `max_run_usd = <value>` into the `[runner]` table of the config text.
+pub fn set_cap_in_text(text: &str, value: f64) -> String {
+    set_value_in_text(text, "runner", "max_run_usd", &cap_literal(value))
 }
 
 fn config_path(workspace: &Path) -> PathBuf {
@@ -150,9 +155,28 @@ struct HistoryCfg {
     min_verified_tickets: usize,
 }
 
+/// The models the seed averages were measured with (Anthropic ids on the claude harness): with
+/// real prices, the estimate is scaled by how the configured models' prices compare.
+#[derive(Debug, Clone, Deserialize)]
+struct SeedModels {
+    implement: String,
+    review: String,
+}
+
+impl Default for SeedModels {
+    fn default() -> Self {
+        Self {
+            implement: "claude-haiku-5-5".to_string(),
+            review: "claude-sonnet-5-5".to_string(),
+        }
+    }
+}
+
 /// The averages in `.prism/budget/defaults.toml`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Defaults {
+    #[serde(default)]
+    seed_models: SeedModels,
     per_ticket_usd: PerTicket,
     overhead_usd: Overheads,
     range: Range,
@@ -238,6 +262,10 @@ pub struct BaselineEstimate {
     pub source: String,
     /// Verified tickets of the workspace's own history that were used (0 for defaults).
     pub history_tickets: u32,
+    /// How real model prices shaped the estimate, when they did (`None`: the built-in averages
+    /// and the Opus:Sonnet ratio alone).
+    #[serde(default)]
+    pub price_basis: Option<String>,
 }
 
 fn round2(v: f64) -> f64 {
@@ -265,7 +293,7 @@ fn kind_of(dag: &TicketDag, id: &str) -> TicketKind {
 
 /// The estimate for `dag`: tickets by kind times the per-ticket averages, plus the planner,
 /// milestone-check, acceptance and rework overheads. The averages are the workspace's own when
-/// its run history has enough verified tickets, else `defaults`.
+/// its run history has enough verified tickets, else `defaults`. Without prices.
 pub fn baseline_estimate(
     workspace: &Path,
     dag: &TicketDag,
@@ -274,12 +302,22 @@ pub fn baseline_estimate(
     baseline_estimate_with_areas(workspace, dag, defaults, None)
 }
 
+/// [`baseline_estimate`] with the number of capability areas of the plan (what release
+/// acceptance walks through); `None` uses the milestones. Without prices: the Opus:Sonnet ratio
+/// in the defaults converts the Opus acceptance seed.
+pub fn baseline_estimate_with_areas(
+    workspace: &Path,
+    dag: &TicketDag,
+    defaults: &Defaults,
+    areas: Option<usize>,
+) -> BaselineEstimate {
+    let cfg = PrismConfig::load_from_file(workspace.join("prism.config.toml")).ok();
+    baseline_estimate_priced(workspace, dag, defaults, areas, cfg.as_ref(), None)
+}
+
 /// True when the model that does the release acceptance is Opus-class: `[acceptance].model`,
 /// else the `high_stakes_review` role's, else the `milestone_e2e` role's.
-fn acceptance_is_opus(workspace: &Path) -> bool {
-    let Ok(cfg) = PrismConfig::load_from_file(workspace.join("prism.config.toml")) else {
-        return false;
-    };
+fn acceptance_is_opus(cfg: &PrismConfig) -> bool {
     let role = |name: &str| cfg.roles.get(name).and_then(|r| r.model.clone());
     cfg.acceptance_config()
         .model
@@ -293,14 +331,81 @@ fn acceptance_is_opus(workspace: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// [`baseline_estimate`] with the number of capability areas of the plan (what release
-/// acceptance walks through); `None` uses the milestones.
-pub fn baseline_estimate_with_areas(
+/// What real prices say about this estimate.
+struct PriceBasis {
+    /// Configured implement + QA models' price against the seed's (no history only).
+    ticket_scale: Option<f64>,
+    /// Acceptance reviewer's price against Opus's.
+    acceptance_ratio: Option<f64>,
+    note: Option<String>,
+}
+
+fn price_basis(
+    cfg: &PrismConfig,
+    book: &crate::pricing::PriceBook,
+    defaults: &Defaults,
+) -> PriceBasis {
+    use crate::pricing::{acceptance_agent, role_agent};
+    let blended = |harness: &str, model: &str| {
+        book.lookup(harness, model)
+            .map(|l| l.price.blended())
+            .filter(|b| *b > 0.0)
+    };
+    let mut notes = Vec::new();
+    let mix = |a: Option<f64>, b: Option<f64>| Some((a? + b?) / 2.0);
+    let (imp, qa) = (role_agent(cfg, "implement"), role_agent(cfg, "qa"));
+    let ticket_scale = mix(
+        blended(&imp.harness, &imp.model),
+        blended(&qa.harness, &qa.model),
+    )
+    .zip(mix(
+        blended("claude", &defaults.seed_models.implement),
+        blended("claude", &defaults.seed_models.review),
+    ))
+    .map(|(now, was)| (now / was).clamp(0.05, 20.0));
+    if let Some(s) = ticket_scale {
+        notes.push(format!(
+            "slices at {s:.2}x the seed models' price ({} and {})",
+            imp.model, qa.model
+        ));
+    }
+    let acc = acceptance_agent(cfg);
+    let acceptance_ratio = blended(&acc.harness, &acc.model)
+        .zip(
+            book.newest_opus()
+                .map(|o| o.price.blended())
+                .filter(|b| *b > 0.0),
+        )
+        .map(|(reviewer, opus)| reviewer / opus);
+    if let Some(r) = acceptance_ratio {
+        notes.push(format!("acceptance reviewer {} at {r:.2}x Opus", acc.model));
+    }
+    PriceBasis {
+        ticket_scale,
+        acceptance_ratio,
+        note: (!notes.is_empty())
+            .then(|| format!("prices from {}: {}", book.status.source, notes.join("; "))),
+    }
+}
+
+/// [`baseline_estimate_with_areas`] with real prices when `prices` is given (`cfg` names the
+/// roles' models): the slices' cost follows the configured implement and QA models' prices
+/// (without a history of the workspace's own), and the acceptance reviewer's cost is the Opus
+/// seed times its price against Opus's, in place of the hand-written ratio. Whatever cannot be
+/// priced (a local or unknown model, no table) keeps the built-in averages and the ratio.
+pub fn baseline_estimate_priced(
     workspace: &Path,
     dag: &TicketDag,
     defaults: &Defaults,
     areas: Option<usize>,
+    cfg: Option<&PrismConfig>,
+    prices: Option<&crate::pricing::PriceBook>,
 ) -> BaselineEstimate {
+    let basis = match (cfg, prices) {
+        (Some(c), Some(book)) if c.budget_enabled() => Some(price_basis(c, book, defaults)),
+        _ => None,
+    };
+    let acceptance_opus = cfg.is_some_and(acceptance_is_opus);
     let mut per_ticket_scale = 1.0;
     let mut planner_each = defaults.overhead_usd.planner_per_ticket;
     let mut milestone_each = defaults.overhead_usd.milestone_check;
@@ -352,6 +457,11 @@ pub fn baseline_estimate_with_areas(
         }
     }
 
+    if history_tickets == 0 {
+        if let Some(scale) = basis.as_ref().and_then(|b| b.ticket_scale) {
+            per_ticket_scale = scale;
+        }
+    }
     let mut lines = Vec::new();
     let mut tickets_usd = 0.0;
     let mut ticket_count = 0u32;
@@ -400,10 +510,10 @@ pub fn baseline_estimate_with_areas(
     // Release acceptance: per area x expected rounds, or the workspace's own observed round.
     let o = &defaults.overhead_usd;
     let area_count = areas.unwrap_or(dag.milestones.len()).max(1) as u32;
-    let per_area = if acceptance_is_opus(workspace) {
-        o.acceptance_area_usd_opus
-    } else {
-        o.acceptance_area_usd_opus / o.acceptance_opus_to_default_ratio.max(1.0)
+    let per_area = match basis.as_ref().and_then(|b| b.acceptance_ratio) {
+        Some(ratio) => o.acceptance_area_usd_opus * ratio,
+        None if acceptance_opus => o.acceptance_area_usd_opus,
+        None => o.acceptance_area_usd_opus / o.acceptance_opus_to_default_ratio.max(1.0),
     };
     let acceptance_total = match acceptance_round {
         Some(round) => round * o.acceptance_expected_rounds,
@@ -442,6 +552,7 @@ pub fn baseline_estimate_with_areas(
         }
         .to_string(),
         history_tickets,
+        price_basis: basis.and_then(|b| b.note),
     }
 }
 
@@ -495,7 +606,14 @@ pub fn resolve_proposal(
             if baseline.source == "history" {
                 format!("this workspace's {} finished slices", baseline.history_tickets)
             } else {
-                "the built-in averages (no history here yet)".to_string()
+                format!(
+                    "the built-in averages (no history here yet){}",
+                    baseline
+                        .price_basis
+                        .as_ref()
+                        .map(|b| format!(", {b}"))
+                        .unwrap_or_default()
+                )
             }
         ),
             baseline_usd: baseline.total_usd,
@@ -602,6 +720,32 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Said when something that needs cost tracking and limits is asked for while they are off.
+pub const OFF_MESSAGE: &str =
+    "cost tracking and limits are off (`[budget] enabled = false`): `prism budget on` turns them on";
+
+/// `[budget] enabled` of the workspace's config (true when the file is missing or unreadable).
+pub fn budget_enabled(workspace: &Path) -> bool {
+    PrismConfig::load_from_file(config_path(workspace)).map_or(true, |c| c.budget_enabled())
+}
+
+/// Person: switch cost tracking and limits on or off (`[budget] enabled`). Off keeps what was
+/// recorded; turning it on again shows the history.
+pub fn set_enabled(workspace: &Path, enabled: bool) -> Result<(), String> {
+    let path = config_path(workspace);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(
+        &path,
+        set_value_in_text(
+            &text,
+            "budget",
+            "enabled",
+            if enabled { "true" } else { "false" },
+        ),
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Agent or planner: ask for a cap of `proposed_usd` (a positive amount, or -1 for unlimited).
 /// Only records the request and posts a card on the board; **never** writes `max_run_usd`.
 pub fn file_request(
@@ -610,6 +754,9 @@ pub fn file_request(
     reason: &str,
     requested_by: &str,
 ) -> Result<BudgetRequest, String> {
+    if !budget_enabled(workspace) {
+        return Err(OFF_MESSAGE.to_string());
+    }
     RunCap::from_raw(Some(proposed_usd))?;
     let reason = reason.trim();
     if reason.is_empty() {
@@ -730,6 +877,9 @@ pub fn raise_cap(workspace: &Path) -> Result<f64, String> {
 /// What the person sees of the budget.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetView {
+    /// `[budget] enabled`: false = cost tracking and limits are off; nothing below is enforced
+    /// or asked of the person (what was spent is still recorded).
+    pub enabled: bool,
     /// `unset`, `unlimited` or `capped`.
     pub mode: String,
     pub cap_usd: Option<f64>,
@@ -745,6 +895,7 @@ pub struct BudgetView {
 }
 
 pub fn view(workspace: &Path) -> BudgetView {
+    let enabled = budget_enabled(workspace);
     let state = load_state(workspace);
     let (mode, cap, problem) = match current_cap(workspace) {
         Ok(RunCap::Unset) => ("unset", None, None),
@@ -765,20 +916,68 @@ pub fn view(workspace: &Path) -> BudgetView {
                 .any(|e| e.event_type == "spend_cap")
     });
     BudgetView {
+        enabled,
         mode: mode.to_string(),
         cap_usd: cap,
         spent_usd: round2(spent),
         run_override_usd: rs.as_ref().and_then(|s| s.max_run_usd_override),
-        paused_at_cap,
+        paused_at_cap: enabled && paused_at_cap,
         raise_to_usd: raise_target(workspace),
-        proposal: state.proposal,
+        proposal: state.proposal.filter(|_| enabled),
         requests: state
             .requests
             .into_iter()
-            .filter(|r| r.status == RequestStatus::Pending)
+            .filter(|r| enabled && r.status == RequestStatus::Pending)
             .collect(),
         problem,
     }
+}
+
+/// What is spent, what the rest of the plan should cost and the total that adds up to, for the
+/// cost panel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CostProjection {
+    pub spent_usd: f64,
+    /// The estimate for the slices, milestones and acceptance still to do.
+    pub remaining_usd: f64,
+    pub projected_total_usd: f64,
+    pub low_usd: f64,
+    pub high_usd: f64,
+    pub remaining_slices: u32,
+    /// `history` or `defaults` (see [`BaselineEstimate::source`]).
+    pub source: String,
+    pub price_basis: Option<String>,
+}
+
+/// The cost still to come, from the plan's unfinished slices and milestones, priced from the
+/// run's history or the defaults and (when given) real prices. `None` with cost tracking off, or
+/// when there is no plan.
+pub fn projection(
+    workspace: &Path,
+    cfg: &PrismConfig,
+    prices: Option<&crate::pricing::PriceBook>,
+) -> Option<CostProjection> {
+    if !cfg.budget_enabled() {
+        return None;
+    }
+    let dag = TicketDag::load_from_file(crate::runner::default_dag_path(workspace)).ok()?;
+    let mut rest = dag.clone();
+    rest.tickets.retain(|t| !t.status.is_done());
+    rest.milestones
+        .retain(|m| !m.required_tickets.is_empty() && !m.vision_e2e_passed);
+    let defaults = Defaults::load(workspace);
+    let e = baseline_estimate_priced(workspace, &rest, &defaults, None, Some(cfg), prices);
+    let spent = spent_usd(workspace);
+    Some(CostProjection {
+        spent_usd: round2(spent),
+        remaining_usd: e.total_usd,
+        projected_total_usd: round2(spent + e.total_usd),
+        low_usd: round2(spent + e.low_usd),
+        high_usd: round2(spent + e.high_usd),
+        remaining_slices: rest.tickets.len() as u32,
+        source: e.source,
+        price_basis: e.price_basis,
+    })
 }
 
 /// `prism status` / `prism budget show` wording of the spend line.

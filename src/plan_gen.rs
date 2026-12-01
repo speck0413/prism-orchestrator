@@ -807,6 +807,11 @@ fn render_budget_prompt(
         .set("baseline_low", format!("{:.2}", estimate.low_usd))
         .set("baseline_high", format!("{:.2}", estimate.high_usd))
         .set("baseline_confidence", format!("{:.2}", estimate.confidence))
+        .flag("has_price_basis", estimate.price_basis.is_some())
+        .set(
+            "price_basis",
+            estimate.price_basis.clone().unwrap_or_default(),
+        )
         .set("stack", outline.stack.trim())
         .set(
             "warnings",
@@ -3356,24 +3361,41 @@ where
             format!(", with {} warning(s)", warnings.len())
         }
     );
-    // The cost: a deterministic estimate from the plan, then the planner's judgement of it.
-    let defaults = crate::budget::Defaults::load(&source.root);
-    let estimate = crate::budget::baseline_estimate_with_areas(
-        &source.root,
-        &dag,
-        &defaults,
-        Some(epics.len()),
-    );
-    let budget_prompt = render_budget_prompt(&source, &dag, &outline, &estimate, &warnings);
-    let reply = caller
-        .call("budget", budget_prompt)
-        .ok()
-        .and_then(|text| extract_json_with_key(&text, "budget"));
-    let budget = crate::budget::resolve_proposal(
-        &estimate,
-        &defaults,
-        reply.as_ref().and_then(|v| v.get("budget")),
-    );
+    // The cost: a deterministic estimate from the plan, then the planner's judgement of it. With
+    // cost tracking and limits off (`[budget] enabled = false`) this whole step is skipped: no
+    // estimate, no planner call, no proposed cap, no prices read.
+    let (budget, estimate) = if config.budget_enabled() {
+        let defaults = crate::budget::Defaults::load(&source.root);
+        // Prices from the cache only: planning never waits for the network (the app and the
+        // CLI refresh the cache before they plan).
+        let prices = crate::pricing::PriceBook::load(
+            &source.root,
+            config,
+            crate::pricing::Refresh::CacheOnly,
+            &crate::pricing::Env::for_user(),
+        );
+        let estimate = crate::budget::baseline_estimate_priced(
+            &source.root,
+            &dag,
+            &defaults,
+            Some(epics.len()),
+            Some(config),
+            Some(&prices),
+        );
+        let budget_prompt = render_budget_prompt(&source, &dag, &outline, &estimate, &warnings);
+        let reply = caller
+            .call("budget", budget_prompt)
+            .ok()
+            .and_then(|text| extract_json_with_key(&text, "budget"));
+        let budget = crate::budget::resolve_proposal(
+            &estimate,
+            &defaults,
+            reply.as_ref().and_then(|v| v.get("budget")),
+        );
+        (Some(budget), Some(estimate))
+    } else {
+        (None, None)
+    };
     let planning_calls = caller.calls.into_inner().unwrap_or_else(|e| e.into_inner());
     Ok(GeneratedPlan {
         proposals: crate::decisions::Proposals::from_planner(
@@ -3384,8 +3406,8 @@ where
             clarifications: req.clarifications.clone(),
             ..Default::default()
         },
-        budget: Some(budget),
-        budget_estimate: Some(estimate),
+        budget,
+        budget_estimate: estimate,
         model: planning_model,
         harness: adapter.name().to_string(),
         setup_commands: dag.setup_commands.clone(),
@@ -4343,6 +4365,8 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         standup_review: None,
         runner: Some(RunnerConfig::default()),
         acceptance: None,
+        budget: None,
+        pricing: None,
         roles: HashMap::new(),
         fallbacks: Vec::new(),
         harnesses: HashMap::new(),

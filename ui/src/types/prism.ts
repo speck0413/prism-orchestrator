@@ -241,6 +241,10 @@ export interface PrismConfig {
   models: ModelsConfig | null;
   standup_review: StandupReviewConfig | null;
   runner?: RunnerConfig | null;
+  /** `[budget]`: the switch for cost tracking and limits (absent = on). */
+  budget?: BudgetConfig | null;
+  /** `[pricing]`: where model prices come from (absent = models.dev, refreshed daily). */
+  pricing?: PricingConfig | null;
   roles?: Record<string, RoleConfig>;
   fallbacks?: FallbackRule[];
   harnesses?: Record<string, { binary_path?: string | null }>;
@@ -411,7 +415,73 @@ export interface BudgetRequest {
   status: 'pending' | 'approved' | 'declined';
 }
 
+/** `[budget]`: false switches cost tracking and limits off entirely. */
+export interface BudgetConfig {
+  enabled: boolean;
+}
+
+export type PricingSource = 'models.dev' | 'aws' | 'url' | 'file' | 'none';
+
+export interface PricingConfig {
+  source: PricingSource;
+  url?: string | null;
+  refresh_hours: number;
+}
+
+/** USD per million tokens. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  tiers?: { context_over: number; input: number; output: number; cache_read: number; cache_write: number }[];
+}
+
+export interface PriceStatus {
+  enabled: boolean;
+  source: PricingSource;
+  url: string | null;
+  refresh_hours: number;
+  /** Epoch seconds the table in use was fetched; null when it never was. */
+  fetched_at: number | null;
+  stale: boolean;
+  loaded: boolean;
+  models: number;
+  overrides: number;
+  /** A fallback or problem: offline, the aws CLI missing, a broken overrides file. */
+  note: string | null;
+}
+
+/** One role of the project and the price of the model that runs it. */
+export interface PriceRow {
+  role: string;
+  harness: string;
+  model: string;
+  provider: string | null;
+  price: ModelPrice | null;
+  origin: 'override' | 'source' | null;
+}
+
+export interface PricingView {
+  status: PriceStatus;
+  rows: PriceRow[];
+}
+
+/** The cost panel's projection of what the rest of the plan should cost. */
+export interface CostProjection {
+  spent_usd: number;
+  remaining_usd: number;
+  projected_total_usd: number;
+  low_usd: number;
+  high_usd: number;
+  remaining_slices: number;
+  source: 'history' | 'defaults';
+  price_basis: string | null;
+}
+
 export interface BudgetView {
+  /** False: cost tracking and limits are off (spend is still recorded). */
+  enabled: boolean;
   mode: 'unset' | 'unlimited' | 'capped';
   cap_usd: number | null;
   spent_usd: number;

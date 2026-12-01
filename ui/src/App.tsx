@@ -104,11 +104,23 @@ import { BoardView } from './components/BoardView';
 import { RunControls } from './components/RunControls';
 import { RunStatusBanner } from './components/RunStatusBanner';
 import { UsagePanel } from './components/UsagePanel';
+import { COST_TRACKING_EVENT } from './components/BudgetControls';
 import { costUsd, formatCost, formatTokens, sumUsage, totalTokens } from './utils/format';
 
 export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [fullConfig, setFullConfig] = useState<PrismConfig | null>(null);
+  // Cost tracking and limits: from `[budget] enabled`, and at once when Settings switches it.
+  const [costOverride, setCostOverride] = useState<boolean | null>(null);
+  const costEnabled = costOverride ?? fullConfig?.budget?.enabled !== false;
+  useEffect(() => {
+    setCostOverride(null);
+  }, [fullConfig]);
+  useEffect(() => {
+    const onSwitch = (e: Event) => setCostOverride(Boolean((e as CustomEvent<boolean>).detail));
+    window.addEventListener(COST_TRACKING_EVENT, onSwitch);
+    return () => window.removeEventListener(COST_TRACKING_EVENT, onSwitch);
+  }, []);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [openWorkspaces, setOpenWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -727,8 +739,10 @@ export const App: React.FC = () => {
     const total = sumUsage(activity?.usage_by_model);
     const tokensUsed = totalTokens(total);
     if (tokensUsed === 0) return 'No usage yet';
-    return `${formatCost(costUsd(total))} · ${formatTokens(tokensUsed)} tokens`;
-  }, [activity]);
+    return costEnabled
+      ? `${formatCost(costUsd(total))} · ${formatTokens(tokensUsed)} tokens`
+      : `${formatTokens(tokensUsed)} tokens`;
+  }, [activity, costEnabled]);
 
   const activeFileContent = useMemo(() => {
     if (!activeTab.startsWith('file:')) return null;
@@ -911,6 +925,7 @@ export const App: React.FC = () => {
                   pendingRequests={activity?.pending_requests ?? 0}
                   tickets={snapshot.dag.tickets}
                   milestones={snapshot.dag.milestones ?? []}
+                  costEnabled={costEnabled}
                   requestNotice={requestNotice}
                   onDismissNotice={() => setRequestNotice(null)}
                   onSelectTicket={(id) => setSelectedTicketId(id)}
@@ -1108,6 +1123,7 @@ export const App: React.FC = () => {
           open={usageOpen}
           tokens={tokens}
           activity={activity}
+          costEnabled={costEnabled}
           onClose={() => setUsageOpen(false)}
         />
 

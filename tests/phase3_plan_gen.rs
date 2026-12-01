@@ -2036,6 +2036,50 @@ fn the_planner_proposes_a_spending_cap_with_confidence_that_is_shown_stored_and_
 }
 
 #[test]
+fn with_cost_tracking_off_plan_generation_skips_the_budget_step_entirely() {
+    let planner = tiny_planner().with_budget(
+        r#"{"budget": {"proposed_usd": 12.0, "low_usd": 8.0, "high_usd": 20.0, "confidence": 0.62, "rationale": "x"}}"#,
+    );
+    let mut cfg = config();
+    cfg.budget = Some(prism_core::config::BudgetConfig { enabled: false });
+    let scratch = temp_dir("budget-off");
+    let plan = generate_plan(
+        &cfg,
+        &planner,
+        &request(
+            "Line Counter",
+            "Read a text file and print how many lines it has",
+        ),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .expect("plan");
+    assert!(plan.budget.is_none() && plan.budget_estimate.is_none());
+    assert!(
+        planner.budget_prompts.lock().unwrap().is_empty(),
+        "the planner was never asked for a cap"
+    );
+    // With it on, the same plan gets a proposal (and the planner was asked once).
+    cfg.budget = None;
+    let plan = generate_plan(
+        &cfg,
+        &planner,
+        &request(
+            "Line Counter",
+            "Read a text file and print how many lines it has",
+        ),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .expect("plan");
+    assert!(plan.budget.is_some() && plan.budget_estimate.is_some());
+    assert_eq!(planner.budget_prompts.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
 fn a_planner_that_gives_no_usable_budget_leaves_the_baseline_proposal() {
     let scratch = temp_dir("budget-fallback");
     // No reply at all, and a reply that breaks low <= proposed <= high.

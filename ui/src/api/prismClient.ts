@@ -10,6 +10,9 @@ import type {
   BudgetProposal,
   BudgetRequest,
   BudgetView,
+  CostProjection,
+  PricingSource,
+  PricingView,
   RunnerConfig,
   AgentSpecFile,
   ControlResult,
@@ -2405,7 +2408,7 @@ export async function generateProjectPlan(
     launch_config: null,
     stack: /electron/i.test(request.constraints) ? 'Electron' : 'Rust with Tauri',
     stack_justification: 'A single self-contained executable.',
-    budget: previewProposal(),
+    budget: record.config.budget?.enabled === false ? null : previewProposal(),
     proposals: previewScenario() === 'suggestions' ? previewProposals() : { checks: [], questions: [] },
     spec_record: { checks: [], decisions: [], clarifications: request.clarifications ?? [] },
     setup_commands: ['npm ci'],
@@ -2548,17 +2551,20 @@ function browserBudgetView(record: BrowserWorkspaceRecord): BudgetView {
   const niceUp = (v: number) => (v < 10 ? Math.ceil(v * 2) / 2 : v < 100 ? Math.ceil(v) : Math.ceil(v / 5) * 5);
   let raise = niceUp(Math.max(state.proposal?.high_usd ?? 0, spent * 1.25));
   if (raw !== null && raw > 0 && raise <= raw) raise = niceUp(raw * 1.25);
+  const enabled = record.config.budget?.enabled !== false;
   return {
+    enabled,
     mode: raw === null ? 'unset' : raw === -1 ? 'unlimited' : 'capped',
     cap_usd: raw !== null && raw > 0 ? raw : null,
     spent_usd: Math.round(spent * 100) / 100,
     run_override_usd: null,
     paused_at_cap:
+      enabled &&
       record.run_state.status === 'paused' &&
       record.run_state.events.some((e) => e.event_type === 'spend_cap'),
     raise_to_usd: raise,
-    proposal: state.proposal,
-    requests: state.requests.filter((r) => r.status === 'pending'),
+    proposal: enabled ? state.proposal : null,
+    requests: enabled ? state.requests.filter((r) => r.status === 'pending') : [],
     problem: null,
   };
 }
@@ -2642,6 +2648,144 @@ export async function decideBudgetRequest(
   if (approve) setBrowserCap(record, usd ?? request.proposed_usd);
   request.status = approve ? 'approved' : 'declined';
   return browserBudgetView(record);
+}
+
+/** Settings: switch cost tracking and limits on or off. */
+export async function setBudgetEnabled(enabled: boolean, workspaceRoot?: string): Promise<BudgetView> {
+  if (isTauriRuntime()) {
+    return invoke<BudgetView>('set_budget_enabled', { enabled, workspaceRoot: workspaceRoot ?? null });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  record.config = { ...record.config, budget: { enabled } };
+  return browserBudgetView(record);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Model prices
+// ---------------------------------------------------------------------------------------------
+
+/** Browser preview: the prices of the three Claude families, like the models.dev excerpt. */
+function previewPrice(model: string): { provider: string; price: PriceRowPrice } | null {
+  const m = model.toLowerCase().replace(/^claude-agent\//, '');
+  if (m.includes('opus')) return { provider: 'anthropic', price: { input: 4, output: 20, cache_read: 0.2, cache_write: 5 } };
+  if (m.includes('sonnet')) return { provider: 'anthropic', price: { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 } };
+  if (m.includes('haiku')) {
+    return {
+      provider: 'anthropic',
+      price: {
+        input: 0.1,
+        output: 0.5,
+        cache_read: 0.01,
+        cache_write: 0.125,
+        tiers: [{ context_over: 100000, input: 0.5, output: 2.5, cache_read: 0.05, cache_write: 0.625 }],
+      },
+    };
+  }
+  return null;
+}
+type PriceRowPrice = NonNullable<PricingView['rows'][number]['price']>;
+
+let previewPricesFetchedAt: number | null = null;
+
+function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | 'stale' | 'force'): PricingView {
+  const cfg = record.config.pricing ?? { source: 'models.dev' as PricingSource, url: null, refresh_hours: 24 };
+  const enabled = record.config.budget?.enabled !== false;
+  const online = enabled && (cfg.source === 'models.dev' || cfg.source === 'aws' || cfg.source === 'url');
+  if (online && (refresh === 'force' || (refresh === 'stale' && previewPricesFetchedAt === null))) {
+    previewPricesFetchedAt = Math.floor(Date.now() / 1000);
+  }
+  const roles: [string, string][] = [
+    ['planner', record.config.planning.default_model],
+    ['implement', record.config.planning.default_execution_model],
+    ['qa', record.config.planning.default_execution_model],
+  ];
+  const loaded = online && previewPricesFetchedAt !== null;
+  return {
+    status: {
+      enabled,
+      source: cfg.source,
+      url: cfg.url ?? null,
+      refresh_hours: cfg.refresh_hours,
+      fetched_at: online ? previewPricesFetchedAt : null,
+      stale: false,
+      loaded,
+      models: loaded ? 15 : 0,
+      overrides: 0,
+      note:
+        cfg.source === 'aws'
+          ? 'AWS prices are unavailable (the `aws` CLI is not installed); using models.dev for Bedrock too'
+          : cfg.source === 'none'
+            ? 'no price source (`prism pricing source models.dev` turns prices on)'
+            : null,
+    },
+    rows: enabled
+      ? roles.map(([role, model]) => {
+          const found = loaded ? previewPrice(model) : null;
+          return {
+            role,
+            harness: record.config.harness.active,
+            model,
+            provider: found?.provider ?? null,
+            price: found?.price ?? null,
+            origin: found ? ('source' as const) : null,
+          };
+        })
+      : [],
+  };
+}
+
+/** The price source, when it was fetched, and the prices of this project's roles. */
+export async function getPricing(
+  refresh: 'cache' | 'stale' | 'force',
+  workspaceRoot?: string,
+): Promise<PricingView> {
+  if (isTauriRuntime()) {
+    return invoke<PricingView>('get_pricing', { refresh, workspaceRoot: workspaceRoot ?? null });
+  }
+  return browserPricingView(getBrowserWorkspace(workspaceRoot), refresh);
+}
+
+/** A person chooses where prices come from. */
+export async function setPricingSource(
+  source: PricingSource,
+  url: string | null,
+  workspaceRoot?: string,
+): Promise<PricingView> {
+  if (isTauriRuntime()) {
+    return invoke<PricingView>('set_pricing_source', { source, url, workspaceRoot: workspaceRoot ?? null });
+  }
+  if (source === 'url' && !(url ?? '').trim()) {
+    throw new Error('A custom source needs a URL.');
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  record.config = {
+    ...record.config,
+    pricing: { source, url: source === 'url' ? (url ?? '').trim() : null, refresh_hours: record.config.pricing?.refresh_hours ?? 24 },
+  };
+  return browserPricingView(record, 'stale');
+}
+
+/** What the rest of the plan should cost, for the cost panel (null with cost tracking off). */
+export async function getCostProjection(workspaceRoot?: string): Promise<CostProjection | null> {
+  if (isTauriRuntime()) {
+    return invoke<CostProjection | null>('get_cost_projection', { workspaceRoot: workspaceRoot ?? null });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  if (record.config.budget?.enabled === false) return null;
+  const spent =
+    Object.values(record.run_state.usage_by_model ?? {}).reduce((sum, u) => sum + u.cost_micro_usd, 0) / 1e6;
+  const remaining = record.dag.tickets.filter((t) => t.status !== 'verified' && t.status !== 'superseded');
+  const usd = Math.round((remaining.length * 0.34 + 0.9) * 100) / 100;
+  return {
+    spent_usd: Math.round(spent * 100) / 100,
+    remaining_usd: usd,
+    projected_total_usd: Math.round((spent + usd) * 100) / 100,
+    low_usd: Math.round((spent + usd * 0.7) * 100) / 100,
+    high_usd: Math.round((spent + usd * 1.6) * 100) / 100,
+    remaining_slices: remaining.length,
+    source: 'defaults',
+    price_basis: previewPricesFetchedAt !== null ? 'prices from models.dev: acceptance reviewer claude-sonnet-5-5 at 0.50x Opus' : null,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------

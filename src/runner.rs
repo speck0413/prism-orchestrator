@@ -11072,6 +11072,10 @@ pub(crate) fn log_exit_text(workspace_root: &Path, log: &CommandExecutionLog) ->
 /// The run's spending cap in millionths of a dollar, when there is one: this run's own override
 /// (`prism run --max-usd`) when set, else `[runner] max_run_usd`; `-1` and unset are unlimited.
 pub(crate) fn spend_cap_micro(config: &PrismConfig, rs: &RunState) -> Option<u64> {
+    // Cost tracking and limits off: nothing limits the run (spend is still recorded).
+    if !config.budget_enabled() {
+        return None;
+    }
     let usd = match rs.max_run_usd_override {
         Some(v) if v.is_finite() && v > 0.0 => Some(v),
         Some(_) => None,

@@ -7,6 +7,7 @@ import {
   decideBudgetRequest,
   getBudget,
   raiseRunCap,
+  setBudgetEnabled,
   setRunCap,
 } from '../api/prismClient';
 
@@ -109,14 +110,19 @@ export const PlanBudgetProposal: React.FC<WizardProps> = ({
   );
 };
 
+/** Tells the rest of the app (status bar, banner, usage panel) that cost tracking was switched. */
+export const COST_TRACKING_EVENT = 'prism-cost-tracking';
+
 interface SettingsProps {
   tokens: FacetTokens;
   /** Called after the cap was saved, so the rest of the settings draft stays in step. */
   onSaved?: (cap: number | null) => void;
+  /** Called after cost tracking and limits were switched on or off. */
+  onEnabledChange?: (enabled: boolean) => void;
 }
 
 /** Settings: the spending cap for the whole run, what was spent, the proposal and requests. */
-export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved }) => {
+export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEnabledChange }) => {
   const [view, setView] = useState<BudgetView | null>(null);
   const [amount, setAmount] = useState('');
   const [unlimited, setUnlimited] = useState(false);
@@ -158,6 +164,18 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved }) => 
   const parsed = parseAmount(amount);
   const canSave = unlimited || parsed !== null;
   const muted = { fontSize: '11px', color: tokens.textMuted };
+  const enabled = view?.enabled !== false;
+  const toggle = async (next: boolean) => {
+    setError(null);
+    setMessage(null);
+    try {
+      show(await setBudgetEnabled(next));
+      onEnabledChange?.(next);
+      window.dispatchEvent(new CustomEvent(COST_TRACKING_EVENT, { detail: next }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
   const stateText =
     view === null
       ? ''
@@ -169,6 +187,26 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved }) => 
 
   return (
     <Box data-testid="settings-budget" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Switch
+          size="small"
+          checked={enabled}
+          onChange={(e) => void toggle(e.target.checked)}
+          inputProps={{ 'data-testid': 'settings-cost-tracking', 'aria-label': 'Cost tracking and limits' } as React.InputHTMLAttributes<HTMLInputElement>}
+        />
+        <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>Cost tracking and limits</Typography>
+      </Box>
+      <Typography data-testid="settings-cost-tracking-help" sx={muted}>
+        {enabled
+          ? 'On: costs are shown, estimated before a build, and a spending cap can pause it. Turn off to stop all of that; what agents report is still recorded quietly.'
+          : 'Off: no spending cap, no cost estimates or budget questions, no price look-ups. What agents report is still recorded, and turning this on shows it again.'}
+      </Typography>
+      {error && !enabled && (
+        <Typography data-testid="settings-cost-tracking-error" sx={{ fontSize: '12px', color: '#f48771' }}>
+          {error}
+        </Typography>
+      )}
+      {enabled && (<>
       <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
         What the build may spend ([runner] max_run_usd)
       </Typography>
@@ -300,6 +338,7 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved }) => 
           </Box>
         </Box>
       ))}
+      </>)}
     </Box>
   );
 };

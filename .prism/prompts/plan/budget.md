@@ -8,6 +8,9 @@ intent_and_context:
 {{#each lines}}
   - {{item}}: {{count}} x ${{price}} = ${{usd}}
 {{/each}}
+{{#if has_price_basis}}
+  - Real model prices were used: {{price_basis}}.
+{{/if}}
   - Baseline estimate: ${{baseline_total}} (range ${{baseline_low}} to ${{baseline_high}}), confidence {{baseline_confidence}}.
 - Stack: {{stack}}
 - Plan warnings: {{warnings}}

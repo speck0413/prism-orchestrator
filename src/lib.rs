@@ -14,6 +14,7 @@ pub mod harness;
 pub mod launcher;
 pub mod plan_gen;
 pub mod planner;
+pub mod pricing;
 pub mod process_util;
 pub mod prompts;
 pub mod provisioning;

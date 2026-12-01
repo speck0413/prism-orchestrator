@@ -156,9 +156,11 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
     await test.step('demo:V1-03 — Kanban, Gantt orthogonal elbows, and Vertical Slices Matrix', async () => {
       // Kanban: model badge hover rationale
       await page.getByTestId('model-badge-T01').hover();
-      await expect(page.getByRole('tooltip')).toContainText(
-        'Promoted to Sonnet to establish clean project skeleton',
-      );
+      await expect(
+        page.getByRole('tooltip').filter({
+          hasText: 'Promoted to Sonnet to establish clean project skeleton',
+        }),
+      ).toBeVisible();
       await pause(page, 750);
 
       // Kanban: right-click ticket card to queue feedback

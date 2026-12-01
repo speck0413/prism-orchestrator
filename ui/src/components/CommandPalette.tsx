@@ -59,11 +59,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    // Reset when the palette closes, not when it opens: a reset on open runs after the first paint
+    // and can wipe text typed into the freshly shown input (Enter then ran the unfiltered first item).
     if (open) {
-      setQuery('');
-      setActiveIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 0);
+      const t = setTimeout(() => inputRef.current?.focus(), 0);
+      return () => clearTimeout(t);
     }
+    setQuery('');
+    setActiveIndex(0);
+    return undefined;
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {

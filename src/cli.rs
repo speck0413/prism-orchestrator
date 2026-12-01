@@ -30,6 +30,8 @@ Usage:
   prism stop [--workspace <path>]
   prism resume [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]
   prism budget show | estimate | set <usd|-1|unlimited> | approve [<request_id>] [<usd>] | raise [--workspace <path>]
+  prism budget off | on [--workspace <path>]
+  prism pricing show [<model>] | refresh | source <models.dev|aws|url <url>|file|none> [--workspace <path>]
   prism budget request <usd|-1> --reason <text> [--by <role>] | decline <request_id> [--workspace <path>]
   prism review generate <milestone_id> [--dag <path>] [--config <path>] [--manifest <path>] [--workspace <path>]
   prism models list [--refresh] [--config <path>]
@@ -72,7 +74,10 @@ Commands:
   stop                           Stop the active run now: agents are killed, their steps are requeued
   resume                         Start a run again (refuses while one is active)
   budget                         The run's spending cap: show it, estimate the plan, set it (-1 = unlimited),
-                                 approve the planner's proposal or a request, raise it after a pause
+                                 approve the planner's proposal or a request, raise it after a pause;
+                                 `budget off` switches cost tracking and limits off entirely
+  pricing                        Model prices (models.dev, aws, a URL, a file or none) for estimates:
+                                 show them, refresh them, choose the source
   review generate <milestone_id> Verify milestone slice coverage and generate a stand-up review reel
   models list                    Discover/list effective models, aliases, and endpoints (with cache)
   models check <model_or_alias>  Run pre-flight policy and endpoint liveness check on a model or alias
@@ -163,6 +168,7 @@ where
         ["stop", rest @ ..] => cmd_stop(rest, cwd),
         ["resume", rest @ ..] => cmd_resume(rest, cwd),
         ["budget", rest @ ..] => cmd_budget(rest, cwd),
+        ["pricing", rest @ ..] => cmd_pricing(rest, cwd),
         ["review", "generate", rest @ ..] => cmd_review_generate(rest, cwd),
         ["review", ..] => Err(CliError::Usage(
             "unknown `review` subcommand; expected `prism review generate <milestone_id> [--dag <path>] [--config <path>]`"
@@ -496,7 +502,8 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut out = String::new();
     let _ = writeln!(out, "PRISM Status");
     write_run_control_lines(&mut out, workspace_root);
-    {
+    // With cost tracking and limits off there is no spend line at all.
+    if config.budget_enabled() {
         let run_state = load_run_state(workspace_root).ok().flatten();
         let spent = run_state
             .as_ref()
@@ -2853,6 +2860,16 @@ fn cmd_plan_generate(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         None => planner.pair.harness.clone(),
     };
     let adapter = registry.cli_adapter(&harness)?;
+    // Fresh prices for the cost estimate, best effort and bounded: a failure only means the
+    // estimate uses what is cached (plan generation itself never reads the network for them).
+    if config.budget_enabled() {
+        let _ = crate::pricing::PriceBook::load(
+            &workspace,
+            &config,
+            crate::pricing::Refresh::IfStale,
+            &crate::pricing::Env::for_user(),
+        );
+    }
     plan_generate_and_write(
         &parsed,
         &workspace,
@@ -3568,10 +3585,25 @@ fn cmd_budget(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     };
     let to_cli = CliError::RunControl;
     match rest.as_slice() {
+        ["off"] => {
+            crate::budget::set_enabled(&root, false).map_err(to_cli)?;
+            Ok("Cost tracking and limits are off: no spending cap is enforced, no cost estimates or budget requests are made, and no prices are fetched. What the agents report is still recorded; `prism budget on` shows it again.\n".to_string())
+        }
+        ["on"] => {
+            crate::budget::set_enabled(&root, true).map_err(to_cli)?;
+            Ok("Cost tracking and limits are on.\n".to_string())
+        }
         ["show"] | [] => {
             let v = crate::budget::view(&root);
             let mut out = String::new();
             let _ = writeln!(out, "PRISM Budget");
+            if !v.enabled {
+                let _ = writeln!(
+                    out,
+                    "  Cost tracking and limits: off (`prism budget on` turns them on; spend is still recorded)"
+                );
+                return Ok(out);
+            }
             let cap_text = match v.mode.as_str() {
                 "capped" => format!("{} (`[runner] max_run_usd`)", money(v.cap_usd.unwrap_or(0.0))),
                 "unlimited" => "unlimited (-1)".to_string(),
@@ -3618,12 +3650,31 @@ fn cmd_budget(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             }
             Ok(out)
         }
+        ["estimate"] if !crate::budget::budget_enabled(&root) => {
+            Err(CliError::RunControl(crate::budget::OFF_MESSAGE.to_string()))
+        }
         ["estimate"] => {
             let dag_path = crate::runner::default_dag_path(&root);
             let dag = TicketDag::load_from_file(&dag_path)
                 .map_err(|e| CliError::RunControl(format!("{}: {e}", dag_path.display())))?;
             let defaults = crate::budget::Defaults::load(&root);
-            let e = crate::budget::baseline_estimate(&root, &dag, &defaults);
+            let cfg = PrismConfig::load_from_file(root.join("prism.config.toml")).ok();
+            let prices = cfg.as_ref().map(|c| {
+                crate::pricing::PriceBook::load(
+                    &root,
+                    c,
+                    crate::pricing::Refresh::IfStale,
+                    &crate::pricing::Env::for_user(),
+                )
+            });
+            let e = crate::budget::baseline_estimate_priced(
+                &root,
+                &dag,
+                &defaults,
+                None,
+                cfg.as_ref(),
+                prices.as_ref(),
+            );
             let mut out = String::new();
             let _ = writeln!(out, "{}", estimate_text(&e));
             Ok(out)
@@ -3675,7 +3726,117 @@ fn cmd_budget(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             ))
         }
         _ => Err(usage(
-            "unknown `prism budget` command; expected `show`, `estimate`, `set <usd|-1|unlimited>`, `approve [<request_id>] [<usd>]`, `decline <request_id>`, `raise` or `request <usd|-1> --reason <text>`",
+            "unknown `prism budget` command; expected `show`, `estimate`, `off`, `on`, `set <usd|-1|unlimited>`, `approve [<request_id>] [<usd>]`, `decline <request_id>`, `raise` or `request <usd|-1> --reason <text>`",
+        )),
+    }
+}
+
+/// `prism pricing show [<model>] | refresh | source <...>`: where model prices come from.
+fn cmd_pricing(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    use crate::pricing::{Env, PriceBook, Refresh};
+    let mut rest: Vec<&str> = Vec::new();
+    let mut workspace: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--workspace" {
+            let Some(&value) = args.get(i + 1) else {
+                return Err(CliError::Usage(
+                    "missing value for `--workspace` in `prism pricing`".to_string(),
+                ));
+            };
+            workspace = Some(value);
+            i += 2;
+        } else {
+            rest.push(args[i]);
+            i += 1;
+        }
+    }
+    let root = board_workspace_root(cwd, workspace);
+    let to_cli = CliError::RunControl;
+    let load_cfg = || {
+        PrismConfig::load_from_file(root.join("prism.config.toml"))
+            .map_err(|e| CliError::RunControl(e.to_string()))
+    };
+    match rest.as_slice() {
+        ["show"] | [] => {
+            let cfg = load_cfg()?;
+            let book = PriceBook::load(&root, &cfg, Refresh::IfStale, &Env::for_user());
+            Ok(crate::pricing::view_text(&book.view(&cfg)))
+        }
+        ["show", model] => {
+            let cfg = load_cfg()?;
+            if !cfg.budget_enabled() {
+                return Err(to_cli(crate::budget::OFF_MESSAGE.to_string()));
+            }
+            let book = PriceBook::load(&root, &cfg, Refresh::IfStale, &Env::for_user());
+            let (harness, id) = crate::config::split_harness_model(model);
+            let harness = harness.unwrap_or_else(|| cfg.harness.active.clone());
+            let id = cfg.resolve_model_alias(id);
+            let mut out = String::new();
+            match book.lookup(&harness, &id) {
+                Some(l) => {
+                    let _ = writeln!(
+                        out,
+                        "{harness}:{id} -> {}/{}{}: {}",
+                        l.provider,
+                        l.model,
+                        if l.origin == crate::pricing::Origin::Override {
+                            " (override)"
+                        } else {
+                            ""
+                        },
+                        crate::pricing::price_text(&l.price)
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "{harness}:{id}: no price (unknown or local model; add one to {})",
+                        crate::pricing::OVERRIDES_REL
+                    );
+                }
+            }
+            if let Some(n) = &book.status.note {
+                let _ = writeln!(out, "Note: {n}");
+            }
+            Ok(out)
+        }
+        ["refresh"] => {
+            let cfg = load_cfg()?;
+            if !cfg.budget_enabled() {
+                return Err(to_cli(crate::budget::OFF_MESSAGE.to_string()));
+            }
+            let book = PriceBook::load(&root, &cfg, Refresh::Force, &Env::for_user());
+            let text = crate::pricing::view_text(&book.view(&cfg));
+            let needs_table = !matches!(
+                cfg.pricing_config().source,
+                crate::config::PricingSource::File | crate::config::PricingSource::None
+            );
+            if needs_table && book.status.note.is_some() && !book.status.loaded {
+                return Err(to_cli(text));
+            }
+            Ok(text)
+        }
+        ["source", source, tail @ ..] => {
+            let parsed = crate::config::PricingSource::parse(source).ok_or_else(|| {
+                CliError::Usage(format!(
+                    "unknown price source '{source}': use models.dev, aws, url <url>, file or none"
+                ))
+            })?;
+            let url = tail.first().copied();
+            crate::pricing::set_source(&root, parsed, url).map_err(CliError::Usage)?;
+            Ok(format!(
+                "Price source set to {}{}. `prism pricing refresh` fetches the prices now.\n",
+                parsed.as_str(),
+                match (parsed, url) {
+                    (crate::config::PricingSource::Url, Some(u)) => format!(" ({u})"),
+                    _ => String::new(),
+                }
+            ))
+        }
+        _ => Err(CliError::Usage(
+            "unknown `prism pricing` command; expected `show [<model>]`, `refresh` or `source <models.dev|aws|url <url>|file|none>`"
+                .to_string(),
         )),
     }
 }
@@ -3696,6 +3857,9 @@ pub fn estimate_text(e: &crate::budget::BaselineEstimate) -> String {
             "the built-in averages".to_string()
         }
     );
+    if let Some(b) = &e.price_basis {
+        let _ = writeln!(out, "  Real model prices used: {b}");
+    }
     for l in &e.lines {
         let _ = writeln!(
             out,

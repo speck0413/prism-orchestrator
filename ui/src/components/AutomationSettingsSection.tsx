@@ -3,6 +3,7 @@ import { Box, Switch, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { PrismConfig, RunnerConfig, TestStrategy } from '../types/prism';
 import { RunCapSettings } from './BudgetControls';
+import { PricingSettings } from './PricingSettings';
 
 interface AutomationSettingsSectionProps {
   tokens: FacetTokens;
@@ -97,7 +98,16 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
       <RunCapSettings
         tokens={tokens}
         onSaved={(cap) => setRunner({ max_run_usd: cap })}
+        onEnabledChange={(enabled) =>
+          setDraft((prev) => ({ ...prev, budget: { ...(prev.budget ?? {}), enabled } }))
+        }
       />
+      {draft.budget?.enabled !== false && (
+        <PricingSettings
+          tokens={tokens}
+          onSaved={(pricing) => setDraft((prev) => ({ ...prev, pricing }))}
+        />
+      )}
 
       {/* [runner] */}
       <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>

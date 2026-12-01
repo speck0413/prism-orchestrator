@@ -2350,6 +2350,88 @@ fn raise_run_cap(
     Ok(prism_core::budget::view(&root))
 }
 
+/// Settings: switch cost tracking and limits on or off. A person's action.
+#[tauri::command]
+fn set_budget_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+    workspace_root: Option<String>,
+) -> Result<prism_core::budget::BudgetView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    prism_core::budget::set_enabled(&root, enabled)?;
+    Ok(prism_core::budget::view(&root))
+}
+
+/// The price source, when it was fetched, and the prices of this project's roles. `refresh` is
+/// `cache` (never the network), `stale` (fetch when due) or `force`; a fetch is bounded and
+/// failing only adds a note.
+#[tauri::command]
+async fn get_pricing(
+    state: State<'_, AppState>,
+    refresh: String,
+    workspace_root: Option<String>,
+) -> Result<prism_core::pricing::PricingView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let mode = match refresh.as_str() {
+        "force" => prism_core::pricing::Refresh::Force,
+        "stale" => prism_core::pricing::Refresh::IfStale,
+        _ => prism_core::pricing::Refresh::CacheOnly,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        prism_core::pricing::workspace_view(&root, mode, &prism_core::pricing::Env::for_user())
+    })
+    .await
+    .map_err(|e| format!("reading prices failed: {e}"))?
+}
+
+/// Settings: choose where prices come from (`models.dev`, `aws`, `url`, `file`, `none`).
+#[tauri::command]
+async fn set_pricing_source(
+    state: State<'_, AppState>,
+    source: String,
+    url: Option<String>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::pricing::PricingView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let parsed = prism_core::config::PricingSource::parse(&source)
+        .ok_or_else(|| format!("unknown price source '{source}'"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        prism_core::pricing::set_source(&root, parsed, url.as_deref())?;
+        prism_core::pricing::workspace_view(
+            &root,
+            prism_core::pricing::Refresh::IfStale,
+            &prism_core::pricing::Env::for_user(),
+        )
+    })
+    .await
+    .map_err(|e| format!("saving the price source failed: {e}"))?
+}
+
+/// The cost panel's projection: spent, the cost still to come and the total. None with cost
+/// tracking off or no plan.
+#[tauri::command]
+async fn get_cost_projection(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<Option<prism_core::budget::CostProjection>, String> {
+    let root = state.resolve_root(workspace_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = load_full_prism_config(&root)?;
+        if !cfg.budget_enabled() {
+            return Ok(None);
+        }
+        let prices = prism_core::pricing::PriceBook::load(
+            &root,
+            &cfg,
+            prism_core::pricing::Refresh::CacheOnly,
+            &prism_core::pricing::Env::for_user(),
+        );
+        Ok(prism_core::budget::projection(&root, &cfg, Some(&prices)))
+    })
+    .await
+    .map_err(|e| format!("projecting the cost failed: {e}"))?
+}
+
 /// Approve (optionally with another amount) or decline an agent's budget request.
 #[tauri::command]
 fn decide_budget_request(
@@ -2379,6 +2461,18 @@ async fn generate_project_plan(
     let root = state.resolve_root(workspace_root)?;
     let resume = resume.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
+        // Fresh prices for the cost estimate (best effort, bounded; planning itself reads the
+        // cache, and with cost tracking off nothing is fetched).
+        if let Ok(cfg) = load_full_prism_config(&root) {
+            if cfg.budget_enabled() {
+                let _ = prism_core::pricing::PriceBook::load(
+                    &root,
+                    &cfg,
+                    prism_core::pricing::Refresh::IfStale,
+                    &prism_core::pricing::Env::for_user(),
+                );
+            }
+        }
         generate_workspace_project_plan_with(&root, &request, resume, &|progress: PlanProgress| {
             let _ = app.emit(
                 PLAN_PROGRESS_EVENT,
@@ -3085,6 +3179,10 @@ pub fn run() {
             approve_budget_proposal,
             raise_run_cap,
             decide_budget_request,
+            set_budget_enabled,
+            get_pricing,
+            set_pricing_source,
+            get_cost_projection,
             load_full_config,
             save_full_config,
             list_agent_specs,

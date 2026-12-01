@@ -141,6 +141,12 @@ pub struct PrismConfig {
     /// passed (see [`AcceptanceConfig`]). Absent = the defaults (enabled, unattended).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acceptance: Option<AcceptanceConfig>,
+    /// Optional `[budget]`: the switch for cost tracking and limits (see [`BudgetConfig`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BudgetConfig>,
+    /// Optional `[pricing]`: where model prices come from (see [`PricingConfig`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<PricingConfig>,
     /// Optional `[roles.<role>]`: the agent (harness + model) that runs every state with that
     /// role, and what to use when it runs out of usage. Roles without an entry behave as before
     /// (`[harness].active` plus the state's or ticket's model).
@@ -154,6 +160,98 @@ pub struct PrismConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub harnesses: HashMap<String, HarnessOverride>,
     pub state_machines: DualStateMachineConfig,
+}
+
+/// `[budget]`: cost tracking and limits as a whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetConfig {
+    /// `true` (default). `false` switches cost tracking and limits off: no spending cap is
+    /// enforced (and no pause happens), the planner makes no cost estimate or cap proposal, no
+    /// budget cards or requests appear and no prices are fetched. What the harnesses report as
+    /// cost is still recorded quietly in the run state. Not the same as `max_run_usd = -1`
+    /// (no cap, but costs are still shown).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for BudgetConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Where model prices come from (`[pricing] source`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PricingSource {
+    /// The public models.dev table (`https://models.dev/api.json`). The default.
+    #[default]
+    #[serde(rename = "models.dev")]
+    ModelsDev,
+    /// The `aws` CLI's Bedrock price list, models.dev for everything it does not cover.
+    #[serde(rename = "aws")]
+    Aws,
+    /// A custom JSON in the models.dev format at `[pricing] url`.
+    #[serde(rename = "url")]
+    Url,
+    /// Only `.prism/pricing.toml`.
+    #[serde(rename = "file")]
+    File,
+    /// No prices; estimates use recorded run costs only.
+    #[serde(rename = "none")]
+    None,
+}
+
+impl PricingSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PricingSource::ModelsDev => "models.dev",
+            PricingSource::Aws => "aws",
+            PricingSource::Url => "url",
+            PricingSource::File => "file",
+            PricingSource::None => "none",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "models.dev" | "modelsdev" | "models-dev" => Some(PricingSource::ModelsDev),
+            "aws" => Some(PricingSource::Aws),
+            "url" => Some(PricingSource::Url),
+            "file" => Some(PricingSource::File),
+            "none" | "off" => Some(PricingSource::None),
+            _ => None,
+        }
+    }
+}
+
+/// Default `[pricing].refresh_hours`.
+pub const DEFAULT_PRICING_REFRESH_HOURS: u64 = 24;
+
+/// `[pricing]`: the price source, its URL (for `source = "url"`) and how often to refresh it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PricingConfig {
+    #[serde(default)]
+    pub source: PricingSource,
+    /// A models.dev-format JSON, for `source = "url"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Fetch again when the cached table is older than this many hours (default 24).
+    #[serde(default = "default_pricing_refresh_hours")]
+    pub refresh_hours: u64,
+}
+
+fn default_pricing_refresh_hours() -> u64 {
+    DEFAULT_PRICING_REFRESH_HOURS
+}
+
+impl Default for PricingConfig {
+    fn default() -> Self {
+        Self {
+            source: PricingSource::default(),
+            url: None,
+            refresh_hours: DEFAULT_PRICING_REFRESH_HOURS,
+        }
+    }
 }
 
 /// How bad an acceptance issue is.
@@ -1076,7 +1174,22 @@ impl PrismConfig {
         // The effective cap: only a positive number limits the run (-1 and unset are unlimited;
         // other values are rejected by `validate` and `run_cap`).
         cfg.max_run_usd = cfg.max_run_usd.filter(|b| b.is_finite() && *b > 0.0);
+        // With cost tracking and limits off nothing limits spending.
+        if !self.budget_enabled() {
+            cfg.max_run_usd = None;
+            cfg.max_budget_usd_per_dispatch = None;
+        }
         cfg
+    }
+
+    /// `[budget] enabled` (default `true`): false = cost tracking and limits are off.
+    pub fn budget_enabled(&self) -> bool {
+        self.budget.as_ref().is_none_or(|b| b.enabled)
+    }
+
+    /// The `[pricing]` section or its defaults.
+    pub fn pricing_config(&self) -> PricingConfig {
+        self.pricing.clone().unwrap_or_default()
     }
 
     /// The run spending cap as configured: unset, explicitly unlimited (`-1`) or a USD amount.

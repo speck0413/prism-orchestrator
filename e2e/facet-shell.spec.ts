@@ -163,9 +163,12 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
 
     // Kanban: hover model badge for rationale & right-click feedback queueing
     await page.getByTestId('model-badge-T01').hover();
-    await expect(page.getByRole('tooltip')).toContainText(
-      'Promoted to Sonnet to establish clean project skeleton',
-    );
+    // The Launch button's own tooltip can still be fading out; match the badge's tooltip by text.
+    await expect(
+      page.getByRole('tooltip').filter({
+        hasText: 'Promoted to Sonnet to establish clean project skeleton',
+      }),
+    ).toBeVisible();
 
     await page.getByTestId('kanban-card-T05').click({ button: 'right' });
     await page.getByTestId('kanban-context-queue-feedback').click();
