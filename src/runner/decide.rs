@@ -143,6 +143,103 @@ pub(super) fn apply_recommended(
     Ok(())
 }
 
+/// Apply the recommended option of a decision the planner took to a person about a review or
+/// milestone subject (`key`: `review:milestone:M1` or `milestone:M1`), for example a ticket whose
+/// description contradicts its criteria. There is no ticket to resume: the choice is recorded
+/// (specification, board, `auto_decisions`) and written into the findings the planner is given
+/// again, which stays pending so the planner amends the ticket with it. Once per subject.
+pub(super) fn apply_recommended_for_subject(
+    workspace_root: &Path,
+    spec_path: &str,
+    rs: &mut RunState,
+    key: &str,
+    reason: &str,
+    (options, recommended): (&[HumanOption], usize),
+) -> Result<(), RunnerError> {
+    let Some(picked) = recommended.checked_sub(1).and_then(|i| options.get(i)) else {
+        return Ok(());
+    };
+    let choice = label_of(picked);
+    let question = question_of(reason);
+    let id = format!("D{}", rs.auto_decisions.len() + 1);
+    if let Err(err) = crate::decisions::record_runtime_decision(
+        workspace_root,
+        spec_path,
+        crate::decisions::EdgeDecision {
+            question: question.clone(),
+            choice: choice.clone(),
+            user_decided: false,
+            decided_by: DECIDED_BY_PRISM.to_string(),
+        },
+    ) {
+        record_event(
+            workspace_root,
+            rs,
+            info_event(
+                None,
+                "error",
+                rec(
+                    workspace_root,
+                    "decision_spec_not_written",
+                    &[("err", err.to_string())],
+                ),
+            ),
+        )?;
+    }
+    rs.auto_decisions.push(AutoDecision {
+        id: id.clone(),
+        ticket_id: key.to_string(),
+        question: question.clone(),
+        options: options.iter().map(label_of).collect(),
+        choice: choice.clone(),
+        overridden: false,
+        follow_up: Vec::new(),
+    });
+    let for_planner = rec(
+        workspace_root,
+        "decision_for_planner",
+        &[("choice", choice.clone()), ("question", question.clone())],
+    );
+    // The planner reads the findings of the hold (or the replan reason of the milestone).
+    if let Some(hold) = rs.reviews.get_mut(key) {
+        hold.findings = format!("{}\n\n{for_planner}", hold.findings.trim_end());
+    }
+    if let Some(id) = key.strip_prefix("milestone:") {
+        if let Some(replan) = rs
+            .pending_milestone_replans
+            .iter_mut()
+            .find(|r| r.milestone_id == id)
+        {
+            replan.reason = format!("{}\n\n{for_planner}", replan.reason.trim_end());
+        }
+    }
+    rs.human_hints.remove(key);
+    let notice = rec(
+        workspace_root,
+        "decision_auto_notice",
+        &[
+            ("id", id.clone()),
+            ("ticket", key.to_string()),
+            ("question", question),
+            ("choice", choice),
+        ],
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            key.to_string(),
+            BoardKind::Decision,
+            ORCHESTRATOR_ROLE,
+            notice.clone(),
+        )
+        .meta("outcome", "decision_auto")
+        .meta("decision_id", id)
+        .meta("options", options.iter().map(label_of).collect::<Vec<_>>()),
+    );
+    record_event(workspace_root, rs, info_event(None, "info", notice))?;
+    Ok(())
+}
+
 pub const DECIDED_BY_PRISM: &str = "prism (recommended)";
 pub const DECIDED_BY_PERSON: &str = "person (override)";
 

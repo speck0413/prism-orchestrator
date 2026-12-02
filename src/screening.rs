@@ -36,6 +36,9 @@ pub struct Markers {
     /// Wordings of a test or command timeout (vitest "Test timed out in", playwright "Timeout
     /// 30000ms exceeded", jest "Exceeded timeout of", cargo "has been running for over").
     pub timeout: Vec<String>,
+    /// Wordings of a ticket whose description disagrees with its criteria or tests (a milestone
+    /// reviewer's finding that goes to the planner, not to a person).
+    pub contradiction: Vec<String>,
     pub negation: Vec<String>,
     /// Words that mark a sentence as being about work that was already there (old, retained
     /// tests): such a sentence is not scanned for deviations.
@@ -86,6 +89,7 @@ impl Markers {
                 "host_error" => out.host_error.push(phrase),
                 "host_fatal" => out.host_fatal.push(phrase),
                 "timeout" => out.timeout.push(phrase),
+                "contradiction" => out.contradiction.push(phrase),
                 "negation" => out.negation.push(phrase),
                 "legacy" => out.legacy.push(phrase),
                 "heading" => out.heading.push(phrase),
@@ -93,6 +97,15 @@ impl Markers {
             }
         }
         out
+    }
+
+    /// True when `text` says a ticket's description and its criteria or tests contradict each
+    /// other (a `contradiction` phrase).
+    pub fn is_contradiction(&self, text: &str) -> bool {
+        let lower = text.to_lowercase();
+        self.contradiction
+            .iter()
+            .any(|p| lower.contains(p.as_str()))
     }
 
     /// The first deviation phrase in `text` that is not negated ("no deviation").

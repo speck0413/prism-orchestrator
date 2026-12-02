@@ -2048,6 +2048,11 @@ pub fn resolve_ticket_escalation(
         Some(existing) => existing,
         None => init_run_state_from_workspace(workspace_root, &dag, &dag_path, &config, 2)?,
     };
+    // A milestone card (`milestone:<id>`) is resolved like the milestone block it stands for.
+    if let Some(milestone_id) = ticket_id.strip_prefix("milestone:") {
+        resolve_milestone_block(workspace_root, milestone_id, resolution_note)?;
+        return Ok(load_run_state(workspace_root)?.unwrap_or(state));
+    }
     if !state.tickets.contains_key(ticket_id) {
         return Err(RunnerError::UnknownTicket(ticket_id.to_string()));
     }
@@ -2237,6 +2242,27 @@ fn apply_milestone_resolution(
         .pending_milestone_replans
         .retain(|r| r.milestone_id != milestone_id);
     state.needs_human.remove(&subject);
+    // A permission card of this milestone ends with its block; an answer of 1 or 2 applies it.
+    let permission_keys: Vec<String> = state
+        .human_requests
+        .iter()
+        .filter(|(key, request)| {
+            key.starts_with(human::PERMISSION_KEY_PREFIX) && request.tickets.contains(&subject)
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in permission_keys {
+        human::apply_permission_answer(workspace_root, &key, resolution_note);
+        let others = state.human_requests.get_mut(&key).is_some_and(|request| {
+            request.tickets.retain(|t| t != &subject);
+            !request.tickets.is_empty()
+        });
+        if !others {
+            state.human_requests.remove(&key);
+            state.needs_human.remove(&key);
+        }
+    }
+    state.human_hints.remove(&subject);
     state.planner_feedback.remove(&subject);
     state.planner_rejected_plan.remove(&subject);
     state.replan_attempts.remove(&subject);
@@ -6272,7 +6298,35 @@ fn plan_one_subject(
         record_event(workspace_root, rs, event)?;
     }
     if let Some(reason) = outcome.escalate_human.as_deref() {
-        mark_needs_human(workspace_root, rs, subject, PLANNER_ROLE, reason)?;
+        // A milestone or review subject (a ticket whose description contradicts its criteria, for
+        // example) the planner took to a person WITH a recommended option is decided by PRISM
+        // under `auto_decide = "recommended"`: once, and the planner gets the pass again with
+        // the choice written into its findings.
+        let options: Vec<HumanOption> = outcome
+            .escalate_options
+            .iter()
+            .map(|o| HumanOption {
+                label: o.label.trim().to_string(),
+                detail: o.detail.trim().to_string(),
+            })
+            .collect();
+        let recommended = outcome.escalate_recommended.unwrap_or(0);
+        let decide_here = matches!(subject, PlanSubject::Milestone(_) | PlanSubject::Review(_))
+            && config.runner_config().auto_decide == crate::config::AutoDecide::Recommended
+            && (1..=options.len()).contains(&recommended)
+            && !rs.auto_decisions.iter().any(|d| d.ticket_id == key);
+        if decide_here {
+            decide::apply_recommended_for_subject(
+                workspace_root,
+                &config.planning.spec_path,
+                rs,
+                &key,
+                reason,
+                (&options, recommended),
+            )?;
+        } else {
+            mark_needs_human(workspace_root, rs, subject, PLANNER_ROLE, reason)?;
+        }
     }
     rs.updated_at_epoch_secs = now_epoch_secs();
     save_run_state(workspace_root, rs)?;
@@ -6337,28 +6391,19 @@ fn refusal_explains_stop(signal: &AgentSignal, denials: &[String]) -> bool {
         reason.contains(command.trim())
             || crate::permissions::command_prefixes(&command)
                 .iter()
-                .any(|prefix| prefix.contains(' ') && reason.contains(prefix.as_str()))
+                .any(|prefix| {
+                    // A program and subcommand (`cargo test`) or a path (`./target/debug/app`);
+                    // a bare word (`git`, `make`) is too common in prose to count.
+                    (prefix.contains(' ') || prefix.contains('/'))
+                        && reason.contains(prefix.as_str())
+                })
     })
 }
 
-/// Stop a ticket on ONE card that lists every command its agent was refused (the person allows
-/// them with one click, switches to allow-everything, or changes the ticket). Not an environment
-/// problem and nothing for the planner.
-#[allow(clippy::too_many_arguments)]
-fn raise_permission_card(
-    workspace_root: &Path,
-    dag_path: &Path,
-    state_lock: &Mutex<(RunState, TicketDag)>,
-    ticket: &Ticket,
-    state_id: &str,
-    state_model: &str,
-    role_key: &str,
-    wt_path: &Path,
-    ts: &mut TicketRunState,
-    denied: &[String],
-) -> Result<(), RunnerError> {
-    // A compound refusal is offered as its individually allowlistable parts, never as the whole
-    // string; parts that cannot be allowed safely are named with a one-line reason.
+/// What a permission card offers for the commands an agent was refused: a compound refusal is
+/// offered as its individually allowlistable parts, never as the whole string; parts that cannot
+/// be allowed safely are named with a one-line reason. Returns `(commands listed, skipped note)`.
+fn permission_listing(denied: &[String]) -> (Vec<String>, String) {
     let parts = crate::permissions::refusal_parts(denied);
     let skipped = parts.skipped_note();
     let mut listed: Vec<String> = Vec::new();
@@ -6381,6 +6426,26 @@ fn raise_permission_card(
     if listed.is_empty() {
         listed = denied.to_vec();
     }
+    (listed, skipped)
+}
+
+/// Stop a ticket on ONE card that lists every command its agent was refused (the person allows
+/// them with one click, switches to allow-everything, or changes the ticket). Not an environment
+/// problem and nothing for the planner.
+#[allow(clippy::too_many_arguments)]
+fn raise_permission_card(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: &Ticket,
+    state_id: &str,
+    state_model: &str,
+    role_key: &str,
+    wt_path: &Path,
+    ts: &mut TicketRunState,
+    denied: &[String],
+) -> Result<(), RunnerError> {
+    let (listed, skipped) = permission_listing(denied);
     let command = listed.join(" ; ");
     let first = listed.first().cloned().unwrap_or_default();
     let others: Vec<String> = listed.iter().skip(1).cloned().collect();
@@ -6447,6 +6512,147 @@ fn raise_permission_card(
     event.model = Some(state_model.to_string());
     event.tokens = Some(ts.context_tokens);
     persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))
+}
+
+/// Whether a milestone check that ended `blocked`, `escalate_to_planning` or `regress` did so
+/// because its agent was refused commands: ticket rules (see [`refusal_explains_stop`]), and a
+/// `regress` counts when its stated reason names a refused command.
+fn milestone_refusal_explains_stop(signal: &AgentSignal, denials: &[String]) -> bool {
+    match signal {
+        AgentSignal::Regress { reason, .. } if !reason.trim().is_empty() => refusal_explains_stop(
+            &AgentSignal::Blocked {
+                reason: reason.clone(),
+                notes: None,
+                kind: Some("regress".into()),
+            },
+            denials,
+        ),
+        AgentSignal::Regress { .. } => false,
+        other => refusal_explains_stop(other, denials),
+    }
+}
+
+/// Stop a milestone check on ONE permission card listing the commands its agent was refused
+/// (with the allowable parts): the same card a ticket raises, for the milestone. Allowing the
+/// commands, or any other answer, clears the block and the check is dispatched again.
+#[allow(clippy::too_many_arguments)]
+fn raise_milestone_permission_card(
+    workspace_root: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    milestone_id: &str,
+    state_id: &str,
+    state_model: &str,
+    role_key: &str,
+    denied: &[String],
+) -> Result<(), RunnerError> {
+    let (listed, skipped) = permission_listing(denied);
+    let command = listed.join(" ; ");
+    let first = listed.first().cloned().unwrap_or_default();
+    let others: Vec<String> = listed.iter().skip(1).cloned().collect();
+    let subject = milestone_subject(milestone_id);
+    let reason = rec(
+        workspace_root,
+        "needs_human_milestone_permission",
+        &[
+            ("command", first),
+            ("others", others.join("`, `")),
+            ("skipped", skipped.clone()),
+        ],
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            subject.clone(),
+            BoardKind::Attempt,
+            role_key,
+            rec(
+                workspace_root,
+                "attempt_permission_milestone",
+                &[("command", denied.join("`, `"))],
+            ),
+        )
+        .model(state_model.to_string())
+        .state(state_id.to_string())
+        .meta("signal", "permission_denied"),
+    );
+    let mut event = milestone_event(
+        milestone_id,
+        "escalation",
+        state_id,
+        state_model,
+        reason.clone(),
+    );
+    event.command = Some(command.clone());
+    let mut guard = lock_state(state_lock);
+    let (ref mut rs, ref mut dag) = *guard;
+    mark_needs_human(
+        workspace_root,
+        rs,
+        &PlanSubject::Milestone(milestone_id.to_string()),
+        role_key,
+        &reason,
+    )?;
+    rs.human_hints.insert(
+        subject.clone(),
+        HumanHint {
+            command: command.clone(),
+            skipped: skipped.clone(),
+            ..HumanHint::default()
+        },
+    );
+    let options = (1..=3)
+        .map(|n| human::HumanOption {
+            label: rec(
+                workspace_root,
+                &format!("human_option_permission_{n}"),
+                &[("command", command.clone())],
+            ),
+            detail: String::new(),
+        })
+        .collect();
+    let what = rec(
+        workspace_root,
+        "human_request_what_permission",
+        &[("command", command.clone())],
+    );
+    let what = if skipped.is_empty() {
+        what
+    } else {
+        format!(
+            "{what} {}",
+            rec(
+                workspace_root,
+                "human_request_permission_skipped",
+                &[("skipped", skipped)],
+            )
+        )
+    };
+    human::raise(
+        workspace_root,
+        rs,
+        dag,
+        human::Spec {
+            key: format!("{}{command}", human::PERMISSION_KEY_PREFIX),
+            kind: human::KIND_PERMISSION,
+            title: rec(
+                workspace_root,
+                "human_request_title_permission",
+                &[("command", command.clone())],
+            ),
+            what,
+            command,
+            evidence: String::new(),
+            base_evidence: String::new(),
+            tried: vec![rec(workspace_root, "human_request_tried_permission", &[])],
+            options,
+            recommended: 1,
+            tickets: vec![subject],
+        },
+    )?;
+    rs.status = RunStatus::Blocked;
+    record_event(workspace_root, rs, event)?;
+    save_run_state(workspace_root, rs)?;
+    Ok(())
 }
 
 /// Turn a worker that panicked or returned an error into a blocked ticket (escalation `kind`)
@@ -10398,6 +10604,7 @@ where
             m_subject.clone(),
             true,
         );
+        let mut milestone_denials: Vec<String> = Vec::new();
         let agent_signal: AgentSignal = if is_commands_step {
             AgentSignal::Advance {
                 setup_commands_add: Vec::new(),
@@ -10698,6 +10905,41 @@ where
                 );
             }
 
+            // Commands the harness refused during the dispatch are recorded like a ticket's.
+            let mut seen: Vec<String> = Vec::new();
+            for d in &output.permission_denials {
+                if !seen.contains(&d.command) {
+                    seen.push(d.command.clone());
+                }
+            }
+            if !seen.is_empty() {
+                let note = rec(
+                    workspace_root,
+                    "permission_denials_noted",
+                    &[("commands", seen.join("`, `"))],
+                );
+                post_board(
+                    workspace_root,
+                    BoardEntry::new(
+                        m_subject.clone(),
+                        BoardKind::Comment,
+                        ORCHESTRATOR_ROLE,
+                        note.clone(),
+                    )
+                    .model(e2e_model.clone())
+                    .state(e2e_state_id.clone())
+                    .meta("outcome", "permission_denials"),
+                );
+                let mut guard = lock_state(state_lock);
+                record_event(
+                    workspace_root,
+                    &mut guard.0,
+                    milestone_event(&milestone.id, "info", &e2e_state_id, &e2e_model, note),
+                )?;
+                save_run_state(workspace_root, &guard.0)?;
+            }
+            milestone_denials = seen;
+
             // (d) Rust runs the milestone state's required commands in the same checkout and only
             // accepts `Advance` when they all pass.
             output.signal
@@ -10853,7 +11095,66 @@ where
             }
         }
 
+        // The check stopped because its agent was refused commands: ONE permission card, with
+        // the allowable parts. A stop for any other reason keeps its own route.
+        if !milestone_denials.is_empty()
+            && milestone_refusal_explains_stop(&signal, &milestone_denials)
+        {
+            raise_milestone_permission_card(
+                workspace_root,
+                state_lock,
+                &milestone.id,
+                &e2e_state_id,
+                &e2e_model,
+                e2e_role,
+                &milestone_denials,
+            )?;
+            continue;
+        }
+        // A ticket whose description contradicts its criteria or tests is the planner's to
+        // settle (it amends the ticket and picks the reading the reviewer recommends), not a
+        // person's.
+        let contradiction = match &signal {
+            AgentSignal::Blocked { reason, kind, .. } => {
+                !kind
+                    .as_deref()
+                    .is_some_and(|k| k.trim().eq_ignore_ascii_case("environment"))
+                    && crate::screening::Markers::load(workspace_root).is_contradiction(reason)
+            }
+            AgentSignal::Regress { reason, .. }
+            | AgentSignal::EscalateToPlanning { reason, .. } => {
+                crate::screening::Markers::load(workspace_root).is_contradiction(reason)
+            }
+            AgentSignal::Advance { .. } => false,
+        };
         let plan_scope = signal.is_plan_scope();
+        if contradiction {
+            let reason = match &signal {
+                AgentSignal::Blocked { reason, .. }
+                | AgentSignal::Regress { reason, .. }
+                | AgentSignal::EscalateToPlanning { reason, .. } => reason.clone(),
+                AgentSignal::Advance { .. } => String::new(),
+            };
+            review::hold_milestone_for_review(
+                workspace_root,
+                state_lock,
+                &milestone.id,
+                e2e_role,
+                &reason,
+                true,
+                milestone_event(
+                    &milestone.id,
+                    "escalation",
+                    &e2e_state_id,
+                    &e2e_model,
+                    format!(
+                        "Milestone {} {e2e_label} found a ticket that contradicts its own criteria; the planner settles it: {reason}",
+                        milestone.id
+                    ),
+                ),
+            )?;
+            continue;
+        }
         match signal {
             AgentSignal::Advance { summary, .. } => {
                 let tag_name = format!("{}{}", config.git.stable_tag_prefix, milestone.version);
@@ -11027,6 +11328,7 @@ where
                         &milestone.id,
                         e2e_role,
                         &reason,
+                        false,
                         milestone_event(
                             &milestone.id,
                             "escalation",
@@ -11790,8 +12092,17 @@ fn build_resume_prompt(p: &ResumePrompt<'_>) -> String {
         .opt("note", note)
         .set("updates", p.updates)
         .flag("can_regress", p.can_regress)
-        .set("regress_target", p.implement_state_id);
+        .set("regress_target", p.implement_state_id)
+        .set("scratch", scratch_path_text(p.root, &p.ticket.id));
     render_prompt(p.root, "slice/resume", &data)
+}
+
+/// The literal scratch folder path of a subject, for the prompt (Claude Code refuses
+/// `$PRISM_SCRATCH` and `${...}` in a command).
+fn scratch_path_text(root: &Path, subject: &str) -> String {
+    crate::scratch::folder_path(root, subject)
+        .display()
+        .to_string()
 }
 
 /// The full prompt of a fresh agent step (`slice/frame.md`).
@@ -11835,7 +12146,8 @@ fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
         .set("thread", p.thread)
         .opt("agent_spec", p.agent_spec.map(str::trim))
         .flag("can_regress", p.can_regress)
-        .set("regress_target", p.implement_state_id);
+        .set("regress_target", p.implement_state_id)
+        .set("scratch", scratch_path_text(p.root, &p.ticket.id));
     render_prompt(p.root, "slice/frame", &data)
 }
 
@@ -11863,6 +12175,10 @@ fn build_milestone_vision_prompt(
         .set("commit_sha", commit_sha)
         .set("required_commands", required_commands.join(" && "))
         .set("thread", thread)
+        .set(
+            "scratch",
+            scratch_path_text(root, &format!("milestone-{}", milestone.id)),
+        )
         .opt("agent_spec", agent_spec.map(str::trim));
     render_prompt(root, "milestone/verify", &data)
 }

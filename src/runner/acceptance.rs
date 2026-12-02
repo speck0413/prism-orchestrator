@@ -2172,6 +2172,12 @@ impl Walkthrough<'_> {
             )
             .set("previous_round", self.previous_round.to_string())
             .set(
+                "scratch",
+                crate::scratch::folder_path(root, &format!("acceptance-round-{}", self.round))
+                    .display()
+                    .to_string(),
+            )
+            .set(
                 "previous_percent",
                 self.previous_percent
                     .map(|p| p.to_string())

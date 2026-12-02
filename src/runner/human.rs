@@ -323,22 +323,9 @@ pub(crate) fn close(rs: &mut RunState, dag: &mut TicketDag, key: &str, note: &st
     tickets
 }
 
-/// A person answered through one of the tickets that waits on a request: release them all.
-pub(super) fn answer(
-    workspace_root: &Path,
-    rs: &mut RunState,
-    dag: &mut TicketDag,
-    ticket_id: &str,
-    note: &str,
-) -> Result<bool, RunnerError> {
-    let Some(key) = rs
-        .tickets
-        .get(ticket_id)
-        .and_then(|ts| ts.awaiting_request.clone())
-    else {
-        return Ok(false);
-    };
-    // A permission card answered with option 1 allows the command; option 2 allows everything.
+/// A permission card answered with option 1 allows the command; option 2 allows everything.
+/// Does nothing for any other request key or answer.
+pub(super) fn apply_permission_answer(workspace_root: &Path, key: &str, note: &str) {
     if let Some(command) = key.strip_prefix(PERMISSION_KEY_PREFIX) {
         let choice = note.trim().chars().next();
         let applied = match choice {
@@ -366,10 +353,34 @@ pub(super) fn answer(
         if !applied.is_empty() {
             post_board(
                 workspace_root,
-                BoardEntry::new(key.clone(), BoardKind::Decision, ORCHESTRATOR_ROLE, applied),
+                BoardEntry::new(
+                    key.to_string(),
+                    BoardKind::Decision,
+                    ORCHESTRATOR_ROLE,
+                    applied,
+                ),
             );
         }
     }
+}
+
+/// A person answered through one of the tickets that waits on a request: release them all.
+pub(super) fn answer(
+    workspace_root: &Path,
+    rs: &mut RunState,
+    dag: &mut TicketDag,
+    ticket_id: &str,
+    note: &str,
+) -> Result<bool, RunnerError> {
+    let Some(key) = rs
+        .tickets
+        .get(ticket_id)
+        .and_then(|ts| ts.awaiting_request.clone())
+    else {
+        return Ok(false);
+    };
+    // A permission card answered with option 1 allows the command; option 2 allows everything.
+    apply_permission_answer(workspace_root, &key, note);
     let tickets = close(rs, dag, &key, note.trim());
     post_board(
         workspace_root,

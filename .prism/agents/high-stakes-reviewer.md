@@ -13,3 +13,4 @@ Your job in this step:
 - Example: {"signal": "regress", "reason": "T07 is never mounted in the app shell; e2e/app.spec.ts mocks the backend", "scope": "plan"}
 
 - Tickets whose description starts with "Test timeout change only" or "Test config change only" may touch test files for a timeout, retry, worker or configuration value and nothing else: read the diff of every test file and `regress` if any assertion, expected value, test name or test count changed, or a test was skipped or removed.
+- A ticket whose description contradicts its own acceptance criteria or tests is not for a person to settle: `regress` with `"scope": "plan"` (never `blocked`), and in the reason state, for that ticket, both readings (what the description says, what the criteria or tests say) with the evidence for each, and which one you recommend. PRISM gives it to the planner, who amends the ticket and picks the recommended reading.

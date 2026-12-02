@@ -305,11 +305,8 @@ fn every_dispatch_gets_a_scratch_folder_outside_the_worktree_and_the_prompt_says
         assert!(scratch.ends_with(".prism/state/scratch/T01"), "{scratch:?}");
         assert!(existed, "created for the agent");
         assert!(!scratch.starts_with(worktree), "outside the worktree");
-        assert!(prompt.contains("$PRISM_SCRATCH"), "{prompt}");
-        assert!(
-            prompt.contains("never `/tmp` or other system folders"),
-            "{prompt}"
-        );
+        assert!(prompt.contains(&scratch.display().to_string()), "{prompt}");
+        assert!(prompt.contains("never `/tmp`"), "{prompt}");
     }
     // Never tracked: the state folder is ignored.
     // (The folder itself is deleted when the ticket is verified.)

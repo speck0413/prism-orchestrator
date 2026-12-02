@@ -212,6 +212,7 @@ pub(super) fn hold_milestone_for_review(
     milestone_id: &str,
     reviewer: &str,
     findings: &str,
+    contradiction: bool,
     event: RunEvent,
 ) -> Result<(), RunnerError> {
     let m_subject = milestone_subject(milestone_id);
@@ -224,7 +225,11 @@ pub(super) fn hold_milestone_for_review(
             reviewer,
             rec(
                 workspace_root,
-                "review_plan_scope_milestone",
+                if contradiction {
+                    "milestone_contradiction_to_planner"
+                } else {
+                    "review_plan_scope_milestone"
+                },
                 &[("findings", findings.trim().to_string()), ("subject", key)],
             ),
         )

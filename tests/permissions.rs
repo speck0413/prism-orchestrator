@@ -126,6 +126,14 @@ fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_t
         "git ls-files",
         "git blame",
         "git describe",
+        "git add",
+        "git commit",
+        "git restore",
+        "git stash",
+        "mkdir",
+        "touch",
+        "cp",
+        "mv",
         "tail",
         "head",
         "grep",
@@ -719,4 +727,276 @@ fn the_default_wait_for_a_person_is_four_hours() {
     assert_eq!(prism_core::config::DEFAULT_MAX_HUMAN_WAIT_SECS, 4 * 3600);
     assert_eq!(prism_core::runner::format_wait_secs(4 * 3600), "4h");
     assert_eq!(prism_core::runner::format_wait_secs(90), "2m");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The project's own runnable artifacts, file setup and local git writes are on the default list.
+// ---------------------------------------------------------------------------------------------
+
+/// A Claude Code rule `Bash(<prefix>:*)` matches the command itself or the prefix and a space.
+fn rules_match(entries: &[permissions::AllowEntry], command: &str) -> bool {
+    entries
+        .iter()
+        .any(|e| command == e.command || command.starts_with(&format!("{} ", e.command)))
+}
+
+fn commands(ws: &Path) -> Vec<permissions::AllowEntry> {
+    permissions::effective_for_workspace(ws).unwrap().entries
+}
+
+#[test]
+fn a_rust_bin_crate_may_run_its_own_binary_set_up_files_and_commit_locally_but_never_push() {
+    let (ws, _) = workspace("perm-rust-bin", "");
+    fs::write(
+        ws.join("Cargo.toml"),
+        "[package]\nname = \"line-counter\"\nversion = \"0.1.0\"\n\n[lib]\nname = \"line_counter\"\n\n[[bin]]\nname = \"lc\"\npath = \"src/main.rs\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(ws.join("src/bin")).unwrap();
+    fs::write(ws.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(ws.join("src/bin/extra.rs"), "fn main() {}\n").unwrap();
+    let entries = commands(&ws);
+    let has = |c: &str| entries.iter().any(|e| e.command == c);
+    for bin in ["line-counter", "lc", "extra"] {
+        for dir in ["debug", "release"] {
+            assert!(
+                has(&format!("./target/{dir}/{bin}")),
+                "./target/{dir}/{bin}"
+            );
+        }
+    }
+    assert!(has("target/debug/line-counter"));
+    assert!(has("cargo run"));
+    assert!(rules_match(
+        &entries,
+        "./target/debug/line-counter --bogus a"
+    ));
+    // Not another binary, and nothing the project does not define.
+    assert!(!rules_match(&entries, "./target/debug/other"));
+    for c in ["mkdir", "touch", "cp", "mv"] {
+        assert!(has(c), "{c}");
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.command == c && e.origin == "file setup inside the working folder"),
+            "{c}"
+        );
+    }
+    for c in ["git add", "git commit", "git restore", "git stash"] {
+        assert!(has(c), "{c}");
+    }
+    assert!(rules_match(&entries, "git add src/a.rs tests/b.rs"));
+    assert!(rules_match(&entries, "git commit -q -m \"x\""));
+    for never in [
+        "git push origin main",
+        "git push",
+        "git fetch",
+        "git pull",
+        "git remote add o /tmp/x",
+        "git reset --hard HEAD",
+        "git clean -fd",
+        "git -C /tmp/x add a",
+        "git checkout main",
+    ] {
+        assert!(!rules_match(&entries, never), "{never} must not match");
+    }
+    // The shown source of the new entries.
+    let shown = permissions::describe(&permissions::effective_for_workspace(&ws).unwrap(), false);
+    assert!(
+        shown.contains("[git] git (local writes, never push)"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("[project] built binary of this Cargo package"),
+        "{shown}"
+    );
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn a_python_package_may_run_its_module_and_entry_script_and_a_node_package_its_bin() {
+    let (ws, _) = workspace("perm-python", "");
+    fs::write(
+        ws.join("pyproject.toml"),
+        "[project]\nname = \"line-counter\"\nversion = \"0.1.0\"\n\n[project.scripts]\nlc = \"line_counter.cli:main\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(ws.join("line_counter")).unwrap();
+    fs::write(ws.join("line_counter/__main__.py"), "").unwrap();
+    fs::write(ws.join("main.py"), "").unwrap();
+    fs::write(
+        ws.join("package.json"),
+        "{\"name\":\"x\",\"main\":\"./index.js\",\"bin\":{\"x\":\"bin/x.js\"},\"scripts\":{\"start\":\"node index.js\",\"test\":\"true\"}}",
+    )
+    .unwrap();
+    let entries = commands(&ws);
+    for want in [
+        "python3 -m line_counter",
+        "python -m line_counter",
+        "python3 -m line_counter.cli",
+        "python3 main.py",
+        "node index.js",
+        "node bin/x.js",
+        "npm start",
+        "mkdir",
+        "git add",
+        "git commit",
+    ] {
+        assert!(
+            entries.iter().any(|e| e.command == want),
+            "{want} missing from {:?}",
+            entries.iter().map(|e| &e.command).collect::<Vec<_>>()
+        );
+    }
+    assert!(rules_match(&entries, "python3 -m line_counter --help"));
+    assert!(!rules_match(&entries, "python3 -m http.server"));
+    assert!(!rules_match(&entries, "git push origin main"));
+    // `approved_list` carries the same entries.
+    permissions::set_mode(&ws, PermissionMode::ApprovedList).unwrap();
+    let approved = commands(&ws);
+    assert!(approved.iter().any(|e| e.command == "git add"));
+    assert!(approved
+        .iter()
+        .any(|e| e.command == "python3 -m line_counter"));
+    let _ = fs::remove_dir_all(&ws);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A milestone check refused commands: recorded, and one permission card when it explains the stop.
+// ---------------------------------------------------------------------------------------------
+
+const BINARY_REFUSAL: &str = "./target/debug/line-counter --bogus a; echo $?";
+
+fn milestone_run(tag: &str, reason: &'static str) -> (PathBuf, prism_core::RunState) {
+    let repo = permission_repo(tag, &[("A", &[])]);
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(move |inv, _| {
+            if env_val(inv, "PRISM_MILESTONE_ID").is_empty() {
+                return advance("ok");
+            }
+            blocked(reason)
+        }),
+    )
+    .with_denials(Box::new(|inv, _| {
+        if env_val(inv, "PRISM_MILESTONE_ID").is_empty() {
+            vec![]
+        } else {
+            vec![BINARY_REFUSAL.to_string(), "mkdir fixtures".to_string()]
+        }
+    }));
+    let done =
+        run_orchestrator(&repo, &opts(1), &harness, &prism_core::ShellCommandRunner).unwrap();
+    (repo, done)
+}
+
+#[test]
+fn a_milestone_blocked_by_a_refused_command_raises_a_permission_card_with_allowable_parts() {
+    let (repo, done) = milestone_run(
+        "perm-milestone",
+        "Direct execution of ./target/debug/line-counter was denied with 'requires approval'",
+    );
+    assert_eq!(done.human_requests.len(), 1, "{:?}", done.human_requests);
+    let (key, request) = done.human_requests.iter().next().unwrap();
+    assert_eq!(
+        key,
+        "permission:./target/debug/line-counter ; mkdir fixtures"
+    );
+    assert_eq!(request.kind, "permission");
+    assert_eq!(request.tickets, vec!["milestone:m1"]);
+    assert!(done.needs_human.contains_key("milestone:m1"));
+    let board = read_board(&repo).unwrap();
+    let notes: Vec<_> = board
+        .iter()
+        .filter(|e| e.meta_str("outcome") == Some("permission_denials"))
+        .collect();
+    assert_eq!(notes.len(), 1, "refusals are recorded");
+    assert!(notes[0].subject == "milestone:m1", "{}", notes[0].subject);
+    let card = board
+        .iter()
+        .find(|e| e.meta_str("outcome") == Some("human_request"))
+        .expect("a permission card")
+        .body
+        .clone();
+    for needle in [
+        "Needs you — permission",
+        "`./target/debug/line-counter ; mkdir fixtures`",
+        "prism permissions allow",
+    ] {
+        assert!(card.contains(needle), "card lacks {needle:?}:\n{card}");
+    }
+    // The generic milestone card is not raised alongside it.
+    assert!(!board.iter().any(|e| e
+        .body
+        .contains("the milestone end-to-end agent reported blocked")));
+
+    // Allowing the commands releases the milestone block.
+    let (_, released) =
+        permissions::allow_and_release(&repo, "./target/debug/line-counter ; mkdir fixtures")
+            .unwrap();
+    assert_eq!(released, 1);
+    let state = prism_core::runner::load_run_state(&repo).unwrap().unwrap();
+    assert!(
+        state.human_requests.is_empty(),
+        "{:?}",
+        state.human_requests
+    );
+    assert!(!state.needs_human.contains_key("milestone:m1"));
+    assert!(state.pending_milestone_replans.is_empty());
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_milestone_block_with_its_own_reason_keeps_its_route_even_when_commands_were_refused() {
+    let (repo, done) = milestone_run("perm-milestone-own", "the app window never opens");
+    assert!(done.human_requests.is_empty(), "{:?}", done.human_requests);
+    assert!(done.needs_human.contains_key("milestone:m1"));
+    let notes = read_board(&repo)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.meta_str("outcome") == Some("permission_denials"))
+        .count();
+    assert_eq!(notes, 1, "still recorded");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn claude_gets_the_scratch_folder_as_an_added_directory_and_not_as_an_allowlist_entry() {
+    let (ws, args_file) = workspace("perm-scratch", "");
+    let scratch = ws.join(".prism/state/scratch/A");
+    let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
+    let adapter = CliHarnessAdapter::from_prism_config(&cfg, "prism")
+        .unwrap()
+        .with_permissions(&cfg, Some(ws.clone()));
+    use prism_core::HarnessAdapter;
+    adapter
+        .invoke(&HarnessInvocation {
+            working_dir: ws.clone(),
+            prompt: "do it".into(),
+            model: Some("sonnet".into()),
+            skill_file: None,
+            env: vec![("PRISM_SCRATCH".into(), scratch.display().to_string())],
+            resume_session: None,
+        })
+        .expect("fake claude runs");
+    let args: Vec<String> = fs::read_to_string(&args_file)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let at = args
+        .iter()
+        .position(|a| a == "--add-dir")
+        .expect("--add-dir");
+    assert_eq!(args[at + 1], scratch.display().to_string());
+    assert!(
+        allowed(&args)
+            .iter()
+            .all(|r| !r.contains(".prism/state/scratch")),
+        "{args:?}"
+    );
+    // Without a scratch folder the flag is absent.
+    let plain = invoke_args(&ws, &args_file);
+    assert!(!plain.iter().any(|a| a == "--add-dir"));
+    let _ = fs::remove_dir_all(&ws);
 }

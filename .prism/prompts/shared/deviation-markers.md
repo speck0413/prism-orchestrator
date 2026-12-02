@@ -4,6 +4,7 @@
 # host_error: a failing gate whose output contains one is the machine's failure whatever the ticket changed (kind `environment`), but the project can usually fix it (test-tool config, fewer workers): it is retried once, then the planner gets one pass (setup command or a config fix ticket). The FIRST phrase in this file found in the output names the cause, so list the real causes before their symptoms.
 # host_fatal: same, but only the machine's owner can fix it (disk space, a display): a person gets the card directly, with no planner pass.
 # timeout: a failing command whose output contains one looks like a timeout, which a loaded machine produces without any fault in the code. The base check then waits for a quiet moment (no other heavy command running), re-runs the command alone and only parks tickets if it fails again; when it passes quietly the ticket's own failure is retried once quietly, without being counted. Real tool wordings, not "timeout" alone.
+# contradiction: a milestone or high-stakes reviewer's `blocked` or `regress` containing one says a ticket's description and its criteria or tests disagree. It is not for a person to settle: PRISM hands it to the planner as plan-scope review findings (the planner amends the ticket and picks the reading it recommends).
 # negation: a deviation phrase right after one of these words ("no deviation") is not a declaration.
 deviation: deviation
 deviation: instead of
@@ -16,6 +17,18 @@ deviation: skipped because
 deviation: substituted
 deviation: fell back to
 deviation: stand-in
+contradiction: conflicts with its acceptance criteria
+contradiction: conflicts with its criteria
+contradiction: conflicts with its tests
+contradiction: conflicts with the acceptance criteria
+contradiction: contradicts its acceptance criteria
+contradiction: contradicts its criteria
+contradiction: contradicts the acceptance criteria
+contradiction: contradiction between
+contradiction: description and its criteria
+contradiction: description and acceptance criteria
+contradiction: person should decide which is intended
+contradiction: decide which is intended
 environment: on this machine
 environment: not installed
 environment: permission denied

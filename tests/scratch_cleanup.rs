@@ -274,9 +274,9 @@ fn the_scratch_rule_tells_agents_where_builds_belong() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(".prism/prompts/shared/rules.md"),
     )
     .unwrap();
-    assert!(text.contains("PRISM_SCRATCH"));
+    assert!(text.contains("PRISM_SCRATCH") && text.contains("{{scratch}}"));
     assert!(text.contains("Build output") && text.contains("worktree"));
-    assert!(text.contains("survives the worktree"));
+    assert!(text.contains("outlives the worktree"));
 }
 
 #[test]

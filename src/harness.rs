@@ -1470,6 +1470,17 @@ impl HarnessAdapter for CliHarnessAdapter {
             spec.args.push("--output-format".to_string());
             spec.args.push("json".to_string());
             self.apply_claude_runtime_flags(&mut spec, effective.model.as_deref());
+            // The scratch folder is outside the worktree: Claude Code may write there only when
+            // it is an added directory. It is not an allowlist entry.
+            if let Some(scratch) = effective
+                .env
+                .iter()
+                .find(|(k, v)| k == "PRISM_SCRATCH" && !v.trim().is_empty())
+                .map(|(_, v)| v.clone())
+            {
+                spec.args.push("--add-dir".to_string());
+                spec.args.push(scratch);
+            }
             stdin_payload = Some(effective.prompt.as_bytes());
         } else if effective.prompt.len() > MAX_ARGV_PROMPT_BYTES {
             return Err(HarnessError::PromptTooLarge {

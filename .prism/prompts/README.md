@@ -59,7 +59,7 @@ rules in it. `{{project.summary}}` is the planner's `project_summary` stored in
 | --- | --- | --- |
 | `slice/frame.md` | prompt of a fresh agent step | `project.summary`, `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `domain_profile`, `layers`, `description`, `criteria` (list), `owned_paths`, `spec_path`, `required_commands`, `must_fail_commands`, `visual_check`, `note`, `thread`, `agent_spec`, `can_regress`, `regress_target` |
 | `slice/resume.md` | short prompt of a resumed session | `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `has_updates`, `note`, `updates`, `can_regress`, `regress_target` |
-| `shared/rules.md`, `shared/efficiency.md` | included by the frames | none |
+| `shared/rules.md`, `shared/efficiency.md` | included by the frames | `scratch` |
 | `shared/regress.md` | what a `regress` reason must contain: one required fix per defect, the evidence, the how-to and the don'ts (included by the frames where a regress is possible) | none |
 | `shared/deviation-markers.md` | the phrases PRISM looks for in an agent's summary and notes (`kind: phrase` lines, several per kind; `#` lines are comments): `deviation` (an `advance` containing one becomes an `escalate_to_planning` of kind `declared_deviation`), `environment` (a `blocked` or `escalate_to_planning` containing one, or `"kind": "environment"`, goes straight to a person as `environment_blocker`), `host_error` (a failing gate whose output contains one is the machine's fault: it goes to a person and never back to the implementer), `negation` (a word before a deviation phrase that cancels it, as in "no deviation") | none |
 | `reasons/declared-deviation.md` | escalation text of a declared deviation | `role`, `state.id`, `marker`, `text` |

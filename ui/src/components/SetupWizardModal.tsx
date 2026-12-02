@@ -1382,7 +1382,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               <Typography data-testid="wizard-permission-explanation" sx={{ fontSize: '13px', mt: 0.5 }}>
                 {runWithoutAsking
                   ? 'On: the AI agents may run any command and change any file that you can on this computer, without stopping to ask. This is what lets the build run on its own. Only keep it on if that is acceptable for this computer, and never where passwords or work systems are within reach.'
-                  : 'Off: the AI agents edit the project’s files and run the project’s own commands (its tests, build, format and lint, and read-only git). Any other command is refused and the build stops and asks you.'}
+                  : 'Off: the AI agents edit the project’s files and run the project’s own commands (its tests, build, format and lint, read-only git and local git commits). Any other command is refused and the build stops and asks you.'}
               </Typography>
               <Typography sx={helpSx}>
                 Technical: sets <code>[permissions] mode</code> to{' '}

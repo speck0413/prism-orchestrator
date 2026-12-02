@@ -64,7 +64,7 @@ impl PermissionMode {
     pub fn describe(self) -> &'static str {
         match self {
             PermissionMode::ProjectCommands => {
-                "Agents edit files and run this project's own commands (tests, build, format, lint, git reads); anything else is refused and asks you."
+                "Agents edit files and run this project's own commands (tests, build, format, lint, local git commits); anything else is refused and asks you."
             }
             PermissionMode::ApprovedList => {
                 "The project's commands plus the ones you approved by name; anything else is refused and asks you."
@@ -145,6 +145,15 @@ pub const GIT_READ_ONLY: [&str; 9] = [
     "git blame",
     "git describe",
 ];
+
+/// Local git writes every agent may run: they only touch the ticket's own repository. Never
+/// `push`, `fetch`, `pull`, `remote`, `reset` or `clean`: a rule is a word-boundary prefix, so
+/// `git add:*` cannot match `git push`.
+pub const GIT_LOCAL_WRITE: [&str; 4] = ["git add", "git commit", "git restore", "git stash"];
+
+/// Simple file setup inside the working folder. Claude Code keeps these confined to the working
+/// directory even with an allow rule (checked with `claude -p`: a path outside is still refused).
+pub const FILE_SETUP: [&str; 4] = ["mkdir", "touch", "cp", "mv"];
 
 /// Harmless read-only shell tools every agent may run. `find` is left out on purpose: a
 /// `Bash(find:*)` rule would also allow `find -exec` and `find -delete`.
@@ -559,6 +568,22 @@ pub fn project_entries(
     for g in GIT_READ_ONLY {
         add(&mut out, g.to_string(), AllowSource::Git, "git (read-only)");
     }
+    for g in GIT_LOCAL_WRITE {
+        add(
+            &mut out,
+            g.to_string(),
+            AllowSource::Git,
+            "git (local writes, never push)",
+        );
+    }
+    for c in FILE_SETUP {
+        add(
+            &mut out,
+            c.to_string(),
+            AllowSource::Toolchain,
+            "file setup inside the working folder",
+        );
+    }
     for c in SHELL_READ_ONLY.iter().chain(["test"].iter()) {
         add(
             &mut out,
@@ -568,7 +593,167 @@ pub fn project_entries(
         );
     }
     toolchain_entries(&mut out, &programs, workspace);
+    if let Some(ws) = workspace {
+        artifact_entries(&mut out, ws);
+    }
     out
+}
+
+/// The project's own runnable artifacts, read from its manifests: the built binaries of a Cargo
+/// package, the module or script a Python project runs, the `bin`/`main` files of a Node package.
+/// Only what the project defines.
+fn artifact_entries(out: &mut Vec<AllowEntry>, ws: &Path) {
+    let mut push = |cmd: String, origin: &str| add(out, cmd, AllowSource::Project, origin);
+    if let Some(cargo) = std::fs::read_to_string(ws.join("Cargo.toml"))
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+    {
+        let mut bins: Vec<String> = Vec::new();
+        let package = cargo
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(|n| n.as_str());
+        if let Some(arr) = cargo.get("bin").and_then(|b| b.as_array()) {
+            bins.extend(
+                arr.iter()
+                    .filter_map(|b| b.get("name").and_then(|n| n.as_str()))
+                    .map(str::to_string),
+            );
+        }
+        if let Some(name) = package {
+            // A package with `src/main.rs` builds a binary named after it.
+            if ws.join("src/main.rs").is_file() {
+                bins.push(name.to_string());
+            }
+        }
+        if let Ok(dir) = std::fs::read_dir(ws.join("src/bin")) {
+            for e in dir.flatten() {
+                let path = e.path();
+                if path.extension().is_some_and(|x| x == "rs") {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        bins.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        for bin in bins {
+            if !safe_artifact_name(&bin) {
+                continue;
+            }
+            for dir in ["debug", "release"] {
+                for prefix in ["./target", "target"] {
+                    push(
+                        format!("{prefix}/{dir}/{bin}"),
+                        "built binary of this Cargo package",
+                    );
+                }
+            }
+        }
+    }
+    if let Some(py) = std::fs::read_to_string(ws.join("pyproject.toml"))
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+    {
+        let mut modules: Vec<String> = Vec::new();
+        for scripts in [
+            py.get("project").and_then(|p| p.get("scripts")),
+            py.get("tool")
+                .and_then(|t| t.get("poetry"))
+                .and_then(|p| p.get("scripts")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(table) = scripts.as_table() {
+                for target in table.values().filter_map(|v| v.as_str()) {
+                    // `package.module:function`
+                    let module = target.split(':').next().unwrap_or("").trim();
+                    if !module.is_empty() {
+                        modules.push(module.to_string());
+                        if let Some((pkg, _)) = module.split_once('.') {
+                            modules.push(pkg.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(name) = py
+            .get("project")
+            .and_then(|p| p.get("name"))
+            .or_else(|| {
+                py.get("tool")
+                    .and_then(|t| t.get("poetry"))
+                    .and_then(|p| p.get("name"))
+            })
+            .and_then(|n| n.as_str())
+        {
+            let module = name.replace(['-', '.'], "_");
+            if ws.join(&module).is_dir() || ws.join("src").join(&module).is_dir() {
+                modules.push(module);
+            }
+        }
+        for module in modules {
+            if safe_artifact_name(&module) {
+                for exe in ["python3", "python"] {
+                    push(
+                        format!("{exe} -m {module}"),
+                        "module of this Python project",
+                    );
+                }
+            }
+        }
+    }
+    for entry in ["main.py", "app.py", "__main__.py", "manage.py"] {
+        if ws.join(entry).is_file() {
+            for exe in ["python3", "python"] {
+                push(
+                    format!("{exe} {entry}"),
+                    "entry script of this Python project",
+                );
+            }
+        }
+    }
+    if let Some(pkg) = std::fs::read_to_string(ws.join("package.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    {
+        let mut files: Vec<String> = Vec::new();
+        match pkg.get("bin") {
+            Some(serde_json::Value::String(s)) => files.push(s.clone()),
+            Some(serde_json::Value::Object(map)) => {
+                files.extend(map.values().filter_map(|v| v.as_str()).map(str::to_string))
+            }
+            _ => {}
+        }
+        if let Some(main) = pkg.get("main").and_then(|m| m.as_str()) {
+            files.push(main.to_string());
+        }
+        for file in files {
+            let file = file.trim_start_matches("./").to_string();
+            if safe_artifact_name(&file) && !file.starts_with('/') && !file.contains("..") {
+                push(
+                    format!("node {file}"),
+                    "bin or main file of this Node package",
+                );
+            }
+        }
+        if pkg
+            .get("scripts")
+            .and_then(|s| s.get("start"))
+            .is_some_and(|s| s.is_string())
+        {
+            push("npm start".into(), "start script of this Node package");
+        }
+    }
+}
+
+/// A manifest-provided name that is safe to put in a rule: no spaces, quotes, globs or shell
+/// characters.
+fn safe_artifact_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@'))
 }
 
 /// The shell commands named in a `launch.json` (every string value under a key called `command`,
@@ -826,13 +1011,29 @@ fn release_permission_cards(workspace: &Path, note: &str, matches: impl Fn(&str)
         let Some(command) = key.strip_prefix(crate::runner::human::PERMISSION_KEY_PREFIX) else {
             continue;
         };
-        let Some(ticket) = request.tickets.first() else {
+        if !matches(command) {
             continue;
-        };
-        if matches(command)
-            && crate::runner::resolve_ticket_escalation(workspace, ticket, note, None, None).is_ok()
+        }
+        // Tickets first (one resolution releases every ticket of the card), then the
+        // milestones whose check was stopped by the refusal.
+        if let Some(ticket) = request
+            .tickets
+            .iter()
+            .find(|t| !t.starts_with("milestone:"))
         {
-            released += 1;
+            if crate::runner::resolve_ticket_escalation(workspace, ticket, note, None, None).is_ok()
+            {
+                released += 1;
+            }
+        }
+        for milestone in request
+            .tickets
+            .iter()
+            .filter_map(|t| t.strip_prefix("milestone:"))
+        {
+            if crate::runner::resolve_milestone_block(workspace, milestone, note).is_ok() {
+                released += 1;
+            }
         }
     }
     released

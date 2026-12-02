@@ -9,7 +9,7 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string; descripti
     value: 'project_commands',
     label: 'This project’s commands (recommended)',
     description:
-      'Agents edit files and run this project’s own commands (tests, build, format, lint, git reads); anything else is refused and asks you.',
+      'Agents edit files and run this project’s own commands (tests, build, format, lint, local git commits); anything else is refused and asks you.',
   },
   {
     value: 'approved_list',
