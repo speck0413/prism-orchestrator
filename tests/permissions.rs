@@ -10,10 +10,9 @@ use prism_core::cli::run_cli;
 use prism_core::permissions::{
     self, AllowSource, PermissionMode, PermissionsConfig, ALLOW_EVERYTHING_WARNING,
 };
-use prism_core::PermissionDeniedInfo;
 use prism_core::{
-    read_board, resolve_ticket_escalation, run_orchestrator, CliHarnessAdapter, HarnessError,
-    HarnessInvocation, HarnessKind, PrismConfig, TicketStatus,
+    read_board, resolve_ticket_escalation, run_orchestrator, CliHarnessAdapter, HarnessInvocation,
+    HarnessKind, PrismConfig, TicketStatus,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -127,6 +126,20 @@ fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_t
         "git ls-files",
         "git blame",
         "git describe",
+        "tail",
+        "head",
+        "grep",
+        "wc",
+        "cat",
+        "ls",
+        "echo",
+        "sort",
+        "uniq",
+        "cut",
+        "pwd",
+        "which",
+        "true",
+        "test",
         "cargo build",
         "cargo check",
         "cargo run",
@@ -332,16 +345,16 @@ fn codex_gets_a_workspace_write_sandbox_or_the_bypass_flag() {
 }
 
 #[test]
-fn claude_permission_denials_are_parsed_from_the_envelope_and_stop_the_dispatch() {
+fn claude_permission_denials_are_parsed_from_the_envelope_and_do_not_stop_the_dispatch() {
     let ws = temp_dir("perm-denial");
     let claude = ws.join("claude");
     write_script(
         &claude,
-        "#!/usr/bin/env sh\ncat > /dev/null\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"I could not run it.\",\"permission_denials\":[{\"tool_name\":\"Bash\",\"tool_use_id\":\"t1\",\"tool_input\":{\"command\":\"cargo test --quiet\",\"description\":\"run\"}},{\"tool_name\":\"Bash\",\"tool_use_id\":\"t2\",\"tool_input\":{\"command\":\"python -m unittest\"}}],\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}'\n",
+        "#!/usr/bin/env sh\ncat > /dev/null\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{\\\"signal\\\": \\\"advance\\\", \\\"summary\\\": \\\"ok\\\"}\",\"permission_denials\":[{\"tool_name\":\"Bash\",\"tool_use_id\":\"t1\",\"tool_input\":{\"command\":\"cargo test --quiet\",\"description\":\"run\"}},{\"tool_name\":\"Read\",\"tool_use_id\":\"t2\",\"tool_input\":{\"file_path\":\"/main/Cargo.toml\"}}],\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}'\n",
     );
     let adapter = CliHarnessAdapter::new(HarnessKind::Claude, Some(claude), "prism");
     use prism_core::HarnessAdapter;
-    let err = adapter
+    let out = adapter
         .invoke(&HarnessInvocation {
             working_dir: ws.clone(),
             prompt: "x".into(),
@@ -350,36 +363,88 @@ fn claude_permission_denials_are_parsed_from_the_envelope_and_stop_the_dispatch(
             env: vec![],
             resume_session: None,
         })
-        .unwrap_err();
-    match err {
-        HarnessError::PermissionDenied(denied) => {
-            assert_eq!(denied.command, "cargo test --quiet");
-            assert_eq!(
-                denied.commands,
-                ["cargo test --quiet", "python -m unittest"]
-            );
-            assert_eq!(denied.usage.unwrap().input_tokens, 7);
-        }
-        other => panic!("expected PermissionDenied, got {other:?}"),
-    }
+        .unwrap();
+    let commands: Vec<&str> = out
+        .permission_denials
+        .iter()
+        .map(|d| d.command.as_str())
+        .collect();
+    assert_eq!(commands, ["cargo test --quiet", "Read /main/Cargo.toml"]);
+    assert_eq!(out.usage.unwrap().input_tokens, 7);
+    assert_eq!(out.signal.kind(), "advance");
     let _ = fs::remove_dir_all(&ws);
 }
 
-/// A refused command stops the ticket with ONE card that names it; it is not an environment
-/// problem and the planner is not asked.
-#[test]
-fn a_refused_command_stops_the_ticket_with_one_card_and_no_planner_pass() {
-    let repo = init_workspace(
-        "perm-card",
+const COMPOUND: &str = "python -m unittest discover -s tests 2>&1 | tail -n 40; echo \"exit=${PIPESTATUS[0]}\"; git status --short";
+const OUTSIDE_READ: &str = "Read /home/me/line-counter/Cargo.toml";
+
+fn permission_repo(tag: &str, tickets: &[(&str, &[&str])]) -> PathBuf {
+    init_workspace(
+        tag,
         &Cfg {
             runner: "max_replans_per_subject = 3",
             states: E2E_ONLY_STATES,
             ..Cfg::default()
         },
         "implement",
-        &[("A", &[]), ("B", &[])],
+        tickets,
         Some("m1"),
+    )
+}
+
+fn blocked(reason: &str) -> Reply {
+    Ok(prism_core::AgentSignal::Blocked {
+        reason: reason.into(),
+        notes: None,
+        kind: None,
+    })
+}
+
+/// The two shapes from real runs: a compound command whose head is allowed, and a Read outside
+/// the worktree. The agent adapts and advances, so there is no card: the refusals are only noted.
+#[test]
+fn a_refusal_the_agent_works_around_raises_no_card_and_is_noted() {
+    let repo = permission_repo("perm-adapts", &[("A", &[]), ("B", &[])]);
+    let seen = std::sync::Mutex::new(std::collections::HashSet::new());
+    let harness = FakeHarness::new("opencode", Box::new(|_, _| advance("ok"))).with_denials(
+        Box::new(move |inv, _| {
+            let ticket = env_val(inv, "PRISM_TICKET_ID");
+            if ticket.is_empty() || !seen.lock().unwrap().insert(ticket.clone()) {
+                return vec![];
+            }
+            match ticket.as_str() {
+                "A" => vec![COMPOUND.to_string()],
+                _ => vec![OUTSIDE_READ.to_string()],
+            }
+        }),
     );
+    let done =
+        run_orchestrator(&repo, &opts(1), &harness, &prism_core::ShellCommandRunner).unwrap();
+    assert!(done.human_requests.is_empty(), "{:?}", done.human_requests);
+    for id in ["A", "B"] {
+        assert_ne!(done.tickets[id].status, TicketStatus::AwaitingHuman, "{id}");
+        assert_ne!(done.tickets[id].status, TicketStatus::Blocked, "{id}");
+    }
+    let notes: Vec<String> = read_board(&repo)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.meta_str("outcome") == Some("permission_denials"))
+        .map(|e| e.body)
+        .collect();
+    assert!(!notes.is_empty());
+    assert!(
+        notes.iter().any(|n| n.contains("git status --short")),
+        "{notes:?}"
+    );
+    assert!(notes.iter().any(|n| n.contains(OUTSIDE_READ)), "{notes:?}");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+/// A step that ends blocked after refusals: ONE card names every refused command, it is not an
+/// environment problem and the planner is not asked.
+#[test]
+fn a_step_that_ends_blocked_after_refusals_raises_one_card_listing_them() {
+    let repo = permission_repo("perm-card", &[("A", &[]), ("B", &[])]);
     let planner_passes = Arc::new(AtomicUsize::new(0));
     let planner_passes_c = Arc::clone(&planner_passes);
     let harness = FakeHarness::new(
@@ -391,28 +456,23 @@ fn a_refused_command_stops_the_ticket_with_one_card_and_no_planner_pass() {
             if matches!(env_val(inv, "PRISM_TICKET_ID").as_str(), "A" | "B")
                 && env_val(inv, "PRISM_STATE_ID") == "implement"
             {
-                return Err(HarnessError::PermissionDenied(Box::new(
-                    PermissionDeniedInfo {
-                        binary: "claude".into(),
-                        command: "cargo test --quiet".into(),
-                        commands: vec!["cargo test --quiet".into()],
-                        usage: None,
-                    },
-                )));
+                return blocked("could not run the tests");
             }
             advance("ok")
         }),
-    );
+    )
+    .with_denials(Box::new(|_, _| {
+        vec!["cargo test --quiet".to_string(), "make lint".to_string()]
+    }));
     let done =
         run_orchestrator(&repo, &opts(1), &harness, &prism_core::ShellCommandRunner).unwrap();
     assert_eq!(planner_passes.load(Ordering::SeqCst), 0, "no planner pass");
     for id in ["A", "B"] {
         assert_eq!(done.tickets[id].status, TicketStatus::AwaitingHuman, "{id}");
     }
-    // One request for the command, both tickets on it.
     assert_eq!(done.human_requests.len(), 1);
     let (key, request) = done.human_requests.iter().next().unwrap();
-    assert_eq!(key, "permission:cargo test --quiet");
+    assert_eq!(key, "permission:cargo test --quiet ; make lint");
     assert_eq!(request.kind, "permission");
     assert_eq!(request.tickets, vec!["A", "B"]);
     let cards: Vec<_> = read_board(&repo)
@@ -424,10 +484,8 @@ fn a_refused_command_stops_the_ticket_with_one_card_and_no_planner_pass() {
     let card = &cards[0].body;
     for needle in [
         "Needs you — permission",
-        "Refused command: `cargo test --quiet`",
-        "Allow `cargo test --quiet` for agents from now on, with any arguments",
-        "allow_everything",
-        "prism permissions allow 'cargo test --quiet'",
+        "`cargo test --quiet ; make lint`",
+        "prism permissions allow",
         "(recommended)",
     ] {
         assert!(card.contains(needle), "card lacks {needle:?}:\n{card}");
@@ -437,16 +495,46 @@ fn a_refused_command_stops_the_ticket_with_one_card_and_no_planner_pass() {
         "not an environment problem:\n{card}"
     );
 
-    // Answering with option 1 allows the command and releases both tickets.
+    // Answering with option 1 allows every listed command and releases both tickets.
     resolve_ticket_escalation(&repo, "A", "1 allow it", None, None).unwrap();
     let config = fs::read_to_string(repo.join("prism.config.toml")).unwrap();
     assert!(config.contains("[permissions]"), "{config}");
     assert!(config.contains("\"cargo test\""), "{config}");
+    assert!(config.contains("\"make lint\""), "{config}");
     let state = prism_core::runner::load_run_state(&repo).unwrap().unwrap();
     assert!(state.human_requests.is_empty());
     for id in ["A", "B"] {
         assert_eq!(state.tickets[id].status, TicketStatus::Queued, "{id}");
     }
+    let _ = fs::remove_dir_all(&repo);
+}
+
+/// The same command refused in two dispatches in a row means the agent cannot work around it.
+#[test]
+fn the_same_command_refused_in_two_consecutive_dispatches_raises_a_card() {
+    let repo = permission_repo("perm-repeat", &[("A", &[])]);
+    let harness = FakeHarness::new("opencode", Box::new(|_, _| advance("ok")))
+        .with_denials(Box::new(|_, _| vec!["make lint".to_string()]));
+    let done =
+        run_orchestrator(&repo, &opts(1), &harness, &prism_core::ShellCommandRunner).unwrap();
+    assert_eq!(done.tickets["A"].status, TicketStatus::AwaitingHuman);
+    assert_eq!(
+        harness.states_for("A").len(),
+        2,
+        "the second dispatch raised it"
+    );
+    let (key, request) = done.human_requests.iter().next().unwrap();
+    assert_eq!(key, "permission:make lint");
+    assert_eq!(request.kind, "permission");
+    let _ = fs::remove_dir_all(&repo);
+
+    // Different commands in consecutive dispatches are not a repeat.
+    let repo = permission_repo("perm-varied", &[("A", &[])]);
+    let harness = FakeHarness::new("opencode", Box::new(|_, _| advance("ok")))
+        .with_denials(Box::new(|_, index| vec![format!("make step{index}")]));
+    let done =
+        run_orchestrator(&repo, &opts(1), &harness, &prism_core::ShellCommandRunner).unwrap();
+    assert!(done.human_requests.is_empty(), "{:?}", done.human_requests);
     let _ = fs::remove_dir_all(&repo);
 }
 

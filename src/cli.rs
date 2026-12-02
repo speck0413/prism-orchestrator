@@ -22,7 +22,7 @@ PRISM (IDE 2.0) — Deterministic Rust orchestrator CLI
 Usage:
   prism init [--config <path>]
   prism dag validate <file>
-  prism status [--config <path>] [--dag <path>]
+  prism status [--workspace <path>] [--config <path>] [--dag <path>]
   prism worktree prepare <ticket_id> [--config <path>]
   prism worktree clean <ticket_id> [--config <path>]
   prism run [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]
@@ -455,10 +455,25 @@ fn write_environment_lines(out: &mut String, state: &crate::runner::RunState) {
 fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut config_arg: Option<&str> = None;
     let mut dag_arg: Option<&str> = None;
+    let mut workspace_arg: Option<&str> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i] {
+            "--workspace" => {
+                if workspace_arg.is_some() {
+                    return Err(CliError::Usage(
+                        "duplicate `--workspace` flag for `prism status`".into(),
+                    ));
+                }
+                let Some(&val) = args.get(i + 1) else {
+                    return Err(CliError::Usage(
+                        "missing value for `--workspace` in `prism status`".into(),
+                    ));
+                };
+                workspace_arg = Some(val);
+                i += 2;
+            }
             "--config" => {
                 if config_arg.is_some() {
                     return Err(CliError::Usage(
@@ -489,15 +504,16 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             }
             unexpected => {
                 return Err(CliError::Usage(format!(
-                    "unexpected argument '{unexpected}' for `prism status`; expected `prism status [--config <path>] [--dag <path>]`"
+                    "unexpected argument '{unexpected}' for `prism status`; expected `prism status [--workspace <path>] [--config <path>] [--dag <path>]`"
                 )));
             }
         }
     }
 
-    let config_path = match config_arg {
-        Some(path) => resolve_path(cwd, path),
-        None => cwd.join("prism.config.toml"),
+    let config_path = match (config_arg, workspace_arg) {
+        (Some(path), _) => resolve_path(cwd, path),
+        (None, Some(ws)) => resolve_path(cwd, ws).join("prism.config.toml"),
+        (None, None) => cwd.join("prism.config.toml"),
     };
     let workspace_root = config_path
         .parent()
@@ -3542,7 +3558,7 @@ where
     } else {
         let _ = writeln!(
             out,
-            "  Agents may run the project's own commands (tests, build, format, lint) and edit files; `prism permissions show` lists them, `--permission-mode allow_everything` lifts the limit."
+            "  Agents may run the project's own commands (tests, build, format, lint) and edit files; `prism permissions show` lists them; add one with `prism permissions allow '<command>'`."
         );
     }
     for (model, usage) in planning_usage_by_model(&plan.planning_calls) {

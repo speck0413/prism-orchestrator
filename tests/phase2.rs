@@ -404,6 +404,7 @@ impl HarnessAdapter for FakeHarness {
             signal: reply.signal,
             usage: reply.usage,
             session_id: None,
+            permission_denials: vec![],
         })
     }
 
@@ -2283,7 +2284,8 @@ fn tokens_4_slice_prompt_is_stack_neutral_frugal_and_points_at_the_configured_sp
         "file tools",
         "`cat`/`sed`/`grep`",
         "quietest reporter",
-        "`tail`",
+        "no pipes",
+        "full copy of the project",
         "Read the ticket thread above before re-reading files",
         "Do not re-run a gate that already passed",
         "as soon as the acceptance criteria are met",

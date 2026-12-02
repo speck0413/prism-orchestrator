@@ -290,6 +290,20 @@ fn proposal(proposed: f64, high: f64) -> BudgetProposal {
 }
 
 #[test]
+fn status_accepts_workspace_like_the_other_commands() {
+    let repo = workspace("status-ws", "max_run_usd = -1", &chain());
+    let elsewhere = std::env::temp_dir();
+    let status = run_cli(
+        ["status", "--workspace", repo.to_str().unwrap()],
+        &elsewhere,
+    )
+    .unwrap();
+    assert!(status.starts_with("PRISM Status"), "{status}");
+    assert!(status.contains("Spend: $"), "{status}");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
 fn budget_approve_applies_the_stored_proposal_and_needs_one() {
     let repo = workspace("approve", "", &[("T1", &[])]);
     assert!(

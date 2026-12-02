@@ -261,6 +261,7 @@ impl HarnessAdapter for ScriptedMockHarness {
             signal,
             usage: None,
             session_id: None,
+            permission_denials: vec![],
         })
     }
 

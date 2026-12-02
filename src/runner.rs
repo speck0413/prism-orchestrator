@@ -356,6 +356,10 @@ pub struct TicketRunState {
     /// accepted; they join the plan's `setup_commands` when the ticket merges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup_commands_add: Vec<String>,
+    /// Commands the agent was refused in this ticket's latest dispatch (Claude Code's
+    /// `permission_denials`): the same command refused again in the next dispatch raises a card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_denied: Vec<String>,
 }
 
 /// The root of the lineage `subject` belongs to (itself when it was never split from anything).
@@ -415,6 +419,7 @@ pub fn new_ticket_run_state(
         conflict_rework: false,
         missing_prerequisites: Vec::new(),
         setup_commands_add: Vec::new(),
+        last_denied: Vec::new(),
         waiting_for_base: None,
         awaiting_request: None,
         host_retry: None,
@@ -6218,6 +6223,88 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// Stop a ticket on ONE card that lists every command its agent was refused (the person allows
+/// them with one click, switches to allow-everything, or changes the ticket). Not an environment
+/// problem and nothing for the planner.
+#[allow(clippy::too_many_arguments)]
+fn raise_permission_card(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: &Ticket,
+    state_id: &str,
+    state_model: &str,
+    role_key: &str,
+    wt_path: &Path,
+    ts: &mut TicketRunState,
+    denied: &[String],
+) -> Result<(), RunnerError> {
+    let command = denied.join(" ; ");
+    let first = denied.first().cloned().unwrap_or_default();
+    let others: Vec<String> = denied.iter().skip(1).cloned().collect();
+    let reason = render_note(
+        workspace_root,
+        "reasons/permission-denied",
+        &PromptData::new()
+            .set("state.id", state_id.to_string())
+            .set("command", first)
+            .set("others", others.join("`, `")),
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket.id.clone(),
+            BoardKind::Attempt,
+            role_key,
+            rec(
+                workspace_root,
+                "attempt_permission_denied",
+                &[("command", denied.join("`, `"))],
+            ),
+        )
+        .model(state_model.to_string())
+        .state(state_id.to_string())
+        .meta("signal", "permission_denied")
+        .meta(
+            "changed_files",
+            changed_files_in_worktree(wt_path, workspace_root),
+        ),
+    );
+    ts.status = TicketStatus::Blocked;
+    ts.escalation = Some(EscalationRecord {
+        ticket_id: ticket.id.clone(),
+        kind: human::KIND_PERMISSION_DENIED.into(),
+        target_planning_state: None,
+        reason: reason.clone(),
+        resolved: false,
+        resolution_note: None,
+    });
+    {
+        let mut guard = lock_state(state_lock);
+        guard.0.needs_human.insert(
+            ticket.id.clone(),
+            rec(
+                workspace_root,
+                "human_request_title_permission",
+                &[("command", command.clone())],
+            ),
+        );
+        guard.0.human_hints.insert(
+            ticket.id.clone(),
+            HumanHint {
+                command,
+                ..HumanHint::default()
+            },
+        );
+    }
+    let mut event = info_event(Some(&ticket.id), "escalation", reason);
+    event.milestone_id = ticket.milestone_id.clone();
+    event.state = Some(state_id.to_string());
+    event.model = Some(state_model.to_string());
+    event.tokens = Some(ts.context_tokens);
+    persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))
+}
+
 /// Turn a worker that panicked or returned an error into a blocked ticket (escalation `kind`)
 /// plus an error event, and persist both files. Neither kind is planner-resolvable.
 fn block_ticket_after_worker_failure(
@@ -6844,14 +6931,17 @@ where
         // Set when screening changed what an agent's signal means (see `crate::screening`).
         let mut screened_kind: Option<&'static str> = None;
         let mut environment_display: Option<String> = None;
-        let (output_signal, attempt_id, changed_files, state_model) = if let Some((signal, actor)) =
-            synthetic
+        let (output_signal, attempt_id, changed_files, state_model, denials) = if let Some((
+            signal,
+            actor,
+        )) = synthetic
         {
             (
                 signal,
                 None,
                 changed_files_in_worktree(&wt_path, workspace_root),
                 actor,
+                Vec::new(),
             )
         } else {
             // The agent for this step: the role's own pair, or its fallback while that pair is out of
@@ -7230,93 +7320,6 @@ where
                             Some(event),
                         )?;
                         continue;
-                    }
-
-                    // The agent was refused a command: not the machine's fault and nothing for the
-                    // planner. One card names the command; the person allows it or switches to
-                    // allow-everything.
-                    if let HarnessError::PermissionDenied(denied) = &err {
-                        let (command, commands, usage) =
-                            (&denied.command, &denied.commands, &denied.usage);
-                        let others: Vec<String> = commands
-                            .iter()
-                            .skip(1)
-                            .filter(|c| *c != command)
-                            .cloned()
-                            .collect();
-                        let reason = render_note(
-                            workspace_root,
-                            "reasons/permission-denied",
-                            &PromptData::new()
-                                .set("state.id", current_state.id.clone())
-                                .set("command", command.clone())
-                                .set("others", others.join("`, `")),
-                        );
-                        if let Some(usage) = usage {
-                            let mut guard = lock_state(state_lock);
-                            accumulate_usage(&mut guard.0, &agent_use, role_key, usage);
-                        }
-                        post_board(
-                            workspace_root,
-                            BoardEntry::new(
-                                ticket.id.clone(),
-                                BoardKind::Attempt,
-                                role_key,
-                                rec(
-                                    workspace_root,
-                                    "attempt_permission_denied",
-                                    &[("command", command.clone())],
-                                ),
-                            )
-                            .model(state_model.clone())
-                            .state(current_state.id.clone())
-                            .meta("signal", "permission_denied")
-                            .meta(
-                                "changed_files",
-                                changed_files_in_worktree(&wt_path, workspace_root),
-                            ),
-                        );
-                        ts.status = TicketStatus::Blocked;
-                        ts.escalation = Some(EscalationRecord {
-                            ticket_id: ticket.id.clone(),
-                            kind: human::KIND_PERMISSION_DENIED.into(),
-                            target_planning_state: None,
-                            reason: reason.clone(),
-                            resolved: false,
-                            resolution_note: None,
-                        });
-                        {
-                            let mut guard = lock_state(state_lock);
-                            guard.0.needs_human.insert(
-                                ticket.id.clone(),
-                                rec(
-                                    workspace_root,
-                                    "human_request_title_permission",
-                                    &[("command", command.clone())],
-                                ),
-                            );
-                            guard.0.human_hints.insert(
-                                ticket.id.clone(),
-                                HumanHint {
-                                    command: command.clone(),
-                                    ..HumanHint::default()
-                                },
-                            );
-                        }
-                        let mut event = info_event(Some(&ticket.id), "escalation", reason);
-                        event.milestone_id = ticket.milestone_id.clone();
-                        event.state = Some(current_state.id.clone());
-                        event.model = Some(state_model.clone());
-                        event.tokens = Some(ts.context_tokens);
-                        event.usage = usage.clone();
-                        persist_ticket_update(
-                            workspace_root,
-                            dag_path,
-                            state_lock,
-                            &ts,
-                            Some(event),
-                        )?;
-                        return Ok(());
                     }
 
                     // Stopped by the per-dispatch budget: like the step cap, the ticket is too big
@@ -7779,6 +7782,59 @@ where
                         .state(current_state.id.clone()),
                 );
             }
+            // Commands the harness refused during this dispatch. A refusal alone changes nothing:
+            // the agent is told and usually adapts. It is recorded, and a card is raised only when
+            // the same command is refused again in the next dispatch or the step ends blocked.
+            let denials: Vec<String> = {
+                let mut seen: Vec<String> = Vec::new();
+                for d in &output.permission_denials {
+                    if !seen.contains(&d.command) {
+                        seen.push(d.command.clone());
+                    }
+                }
+                seen
+            };
+            let repeated_denial = denials.iter().any(|c| ts.last_denied.contains(c));
+            ts.last_denied = denials.clone();
+            if !denials.is_empty() {
+                let note = rec(
+                    workspace_root,
+                    "permission_denials_noted",
+                    &[("commands", denials.join("`, `"))],
+                );
+                post_board(
+                    workspace_root,
+                    BoardEntry::new(
+                        ticket.id.clone(),
+                        BoardKind::Comment,
+                        ORCHESTRATOR_ROLE,
+                        note.clone(),
+                    )
+                    .model(state_model.clone())
+                    .state(current_state.id.clone())
+                    .meta("outcome", "permission_denials"),
+                );
+                let mut event = info_event(Some(&ticket.id), "info", note);
+                event.milestone_id = ticket.milestone_id.clone();
+                event.state = Some(current_state.id.clone());
+                event.model = Some(state_model.clone());
+                persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                if repeated_denial {
+                    raise_permission_card(
+                        workspace_root,
+                        dag_path,
+                        state_lock,
+                        &ticket,
+                        &current_state.id,
+                        &state_model,
+                        role_key,
+                        &wt_path,
+                        &mut ts,
+                        &denials,
+                    )?;
+                    return Ok(());
+                }
+            }
             // An agent naming a state that does not exist (or is not reachable) must not stop the run.
             let output_signal = normalize_signal(&ts.state_machine, output.signal);
             // Deterministic backstop: a declared deviation never advances, and a problem with
@@ -7862,8 +7918,37 @@ where
             } else {
                 output_signal
             };
-            (output_signal, attempt_id, changed_files, state_model)
+            (
+                output_signal,
+                attempt_id,
+                changed_files,
+                state_model,
+                denials,
+            )
         };
+
+        // The step ended blocked or escalated after the agent was refused commands: the refusal
+        // is the likely reason, so one card lists every refused command.
+        if !denials.is_empty()
+            && matches!(
+                output_signal,
+                AgentSignal::Blocked { .. } | AgentSignal::EscalateToPlanning { .. }
+            )
+        {
+            raise_permission_card(
+                workspace_root,
+                dag_path,
+                state_lock,
+                &ticket,
+                &current_state.id,
+                &state_model,
+                role_key,
+                &wt_path,
+                &mut ts,
+                &denials,
+            )?;
+            return Ok(());
+        }
 
         // Prove red: `required_failing_commands` must exit NON-zero before an Advance is accepted.
         if step_kind == StepKind::Agent

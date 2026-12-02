@@ -68,7 +68,7 @@ pub use harness::{
     validate_model_selection, AgyJsonEnvelope, ClaudeJsonEnvelope, CliHarnessAdapter,
     CurlHttpProbeClient, HarnessAdapter, HarnessCommandSpec, HarnessError, HarnessInvocation,
     HarnessKind, HarnessOutput, HttpProbeClient, HttpProbeResponse, ModelCacheEntry, ModelCatalog,
-    ModelCheckReport, ModelPolicyError, PermissionDeniedInfo, SessionSupport, TokenUsage,
+    ModelCheckReport, ModelPolicyError, PermissionDenial, SessionSupport, TokenUsage,
     MODELS_CACHE_REL_PATH, PRISM_CLI_SKILL_NAME,
 };
 pub use launcher::{

@@ -126,12 +126,13 @@ human_option_environment_3: Change the gate in `prism.config.toml` (for example 
 human_option_decision_1: No options were given (the agent named none and the planner could not supply any): write your decision in the note; the ticket then continues with it.
 human_request_joined: {{ticket}} joined the open request {{subject}} (same cause).
 human_request_title_permission: An agent was refused `{{command}}`
-human_request_what_permission: An agent tried to run `{{command}}` and Claude Code refused it, because it is not one of the commands agents may run (`prism permissions show` lists them). Nothing was changed and the work was not marked as a machine problem.
+human_request_what_permission: An agent tried to run `{{command}}` and Claude Code refused it, because it is not one of the commands agents may run (`prism permissions show` lists them), and the step then ended without finishing (or the same command was refused twice in a row). Nothing was changed and the work was not marked as a machine problem.
 human_request_tried_permission: Nothing: PRISM does not widen what agents may run without being asked.
 human_option_permission_1: Allow `{{command}}` for agents from now on, with any arguments (adds its program and subcommand to `[permissions].allowed_commands`), then resolve.
 human_option_permission_2: Switch to allow_everything (agents run any command without asking; only for a sandbox, container or VM), then resolve.
 human_option_permission_3: Leave the permissions as they are and change the ticket or the project so the command is not needed, then resolve.
-attempt_permission_denied: permission_denied: the agent was refused `{{command}}` and the dispatch was stopped
+attempt_permission_denied: permission_denied: the agent was refused `{{command}}` and could not finish the step
+permission_denials_noted: Claude Code refused these commands during the dispatch (the agent was told and may adapt): `{{commands}}`
 human_wait_notice: Waiting for you: {{waiting}}. Nothing else can move until you answer. The run will wait until {{until}} ({{wait}} from now) and then end as blocked; its state is saved and `prism resume` continues it. Answer with `prism ticket resolve <ticket> --note "..."` (blocked tickets and cards), `prism ticket approve <ticket>` or `prism ticket submit <ticket> --summary "..."`, or `prism milestone resolve <milestone> --note "..."`; `prism status` shows what each one needs. To end the run now: `prism stop`.
 human_request_resolved: Human answered {{subject}}: {{note}}. Released: {{tickets}}.
 human_request_event: {{subject}} needs a human: {{title}} (affects {{tickets}}).

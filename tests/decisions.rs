@@ -104,6 +104,7 @@ impl HarnessAdapter for FakePlanner {
                 ..TokenUsage::default()
             }),
             session_id: None,
+            permission_denials: vec![],
         })
     }
 

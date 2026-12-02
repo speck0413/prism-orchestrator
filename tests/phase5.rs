@@ -175,6 +175,7 @@ impl HarnessAdapter for TextHarness {
             },
             usage: None,
             session_id: None,
+            permission_denials: vec![],
         })
     }
     fn discover_models(&self) -> Result<Vec<String>, HarnessError> {
@@ -707,7 +708,7 @@ fn an_edit_made_while_a_run_is_in_progress_is_used_by_the_very_next_dispatch() {
     // The unknown placeholder is left visible, not dropped and not a crash...
     assert!(next.contains("{{tikcet.id}}"));
     // ...and the removed template was written again from the factory default and then read.
-    assert!(next.contains("Work only inside this directory"));
+    assert!(next.contains("Work only in this directory"));
     assert!(rules.is_file());
 
     let board = read_board(&repo).unwrap();

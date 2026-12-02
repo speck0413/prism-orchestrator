@@ -82,7 +82,36 @@ pub fn set_value_in_text(text: &str, table: &str, key: &str, literal: &str) -> S
 
 /// Write `max_run_usd = <value>` into the `[runner]` table of the config text.
 pub fn set_cap_in_text(text: &str, value: f64) -> String {
-    set_value_in_text(text, "runner", "max_run_usd", &cap_literal(value))
+    // The generated config's commented proposal gives way to the real line.
+    let text: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("# max_run_usd"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    set_value_in_text(&text, "runner", "max_run_usd", &cap_literal(value))
+}
+
+/// Put the planner's proposal in the config as a commented line (`# max_run_usd = <proposal>`)
+/// with a one-line hint, unless the config already has a cap line or such a comment. The cap
+/// stays unset until a person approves it.
+pub fn note_proposal_in_config(workspace: &Path, proposed_usd: f64) -> Result<(), String> {
+    let path = config_path(workspace);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if text.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("max_run_usd") || t.starts_with("# max_run_usd")
+    }) {
+        return Ok(());
+    }
+    let literal = format!(
+        "{}  # proposed by the planner; `prism budget approve` applies it",
+        cap_literal(proposed_usd)
+    );
+    std::fs::write(
+        &path,
+        set_value_in_text(&text, "runner", "# max_run_usd", &literal),
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn config_path(workspace: &Path) -> PathBuf {
@@ -706,11 +735,14 @@ pub fn save_state(workspace: &Path, state: &BudgetState) -> Result<(), String> {
 }
 
 /// Keep the planner's proposal for the workspace (the wizard's Approve and `prism budget
-/// approve` apply it). Does not touch the cap.
+/// approve` apply it). Does not set the cap; the config gets it as a commented line.
 pub fn store_proposal(workspace: &Path, proposal: &BudgetProposal) -> Result<(), String> {
     let mut state = load_state(workspace);
     state.proposal = Some(proposal.clone());
-    save_state(workspace, &state)
+    save_state(workspace, &state)?;
+    // Best effort: a workspace without a config file just has no line to annotate.
+    let _ = note_proposal_in_config(workspace, proposal.proposed_usd);
+    Ok(())
 }
 
 fn now_secs() -> u64 {

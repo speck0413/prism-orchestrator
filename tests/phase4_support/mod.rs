@@ -322,7 +322,11 @@ pub struct FakeHarness {
     prefix: Option<PrefixFn>,
     /// Cost the harness reports for every dispatch, in millionths of a dollar.
     cost_micro_usd: u64,
+    /// Commands the harness reports as refused (`permission_denials`) for a dispatch.
+    denials: Option<DenialsFn>,
 }
+
+type DenialsFn = Box<dyn Fn(&HarnessInvocation, usize) -> Vec<String> + Send + Sync>;
 
 type PrefixFn = Box<dyn Fn(&HarnessInvocation) -> String + Send + Sync>;
 
@@ -336,7 +340,15 @@ impl FakeHarness {
             client_chosen: false,
             prefix: None,
             cost_micro_usd: 0,
+            denials: None,
         }
+    }
+
+    /// Report these refused shell commands with each dispatch (like Claude Code's
+    /// `permission_denials`).
+    pub fn with_denials(mut self, denials: DenialsFn) -> Self {
+        self.denials = Some(denials);
+        self
     }
 
     /// Every dispatch reports this cost.
@@ -473,6 +485,21 @@ impl HarnessAdapter for FakeHarness {
                 ..TokenUsage::default()
             }),
             session_id: self.sessions.then(|| format!("session-{}", self.name)),
+            permission_denials: self
+                .denials
+                .as_ref()
+                .map(|f| f(invocation, index))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|command| prism_core::PermissionDenial {
+                    tool_name: if command.starts_with("Read ") {
+                        "Read".into()
+                    } else {
+                        "Bash".into()
+                    },
+                    command,
+                })
+                .collect(),
         })
     }
 

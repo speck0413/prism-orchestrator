@@ -143,6 +143,7 @@ impl HarnessAdapter for FakePlanner {
                 ..TokenUsage::default()
             }),
             session_id: None,
+            permission_denials: vec![],
         })
     }
 
@@ -2045,8 +2046,21 @@ fn the_planner_proposes_a_spending_cap_with_confidence_that_is_shown_stored_and_
         ws.join(".prism/budget/defaults.toml").is_file(),
         "the editable averages are written"
     );
+    // The generated config carries the proposal as a commented line with a hint.
+    let text = std::fs::read_to_string(ws.join("prism.config.toml")).unwrap();
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("# max_run_usd = 12.0"))
+        .unwrap_or_else(|| panic!("no commented cap line:\n{text}"));
+    assert!(line.contains("prism budget approve"), "{line}");
     run_cli(["budget", "approve"], &ws).unwrap();
     assert_eq!(prism_core::budget::view(&ws).cap_usd, Some(12.0));
+    let text = std::fs::read_to_string(ws.join("prism.config.toml")).unwrap();
+    assert!(
+        text.lines().any(|l| l.trim() == "max_run_usd = 12.0"),
+        "{text}"
+    );
+    assert!(!text.contains("# max_run_usd"), "{text}");
     let _ = std::fs::remove_dir_all(&base);
 }
 

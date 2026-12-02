@@ -340,6 +340,7 @@ impl HarnessAdapter for FakeHarness {
             signal,
             usage,
             session_id: None,
+            permission_denials: vec![],
         })
     }
 

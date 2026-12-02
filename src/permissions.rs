@@ -146,6 +146,13 @@ pub const GIT_READ_ONLY: [&str; 9] = [
     "git describe",
 ];
 
+/// Harmless read-only shell tools every agent may run. `find` is left out on purpose: a
+/// `Bash(find:*)` rule would also allow `find -exec` and `find -delete`.
+pub const SHELL_READ_ONLY: [&str; 13] = [
+    "tail", "head", "grep", "wc", "cat", "ls", "echo", "sort", "uniq", "cut", "pwd", "which",
+    "true",
+];
+
 /// Strip a trailing `:*` / ` *` the user may have typed, so `cargo test:*` and `cargo test *`
 /// both mean the prefix `cargo test`.
 pub fn normalize_user_command(command: &str) -> String {
@@ -475,6 +482,14 @@ pub fn project_entries(
     for g in GIT_READ_ONLY {
         add(&mut out, g.to_string(), AllowSource::Git, "git (read-only)");
     }
+    for c in SHELL_READ_ONLY.iter().chain(["test"].iter()) {
+        add(
+            &mut out,
+            c.to_string(),
+            AllowSource::Toolchain,
+            "read-only shell tool",
+        );
+    }
     toolchain_entries(&mut out, &programs, workspace);
     out
 }
@@ -677,6 +692,30 @@ pub fn allow_command(workspace: &Path, command: &str) -> Result<String, String> 
 /// `cargo test --quiet`; one entry per simple command of a compound line) to the user's list.
 /// Returns the prefixes stored.
 pub fn allow_refused_command(workspace: &Path, command: &str) -> Result<Vec<String>, String> {
+    // A refused file tool (`Read /path`) is not a shell command: there is nothing to allow.
+    let command = command
+        .split(" ; ")
+        .filter(|c| {
+            !c.split_whitespace().next().is_some_and(|w| {
+                matches!(
+                    w,
+                    "Read"
+                        | "Edit"
+                        | "Write"
+                        | "Glob"
+                        | "Grep"
+                        | "NotebookEdit"
+                        | "WebFetch"
+                        | "WebSearch"
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ; ");
+    if command.trim().is_empty() {
+        return Err("a file or web tool call is not a shell command; keep the agent inside its ticket folder".into());
+    }
+    let command = command.as_str();
     let mut prefixes = command_prefixes(command);
     if prefixes.is_empty() {
         prefixes.push(normalize_user_command(command));
@@ -740,13 +779,40 @@ fn release_permission_cards(workspace: &Path, note: &str, matches: impl Fn(&str)
 /// `prism permissions allow`: add the command and release the cards that wait on it. Returns the
 /// stored prefix and the number of cards released.
 pub fn allow_and_release(workspace: &Path, command: &str) -> Result<(String, usize), String> {
-    let prefix = allow_command(workspace, command)?;
+    let prefix = if command.contains([';', '&', '|']) {
+        // A compound command (or a card's whole list): allow each of its commands.
+        allow_refused_command(workspace, command)?.join(" ; ")
+    } else {
+        allow_command(workspace, command)?
+    };
+    // A card lists every command the agent was refused (joined with ` ; `): it is released once
+    // each of them is allowed.
+    let allowed: Vec<String> = PrismConfig::load_from_file(workspace.join("prism.config.toml"))
+        .map(|config| {
+            let permissions = current_permissions(workspace, &config.permissions_config());
+            let dag = load_dag(workspace);
+            effective(&config, &permissions, dag.as_ref(), Some(workspace))
+                .entries
+                .into_iter()
+                .map(|e| e.command)
+                .collect()
+        })
+        .unwrap_or_default();
+    let covered = |p: &str| {
+        allowed
+            .iter()
+            .any(|a| p == a || p.starts_with(&format!("{a} ")))
+    };
     let released = release_permission_cards(
         workspace,
         "1 allowed with `prism permissions allow`",
         |card_command| {
             let card = normalize_user_command(card_command);
-            card == prefix || card.starts_with(&format!("{prefix} "))
+            if card == prefix || card.starts_with(&format!("{prefix} ")) {
+                return true;
+            }
+            let prefixes = command_prefixes(card_command);
+            !prefixes.is_empty() && prefixes.iter().all(|p| covered(p))
         },
     );
     Ok((prefix, released))

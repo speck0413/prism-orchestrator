@@ -11,6 +11,6 @@ What is wrong: {{what}}
 {{#each options}}{{index}}. {{label}}{{#if detail}} — {{detail}}{{/if}}{{#if recommended}} (recommended){{/if}}
 {{/each}}
 Affected tickets: {{tickets}}. The rest of the run carries on meanwhile.
-{{#if is_permission}}To answer: press Allow in the app, run `prism permissions allow '{{command}}'`, or `prism ticket resolve {{ticket}} --note "1"` (allow this command) / `--note "2"` (allow everything). Every affected ticket is released together.
+{{#if is_permission}}To answer: press Allow in the app, run `prism permissions allow '{{command}}'` (every command listed is allowed), or `prism ticket resolve {{ticket}} --note "1"` (the same). Option 2 (allow everything, `--note "2"`) is for a sandbox only. Every affected ticket is released together.
 {{else}}To answer: `prism ticket resolve {{ticket}} --note "<option number and what you did or decided>"`, or press Resolve on {{ticket}} in the app. Every affected ticket is released together.
 {{/if}}

@@ -429,6 +429,7 @@ impl HarnessAdapter for FakeHarness {
                     .or_else(|| Some(format!("sess-{index}"))),
                 _ => reply.session_id,
             },
+            permission_denials: vec![],
         })
     }
 

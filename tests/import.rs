@@ -470,6 +470,7 @@ impl HarnessAdapter for FakePlanner {
                 ..TokenUsage::default()
             }),
             session_id: None,
+            permission_denials: vec![],
         })
     }
     fn discover_models(&self) -> Result<Vec<String>, HarnessError> {

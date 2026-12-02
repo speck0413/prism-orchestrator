@@ -138,6 +138,9 @@ pub struct HarnessOutput {
     pub usage: Option<TokenUsage>,
     /// Harness session identifier, when reported.
     pub session_id: Option<String>,
+    /// Tool calls the harness refused for lack of permission during this dispatch (Claude Code's
+    /// `permission_denials`). A refusal alone does not stop the step: the agent usually adapts.
+    pub permission_denials: Vec<PermissionDenial>,
 }
 
 /// Token usage for one agent dispatch, or a sum of several.
@@ -242,18 +245,6 @@ pub struct ClaudeJsonEnvelope {
     pub subtype: Option<String>,
     /// Tool calls Claude Code refused for lack of permission (`permission_denials`).
     pub permission_denials: Vec<PermissionDenial>,
-}
-
-/// A dispatch Claude Code stopped because it refused a command (boxed in [`HarnessError`]).
-#[derive(Debug, Clone)]
-pub struct PermissionDeniedInfo {
-    pub binary: String,
-    /// The first refused command, exactly as the agent ran it.
-    pub command: String,
-    /// Every refused command of the dispatch.
-    pub commands: Vec<String>,
-    /// What the stopped dispatch consumed.
-    pub usage: Option<TokenUsage>,
 }
 
 /// One tool call Claude Code refused because no rule or mode allowed it.
@@ -511,11 +502,6 @@ pub enum HarnessError {
         /// What the stopped dispatch consumed, when the harness reported it.
         usage: Option<TokenUsage>,
     },
-    #[error(
-        "harness '{}' refused a command for lack of permission: {} (allow it with `prism permissions allow '{}'`)",
-        .0.binary, .0.command, .0.command
-    )]
-    PermissionDenied(Box<PermissionDeniedInfo>),
     #[error("harness stdout did not contain a structured AgentSignal JSON object (stdout snippet: {stdout})")]
     MissingSignal { stdout: String },
     #[error("failed to parse structured AgentSignal JSON '{raw}': {source}")]
@@ -1529,33 +1515,18 @@ impl HarnessAdapter for CliHarnessAdapter {
                 usage: Some(env.usage.clone()),
             });
         }
-        // Claude Code refused a command for lack of permission: stop here, the person decides.
-        if let Some(env) = envelope
-            .as_ref()
-            .filter(|env| !env.permission_denials.is_empty())
-        {
-            let commands: Vec<String> = env
-                .permission_denials
-                .iter()
-                .map(|d| d.command.clone())
-                .collect();
-            return Err(HarnessError::PermissionDenied(Box::new(
-                PermissionDeniedInfo {
-                    binary: spec.program.display().to_string(),
-                    command: commands[0].clone(),
-                    commands,
-                    usage: Some(env.usage.clone()),
-                },
-            )));
-        }
         let agy_envelope = if is_agy {
             parse_agy_json_envelope(&output.stdout)
         } else {
             None
         };
         let agy_failed = agy_envelope.as_ref().is_some_and(|env| env.is_error());
+        let mut permission_denials = Vec::new();
         let (stdout, usage, session_id) = match (envelope, agy_envelope) {
-            (Some(env), _) => (env.result, Some(env.usage), env.session_id),
+            (Some(env), _) => {
+                permission_denials = env.permission_denials;
+                (env.result, Some(env.usage), env.session_id)
+            }
             (None, Some(env)) => (env.response, env.usage, env.conversation_id),
             (None, None) => (output.stdout.clone(), None, None),
         };
@@ -1613,6 +1584,7 @@ impl HarnessAdapter for CliHarnessAdapter {
             signal,
             usage,
             session_id,
+            permission_denials,
         })
     }
 

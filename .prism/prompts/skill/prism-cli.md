@@ -12,7 +12,7 @@ description: Invoke PRISM's deterministic Rust orchestrator CLI and emit structu
 
 ```bash
 # Inspect active Planning/Implementation states, ready tickets, and context limits
-"{{bin}}" status [--config <path>] [--dag <path>]
+"{{bin}}" status [--workspace <path>] [--config <path>] [--dag <path>]
 
 # Validate a tickets-dag.json file and print parallel waves
 "{{bin}}" dag validate <file>
