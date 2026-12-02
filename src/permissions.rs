@@ -198,6 +198,83 @@ pub fn command_prefixes(command_line: &str) -> Vec<String> {
     out
 }
 
+/// What a refused command (or a card's list of them) breaks into: the parts that can safely go on
+/// the allowlist, and the parts that cannot, each with the one-line reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefusalParts {
+    /// Program plus subcommand (`cargo test`), one per allowlistable simple command.
+    pub allowable: Vec<String>,
+    /// `(part as refused, why it is not offered)`.
+    pub skipped: Vec<(String, String)>,
+}
+
+impl RefusalParts {
+    /// One line naming every skipped part and why (empty when nothing was skipped).
+    pub fn skipped_note(&self) -> String {
+        self.skipped
+            .iter()
+            .map(|(part, why)| format!("`{part}` is not offered: {why}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+/// Split refused commands into their individually allowlistable parts. A compound command
+/// (`a; b | c`) is never allowed as one string. Parts that cannot be allowed safely are skipped
+/// with a reason: `git -C <dir> ...` (it names a folder outside the ticket, and a bare `git` rule
+/// would allow every git command), anything with `${` or another expansion, file and web tools.
+/// Shell plumbing (`cd`, `echo`, ...) is ignored.
+pub fn refusal_parts(denied: &[String]) -> RefusalParts {
+    let mut parts = RefusalParts::default();
+    for entry in denied {
+        let line = crate::cmdspec::parse(entry).1;
+        for segment in split_simple_commands(line) {
+            let segment = segment.trim();
+            let Some(first) = segment.split_whitespace().next() else {
+                continue;
+            };
+            if matches!(
+                first,
+                "Read"
+                    | "Edit"
+                    | "Write"
+                    | "Glob"
+                    | "Grep"
+                    | "NotebookEdit"
+                    | "WebFetch"
+                    | "WebSearch"
+            ) {
+                parts.skipped.push((
+                    segment.to_string(),
+                    "it is a file or web tool, not a shell command; the agent stays inside its ticket folder".into(),
+                ));
+                continue;
+            }
+            let Some(prefix) = segment_prefix(segment) else {
+                continue;
+            };
+            let why = if segment.contains("${") || segment.contains("$(") || segment.contains('`') {
+                Some("it uses a shell expansion that cannot be matched by a rule")
+            } else if segment.split_whitespace().any(|t| t == "-C") && prefix.starts_with("git") {
+                Some("`git -C` points at another folder; run `git status` and the like directly in the ticket folder")
+            } else if prefix == "git" {
+                Some("a bare `git` rule would allow every git command")
+            } else {
+                None
+            };
+            match why {
+                Some(why) => parts.skipped.push((segment.to_string(), why.to_string())),
+                None => {
+                    if !parts.allowable.contains(&prefix) {
+                        parts.allowable.push(prefix);
+                    }
+                }
+            }
+        }
+    }
+    parts
+}
+
 fn split_simple_commands(line: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -692,38 +769,23 @@ pub fn allow_command(workspace: &Path, command: &str) -> Result<String, String> 
 /// `cargo test --quiet`; one entry per simple command of a compound line) to the user's list.
 /// Returns the prefixes stored.
 pub fn allow_refused_command(workspace: &Path, command: &str) -> Result<Vec<String>, String> {
-    // A refused file tool (`Read /path`) is not a shell command: there is nothing to allow.
-    let command = command
-        .split(" ; ")
-        .filter(|c| {
-            !c.split_whitespace().next().is_some_and(|w| {
-                matches!(
-                    w,
-                    "Read"
-                        | "Edit"
-                        | "Write"
-                        | "Glob"
-                        | "Grep"
-                        | "NotebookEdit"
-                        | "WebFetch"
-                        | "WebSearch"
-                )
-            })
-        })
-        .collect::<Vec<_>>()
-        .join(" ; ");
-    if command.trim().is_empty() {
-        return Err("a file or web tool call is not a shell command; keep the agent inside its ticket folder".into());
+    // A card's list is joined with ` ; `; each part is judged on its own, and a part that cannot
+    // be allowed safely (`git -C ...`, `${...}`, a file tool) is never stored.
+    let parts = refusal_parts(&[command.to_string()]);
+    if parts.allowable.is_empty() {
+        let note = parts.skipped_note();
+        if !note.is_empty() {
+            return Err(format!("nothing in it can be allowed safely: {note}"));
+        }
+        // Only plumbing (`cat`, `ls`, ...): the person allows the command as written.
+        let prefix = normalize_user_command(command);
+        allow_command(workspace, &prefix)?;
+        return Ok(vec![prefix]);
     }
-    let command = command.as_str();
-    let mut prefixes = command_prefixes(command);
-    if prefixes.is_empty() {
-        prefixes.push(normalize_user_command(command));
-    }
-    for prefix in &prefixes {
+    for prefix in &parts.allowable {
         allow_command(workspace, prefix)?;
     }
-    Ok(prefixes)
+    Ok(parts.allowable)
 }
 
 /// Remove `command` from the user's list. Returns whether it was there.

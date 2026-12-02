@@ -34,6 +34,9 @@ pub struct HumanHint {
     /// The refused command of a `permission_denied` escalation.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
+    /// Parts of the refused commands that are not offered for the allowlist, and why.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skipped: String,
 }
 
 /// An open request for a person.
@@ -631,11 +634,24 @@ pub(super) fn raise_pending(
                             "human_request_title_permission",
                             &[("command", command.clone())],
                         ),
-                        what: rec(
-                            workspace_root,
-                            "human_request_what_permission",
-                            &[("command", command.clone())],
-                        ),
+                        what: {
+                            let what = rec(
+                                workspace_root,
+                                "human_request_what_permission",
+                                &[("command", command.clone())],
+                            );
+                            match hint.as_ref().map(|h| h.skipped.clone()) {
+                                Some(skipped) if !skipped.is_empty() => format!(
+                                    "{what} {}",
+                                    rec(
+                                        workspace_root,
+                                        "human_request_permission_skipped",
+                                        &[("skipped", skipped)],
+                                    )
+                                ),
+                                _ => what,
+                            }
+                        },
                         key: format!("{PERMISSION_KEY_PREFIX}{command}"),
                         kind: KIND_PERMISSION,
                         command: command.clone(),

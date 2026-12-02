@@ -456,7 +456,7 @@ fn a_step_that_ends_blocked_after_refusals_raises_one_card_listing_them() {
             if matches!(env_val(inv, "PRISM_TICKET_ID").as_str(), "A" | "B")
                 && env_val(inv, "PRISM_STATE_ID") == "implement"
             {
-                return blocked("could not run the tests");
+                return blocked("could not run cargo test");
             }
             advance("ok")
         }),
@@ -507,6 +507,117 @@ fn a_step_that_ends_blocked_after_refusals_raises_one_card_listing_them() {
         assert_eq!(state.tickets[id].status, TicketStatus::Queued, "{id}");
     }
     let _ = fs::remove_dir_all(&repo);
+}
+
+const LINE_COUNTER_REFUSAL: &str =
+    "git -C /home/me/wt/T01 status --short; git -C /home/me/wt/T01 ls-files";
+
+/// The Line Counter shape: the agent escalates because its criteria contradict each other, and in
+/// the same step a compound `git -C` command was refused. The escalation keeps its own route (a
+/// planner pass); the refusal is only a note, there is no permission card.
+#[test]
+fn an_escalation_with_an_unrelated_refusal_goes_to_the_planner_without_a_permission_card() {
+    let repo = permission_repo("perm-escalate", &[("A", &[])]);
+    let planner_passes = Arc::new(AtomicUsize::new(0));
+    let planner_passes_c = Arc::clone(&planner_passes);
+    let escalated = Arc::new(AtomicUsize::new(0));
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(move |inv, _| {
+            if env_val(inv, "PRISM_STATE_ID") == "planner" {
+                planner_passes_c.fetch_add(1, Ordering::SeqCst);
+                return advance("ok");
+            }
+            if env_val(inv, "PRISM_TICKET_ID") == "A" && escalated.fetch_add(1, Ordering::SeqCst) == 0
+            {
+                return Ok(prism_core::AgentSignal::EscalateToPlanning {
+                    target_planning_state: "spec_prd".into(),
+                    reason: "criterion 1 says one global column width but the example shows a width per column".into(),
+                    notes: None,
+                });
+            }
+            advance("ok")
+        }),
+    )
+    .with_denials(Box::new(|_, _| vec![LINE_COUNTER_REFUSAL.to_string()]));
+    let done =
+        run_orchestrator(&repo, &opts(1), &harness, &prism_core::ShellCommandRunner).unwrap();
+    assert!(
+        planner_passes.load(Ordering::SeqCst) >= 1,
+        "the planner got the escalation"
+    );
+    assert!(
+        done.human_requests
+            .keys()
+            .all(|k| !k.starts_with("permission:")),
+        "{:?}",
+        done.human_requests
+    );
+    let notes: Vec<String> = read_board(&repo)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.meta_str("outcome") == Some("permission_denials"))
+        .map(|e| e.body)
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains("git -C")),
+        "the refusals stay a note: {notes:?}"
+    );
+    let _ = fs::remove_dir_all(&repo);
+}
+
+/// A blocked step that states no reason of its own is explained by the refusals (a card), and the
+/// card offers the allowlistable parts of a compound refusal, never the whole string.
+#[test]
+fn a_card_for_a_compound_refusal_offers_its_parts_and_skips_git_dash_c() {
+    let repo = permission_repo("perm-compound", &[("A", &[])]);
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(|_, _| blocked("")),
+    )
+    .with_denials(Box::new(|_, _| {
+        vec![format!(
+            "{LINE_COUNTER_REFUSAL}; cargo test --quiet 2>&1 | tail -n 5; echo \"x=${{PIPESTATUS[0]}}\""
+        )]
+    }));
+    let done =
+        run_orchestrator(&repo, &opts(1), &harness, &prism_core::ShellCommandRunner).unwrap();
+    let (key, request) = done.human_requests.iter().next().expect("one card");
+    assert_eq!(key, "permission:cargo test", "only the allowlistable part");
+    assert_eq!(request.kind, "permission");
+    let card = read_board(&repo)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.meta_str("outcome") == Some("human_request"))
+        .unwrap()
+        .body;
+    assert!(card.contains("Not offered for the allowlist"), "{card}");
+    assert!(card.contains("git -C"), "{card}");
+    resolve_ticket_escalation(&repo, "A", "1 allow", None, None).unwrap();
+    let config = fs::read_to_string(repo.join("prism.config.toml")).unwrap();
+    assert!(config.contains("\"cargo test\""), "{config}");
+    assert!(!config.contains("git -C"), "{config}");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn refusal_parts_never_offer_git_dash_c_expansions_or_a_bare_git() {
+    let parts = permissions::refusal_parts(&[
+        "git -C /x status --short; git -C /x ls-files".to_string(),
+        "python3 -m unittest discover -s tests 2>&1 | tail -n 40; echo \"e=${PIPESTATUS[0]}\""
+            .to_string(),
+        "Read /home/me/x".to_string(),
+        "npm run build".to_string(),
+    ]);
+    assert_eq!(
+        parts.allowable,
+        vec!["python3 -m unittest", "npm run build"]
+    );
+    assert_eq!(parts.skipped.len(), 3, "{:?}", parts.skipped);
+    assert!(parts.skipped_note().contains("git -C"));
+    assert!(
+        permissions::allow_refused_command(Path::new("/nonexistent"), "git -C /x status").is_err()
+    );
 }
 
 /// The same command refused in two dispatches in a row means the agent cannot work around it.

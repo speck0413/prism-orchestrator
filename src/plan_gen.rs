@@ -4496,6 +4496,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         fallbacks: Vec::new(),
         harnesses: HashMap::new(),
         permissions: None,
+        preflight: None,
         state_machines: crate::config::DualStateMachineConfig {
             planning: SingleStateMachineConfig {
                 policy: planning_sm.policy,

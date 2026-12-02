@@ -128,6 +128,8 @@ human_request_joined: {{ticket}} joined the open request {{subject}} (same cause
 human_request_title_permission: An agent was refused `{{command}}`
 human_request_what_permission: An agent tried to run `{{command}}` and Claude Code refused it, because it is not one of the commands agents may run (`prism permissions show` lists them), and the step then ended without finishing (or the same command was refused twice in a row). Nothing was changed and the work was not marked as a machine problem.
 human_request_tried_permission: Nothing: PRISM does not widen what agents may run without being asked.
+preflight_card: Preflight before the run: commands in this project were checked against this computer.\n{{lines}}\nInstall what is missing (`prism doctor` lists the plan's prerequisites) and start the run again; tickets whose commands need it will otherwise stop on an environment card.
+human_request_permission_skipped: Not offered for the allowlist: {{skipped}}.
 human_option_permission_1: Allow `{{command}}` for agents from now on, with any arguments (adds its program and subcommand to `[permissions].allowed_commands`), then resolve.
 human_option_permission_2: Switch to allow_everything (agents run any command without asking; only for a sandbox, container or VM), then resolve.
 human_option_permission_3: Leave the permissions as they are and change the ticket or the project so the command is not needed, then resolve.

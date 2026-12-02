@@ -166,6 +166,9 @@ pub struct PrismConfig {
     /// still means `allow_everything`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionsConfig>,
+    /// Optional `[preflight]`: what the command preflight rewrote (see [`crate::preflight`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<crate::preflight::PreflightRecord>,
 }
 
 /// `[budget]`: cost tracking and limits as a whole.

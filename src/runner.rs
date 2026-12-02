@@ -3806,7 +3806,7 @@ where
         .config_path
         .clone()
         .unwrap_or_else(|| workspace_root.join("prism.config.toml"));
-    let config = PrismConfig::load_from_file(&config_path)?;
+    let mut config = PrismConfig::load_from_file(&config_path)?;
     config.run_cap().map_err(RunnerError::InvalidRunCap)?;
     if let Some(cap) = options.max_run_usd {
         crate::config::RunCap::from_raw(Some(cap)).map_err(|e| {
@@ -3824,12 +3824,35 @@ where
         .unwrap_or_else(|| default_dag_path(workspace_root));
     let mut dag = TicketDag::load_from_file(&dag_path)?;
 
+    // Command preflight: a `python` the computer does not have becomes `python3` (saved, so the
+    // files say what runs); any other missing program is reported once below, before work starts.
+    let mut launch_config = crate::launcher::LaunchConfig::load_from_workspace(workspace_root).ok();
+    let preflight = crate::preflight::apply(
+        &mut config,
+        &mut dag,
+        launch_config.as_mut(),
+        &crate::preflight::search_path(),
+    );
+    if !preflight.substitutions.is_empty() {
+        let _ = config.save_to_file(&config_path);
+        let _ = dag.save_to_file(&dag_path);
+        if let Some(launch) = &launch_config {
+            if let Ok(json) = serde_json::to_string_pretty(launch) {
+                let _ = std::fs::write(
+                    workspace_root.join(crate::launcher::LAUNCH_CONFIG_REL_PATH),
+                    format!("{json}\n"),
+                );
+            }
+        }
+    }
+
     // Validate DAG structure + [models] policy before dispatching any agent
     let models_cfg = config.models_config();
     let catalog = resolve_model_catalog_cached_or_configured(workspace_root, &config);
     dag.validate_with_policy(&models_cfg, &catalog.effective_models)?;
 
     // Crash recovery: resume from .prism/state/run-state.json if present, else initialize fresh
+    let mut fresh_start = false;
     let run_state = match load_run_state(workspace_root)? {
         Some(mut recovered) => {
             reconcile_recovered_state(&mut recovered, &mut dag, &config)?;
@@ -3852,6 +3875,7 @@ where
             recovered
         }
         None => {
+            fresh_start = true;
             let mut fresh = init_run_state_from_workspace(
                 workspace_root,
                 &dag,
@@ -4013,6 +4037,27 @@ where
                     describe_missing_prerequisites(&prerequisite_statuses)
                 ),
             ),
+        )?;
+    }
+    // Preflight result: one card, once per run, before any agent works.
+    if fresh_start && !preflight.is_clean() {
+        let lines = preflight.describe().join("\n");
+        let message = rec(workspace_root, "preflight_card", &[("lines", lines)]);
+        post_board(
+            workspace_root,
+            BoardEntry::new(
+                crate::board::GENERAL_SUBJECT,
+                BoardKind::Decision,
+                ORCHESTRATOR_ROLE,
+                message.clone(),
+            )
+            .meta("outcome", "preflight")
+            .meta("kind", "preflight"),
+        );
+        record_event(
+            workspace_root,
+            &mut run_state,
+            info_event(None, "warning", message),
         )?;
     }
     for ticket in dag.tickets.iter_mut() {
@@ -6136,6 +6181,7 @@ fn plan_one_subject(
                 recommended: outcome.escalate_recommended.unwrap_or(1),
                 tried,
                 command: String::new(),
+                skipped: String::new(),
             },
         );
     }
@@ -6223,6 +6269,29 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// Whether a step that ended `blocked` or escalated did so because of the commands its agent was
+/// refused: its stated reason names one of them (the whole command or its program and
+/// subcommand), or it states no reason and no kind at all. Any other reason (a contradiction in
+/// the criteria, a failing gate, an environment fault) keeps its own route.
+fn refusal_explains_stop(signal: &AgentSignal, denials: &[String]) -> bool {
+    let (reason, kind) = match signal {
+        AgentSignal::Blocked { reason, kind, .. } => (reason.as_str(), kind.as_deref()),
+        AgentSignal::EscalateToPlanning { reason, .. } => (reason.as_str(), None),
+        _ => return false,
+    };
+    if reason.trim().is_empty() {
+        return kind.is_none_or(|k| k.trim().is_empty());
+    }
+    let reason = reason.to_ascii_lowercase();
+    denials.iter().any(|command| {
+        let command = command.to_ascii_lowercase();
+        reason.contains(command.trim())
+            || crate::permissions::command_prefixes(&command)
+                .iter()
+                .any(|prefix| prefix.contains(' ') && reason.contains(prefix.as_str()))
+    })
+}
+
 /// Stop a ticket on ONE card that lists every command its agent was refused (the person allows
 /// them with one click, switches to allow-everything, or changes the ticket). Not an environment
 /// problem and nothing for the planner.
@@ -6239,16 +6308,41 @@ fn raise_permission_card(
     ts: &mut TicketRunState,
     denied: &[String],
 ) -> Result<(), RunnerError> {
-    let command = denied.join(" ; ");
-    let first = denied.first().cloned().unwrap_or_default();
-    let others: Vec<String> = denied.iter().skip(1).cloned().collect();
+    // A compound refusal is offered as its individually allowlistable parts, never as the whole
+    // string; parts that cannot be allowed safely are named with a one-line reason.
+    let parts = crate::permissions::refusal_parts(denied);
+    let skipped = parts.skipped_note();
+    let mut listed: Vec<String> = Vec::new();
+    for entry in denied {
+        let own = crate::permissions::refusal_parts(std::slice::from_ref(entry));
+        let simple = own.skipped.is_empty()
+            && own.allowable.len() == 1
+            && !entry.contains([';', '&', '|', '\n']);
+        let shown: Vec<String> = if simple {
+            vec![entry.clone()]
+        } else {
+            own.allowable
+        };
+        for item in shown {
+            if !listed.contains(&item) {
+                listed.push(item);
+            }
+        }
+    }
+    if listed.is_empty() {
+        listed = denied.to_vec();
+    }
+    let command = listed.join(" ; ");
+    let first = listed.first().cloned().unwrap_or_default();
+    let others: Vec<String> = listed.iter().skip(1).cloned().collect();
     let reason = render_note(
         workspace_root,
         "reasons/permission-denied",
         &PromptData::new()
             .set("state.id", state_id.to_string())
             .set("command", first)
-            .set("others", others.join("`, `")),
+            .set("others", others.join("`, `"))
+            .set("skipped", skipped.clone()),
     );
     post_board(
         workspace_root,
@@ -6293,6 +6387,7 @@ fn raise_permission_card(
             ticket.id.clone(),
             HumanHint {
                 command,
+                skipped,
                 ..HumanHint::default()
             },
         );
@@ -7927,14 +8022,11 @@ where
             )
         };
 
-        // The step ended blocked or escalated after the agent was refused commands: the refusal
-        // is the likely reason, so one card lists every refused command.
-        if !denials.is_empty()
-            && matches!(
-                output_signal,
-                AgentSignal::Blocked { .. } | AgentSignal::EscalateToPlanning { .. }
-            )
-        {
+        // The step ended blocked or escalated after the agent was refused commands. An agent that
+        // states its own reason keeps its own route (the refusals stay a note on the ticket); the
+        // refusal is the likely cause, and gets a card, only when the reason names a refused
+        // command or states nothing.
+        if !denials.is_empty() && refusal_explains_stop(&output_signal, &denials) {
             raise_permission_card(
                 workspace_root,
                 dag_path,

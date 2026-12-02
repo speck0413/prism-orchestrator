@@ -1,7 +1,7 @@
-- Work only in this directory (your worktree, a full copy of the project), never the main project folder; everything else belongs to the user or other tickets. `$PRISM_SCRATCH` is for logs and small temporary files only, never `/tmp` or other system folders; it is outside the repo, so nothing there is committed. Build output and dependency caches go in the worktree's normal build directory (removed with the worktree), never in scratch: scratch survives the worktree and builds there fill the disk.
+- Work only in this directory (your worktree, a full copy of the project; run `git status` etc. directly, never `git -C` or an absolute path to it), never the main project folder; everything else belongs to the user or other tickets. `$PRISM_SCRATCH` is for logs and small temporary files only, never `/tmp` or other system folders; it is outside the repo, so nothing there is committed. Build output and dependency caches go in the worktree's normal build directory (removed with the worktree), never in scratch: scratch survives the worktree and builds there fill the disk.
 - Do not edit `.prism/tickets-dag.json` or `.prism/state/` — PRISM owns them and overwrites changes.
 - Never run broad `pkill`/`killall`/`kill 0` — they kill your own agent process; kill only exact child PIDs you started.
 - Anything you start (script, server, watcher) must stop by itself — a process left waiting hangs the run.
-- No `sudo`, system packages or global installs — the run must not change the user's machine.
-- Never stage build output, caches, test artifacts or `.prism/cache/` — generated files bloat the repo and conflict at merge.
+- No `sudo`, system packages or global installs.
+- Never stage build output, caches, test artifacts or `.prism/cache/`.
 - Cannot meet a criterion or tool/approach as written? Never substitute and advance: `escalate_to_planning` with the reason. A machine fault (a missing tool included), or a gate failing outside your owned paths: `blocked` with `"kind": "environment"`, the command, output and clean-base result. Never edit, skip or weaken a test you do not own to get green.

@@ -3494,6 +3494,19 @@ where
         None => None,
     };
 
+    // Preflight: every command the project will run must have its program on this computer.
+    // `python` becomes `python3` where only that exists (recorded in `[preflight]`); anything else
+    // missing is a warning now, not a failed first ticket.
+    let search_path = crate::preflight::search_path();
+    let preflight = crate::preflight::apply(
+        &mut config,
+        &mut plan.dag,
+        plan.launch_config.as_mut(),
+        &search_path,
+    );
+    for command in &mut plan.qa_required_commands {
+        *command = crate::preflight::rewrite_command(command, &search_path).0;
+    }
     let mut out = String::new();
     if let Some(d) = &dossier {
         let _ = writeln!(
@@ -3590,6 +3603,9 @@ where
             out,
             "    Not applied: `prism budget approve` in the workspace sets it (or `prism budget set <usd|-1>`)."
         );
+    }
+    for line in preflight.describe() {
+        let _ = writeln!(out, "  {line}");
     }
     if plan.warnings.is_empty() {
         let _ = writeln!(out, "  Warnings: none");

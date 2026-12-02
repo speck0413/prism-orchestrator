@@ -100,7 +100,7 @@ rules in it. `{{project.summary}}` is the planner's `project_summary` stored in
 | `notes/merge-conflict.md` | automatic merge-conflict resolution | `attempt`, `max_attempts`, `integration_branch`, `files` |
 | `notes/merge-gate-failure.md` | the merge gate failed | `failures`, `max_failures`, `integration_branch`, `command`, `output` |
 | `reasons/budget-stop.md` | escalation text | `state.id`, `limit` |
-| `reasons/permission-denied.md` | escalation text | `state.id`, `command`, `others` |
+| `reasons/permission-denied.md` | escalation text | `state.id`, `command`, `others`, `skipped` |
 | `reasons/step-cap.md` | escalation text | `max_steps` |
 | `reasons/rework-loop.md`, `reasons/rounds-exhausted.md` | escalation text | `ticket.id`, `state.label`, `rounds`, `max_rounds`, `last_failure` |
 | `reasons/required-command-failed.md` | escalation text | `state.id`, `timed_out`, `command`, `exit_code`, `stderr` |

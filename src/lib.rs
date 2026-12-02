@@ -17,6 +17,7 @@ pub mod launcher;
 pub mod permissions;
 pub mod plan_gen;
 pub mod planner;
+pub mod preflight;
 pub mod pricing;
 pub mod process_util;
 pub mod prompts;
