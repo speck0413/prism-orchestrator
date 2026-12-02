@@ -16,6 +16,9 @@ test.describe('First run: empty folder, damaged project, wizard size', () => {
     await openFolder(page, '/home/demo/no-project');
     await expect(page.getByTestId('empty-workspace-state')).toBeVisible();
     await expect(page.getByTestId('empty-workspace-state')).toContainText('no project yet');
+    // The title bar never says "Loading workspace" for a folder that simply has no project.
+    await expect(page.getByTestId('facet-title-bar')).toContainText('PRISM — no project open');
+    await expect(page.getByTestId('facet-title-bar')).not.toContainText('Loading workspace');
     await expect(page.locator('body')).not.toContainText('Failed to load ticket DAG');
     await expect(page.locator('body')).not.toContainText('os error 2');
     await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: claude');

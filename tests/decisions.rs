@@ -112,7 +112,20 @@ impl HarnessAdapter for FakePlanner {
     }
 }
 
+/// Keep tests away from the user's real price cache and the network: every test process uses
+/// its own empty pricing cache and offline pricing.
+fn isolate_pricing() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::env::set_var("PRISM_CACHE_DIR", &dir);
+        std::env::set_var("PRISM_PRICING_OFFLINE", "1");
+    });
+}
+
 fn temp_dir(tag: &str) -> PathBuf {
+    isolate_pricing();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

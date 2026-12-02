@@ -102,14 +102,14 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
     await expect(toggle).not.toBeChecked();
     await expect(step2).toContainText('Run without asking me for permission');
     await expect(page.getByTestId('wizard-permission-explanation')).toContainText(
-      'will not be able to run tests on their own',
+      'run the project’s own commands',
     );
-    await expect(page.getByTestId('wizard-permission-card')).toContainText('acceptEdits');
+    await expect(page.getByTestId('wizard-permission-card')).toContainText('project_commands');
     await toggle.check();
     await expect(page.getByTestId('wizard-permission-explanation')).toContainText(
       'may run any command and change any file',
     );
-    await expect(page.getByTestId('wizard-permission-card')).toContainText('bypassPermissions');
+    await expect(page.getByTestId('wizard-permission-card')).toContainText('allow_everything');
     await page.getByTestId('wizard-next-btn').click();
 
     // Review: build the plan, see counts, open a slice.
@@ -138,7 +138,6 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
       'settings-runner-max-replans',
       'settings-runner-budget',
       'settings-runner-thread-budget',
-      'settings-harness-permission-mode',
       'settings-harness-lean',
       'settings-harness-tools',
       'settings-planning-test-strategy',
@@ -147,10 +146,6 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
       await expect(page.getByTestId(id)).toBeVisible();
     }
     await expect(page.getByTestId('settings-runner-max-qa-rounds')).toHaveValue('3');
-    await page.getByTestId('settings-harness-permission-mode').selectOption('bypassPermissions');
-    await expect(page.getByTestId('settings-harness-permission-help')).toContainText(
-      'any command',
-    );
     await page.getByTestId('settings-runner-max-qa-rounds').fill('5');
     await page.getByTestId('settings-save-all-btn').click();
     await expect(page.getByTestId('settings-saved-badge')).toBeVisible();

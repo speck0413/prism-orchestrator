@@ -11,7 +11,20 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// Keep tests away from the user's real price cache and the network: every test process uses
+/// its own empty pricing cache and offline pricing.
+fn isolate_pricing() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::env::set_var("PRISM_CACHE_DIR", &dir);
+        std::env::set_var("PRISM_PRICING_OFFLINE", "1");
+    });
+}
+
 fn temp_dir(tag: &str) -> PathBuf {
+    isolate_pricing();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -352,6 +365,23 @@ fn an_existing_prism_folder_is_refused_unless_forced() {
     write(&left, ".prism/state/plan-gen/outline.json", "{}");
     write(&left, ".prism/import/dossier.json", "{}");
     check_importable(&left, false).unwrap();
+    // A `.prism` folder with only factory files (an older build wrote them just by opening the
+    // folder) is not a project: neither the prompts, agents, caches nor the factory hashes.
+    let opened = temp_dir("opened");
+    write(&opened, ".prism/agents/implementer.md", "# agent\n");
+    write(&opened, ".prism/prompts/README.md", "# prompts\n");
+    write(&opened, ".prism/cache/models.json", "{}");
+    write(&opened, ".prism/state/factory-hashes.json", "{}");
+    check_importable(&opened, false).unwrap();
+    write(
+        &opened,
+        "prism.config.toml",
+        "[harness]\nactive = \"claude\"\n",
+    );
+    assert!(check_importable(&opened, false).is_err());
+    let loose = temp_dir("loose-dag");
+    write(&loose, "tickets-dag.json", "{}");
+    assert!(check_importable(&loose, false).is_err());
     // A document of the project is never overwritten by the specification.
     assert_eq!(spec_path(&left), "docs/PRD.md");
     write(&left, "docs/PRD.md", "# mine\n");

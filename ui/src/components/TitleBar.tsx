@@ -84,7 +84,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             textOverflow: 'ellipsis',
           }}
         >
-          PRISM — {projectName}
+          {projectName ? `PRISM — ${projectName}` : 'PRISM'}
         </Typography>
       </Box>
 

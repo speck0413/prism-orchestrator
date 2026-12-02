@@ -328,6 +328,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "reasons",
+        "reasons/permission-denied",
+        "Escalation: an agent was refused a command",
+        false
+    ),
+    prompt!(
+        "reasons",
         "reasons/setup-command-rejected",
         "Why a registered setup command was refused",
         false

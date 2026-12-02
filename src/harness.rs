@@ -240,6 +240,28 @@ pub struct ClaudeJsonEnvelope {
     pub is_error: bool,
     /// Envelope `subtype` (`success`, `error_max_turns`, `error_max_budget_usd`, ...), when present.
     pub subtype: Option<String>,
+    /// Tool calls Claude Code refused for lack of permission (`permission_denials`).
+    pub permission_denials: Vec<PermissionDenial>,
+}
+
+/// A dispatch Claude Code stopped because it refused a command (boxed in [`HarnessError`]).
+#[derive(Debug, Clone)]
+pub struct PermissionDeniedInfo {
+    pub binary: String,
+    /// The first refused command, exactly as the agent ran it.
+    pub command: String,
+    /// Every refused command of the dispatch.
+    pub commands: Vec<String>,
+    /// What the stopped dispatch consumed.
+    pub usage: Option<TokenUsage>,
+}
+
+/// One tool call Claude Code refused because no rule or mode allowed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionDenial {
+    pub tool_name: String,
+    /// The exact command (`tool_input.command`) for a shell tool, else the tool and its main input.
+    pub command: String,
 }
 
 impl ClaudeJsonEnvelope {
@@ -310,7 +332,28 @@ pub fn parse_claude_json_envelope(stdout: &str) -> Option<ClaudeJsonEnvelope> {
             .get("subtype")
             .and_then(|s| s.as_str())
             .map(str::to_string),
+        permission_denials: value
+            .get("permission_denials")
+            .and_then(|d| d.as_array())
+            .map(|items| items.iter().filter_map(parse_permission_denial).collect())
+            .unwrap_or_default(),
     })
+}
+
+fn parse_permission_denial(item: &serde_json::Value) -> Option<PermissionDenial> {
+    let tool_name = item.get("tool_name")?.as_str()?.to_string();
+    let input = item.get("tool_input");
+    let text = |key: &str| {
+        input
+            .and_then(|i| i.get(key))
+            .and_then(|v| v.as_str())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let command = text("command")
+        .or_else(|| text("file_path").map(|p| format!("{tool_name} {p}")))
+        .unwrap_or_else(|| tool_name.clone());
+    Some(PermissionDenial { tool_name, command })
 }
 
 /// Parsed Antigravity (`agy --output-format json`) result object.
@@ -468,6 +511,11 @@ pub enum HarnessError {
         /// What the stopped dispatch consumed, when the harness reported it.
         usage: Option<TokenUsage>,
     },
+    #[error(
+        "harness '{}' refused a command for lack of permission: {} (allow it with `prism permissions allow '{}'`)",
+        .0.binary, .0.command, .0.command
+    )]
+    PermissionDenied(Box<PermissionDeniedInfo>),
     #[error("harness stdout did not contain a structured AgentSignal JSON object (stdout snippet: {stdout})")]
     MissingSignal { stdout: String },
     #[error("failed to parse structured AgentSignal JSON '{raw}': {source}")]
@@ -773,6 +821,18 @@ pub struct CliHarnessAdapter {
     pub claude_tools: Vec<String>,
     /// Claude Code: `--max-budget-usd` per dispatch, when set.
     pub claude_max_budget_usd: Option<f64>,
+    /// The configuration and workspace the `[permissions]` allowlist is built from at each
+    /// dispatch (so a command allowed during a run applies to the next dispatch). `None` keeps
+    /// the plain `claude_permission_mode` behaviour.
+    pub permissions: Option<Box<PermissionContext>>,
+}
+
+/// What a dispatch's permission arguments are built from.
+#[derive(Debug, Clone)]
+pub struct PermissionContext {
+    pub config: PrismConfig,
+    /// The workspace whose `prism.config.toml` and plan are re-read at each dispatch.
+    pub workspace_root: Option<PathBuf>,
 }
 
 /// Check whether an executable binary exists on the provided `PATH` value.
@@ -850,7 +910,22 @@ impl CliHarnessAdapter {
                 .map(|t| t.to_string())
                 .collect(),
             claude_max_budget_usd: None,
+            permissions: None,
         }
+    }
+
+    /// Build `[permissions]` arguments from `config` (and, when given, the files of
+    /// `workspace_root`, re-read at every dispatch).
+    pub fn with_permissions(
+        mut self,
+        config: &PrismConfig,
+        workspace_root: Option<PathBuf>,
+    ) -> Self {
+        self.permissions = Some(Box::new(PermissionContext {
+            config: config.clone(),
+            workspace_root,
+        }));
+        self
     }
 
     pub fn with_current_exe(kind: HarnessKind, binary_override: Option<PathBuf>) -> Self {
@@ -881,6 +956,7 @@ impl CliHarnessAdapter {
         let models_cfg = config.models_config();
         let advisor_model = models_cfg.resolve_advisor_model();
         let adapter = Self::from_config(&config.harness, prism_binary)?
+            .with_permissions(config, None)
             .with_list_models_command(models_cfg.list_models_command)
             .with_endpoints(models_cfg.endpoints)
             .with_advisor_model(advisor_model)
@@ -961,6 +1037,74 @@ impl CliHarnessAdapter {
                 .unwrap_or(false)
     }
 
+    /// The `[permissions]` of this dispatch, from the files on disk now, when the adapter was
+    /// built from a configuration.
+    pub fn effective_permissions(&self) -> Option<crate::permissions::EffectivePermissions> {
+        let ctx = self.permissions.as_ref()?;
+        let root = ctx.workspace_root.as_deref();
+        let configured = ctx.config.permissions_config();
+        // Re-read the file: a command allowed since the run started applies to this dispatch.
+        let permissions = match root {
+            Some(root) => crate::permissions::current_permissions(root, &configured),
+            None => configured,
+        };
+        let dag = root.and_then(crate::permissions::load_dag);
+        Some(crate::permissions::effective(
+            &ctx.config,
+            &permissions,
+            dag.as_ref(),
+            root,
+        ))
+    }
+
+    /// Claude Code's `--permission-mode` value and the allowlist for this dispatch. Without a
+    /// configuration: the plain `claude_permission_mode` (default `acceptEdits`) and no list. A
+    /// mode other than `acceptEdits` / `bypassPermissions` set by hand (`plan`, `auto`) passes
+    /// through untouched, as before `[permissions]` existed.
+    pub fn claude_permission_args(&self) -> (String, Vec<crate::permissions::AllowEntry>) {
+        let explicit = self.claude_permission_mode.clone();
+        let hand_set = explicit.as_deref().filter(|m| {
+            !matches!(*m, "acceptEdits" | "bypassPermissions")
+                && self
+                    .permissions
+                    .as_ref()
+                    .is_none_or(|ctx| ctx.config.permissions.is_none())
+        });
+        if let Some(mode) = hand_set {
+            return (mode.to_string(), Vec::new());
+        }
+        match self.effective_permissions() {
+            Some(eff) if eff.mode.allows_everything() => {
+                ("bypassPermissions".to_string(), Vec::new())
+            }
+            Some(eff) => ("acceptEdits".to_string(), eff.entries),
+            None => (
+                explicit.unwrap_or_else(|| DEFAULT_CLAUDE_PERMISSION_MODE.to_string()),
+                Vec::new(),
+            ),
+        }
+    }
+
+    /// Codex `exec`: no per-command allowlist exists, so the mode picks the sandbox. Commands
+    /// need to run for tests to run, so the default is `workspace-write`; `allow_everything`
+    /// bypasses approvals and the sandbox.
+    pub fn apply_codex_permissions(&self, spec: &mut HarnessCommandSpec) {
+        let Some(eff) = self.effective_permissions() else {
+            return;
+        };
+        if spec.args.first().map(String::as_str) != Some("exec") {
+            return;
+        }
+        let flags: Vec<String> = if eff.mode.allows_everything() {
+            vec!["--dangerously-bypass-approvals-and-sandbox".to_string()]
+        } else {
+            vec!["--sandbox".to_string(), "workspace-write".to_string()]
+        };
+        for (i, f) in flags.into_iter().enumerate() {
+            spec.args.insert(1 + i, f);
+        }
+    }
+
     /// Append Claude Code headless runtime flags: `--permission-mode <mode>` (the configured
     /// `[harness].claude_permission_mode`, else `acceptEdits`), native `--advisor <model>` when
     /// configured and distinct from the primary model, the lean-launch flags
@@ -970,12 +1114,11 @@ impl CliHarnessAdapter {
         spec: &mut HarnessCommandSpec,
         effective_model: Option<&str>,
     ) {
+        let (permission_mode, allowed) = self.claude_permission_args();
         spec.args.push("--permission-mode".to_string());
-        spec.args.push(
-            self.claude_permission_mode
-                .clone()
-                .unwrap_or_else(|| DEFAULT_CLAUDE_PERMISSION_MODE.to_string()),
-        );
+        spec.args.push(permission_mode);
+        spec.args
+            .extend(crate::permissions::claude_allowed_tools_args(&allowed));
         if let Some(ref advisor) = self.advisor_model {
             let same_model = effective_model
                 .map(|m| m.trim().eq_ignore_ascii_case(advisor.trim()))
@@ -1320,6 +1463,16 @@ impl HarnessAdapter for CliHarnessAdapter {
             spec.args.insert(insert_idx + 1, "--archived".to_string());
         }
 
+        if self.kind == HarnessKind::Codex
+            && self
+                .binary_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("codex"))
+        {
+            self.apply_codex_permissions(&mut spec);
+        }
+
         // Real Claude Code: the prompt goes on stdin (no 128 KiB argv limit, not visible in `ps`),
         // and `--output-format json` returns the result text plus real token usage.
         let is_real_claude = self.is_real_claude();
@@ -1375,6 +1528,25 @@ impl HarnessAdapter for CliHarnessAdapter {
                 limit_usd: self.claude_max_budget_usd,
                 usage: Some(env.usage.clone()),
             });
+        }
+        // Claude Code refused a command for lack of permission: stop here, the person decides.
+        if let Some(env) = envelope
+            .as_ref()
+            .filter(|env| !env.permission_denials.is_empty())
+        {
+            let commands: Vec<String> = env
+                .permission_denials
+                .iter()
+                .map(|d| d.command.clone())
+                .collect();
+            return Err(HarnessError::PermissionDenied(Box::new(
+                PermissionDeniedInfo {
+                    binary: spec.program.display().to_string(),
+                    command: commands[0].clone(),
+                    commands,
+                    usage: Some(env.usage.clone()),
+                },
+            )));
         }
         let agy_envelope = if is_agy {
             parse_agy_json_envelope(&output.stdout)

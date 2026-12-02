@@ -8,6 +8,7 @@ import {
   type RunState,
   type Ticket,
 } from '../types/prism';
+import { allowAgentCommand, setAgentPermissionMode } from '../api/prismClient';
 import { formatResumeTime } from '../utils/format';
 import { SpendCapCard } from './BudgetControls';
 
@@ -31,6 +32,8 @@ interface RunStatusBannerProps {
   onSelectTicket: (ticketId: string) => void;
   onResolveTicket: (ticketId: string, note: string) => Promise<ControlResult | void>;
   onResolveMilestone: (milestoneId: string, note: string) => Promise<ControlResult | void>;
+  /** The permissions changed (a command was allowed, everything was allowed): re-read the run. */
+  onPermissionsChanged?: () => void;
 }
 
 interface AttentionItem {
@@ -38,6 +41,8 @@ interface AttentionItem {
   subject: string;
   label: string;
   reason: string;
+  /** The refused command of a permission card (one click allows it). */
+  permissionCommand?: string;
 }
 
 export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
@@ -53,6 +58,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
   onSelectTicket,
   onResolveTicket,
   onResolveMilestone,
+  onPermissionsChanged,
 }) => {
   const [open, setOpen] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -82,6 +88,18 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
     .map((w) => w.resume_at_epoch_secs ?? null)
     .filter((t): t is number => t !== null)
     .sort((a, b) => a - b)[0];
+
+  // The run is idle because everything left waits for a person: PRISM's own notice says until
+  // when it waits and how to answer.
+  const waitNotice = useMemo(() => {
+    if (!runActive) return null;
+    const events = runState?.events ?? [];
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].event_type === 'human_wait') return events[i].message;
+      if (['start', 'resume'].includes(events[i].event_type)) break;
+    }
+    return null;
+  }, [runActive, runState]);
 
   const { waiting, planner, needsYou } = useMemo(() => {
     const waiting: Ticket[] = tickets.filter(
@@ -120,6 +138,8 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
         subject: first,
         label: `${first}${more} — ${request.kind}`,
         reason: request.title,
+        permissionCommand:
+          request.kind === 'permission' ? (request.command ?? request.title) : undefined,
       });
     }
     for (const milestone of milestones) {
@@ -190,6 +210,33 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
         await onResolveTicket(item.subject, note);
       }
       setNotes((prev) => ({ ...prev, [item.subject]: '' }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const allowCommand = async (item: AttentionItem) => {
+    if (!item.permissionCommand) return;
+    setBusy(item.subject);
+    setError(null);
+    try {
+      await allowAgentCommand(item.permissionCommand);
+      onPermissionsChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const allowEverything = async (item: AttentionItem) => {
+    setBusy(item.subject);
+    setError(null);
+    try {
+      await setAgentPermissionMode('allow_everything');
+      onPermissionsChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -271,6 +318,15 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
         )}
       </Box>
 
+      {waitNotice && needsYou.length + waiting.length > 0 && (
+        <Typography
+          data-testid="run-status-wait-notice"
+          sx={{ px: 2, pb: 0.5, fontSize: '12px', color: tokens.textMuted, whiteSpace: 'pre-wrap' }}
+        >
+          {waitNotice}
+        </Typography>
+      )}
+
       {spendCapReached && (
         <SpendCapCard tokens={tokens} refreshKey={runState?.updated_at_epoch_secs ?? 0} />
       )}
@@ -297,6 +353,33 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
               <Typography sx={{ fontSize: '12px', color: tokens.textMuted, whiteSpace: 'pre-wrap' }}>
                 {item.reason}
               </Typography>
+              {item.permissionCommand && (
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    data-testid={`run-status-allow-${item.subject}`}
+                    disabled={busy === item.subject}
+                    onClick={() => void allowCommand(item)}
+                    sx={{ height: 28, flexShrink: 0, textTransform: 'none' }}
+                  >
+                    Allow {item.permissionCommand}
+                  </Button>
+                  <Button
+                    size="small"
+                    data-testid={`run-status-allow-everything-${item.subject}`}
+                    disabled={busy === item.subject}
+                    onClick={() => void allowEverything(item)}
+                    sx={{ height: 28, flexShrink: 0 }}
+                  >
+                    Allow everything instead
+                  </Button>
+                  <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+                    Allow everything lets agents run any command without asking; only for a
+                    sandbox, container or VM.
+                  </Typography>
+                </Box>
+              )}
               <Box sx={{ display: 'flex', gap: 1 }}>
                 <TextField
                   size="small"

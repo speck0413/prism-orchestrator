@@ -345,6 +345,23 @@ fn the_run_stays_alive_while_everything_waits_for_a_person_and_continues_when_th
         .events
         .iter()
         .any(|e| e.event_type == "human_wait" && e.message.contains("Waiting for you: T01")));
+    // The notice is unmistakable: who, until when, how to answer and how to end the run.
+    let notice = &state
+        .events
+        .iter()
+        .find(|e| e.event_type == "human_wait")
+        .unwrap()
+        .message;
+    for needle in [
+        "Nothing else can move until you answer",
+        "will wait until ",
+        "from now",
+        "prism ticket resolve",
+        "prism stop",
+        "prism resume",
+    ] {
+        assert!(notice.contains(needle), "notice lacks {needle:?}: {notice}");
+    }
     assert!(started.elapsed() < Duration::from_secs(60));
     let _ = std::fs::remove_dir_all(&repo);
 }

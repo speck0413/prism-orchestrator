@@ -31,6 +31,9 @@ pub struct HumanHint {
     pub recommended: usize,
     #[serde(default)]
     pub tried: Vec<String>,
+    /// The refused command of a `permission_denied` escalation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
 }
 
 /// An open request for a person.
@@ -50,7 +53,13 @@ pub struct HumanRequest {
 }
 
 pub const KIND_ENVIRONMENT: &str = "environment";
+/// Escalation kind of a ticket stopped by a refused command (never planner-resolvable).
+pub const KIND_PERMISSION_DENIED: &str = "permission_denied";
 pub const KIND_DECISION: &str = "decision";
+/// A command an agent was refused for lack of permission.
+pub const KIND_PERMISSION: &str = "permission";
+/// Key prefix of a permission request (`permission:<command>`): one card per command.
+pub const PERMISSION_KEY_PREFIX: &str = "permission:";
 
 /// Everything a request is built from.
 pub(super) struct Spec {
@@ -214,6 +223,7 @@ pub(super) fn raise(
         "board/human-request",
         &PromptData::new()
             .flag("is_decision", spec.kind == KIND_DECISION)
+            .flag("is_permission", spec.kind == KIND_PERMISSION)
             .set("title", spec.title.clone())
             .set("what", spec.what.trim().to_string())
             .set("command", spec.command.clone())
@@ -322,6 +332,38 @@ pub(super) fn answer(
     else {
         return Ok(false);
     };
+    // A permission card answered with option 1 allows the command; option 2 allows everything.
+    if let Some(command) = key.strip_prefix(PERMISSION_KEY_PREFIX) {
+        let choice = note.trim().chars().next();
+        let applied = match choice {
+            Some('1') => crate::permissions::allow_refused_command(workspace_root, command)
+                .map(|prefixes| {
+                    format!(
+                        "Allowed `{}` for agents (prism permissions allow).",
+                        prefixes.join("`, `")
+                    )
+                })
+                .unwrap_or_else(|e| format!("Could not allow `{command}`: {e}")),
+            Some('2') => crate::permissions::set_mode(
+                workspace_root,
+                crate::permissions::PermissionMode::AllowEverything,
+            )
+            .map(|_| {
+                format!(
+                    "Permission mode set to allow_everything. {}",
+                    crate::permissions::ALLOW_EVERYTHING_WARNING
+                )
+            })
+            .unwrap_or_else(|e| format!("Could not change the permission mode: {e}")),
+            _ => String::new(),
+        };
+        if !applied.is_empty() {
+            post_board(
+                workspace_root,
+                BoardEntry::new(key.clone(), BoardKind::Decision, ORCHESTRATOR_ROLE, applied),
+            );
+        }
+    }
     let tickets = close(rs, dag, &key, note.trim());
     post_board(
         workspace_root,
@@ -558,6 +600,50 @@ pub(super) fn raise_pending(
                         tried: tried_or_default(workspace_root, hint.as_ref()),
                         options,
                         recommended,
+                        tickets: vec![id.clone()],
+                    },
+                )?;
+                changed = true;
+            }
+            KIND_PERMISSION_DENIED => {
+                let command = hint
+                    .as_ref()
+                    .map(|h| h.command.clone())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or_else(|| id.clone());
+                let options = (1..=3)
+                    .map(|n| HumanOption {
+                        label: rec(
+                            workspace_root,
+                            &format!("human_option_permission_{n}"),
+                            &[("command", command.clone())],
+                        ),
+                        detail: String::new(),
+                    })
+                    .collect();
+                raise(
+                    workspace_root,
+                    rs,
+                    dag,
+                    Spec {
+                        title: rec(
+                            workspace_root,
+                            "human_request_title_permission",
+                            &[("command", command.clone())],
+                        ),
+                        what: rec(
+                            workspace_root,
+                            "human_request_what_permission",
+                            &[("command", command.clone())],
+                        ),
+                        key: format!("{PERMISSION_KEY_PREFIX}{command}"),
+                        kind: KIND_PERMISSION,
+                        command: command.clone(),
+                        evidence: String::new(),
+                        base_evidence: String::new(),
+                        tried: vec![rec(workspace_root, "human_request_tried_permission", &[])],
+                        options,
+                        recommended: 1,
                         tickets: vec![id.clone()],
                     },
                 )?;

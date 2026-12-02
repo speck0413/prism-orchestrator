@@ -773,7 +773,11 @@ export const App: React.FC = () => {
         {/* Top Vertical Chrome: TitleBar (28px) + ViewTabsBar (22px) + CommandBar (48px) = 98px */}
         <TitleBar
           tokens={tokens}
-          projectName={snapshot?.dag.project_name ?? 'Loading workspace...'}
+          projectName={
+            missingProject
+              ? 'no project open'
+              : (snapshot?.dag.project_name ?? (error ? 'no project open' : ''))
+          }
           themeMode={themeMode}
           launchMode={snapshot?.launch_mode ?? 'stable'}
           activeStableTag={snapshot?.active_stable_tag ?? null}
@@ -935,6 +939,7 @@ export const App: React.FC = () => {
                   onSelectTicket={(id) => setSelectedTicketId(id)}
                   onResolveTicket={handleResolveEscalation}
                   onResolveMilestone={handleResolveMilestone}
+                  onPermissionsChanged={() => void refreshWorkspace()}
                 />
               )}
 

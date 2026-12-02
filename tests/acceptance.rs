@@ -44,7 +44,20 @@ fn acceptance_section(extra: &str) -> String {
     format!("{ROLE}\n[acceptance]\n{extra}\n")
 }
 
+/// Keep tests away from the user's real price cache and the network: every test process uses
+/// its own empty pricing cache and offline pricing.
+fn isolate_pricing() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::env::set_var("PRISM_CACHE_DIR", &dir);
+        std::env::set_var("PRISM_PRICING_OFFLINE", "1");
+    });
+}
+
 fn workspace(tag: &str, acceptance: &str, runner: &str) -> PathBuf {
+    isolate_pricing();
     let extra = acceptance_section(acceptance);
     init_workspace(
         tag,

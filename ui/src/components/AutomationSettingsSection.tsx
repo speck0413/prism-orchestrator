@@ -46,7 +46,6 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
   const setPlanning = (patch: Partial<PrismConfig['planning']>) =>
     setDraft((prev) => ({ ...prev, planning: { ...prev.planning, ...patch } }));
 
-  const permissionMode = draft.harness.claude_permission_mode ?? 'acceptEdits';
   const tools = draft.harness.claude_tools ?? DEFAULT_TOOLS;
 
   const helpSx = { fontSize: '11px', color: tokens.textMuted };
@@ -196,30 +195,9 @@ className="prism-select"
 
       {/* [harness] Claude Code options */}
       <Typography sx={{ fontSize: '12px', color: tokens.textMuted, mt: 1 }}>
-        What the agents may do on this computer ([harness], Claude Code)
+        Claude Code launch ([harness]); what agents may run is set in “What agents may run” above
       </Typography>
       <Box sx={gridSx}>
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-          <Typography sx={labelSx}>Agent permissions</Typography>
-          <select
-className="prism-select"
-            data-testid="settings-harness-permission-mode"
-            value={permissionMode}
-            onChange={(e) => setHarness({ claude_permission_mode: e.target.value })}
-            style={selectStyle}
-          >
-            <option value="acceptEdits">Edit files only (asks before commands)</option>
-            <option value="bypassPermissions">Run without asking (unattended)</option>
-            {!['acceptEdits', 'bypassPermissions'].includes(permissionMode) && (
-              <option value={permissionMode}>{permissionMode}</option>
-            )}
-          </select>
-          <Typography data-testid="settings-harness-permission-help" sx={helpSx}>
-            {permissionMode === 'bypassPermissions'
-              ? 'claude_permission_mode = bypassPermissions. Agents can run any command and change any file your account can. Only where that is acceptable.'
-              : 'claude_permission_mode = acceptEdits. Agents cannot run tests unattended; the build stops and waits.'}
-          </Typography>
-        </Box>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
           <Typography sx={labelSx}>Lean launch</Typography>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>

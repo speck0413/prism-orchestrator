@@ -45,7 +45,7 @@ use thiserror::Error;
 
 mod acceptance;
 mod base;
-mod human;
+pub(crate) mod human;
 mod review;
 pub use acceptance::{
     acceptance_subject, approve_acceptance, round_dir_rel, unplanned_issue_ids, AcceptanceIssue,
@@ -1326,6 +1326,17 @@ fn failure_route_index(sm: &StateMachine, kind: StepKind) -> Option<usize> {
 }
 
 /// `2026-11-30 06:50 UTC` for an epoch time (messages only).
+/// `4h`, `90m`, `45s`: a wait in the unit a person reads.
+pub fn format_wait_secs(secs: u64) -> String {
+    if secs >= 3600 && secs.is_multiple_of(3600) {
+        format!("{}h", secs / 3600)
+    } else if secs >= 60 {
+        format!("{}m", secs.div_ceil(60))
+    } else {
+        format!("{secs}s")
+    }
+}
+
 pub fn format_epoch_utc(epoch_secs: u64) -> String {
     let days = (epoch_secs / 86_400) as i64;
     let secs_of_day = epoch_secs % 86_400;
@@ -4609,19 +4620,23 @@ where
                         if now_epoch_secs() < deadline {
                             if last_human_wait_notice != waiting_on_you {
                                 last_human_wait_notice = waiting_on_you.clone();
+                                let notice = rec(
+                                    workspace_root,
+                                    "human_wait_notice",
+                                    &[
+                                        ("waiting", waiting_on_you.join(", ")),
+                                        ("until", format_epoch_utc(deadline)),
+                                        ("wait", format_wait_secs(max_human_wait)),
+                                    ],
+                                );
+                                // Unmistakable on the console of a `prism run` too, not only in
+                                // the event log the app reads.
+                                eprintln!("prism: {notice}");
                                 record_event(
-                            workspace_root,
-                            rs,
-                            info_event(
-                                None,
-                                "human_wait",
-                                format!(
-                                    "Waiting for you: {}. Resolve, submit or approve them (`prism ticket ...` or the app); the run continues by itself, and ends as blocked at {}.",
-                                    waiting_on_you.join(", "),
-                                    format_epoch_utc(deadline)
-                                ),
-                            ),
-                        )?;
+                                    workspace_root,
+                                    rs,
+                                    info_event(None, "human_wait", notice),
+                                )?;
                             }
                             rs.status = RunStatus::Running;
                             rs.updated_at_epoch_secs = now_epoch_secs();
@@ -4630,18 +4645,12 @@ where
                             sleep_until_wake(workspace_root, deadline, &stop);
                             continue;
                         }
-                        record_event(
-                    workspace_root,
-                    rs,
-                    info_event(
-                        None,
-                        "info",
-                        format!(
-                            "Nobody answered within [runner].max_human_wait_secs ({max_human_wait}s): the run ends as blocked. Waiting for you: {}.",
+                        let ended = format!(
+                            "Nobody answered within [runner].max_human_wait_secs ({max_human_wait}s): the run ends as blocked. Waiting for you: {}. Answer, then `prism resume`.",
                             waiting_on_you.join(", ")
-                        ),
-                    ),
-                )?;
+                        );
+                        eprintln!("prism: {ended}");
+                        record_event(workspace_root, rs, info_event(None, "info", ended))?;
                     }
                     // Blocked: something waits for a human (a blocked ticket, a subject the planner gave
                     // up on, or a failed milestone nobody re-planned).
@@ -6121,6 +6130,7 @@ fn plan_one_subject(
                     .collect(),
                 recommended: outcome.escalate_recommended.unwrap_or(1),
                 tried,
+                command: String::new(),
             },
         );
     }
@@ -7220,6 +7230,93 @@ where
                             Some(event),
                         )?;
                         continue;
+                    }
+
+                    // The agent was refused a command: not the machine's fault and nothing for the
+                    // planner. One card names the command; the person allows it or switches to
+                    // allow-everything.
+                    if let HarnessError::PermissionDenied(denied) = &err {
+                        let (command, commands, usage) =
+                            (&denied.command, &denied.commands, &denied.usage);
+                        let others: Vec<String> = commands
+                            .iter()
+                            .skip(1)
+                            .filter(|c| *c != command)
+                            .cloned()
+                            .collect();
+                        let reason = render_note(
+                            workspace_root,
+                            "reasons/permission-denied",
+                            &PromptData::new()
+                                .set("state.id", current_state.id.clone())
+                                .set("command", command.clone())
+                                .set("others", others.join("`, `")),
+                        );
+                        if let Some(usage) = usage {
+                            let mut guard = lock_state(state_lock);
+                            accumulate_usage(&mut guard.0, &agent_use, role_key, usage);
+                        }
+                        post_board(
+                            workspace_root,
+                            BoardEntry::new(
+                                ticket.id.clone(),
+                                BoardKind::Attempt,
+                                role_key,
+                                rec(
+                                    workspace_root,
+                                    "attempt_permission_denied",
+                                    &[("command", command.clone())],
+                                ),
+                            )
+                            .model(state_model.clone())
+                            .state(current_state.id.clone())
+                            .meta("signal", "permission_denied")
+                            .meta(
+                                "changed_files",
+                                changed_files_in_worktree(&wt_path, workspace_root),
+                            ),
+                        );
+                        ts.status = TicketStatus::Blocked;
+                        ts.escalation = Some(EscalationRecord {
+                            ticket_id: ticket.id.clone(),
+                            kind: human::KIND_PERMISSION_DENIED.into(),
+                            target_planning_state: None,
+                            reason: reason.clone(),
+                            resolved: false,
+                            resolution_note: None,
+                        });
+                        {
+                            let mut guard = lock_state(state_lock);
+                            guard.0.needs_human.insert(
+                                ticket.id.clone(),
+                                rec(
+                                    workspace_root,
+                                    "human_request_title_permission",
+                                    &[("command", command.clone())],
+                                ),
+                            );
+                            guard.0.human_hints.insert(
+                                ticket.id.clone(),
+                                HumanHint {
+                                    command: command.clone(),
+                                    ..HumanHint::default()
+                                },
+                            );
+                        }
+                        let mut event = info_event(Some(&ticket.id), "escalation", reason);
+                        event.milestone_id = ticket.milestone_id.clone();
+                        event.state = Some(current_state.id.clone());
+                        event.model = Some(state_model.clone());
+                        event.tokens = Some(ts.context_tokens);
+                        event.usage = usage.clone();
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
+                        return Ok(());
                     }
 
                     // Stopped by the per-dispatch budget: like the step cap, the ticket is too big

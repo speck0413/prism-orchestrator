@@ -151,7 +151,20 @@ impl HarnessAdapter for FakePlanner {
     }
 }
 
+/// Keep tests away from the user's real price cache and the network: every test process uses
+/// its own empty pricing cache and offline pricing.
+fn isolate_pricing() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::env::set_var("PRISM_CACHE_DIR", &dir);
+        std::env::set_var("PRISM_PRICING_OFFLINE", "1");
+    });
+}
+
 fn temp_dir(tag: &str) -> PathBuf {
+    isolate_pricing();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1000,9 +1013,10 @@ fn cli_plan_generate_writes_an_unattended_ready_workspace_and_records_planner_us
     // Configuration: e2e_only machine, QA on the planning model with the planner's gate commands.
     let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
     assert_eq!(cfg.harness.active, "custom");
+    assert_eq!(cfg.harness.claude_permission_mode, None);
     assert_eq!(
-        cfg.harness.claude_permission_mode.as_deref(),
-        Some("bypassPermissions")
+        cfg.permissions_config().mode,
+        prism_core::permissions::PermissionMode::AllowEverything
     );
     assert_eq!(cfg.planning.test_strategy, TestStrategy::E2eOnly);
     let states = &cfg.state_machines.implementation.states;
@@ -1104,8 +1118,8 @@ fn project_setup_tdd_uses_the_tdd_machine_first_state_and_accept_edits_when_not_
         &plan.qa_required_commands,
     );
     assert_eq!(
-        cfg.harness.claude_permission_mode.as_deref(),
-        Some("acceptEdits")
+        cfg.permissions_config().mode,
+        prism_core::permissions::PermissionMode::ProjectCommands
     );
     let models = cfg.models_config();
     assert_eq!(
@@ -2114,4 +2128,125 @@ fn a_planner_that_gives_no_usable_budget_leaves_the_baseline_proposal() {
         assert!(budget.low_usd <= budget.proposed_usd && budget.proposed_usd <= budget.high_usd);
     }
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn init_repo(dir: &std::path::Path) {
+    git_in(dir, &["init", "-q"]);
+    git_in(dir, &["config", "user.name", "Someone Else"]);
+    git_in(dir, &["config", "user.email", "someone@example.com"]);
+    std::fs::write(dir.join("README.md"), "# scaffold\n").unwrap();
+    git_in(dir, &["add", "."]);
+    git_in(dir, &["commit", "-q", "-m", "scaffold"]);
+}
+
+fn assert_project_committed(ws: &std::path::Path) {
+    // Nothing of PRISM's is left uncommitted, and the runtime state was never committed.
+    assert_eq!(
+        git_in(ws, &["status", "--porcelain", "--untracked-files=all"]),
+        ""
+    );
+    let tracked = git_in(ws, &["ls-files"]);
+    for f in [
+        "prism.config.toml",
+        "docs/PRD.md",
+        ".gitignore",
+        ".prism/tickets-dag.json",
+    ] {
+        assert!(
+            tracked.lines().any(|l| l == f),
+            "{f} not committed:\n{tracked}"
+        );
+    }
+    assert!(
+        !tracked
+            .lines()
+            .any(|l| l.starts_with(".prism/state") || l.starts_with(".prism/worktrees")),
+        "{tracked}"
+    );
+    // A ticket's worktree is branched from HEAD and holds the specification.
+    let info = prism_core::WorktreeManager::with_default_root(ws)
+        .prepare("T01")
+        .unwrap();
+    for f in [
+        "docs/PRD.md",
+        "prism.config.toml",
+        ".prism/tickets-dag.json",
+    ] {
+        assert!(
+            info.path.join(f).is_file(),
+            "{f} missing from the ticket worktree"
+        );
+    }
+}
+
+#[test]
+fn plan_generate_in_an_existing_repository_ends_with_one_commit_and_tickets_see_the_spec() {
+    let ws = temp_dir("create-commit");
+    init_repo(&ws);
+    let before = git_in(&ws, &["rev-list", "--count", "HEAD"]);
+    let out = run_plan_generate_with_adapter(
+        &args_with(&["--harness", "custom", "--planning-model", "big-model"]),
+        &ws,
+        &tiny_planner(),
+    )
+    .expect("plan written");
+    assert!(
+        out.contains("PRISM: create project (spec, config)"),
+        "{out}"
+    );
+    assert_eq!(
+        git_in(&ws, &["rev-list", "--count", "HEAD"]),
+        (before.parse::<u32>().unwrap() + 1).to_string(),
+        "exactly one commit was added"
+    );
+    // The user's git identity, not PRISM's.
+    assert_eq!(git_in(&ws, &["log", "-1", "--format=%an"]), "Someone Else");
+    assert_project_committed(&ws);
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn plan_generate_refuses_an_existing_repository_with_uncommitted_work() {
+    let ws = temp_dir("create-dirty");
+    init_repo(&ws);
+    std::fs::write(ws.join("notes.txt"), "mine\n").unwrap();
+    let err =
+        run_plan_generate_with_adapter(&args_with(&["--harness", "custom"]), &ws, &tiny_planner())
+            .unwrap_err()
+            .to_string();
+    assert!(err.contains("uncommitted changes"), "{err}");
+    assert!(
+        !ws.join("prism.config.toml").exists(),
+        "nothing was written"
+    );
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn plan_generate_in_a_new_folder_commits_everything_too() {
+    let base = temp_dir("create-new");
+    let ws = base.join("fresh");
+    let workspace_arg = ws.display().to_string();
+    run_plan_generate_with_adapter(
+        &args_with(&["--harness", "custom", "--workspace", &workspace_arg]),
+        &base,
+        &tiny_planner(),
+    )
+    .expect("plan written");
+    assert_project_committed(&ws);
+    let _ = std::fs::remove_dir_all(&base);
 }

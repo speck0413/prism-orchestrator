@@ -34,6 +34,7 @@ import type {
   GenerateProjectPlanRequest,
   PlanningChatResponse,
   PlanProgressEvent,
+  PermissionPreview,
   PrismConfig,
   TestStrategy,
   TicketDag,
@@ -49,6 +50,7 @@ import {
   applyPlanDecisions,
   getWindowPrefs,
   listWorkflows,
+  previewAgentPermissions,
   scanImportFolder,
   setWindowPrefs,
   suggestRewrites,
@@ -186,6 +188,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [workflowId, setWorkflowId] = useState('prism-e2e');
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [runWithoutAsking, setRunWithoutAsking] = useState(false);
+  const [permissionPreview, setPermissionPreview] = useState<PermissionPreview | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [skills, setSkills] = useState<string[]>([
     'prism-orchestrator-cli',
@@ -476,6 +479,35 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   }, [projectName, targetUser, workflowItems, constraints]);
 
   const activeDag = livePlan?.dag ?? placeholderDag;
+  const previewGateCommands = importMode
+    ? gateText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+    : (livePlan?.qa_required_commands ?? []);
+  const previewGateKey = previewGateCommands.join('\n');
+  // The review step's "Agents may run" line: how many project commands the plan allows.
+  useEffect(() => {
+    if (!open || step !== 2) return;
+    let cancelled = false;
+    void previewAgentPermissions(
+      activeDag,
+      previewGateKey ? previewGateKey.split('\n') : [],
+      runWithoutAsking,
+      harness,
+      workflowId === 'prism-tdd' ? 'tdd' : 'e2e_only',
+    )
+      .then((preview) => {
+        if (!cancelled) setPermissionPreview(preview);
+      })
+      .catch(() => {
+        if (!cancelled) setPermissionPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, step, activeDag, previewGateKey, runWithoutAsking, harness, workflowId]);
   const activePrdMarkdown = livePlan?.prd_markdown ?? placeholderPrdMarkdown;
   const warnings = livePlan?.warnings ?? [];
   const briefReady = importMode ? dossier !== null : coreWorkflows.trim().length > 0;
@@ -1350,12 +1382,12 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               <Typography data-testid="wizard-permission-explanation" sx={{ fontSize: '13px', mt: 0.5 }}>
                 {runWithoutAsking
                   ? 'On: the AI agents may run any command and change any file that you can on this computer, without stopping to ask. This is what lets the build run on its own. Only keep it on if that is acceptable for this computer, and never where passwords or work systems are within reach.'
-                  : 'Off: the AI agents may edit the project’s files but cannot run commands. They will not be able to run tests on their own, so the build will stop and wait for you.'}
+                  : 'Off: the AI agents edit the project’s files and run the project’s own commands (its tests, build, format and lint, and read-only git). Any other command is refused and the build stops and asks you.'}
               </Typography>
               <Typography sx={helpSx}>
-                Technical: sets the Claude Code permission mode to{' '}
-                <code>{runWithoutAsking ? 'bypassPermissions' : 'acceptEdits'}</code>. You can change
-                it later in Settings.
+                Technical: sets <code>[permissions] mode</code> to{' '}
+                <code>{runWithoutAsking ? 'allow_everything' : 'project_commands'}</code>. You can
+                change it later in Settings (“What agents may run”).
               </Typography>
             </Box>
 
@@ -1468,6 +1500,16 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 Planned and reviewed by <strong>{planningModel}</strong> · Built by{' '}
                 <strong>{executionModel}</strong>
               </Typography>
+              {permissionPreview && (
+                <Typography
+                  data-testid="wizard-agents-may-run"
+                  sx={{ fontSize: '13px', color: 'inherit' }}
+                >
+                  {permissionPreview.mode === 'allow_everything'
+                    ? 'Agents may run: any command (change in Settings)'
+                    : `Agents may run: ${permissionPreview.project_commands} project commands (change in Settings)`}
+                </Typography>
+              )}
               {livePlan?.stats && (
                 <Typography data-testid="wizard-plan-structure" sx={{ fontSize: '13px', color: 'inherit' }}>
                   {livePlan.stats.skeleton} skeleton · {livePlan.stats.component} component ·{' '}

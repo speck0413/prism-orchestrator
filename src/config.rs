@@ -1,3 +1,4 @@
+use crate::permissions::{PermissionMode, PermissionsConfig};
 use crate::state_machine::{
     StateDefinition, StateMachine, StepKind, TestStrategy, TransitionPolicy,
 };
@@ -160,6 +161,11 @@ pub struct PrismConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub harnesses: HashMap<String, HarnessOverride>,
     pub state_machines: DualStateMachineConfig,
+    /// Optional `[permissions]`: what agents may run (see [`PermissionsConfig`]). Absent = the
+    /// default, `project_commands`; a legacy `[harness].claude_permission_mode = "bypassPermissions"`
+    /// still means `allow_everything`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionsConfig>,
 }
 
 /// `[budget]`: cost tracking and limits as a whole.
@@ -474,8 +480,10 @@ fn default_usage_probe_secs() -> Vec<u64> {
     DEFAULT_USAGE_PROBE_SECS.to_vec()
 }
 
-/// Default `[runner].max_human_wait_secs` (24 hours).
-pub const DEFAULT_MAX_HUMAN_WAIT_SECS: u64 = 86_400;
+/// Default `[runner].max_human_wait_secs` (4 hours). Long enough to answer a card after a break;
+/// past it the run ends as blocked with its state saved (`prism resume` continues it) instead of
+/// holding a terminal or a machine for a day.
+pub const DEFAULT_MAX_HUMAN_WAIT_SECS: u64 = 14_400;
 
 fn default_max_human_wait_secs() -> u64 {
     DEFAULT_MAX_HUMAN_WAIT_SECS
@@ -1016,8 +1024,9 @@ pub struct HarnessConfig {
     /// Registered MCP server identifiers.
     #[serde(default)]
     pub mcp_servers: Vec<String>,
-    /// Claude Code `--permission-mode` value. Unset means `acceptEdits`; fully unattended runs need
-    /// `bypassPermissions` (the agent may then run any command without asking).
+    /// Legacy Claude Code `--permission-mode` value; prefer `[permissions]`. Unset, `acceptEdits`
+    /// and `bypassPermissions` are read through `[permissions]` (`bypassPermissions` is
+    /// `allow_everything`); any other value (`plan`, `auto`) is passed to Claude Code unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_permission_mode: Option<String>,
     /// Claude Code only: launch without user-level MCP servers, slash commands and user settings
@@ -1156,6 +1165,29 @@ impl PrismConfig {
         let serialized = toml::to_string_pretty(self)?;
         std::fs::write(path, serialized)?;
         Ok(())
+    }
+
+    /// The effective `[permissions]`: the section when present, else the default
+    /// (`project_commands`), with a legacy `claude_permission_mode = "bypassPermissions"` read
+    /// as `allow_everything`.
+    pub fn permissions_config(&self) -> PermissionsConfig {
+        if let Some(p) = &self.permissions {
+            return p.clone();
+        }
+        let legacy_bypass = self
+            .harness
+            .claude_permission_mode
+            .as_deref()
+            .map(str::trim)
+            == Some("bypassPermissions");
+        PermissionsConfig {
+            mode: if legacy_bypass {
+                PermissionMode::AllowEverything
+            } else {
+                PermissionMode::ProjectCommands
+            },
+            allowed_commands: Vec::new(),
+        }
     }
 
     /// Return the configured `[models]` section or permissive defaults.

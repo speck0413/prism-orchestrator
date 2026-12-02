@@ -7,6 +7,9 @@ import {
 } from './starterDefaults';
 import sampleDagJson from '../../../.prism/tickets-dag.json';
 import type {
+  EffectivePermissions,
+  PermissionMode,
+  PermissionPreview,
   BudgetProposal,
   BudgetRequest,
   BudgetView,
@@ -812,6 +815,30 @@ if (!isTauriRuntime() && previewAcceptance()) {
         { id: 'A-04', severity: 'minor' },
       ],
       outcome: null,
+    };
+  }
+}
+
+/** `?preview=permission`: a slice stopped because an agent was refused `cargo test --quiet`. */
+if (!isTauriRuntime() && previewScenario() === 'permission') {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    const key = 'permission:cargo test --quiet';
+    const ticket = record.dag.tickets.find((t) => t.id === 'T05');
+    const ticketState = record.run_state.tickets['T05'];
+    if (ticket && ticketState) {
+      ticket.status = 'awaiting_human';
+      ticketState.status = 'awaiting_human';
+      ticketState.awaiting_request = key;
+    }
+    record.run_state.human_requests = {
+      [key]: {
+        key,
+        kind: 'permission',
+        title: 'An agent was refused `cargo test --quiet`',
+        command: 'cargo test --quiet',
+        tickets: ['T05'],
+      },
     };
   }
 }
@@ -2041,6 +2068,112 @@ export async function onPlanProgress(
     return listen<PlanProgressEvent>('plan-progress', (event) => handler(event.payload));
   }
   return () => undefined;
+}
+
+/** Browser preview: the commands a project's plan and config would allow, with their sources. */
+const PREVIEW_PROJECT_COMMANDS: EffectivePermissions['entries'] = [
+  { command: 'npm ci', source: 'project', origin: 'setup command' },
+  { command: 'cargo test', source: 'project', origin: 'required command of state perform_qa' },
+  { command: 'cargo fmt', source: 'project', origin: 'required command of state perform_qa' },
+  { command: 'npm run test:e2e', source: 'project', origin: 'merge gate command' },
+  { command: 'git status', source: 'git', origin: 'git (read-only)' },
+  { command: 'git diff', source: 'git', origin: 'git (read-only)' },
+  { command: 'cargo build', source: 'toolchain', origin: 'cargo (Rust toolchain)' },
+];
+const previewPermissionModes = new Map<string, PermissionMode>();
+const previewUserCommands = new Map<string, string[]>();
+
+function previewEffectivePermissions(workspaceRoot?: string): EffectivePermissions {
+  const key = workspaceRoot ?? activeBrowserWorkspaceRoot ?? '';
+  const mode = previewPermissionModes.get(key) ?? 'project_commands';
+  if (mode === 'allow_everything') return { mode, entries: [] };
+  const user = (previewUserCommands.get(key) ?? []).map((command) => ({
+    command,
+    source: 'user' as const,
+    origin: 'added by you',
+  }));
+  return { mode, entries: [...PREVIEW_PROJECT_COMMANDS, ...user] };
+}
+
+/** What agents may run in a workspace: the mode and the allowed commands with their sources. */
+export async function getEffectivePermissions(
+  workspaceRoot?: string,
+): Promise<EffectivePermissions> {
+  if (isTauriRuntime()) {
+    return invoke<EffectivePermissions>('get_effective_permissions', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  return previewEffectivePermissions(workspaceRoot);
+}
+
+/** One click on a refused command's card: allow it (and release the tickets waiting on it). */
+export async function allowAgentCommand(
+  command: string,
+  workspaceRoot?: string,
+): Promise<EffectivePermissions> {
+  if (isTauriRuntime()) {
+    return invoke<EffectivePermissions>('allow_agent_command', {
+      command,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const key = workspaceRoot ?? activeBrowserWorkspaceRoot ?? '';
+  previewUserCommands.set(key, [...(previewUserCommands.get(key) ?? []), command.trim()]);
+  const record = getBrowserWorkspace(workspaceRoot);
+  for (const [name, request] of Object.entries(record.run_state.human_requests ?? {})) {
+    if (request.kind === 'permission' && request.command === command) {
+      delete record.run_state.human_requests![name];
+    }
+  }
+  return previewEffectivePermissions(workspaceRoot);
+}
+
+/** Switch the permission mode (`allow_everything` releases every refused-command card). */
+export async function setAgentPermissionMode(
+  mode: PermissionMode,
+  workspaceRoot?: string,
+): Promise<EffectivePermissions> {
+  if (isTauriRuntime()) {
+    return invoke<EffectivePermissions>('set_agent_permission_mode', {
+      mode,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const key = workspaceRoot ?? activeBrowserWorkspaceRoot ?? '';
+  previewPermissionModes.set(key, mode);
+  if (mode === 'allow_everything') {
+    const record = getBrowserWorkspace(workspaceRoot);
+    for (const [name, request] of Object.entries(record.run_state.human_requests ?? {})) {
+      if (request.kind === 'permission') delete record.run_state.human_requests![name];
+    }
+  }
+  return previewEffectivePermissions(workspaceRoot);
+}
+
+/** The wizard's review line: how many project commands the plan's agents may run. */
+export async function previewAgentPermissions(
+  dag: TicketDag,
+  qaRequiredCommands: string[] | null | undefined,
+  runWithoutAsking: boolean,
+  harness?: string,
+  testStrategy?: string,
+): Promise<PermissionPreview> {
+  if (isTauriRuntime()) {
+    return invoke<PermissionPreview>('preview_agent_permissions', {
+      dag,
+      qaRequiredCommands: qaRequiredCommands ?? null,
+      runWithoutAsking,
+      harness: harness ?? null,
+      testStrategy: testStrategy ?? null,
+    });
+  }
+  const gate = (qaRequiredCommands ?? []).length;
+  return {
+    mode: runWithoutAsking ? 'allow_everything' : 'project_commands',
+    // The gate commands, the plan's setup commands and the always-on git reads and toolchain.
+    project_commands: gate + (dag.setup_commands?.length ?? 0) + 9 + 6,
+  };
 }
 
 export async function resolveEscalation(

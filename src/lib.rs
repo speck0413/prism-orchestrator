@@ -14,6 +14,7 @@ pub mod harness;
 pub mod heavy;
 pub mod import;
 pub mod launcher;
+pub mod permissions;
 pub mod plan_gen;
 pub mod planner;
 pub mod pricing;
@@ -67,8 +68,8 @@ pub use harness::{
     validate_model_selection, AgyJsonEnvelope, ClaudeJsonEnvelope, CliHarnessAdapter,
     CurlHttpProbeClient, HarnessAdapter, HarnessCommandSpec, HarnessError, HarnessInvocation,
     HarnessKind, HarnessOutput, HttpProbeClient, HttpProbeResponse, ModelCacheEntry, ModelCatalog,
-    ModelCheckReport, ModelPolicyError, SessionSupport, TokenUsage, MODELS_CACHE_REL_PATH,
-    PRISM_CLI_SKILL_NAME,
+    ModelCheckReport, ModelPolicyError, PermissionDeniedInfo, SessionSupport, TokenUsage,
+    MODELS_CACHE_REL_PATH, PRISM_CLI_SKILL_NAME,
 };
 pub use launcher::{
     latest_stable_tag, launch_workspace_app, LaunchConfig, LaunchMode, LaunchResult,

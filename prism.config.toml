@@ -10,14 +10,11 @@ active = "opencode"
 # Optional explicit path if not on $PATH
 # binary_path = "/usr/local/bin/opencode"
 
-# Claude Code only: value passed as `claude --permission-mode <value>`.
-# Unset, PRISM uses "acceptEdits": the agent may edit files, but any other tool call that needs
-# approval (running tests, builds, git, installs) is refused, because nobody is there to approve it.
-# Fully unattended ("dark factory") runs therefore need "bypassPermissions". That lets the agent run
-# ANY command and touch ANY file your user account can, with no prompt and no review: only enable it
-# in a workspace, container or VM where that is acceptable, and never where secrets or production
-# credentials are reachable.
-# claude_permission_mode = "bypassPermissions"
+# Legacy, Claude Code only: value passed as `claude --permission-mode <value>`. Prefer the
+# [permissions] section below. An unset value, "acceptEdits" or "bypassPermissions" is read through
+# [permissions] (bypassPermissions = allow_everything); anything else (for example "plan") is passed
+# to Claude Code unchanged, with no allowlist.
+# claude_permission_mode = "plan"
 
 # Claude Code only: lean launch. Adds `--strict-mcp-config --disable-slash-commands
 # --setting-sources project`, so user-level MCP servers, slash commands/skills and user settings are
@@ -43,6 +40,25 @@ mcp_servers = [
   "git-audit",
   "playwright-e2e",
 ]
+
+[permissions]
+# What agents may run. Edits to files are always allowed.
+#   "project_commands" (default): agents also run this project's own commands: its setup commands,
+#       every state's required commands, gate, end-to-end, app-smoke and launch commands (and their
+#       prefixes: `cargo test` covers `cargo test --quiet`), read-only git, and the package-manager
+#       commands of the stack. Any other command is refused; the ticket stops with one card that
+#       names it, and you allow it (`prism permissions allow '<command>'`) or switch the mode.
+#   "approved_list": the same plus the commands you list in `allowed_commands` (that list is also
+#       merged into project_commands).
+#   "allow_everything": agents run ANY command and touch ANY file your user account can, with no
+#       prompt and no review. Only for a workspace, container or VM where that is acceptable, and
+#       never where secrets or production credentials are reachable.
+# Claude Code gets the list as `--allowedTools "Bash(<command>:*)"`; Codex runs in a workspace-write
+# sandbox (it has no per-command list); OpenCode already runs with --auto and Pi has no permission
+# system. `prism permissions show` prints the effective list and where each entry came from;
+# `prism doctor` says what the mode does for each harness.
+mode = "project_commands"
+# allowed_commands = ["make lint", "docker compose up"]
 
 [planning]
 # Default model for Planning Mode (Discovery, Spec/PRD, and Kanban feedback chat).
@@ -194,8 +210,8 @@ resume_max_context_tokens = 150000
 # max_usage_wait_secs = 172800
 # When everything left waits for a person (a blocked ticket, work to do or submit, a gate), the run
 # stays alive and carries on as soon as their answer (resolve, submit, approve, assign) arrives. After
-# this many seconds (default 24h) it ends as blocked. 0 = end at once.
-# max_human_wait_secs = 86400
+# this many seconds (default 4h; the state is saved, `prism resume` continues) it ends as blocked. 0 = end at once.
+# max_human_wait_secs = 14400
 # The moment a dispatch hits a usage limit its raw output is saved under
 # .prism/state/limit-captures/. With this set, one tiny prompt is also sent through this pair and
 # the capture records whether it has a separate or a shared allowance.

@@ -1,0 +1,210 @@
+import React, { useEffect, useState } from 'react';
+import { Box, Button, Typography } from '@mui/material';
+import type { FacetTokens } from '../theme/facetTheme';
+import type { AllowEntry, PermissionMode, PrismConfig } from '../types/prism';
+import { getEffectivePermissions } from '../api/prismClient';
+
+export const PERMISSION_MODES: { value: PermissionMode; label: string; description: string }[] = [
+  {
+    value: 'project_commands',
+    label: 'This project’s commands (recommended)',
+    description:
+      'Agents edit files and run this project’s own commands (tests, build, format, lint, git reads); anything else is refused and asks you.',
+  },
+  {
+    value: 'approved_list',
+    label: 'Project commands plus my list',
+    description:
+      'The project’s commands plus the ones you approved by name below; anything else is refused and asks you.',
+  },
+  {
+    value: 'allow_everything',
+    label: 'Allow everything',
+    description:
+      'Agents run any command without asking. Only for a sandbox, container or VM.',
+  },
+];
+
+export const ALLOW_EVERYTHING_WARNING =
+  'Warning: allow everything lets agents run ANY command and touch ANY file your account can, with no prompt and no review. Use it only in a sandbox, container or VM with no secrets or production credentials in reach.';
+
+interface PermissionsSettingsSectionProps {
+  tokens: FacetTokens;
+  workspaceRoot: string;
+  draft: PrismConfig;
+  setDraft: React.Dispatch<React.SetStateAction<PrismConfig>>;
+  sectionSx: object;
+}
+
+/** "What agents may run": the mode, the effective command list and the user's own commands. */
+export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProps> = ({
+  tokens,
+  workspaceRoot,
+  draft,
+  setDraft,
+  sectionSx,
+}) => {
+  const mode: PermissionMode = draft.permissions?.mode ?? 'project_commands';
+  const userCommands = draft.permissions?.allowed_commands ?? [];
+  const [projectRows, setProjectRows] = useState<AllowEntry[]>([]);
+  const [newCommand, setNewCommand] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    void getEffectivePermissions(workspaceRoot)
+      .then((eff) => {
+        if (!cancelled) setProjectRows(eff.entries.filter((e) => e.source !== 'user'));
+      })
+      .catch(() => {
+        if (!cancelled) setProjectRows([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceRoot]);
+
+  const setPermissions = (patch: Partial<NonNullable<PrismConfig['permissions']>>) =>
+    setDraft((prev) => ({
+      ...prev,
+      permissions: {
+        mode: prev.permissions?.mode ?? 'project_commands',
+        allowed_commands: prev.permissions?.allowed_commands ?? [],
+        ...patch,
+      },
+    }));
+
+  const addCommand = () => {
+    const command = newCommand.trim();
+    if (!command || userCommands.includes(command)) return;
+    setPermissions({ allowed_commands: [...userCommands, command] });
+    setNewCommand('');
+  };
+
+  const helpSx = { fontSize: '11px', color: tokens.textMuted };
+  const rowSx = {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(160px, 1fr) 90px 2fr auto',
+    gap: 1,
+    alignItems: 'center',
+    fontSize: '12px',
+    py: 0.25,
+    borderBottom: `1px solid ${tokens.border}`,
+  };
+
+  return (
+    <Box sx={sectionSx} data-testid="settings-section-permissions">
+      <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
+        What agents may run ([permissions])
+      </Typography>
+      <Typography sx={helpSx}>
+        File edits are always allowed. This decides which commands agents may run without asking.
+      </Typography>
+
+      <Box role="radiogroup" aria-label="What agents may run" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+        {PERMISSION_MODES.map((option) => (
+          <label
+            key={option.value}
+            style={{ display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}
+          >
+            <input
+              type="radio"
+              name="permission-mode"
+              data-testid={`settings-permission-mode-${option.value}`}
+              checked={mode === option.value}
+              onChange={() => setPermissions({ mode: option.value })}
+            />
+            <span>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>{option.label}</span>
+              <br />
+              <span
+                data-testid={`settings-permission-mode-${option.value}-description`}
+                style={{ fontSize: 11, color: tokens.textMuted }}
+              >
+                {option.description}
+              </span>
+            </span>
+          </label>
+        ))}
+      </Box>
+
+      {mode === 'allow_everything' ? (
+        <Typography
+          data-testid="settings-permission-warning"
+          sx={{ fontSize: '12px', color: '#d7ba7d', fontWeight: 600 }}
+        >
+          {ALLOW_EVERYTHING_WARNING}
+        </Typography>
+      ) : (
+        <Box data-testid="settings-permission-list" sx={{ display: 'flex', flexDirection: 'column' }}>
+          <Typography sx={{ fontSize: '12px', fontWeight: 600, mt: 0.5 }}>
+            Agents may run {projectRows.length + userCommands.length} command
+            {projectRows.length + userCommands.length === 1 ? '' : 's'}
+          </Typography>
+          {projectRows.map((row) => (
+            <Box key={row.command} sx={rowSx} data-testid="settings-permission-project-row">
+              <code>{row.command}</code>
+              <span style={{ color: tokens.textMuted }}>{row.source}</span>
+              <span style={{ color: tokens.textMuted }}>{row.origin}</span>
+              <span />
+            </Box>
+          ))}
+          {userCommands.map((command, index) => (
+            <Box key={command} sx={rowSx} data-testid="settings-permission-user-row">
+              <code>{command}</code>
+              <span style={{ color: tokens.textMuted }}>you</span>
+              <span style={{ color: tokens.textMuted }}>added by you</span>
+              <Button
+                size="small"
+                data-testid={`settings-permission-remove-${index}`}
+                onClick={() =>
+                  setPermissions({
+                    allowed_commands: userCommands.filter((c) => c !== command),
+                  })
+                }
+                sx={{ fontSize: '11px', height: 22 }}
+              >
+                Remove
+              </Button>
+            </Box>
+          ))}
+          <Box sx={{ display: 'flex', gap: 1, mt: 1, alignItems: 'center' }}>
+            <input
+              data-testid="settings-permission-add-input"
+              value={newCommand}
+              placeholder="Add a command, e.g. make lint"
+              onChange={(e) => setNewCommand(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') addCommand();
+              }}
+              style={{
+                flex: 1,
+                height: 26,
+                fontSize: 12,
+                backgroundColor: tokens.contentBg,
+                color: tokens.textPrimary,
+                border: `1px solid ${tokens.border}`,
+                borderRadius: 3,
+                padding: '0 6px',
+              }}
+            />
+            <Button
+              size="small"
+              variant="outlined"
+              data-testid="settings-permission-add-btn"
+              disabled={!newCommand.trim()}
+              onClick={addCommand}
+              sx={{ fontSize: '11px', height: 26 }}
+            >
+              Add
+            </Button>
+          </Box>
+          <Typography sx={helpSx}>
+            A command also covers the same command with other arguments (adding <code>cargo test</code>{' '}
+            allows <code>cargo test --quiet</code>). Save to apply; a run in progress uses the new
+            list from its next step.
+          </Typography>
+        </Box>
+      )}
+    </Box>
+  );
+};

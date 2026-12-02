@@ -296,19 +296,14 @@ impl Dossier {
 // The folder
 // ---------------------------------------------------------------------------------------------
 
-/// Whether `root` is a PRISM project already. Leftovers of an earlier, unfinished import (the
-/// import files and the kept plan stages) do not count.
+/// Whether `root` is a PRISM project already: it has a `prism.config.toml` or a ticket DAG
+/// (`.prism/tickets-dag.json`, or `tickets-dag.json` in the root). A `.prism` folder that holds
+/// only factory files (prompts, agents, caches, state), as an older build left behind just by
+/// opening a folder, does not count; neither do leftovers of an unfinished import.
 pub fn is_prism_project(root: &Path) -> bool {
-    if root.join("prism.config.toml").is_file() {
-        return true;
-    }
-    let prism = root.join(".prism");
-    let Ok(entries) = std::fs::read_dir(&prism) else {
-        return false;
-    };
-    entries
-        .flatten()
-        .any(|e| !matches!(e.file_name().to_string_lossy().as_ref(), "import" | "state"))
+    root.join("prism.config.toml").is_file()
+        || root.join(".prism").join("tickets-dag.json").is_file()
+        || root.join("tickets-dag.json").is_file()
 }
 
 /// Whether `root` can be imported: a folder, not a PRISM project unless `force`.
@@ -318,7 +313,7 @@ pub fn check_importable(root: &Path, force: bool) -> Result<(), String> {
     }
     if !force && is_prism_project(root) {
         return Err(format!(
-            "{} is already a PRISM project (it has a .prism folder or a prism.config.toml). Open it instead; to import it anyway, rerun with --force.",
+            "{} is already a PRISM project (it has a prism.config.toml or a tickets-dag.json). Open it instead; to import it anyway, rerun with --force.",
             root.display()
         ));
     }
@@ -1564,6 +1559,10 @@ pub fn scan(root: &Path) -> Result<Dossier, String> {
 /// Subject of the one commit an import makes in an existing repository.
 pub const IMPORT_COMMIT_MESSAGE: &str = "PRISM: import project (spec, config)";
 
+/// Subject of the commit that ends the creation of a new project (`prism plan generate`, the
+/// wizard): PRISM's files, so ticket worktrees branched from HEAD see the specification.
+pub const CREATE_COMMIT_MESSAGE: &str = "PRISM: create project (spec, config)";
+
 fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     std::process::Command::new("git")
         .args(args)
@@ -1611,6 +1610,15 @@ pub fn check_clean_tree(root: &Path) -> Result<(), String> {
 /// Returns the short commit id, or `None` for a folder that is not a repository or when there
 /// was nothing to commit.
 pub fn commit_prism_files(root: &Path, spec_rel: &str) -> Result<Option<String>, String> {
+    commit_prism_files_as(root, spec_rel, IMPORT_COMMIT_MESSAGE)
+}
+
+/// [`commit_prism_files`] with the commit subject of the caller.
+pub fn commit_prism_files_as(
+    root: &Path,
+    spec_rel: &str,
+    message: &str,
+) -> Result<Option<String>, String> {
     if !root.join(".git").exists() {
         return Ok(None);
     }
@@ -1633,7 +1641,7 @@ pub fn commit_prism_files(root: &Path, spec_rel: &str) -> Result<Option<String>,
     {
         return Ok(None);
     }
-    let out = git_output(root, &["commit", "-q", "-m", IMPORT_COMMIT_MESSAGE])?;
+    let out = git_output(root, &["commit", "-q", "-m", message])?;
     if !out.status.success() {
         return Err(format!(
             "git commit failed (is your git user.name/user.email set?): {}",

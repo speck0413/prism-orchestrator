@@ -54,7 +54,8 @@ const SPEC_EXCERPT_CHARS: usize = 16_000;
 /// Claude Code permission mode for fully unattended runs.
 pub const PERMISSION_MODE_UNATTENDED: &str = "bypassPermissions";
 
-/// Claude Code permission mode when the user did not allow unattended commands.
+/// Claude Code permission mode when the user did not allow unattended commands (legacy spelling
+/// of `[permissions].mode = "project_commands"`).
 pub const PERMISSION_MODE_EDITS_ONLY: &str = "acceptEdits";
 
 /// What the user told the wizard (or `prism plan generate`).
@@ -3937,8 +3938,8 @@ pub struct ProjectSetup {
     pub advisor_model: Option<String>,
     #[serde(default)]
     pub test_strategy: TestStrategy,
-    /// True: agents run commands without asking (`claude_permission_mode = "bypassPermissions"`).
-    /// False: `acceptEdits` (agents cannot run tests unattended).
+    /// True: `[permissions] mode = "allow_everything"` (agents run any command without asking).
+    /// False: `project_commands` (agents run the project's own commands and nothing else).
     #[serde(default)]
     pub run_without_asking: bool,
 }
@@ -4054,14 +4055,21 @@ pub fn apply_project_setup(
     gate_commands: &[String],
 ) {
     config.harness.active = setup.harness.trim().to_string();
-    config.harness.claude_permission_mode = Some(
-        if setup.run_without_asking {
-            PERMISSION_MODE_UNATTENDED
+    // The explicit permission choice lives in `[permissions]`; the legacy Claude-only key is
+    // dropped so the two cannot disagree.
+    config.harness.claude_permission_mode = None;
+    config.permissions = Some(crate::permissions::PermissionsConfig {
+        mode: if setup.run_without_asking {
+            crate::permissions::PermissionMode::AllowEverything
         } else {
-            PERMISSION_MODE_EDITS_ONLY
-        }
-        .to_string(),
-    );
+            crate::permissions::PermissionMode::ProjectCommands
+        },
+        allowed_commands: config
+            .permissions
+            .as_ref()
+            .map(|p| p.allowed_commands.clone())
+            .unwrap_or_default(),
+    });
 
     let mut models = config.models_config();
     // Resolve through the template's aliases first so an alias never points at itself.
@@ -4487,6 +4495,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         roles: HashMap::new(),
         fallbacks: Vec::new(),
         harnesses: HashMap::new(),
+        permissions: None,
         state_machines: crate::config::DualStateMachineConfig {
             planning: SingleStateMachineConfig {
                 policy: planning_sm.policy,

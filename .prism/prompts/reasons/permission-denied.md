@@ -1,0 +1,1 @@
+Dispatch of '{{state.id}}' was stopped because an agent was refused `{{command}}`{{#if others}} (also refused: `{{others}}`){{/if}}: it is not one of the commands agents may run. Allow it with `prism permissions allow '{{command}}'`, or switch to allow_everything with `prism permissions mode allow_everything`, then resolve the ticket.

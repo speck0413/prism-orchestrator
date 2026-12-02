@@ -38,6 +38,8 @@ Usage:
   prism models check <model_or_alias> [--config <path>]
   prism usage [--config <path>]
   prism doctor [--workspace <path>]
+  prism permissions show | allow <command> | remove <command>
+                    | mode <project_commands|approved_list|allow_everything> [--workspace <path>]
   prism clean [--dry-run] [--workspace <path>]
   prism prompts list | diff <file> | restore <file>|--all [--workspace <path>]
   prism scaffold list | show <id> | restore <id>|--all [--workspace <path>]
@@ -58,7 +60,7 @@ Usage:
   prism plan generate --name <n> --user <text> --workflows <text> --constraints <text>
                       [--discovery <text>] [--workspace <path>] [--dry-run] [--resume] [--config <template>]
                       [--harness <h>] [--planning-model <m>] [--execution-model <m>]
-                      [--test-strategy e2e_only|tdd] [--permission-mode bypassPermissions|acceptEdits]
+                      [--test-strategy e2e_only|tdd] [--permission-mode project_commands|allow_everything]
                       [--workflow <id>] [--param <name>=<value> ...] [--max-parallel <n>]
                       [--check <text> ...] [--check-self <text> ...] [--decide <N|question>=<choice> ...]
                       [--answers <file.json>] [--skip-suggestions]
@@ -94,6 +96,8 @@ Commands:
   ticket reject <ticket_id>      Reject it with a note; it goes back to the step the gate names
   ticket resolve <ticket_id>     Unblock a blocked ticket with a note (optionally at a given state)
   doctor                         Check that the tools this project's plan needs are installed
+  permissions                    What agents may run: show the mode and the allowed commands (and where each
+                                 came from), allow or remove a command, or choose the mode
   prompts list|diff|restore      Show which prompt and agent files differ from the factory defaults,
                                  what changed, or put a file back (nothing else ever overwrites an edit)
   scaffold list|show|apply|restore  The project scaffolds a plan can start from: list them, describe one,
@@ -191,6 +195,7 @@ where
         )),
         ["usage", rest @ ..] => cmd_usage(rest, cwd),
         ["doctor", rest @ ..] => cmd_doctor(rest, cwd),
+        ["permissions", rest @ ..] => cmd_permissions(rest, cwd),
         ["clean", rest @ ..] => cmd_clean(rest, cwd),
         ["prompts", rest @ ..] => cmd_prompts(rest, cwd),
         ["scaffold", rest @ ..] => cmd_scaffold(rest, cwd),
@@ -1272,7 +1277,8 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     // Fail early on a misconfigured active harness; the registry then builds one adapter per
     // harness the roles name, on demand.
     CliHarnessAdapter::from_prism_config(&config, prism_bin.clone())?;
-    let registry = crate::agents::CliHarnessRegistry::from_prism_config(&config, prism_bin);
+    let registry = crate::agents::CliHarnessRegistry::from_prism_config(&config, prism_bin)
+        .with_workspace_root(workspace_root);
     let command_runner = ShellCommandRunner;
 
     let options = RunnerOptions {
@@ -1784,6 +1790,7 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut out = String::new();
     if statuses.is_empty() {
         let _ = writeln!(out, "This project's plan names no prerequisites.");
+        write_permission_doctor_lines(&mut out, &root);
         return Ok(out);
     }
     let missing = statuses.iter().filter(|s| !s.present).count();
@@ -1813,7 +1820,106 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             "Slices that need a missing tool wait for you; the rest of a run proceeds."
         );
     }
+    write_permission_doctor_lines(&mut out, &root);
     Ok(out)
+}
+
+/// What the permission mode does for each harness (`prism doctor`).
+fn write_permission_doctor_lines(out: &mut String, root: &Path) {
+    let Ok(config) = PrismConfig::load_from_file(root.join("prism.config.toml")) else {
+        return;
+    };
+    let mode = crate::permissions::current_permissions(root, &config.permissions_config()).mode;
+    let _ = writeln!(out, "\nWhat agents may run: {}", mode.as_str());
+    if mode.allows_everything() {
+        let _ = writeln!(out, "  {}", crate::permissions::ALLOW_EVERYTHING_WARNING);
+    }
+    let mut harnesses: Vec<String> = vec![config.harness.active.clone()];
+    for role in config.roles.values() {
+        if let Some(h) = role.harness.as_ref() {
+            if !harnesses.contains(h) {
+                harnesses.push(h.clone());
+            }
+        }
+    }
+    for h in harnesses {
+        let _ = writeln!(
+            out,
+            "  {}",
+            crate::permissions::harness_support_note(
+                &crate::config::normalize_harness_name(&h),
+                mode
+            )
+        );
+    }
+}
+
+/// `prism permissions show | allow <command> | remove <command> | mode <mode>`.
+fn cmd_permissions(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    use crate::permissions::{self, PermissionMode};
+    let (root, rest) = workspace_arg(args, cwd);
+    let usage = || {
+        CliError::Usage(
+            "expected `prism permissions show`, `prism permissions allow <command>`, `prism permissions remove <command>` or `prism permissions mode <project_commands|approved_list|allow_everything>` (add `--workspace <path>` for another workspace)"
+                .into(),
+        )
+    };
+    let fail = |e: String| CliError::RunControl(e);
+    if !root.join("prism.config.toml").is_file() {
+        return Err(CliError::RunControl(format!(
+            "{} has no prism.config.toml: this is not a PRISM project (create or import one first).",
+            root.display()
+        )));
+    }
+    match rest.as_slice() {
+        ["show"] => {
+            let eff = permissions::effective_for_workspace(&root).map_err(fail)?;
+            Ok(permissions::describe(&eff, true))
+        }
+        ["allow", command @ ..] if !command.is_empty() => {
+            let command = command.join(" ");
+            let (prefix, released) =
+                permissions::allow_and_release(&root, &command).map_err(fail)?;
+            let mut out = format!(
+                "Agents may now run `{prefix}` (added to [permissions].allowed_commands).\n"
+            );
+            if released > 0 {
+                let _ = writeln!(
+                    out,
+                    "{released} ticket card(s) waiting on it were released."
+                );
+            }
+            Ok(out)
+        }
+        ["remove", command @ ..] if !command.is_empty() => {
+            let command = command.join(" ");
+            let removed = permissions::remove_command(&root, &command).map_err(fail)?;
+            Ok(if removed {
+                format!(
+                    "Removed `{}` from your allowed commands.\n",
+                    permissions::normalize_user_command(&command)
+                )
+            } else {
+                format!("`{}` is not in your allowed commands (project commands are not editable here; see `prism permissions show`).\n", permissions::normalize_user_command(&command))
+            })
+        }
+        ["mode", mode] => {
+            let mode = PermissionMode::parse(mode).ok_or_else(usage)?;
+            let released = permissions::set_mode_and_release(&root, mode).map_err(fail)?;
+            let mut out = format!("Permission mode: {} - {}\n", mode.as_str(), mode.describe());
+            if mode.allows_everything() {
+                let _ = writeln!(out, "{}", permissions::ALLOW_EVERYTHING_WARNING);
+                if released > 0 {
+                    let _ = writeln!(
+                        out,
+                        "{released} ticket card(s) waiting on a refused command were released."
+                    );
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(usage()),
+    }
 }
 
 /// `prism prompts list | diff <file> | restore <file>|--all`.
@@ -2909,12 +3015,15 @@ fn parse_plan_args(args: &[&str], cwd: &Path, import: bool) -> Result<PlanArgs, 
                 })
             }
             "--permission-mode" => match value {
-                "bypassPermissions" | "acceptEdits" => {
-                    parsed.permission_mode = Some(value.to_string())
+                "allow_everything" | "bypassPermissions" => {
+                    parsed.permission_mode = Some(crate::plan_gen::PERMISSION_MODE_UNATTENDED.to_string())
+                }
+                "project_commands" | "approved_list" | "acceptEdits" => {
+                    parsed.permission_mode = Some(crate::plan_gen::PERMISSION_MODE_EDITS_ONLY.to_string())
                 }
                 other => {
                     return Err(CliError::Usage(format!(
-                        "invalid `--permission-mode` value '{other}'; expected bypassPermissions or acceptEdits"
+                        "invalid `--permission-mode` value '{other}'; expected project_commands or allow_everything"
                     )))
                 }
             },
@@ -2991,7 +3100,8 @@ fn cmd_plan_generate(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let prism_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("prism"));
     // Plan generation runs as role `planner`: `[roles.planner]` may name another harness.
     let planner = crate::runner::planner_agent(&config);
-    let registry = crate::agents::CliHarnessRegistry::from_prism_config(&config, prism_bin);
+    let registry = crate::agents::CliHarnessRegistry::from_prism_config(&config, prism_bin)
+        .with_workspace_root(&workspace);
     // An explicit `--harness` wins over the role table.
     let harness = match parsed.harness.as_deref() {
         Some(_) => config.harness.active.clone(),
@@ -3065,7 +3175,8 @@ fn cmd_import(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
     let prism_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("prism"));
     let planner = crate::runner::planner_agent(&config);
-    let registry = crate::agents::CliHarnessRegistry::from_prism_config(&config, prism_bin);
+    let registry = crate::agents::CliHarnessRegistry::from_prism_config(&config, prism_bin)
+        .with_workspace_root(&workspace);
     let harness = match parsed.harness.as_deref() {
         Some(_) => config.harness.active.clone(),
         None => planner.pair.harness.clone(),
@@ -3259,6 +3370,11 @@ where
         )?),
         None => None,
     };
+    // An existing repository must be committed before PRISM adds its files to it (tickets work
+    // in worktrees of the committed branch): the same rule as an import.
+    if !parsed.dry_run && parsed.import_dir.is_none() {
+        crate::import::check_clean_tree(workspace).map_err(CliError::Import)?;
+    }
     let scratch = ScratchDir::create().map_err(|source| crate::plan_gen::PlanGenError::Io {
         context: "failed to create a scratch directory for the planner".into(),
         source,
@@ -3329,9 +3445,7 @@ where
     let (planning_model, execution_model) = resolve_plan_models(&config, &parsed.request);
     let run_without_asking = match parsed.permission_mode.as_deref() {
         Some(mode) => mode == PERMISSION_MODE_UNATTENDED,
-        None => {
-            config.harness.claude_permission_mode.as_deref() == Some(PERMISSION_MODE_UNATTENDED)
-        }
+        None => config.permissions_config().mode.allows_everything(),
     };
     let setup = ProjectSetup {
         harness: config.harness.active.clone(),
@@ -3419,18 +3533,16 @@ where
     );
     let _ = writeln!(
         out,
-        "  Test strategy: {}; agent permission mode: {}",
+        "  Test strategy: {}; agents may run: {}",
         config.planning.test_strategy,
-        config
-            .harness
-            .claude_permission_mode
-            .as_deref()
-            .unwrap_or("acceptEdits")
+        config.permissions_config().mode.as_str()
     );
-    if !run_without_asking {
+    if run_without_asking {
+        let _ = writeln!(out, "  {}", crate::permissions::ALLOW_EVERYTHING_WARNING);
+    } else {
         let _ = writeln!(
             out,
-            "  Note: with `acceptEdits` agents cannot run tests unattended; pass `--permission-mode bypassPermissions` only where that is acceptable."
+            "  Agents may run the project's own commands (tests, build, format, lint) and edit files; `prism permissions show` lists them, `--permission-mode allow_everything` lifts the limit."
         );
     }
     for (model, usage) in planning_usage_by_model(&plan.planning_calls) {
@@ -3526,9 +3638,8 @@ where
         return Ok(out);
     }
 
-    // A folder that is a repository already gets one commit of PRISM's files at the end; a new
-    // repository is committed by `write_project_workspace`.
-    let had_git = parsed.import_dir.is_some() && workspace.join(".git").exists();
+    // Whatever the repository is (new or existing), the project ends with one commit of PRISM's
+    // files, so ticket worktrees branched from HEAD hold the specification and the config.
     std::fs::create_dir_all(workspace).map_err(|source| crate::plan_gen::PlanGenError::Io {
         context: format!("failed to create {}", workspace.display()),
         source,
@@ -3576,15 +3687,21 @@ where
             template.spec.name, template.spec.id
         );
     }
-    if had_git {
-        match crate::import::commit_prism_files(workspace, &config.planning.spec_path)
+    if workspace.join(".git").exists() {
+        // Never commit PRISM's runtime folders, even in a repository whose .gitignore predates them.
+        crate::import::ensure_prism_ignores(workspace);
+        let message = if parsed.import_dir.is_some() {
+            crate::import::IMPORT_COMMIT_MESSAGE
+        } else {
+            crate::import::CREATE_COMMIT_MESSAGE
+        };
+        match crate::import::commit_prism_files_as(workspace, &config.planning.spec_path, message)
             .map_err(CliError::Import)?
         {
             Some(id) => {
                 let _ = writeln!(
                     out,
-                    "  Committed {id} on the current branch: \"{}\" (PRISM's files only). Tickets branch from it.",
-                    crate::import::IMPORT_COMMIT_MESSAGE
+                    "  Committed {id} on the current branch: \"{message}\" (PRISM's files only). Tickets branch from it."
                 );
             }
             None => {

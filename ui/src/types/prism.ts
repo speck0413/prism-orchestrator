@@ -118,12 +118,42 @@ export interface DualStateMachineConfig {
   implementation: SingleStateMachineConfig;
 }
 
+/** `[permissions].mode`: what agents may run. */
+export type PermissionMode = 'project_commands' | 'approved_list' | 'allow_everything';
+
+/** `[permissions]`. Absent = `project_commands`. */
+export interface PermissionsConfig {
+  mode: PermissionMode;
+  /** Commands the user approved (a command or its leading words). */
+  allowed_commands?: string[];
+}
+
+/** One allowed command and where it came from. */
+export interface AllowEntry {
+  command: string;
+  source: 'project' | 'git' | 'toolchain' | 'user';
+  /** What named it (`setup command`, `required command of state perform_qa`, `added by you`). */
+  origin: string;
+}
+
+/** The mode and the effective allowlist (empty for allow_everything). */
+export interface EffectivePermissions {
+  mode: PermissionMode;
+  entries: AllowEntry[];
+}
+
+/** What the wizard's review step shows before the project exists. */
+export interface PermissionPreview {
+  mode: PermissionMode;
+  project_commands: number;
+}
+
 export interface HarnessConfig {
   active: string;
   binary_path: string | null;
   skills: string[];
   mcp_servers: string[];
-  /** Claude Code `--permission-mode`; unset means `acceptEdits`. */
+  /** Legacy Claude Code `--permission-mode`; prefer `[permissions]`. */
   claude_permission_mode?: string | null;
   claude_lean?: boolean;
   claude_tools?: string[];
@@ -252,6 +282,7 @@ export interface PrismConfig {
   roles?: Record<string, RoleConfig>;
   fallbacks?: FallbackRule[];
   harnesses?: Record<string, { binary_path?: string | null }>;
+  permissions?: PermissionsConfig | null;
   state_machines: DualStateMachineConfig;
 }
 
@@ -302,6 +333,8 @@ export interface TicketDag {
   output_layers: string[];
   tickets: Ticket[];
   milestones: ReleaseMilestone[];
+  /** Commands PRISM runs once in every new worktree (install dependencies). */
+  setup_commands?: string[];
 }
 
 export interface QueuedFeedbackItem {
@@ -838,7 +871,7 @@ export interface RunState {
   /** Open requests for a person (environment problem or decision), by subject. */
   human_requests?: Record<
     string,
-    { key: string; kind: 'environment' | 'decision'; title: string; command?: string; tickets: string[] }
+    { key: string; kind: 'environment' | 'decision' | 'permission'; title: string; command?: string; tickets: string[] }
   >;
   usage_by_harness?: Record<string, TokenUsage>;
   usage_on_fallback?: TokenUsage;

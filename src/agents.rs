@@ -84,6 +84,7 @@ impl<A: HarnessAdapter + Sync> HarnessRegistry for SingleAdapterRegistry<'_, A> 
 pub struct CliHarnessRegistry {
     config: PrismConfig,
     prism_binary: PathBuf,
+    workspace_root: Option<PathBuf>,
     cache: Mutex<HashMap<String, Arc<CliHarnessAdapter>>>,
 }
 
@@ -92,8 +93,15 @@ impl CliHarnessRegistry {
         Self {
             config: config.clone(),
             prism_binary: prism_binary.into(),
+            workspace_root: None,
             cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The workspace whose `[permissions]` and plan every dispatch re-reads.
+    pub fn with_workspace_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.workspace_root = Some(root.into());
+        self
     }
 
     /// The concrete adapter for `harness`, built on first use and cached.
@@ -120,6 +128,7 @@ impl CliHarnessRegistry {
         Ok(
             CliHarnessAdapter::new(kind, binary.map(PathBuf::from), self.prism_binary.clone())
                 .with_claude_permission_mode(self.config.harness.claude_permission_mode.clone())
+                .with_permissions(&self.config, self.workspace_root.clone())
                 .with_claude_lean(
                     self.config.harness.claude_lean,
                     self.config.harness.claude_tools.clone(),

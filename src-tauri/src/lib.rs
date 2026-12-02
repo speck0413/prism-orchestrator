@@ -486,9 +486,10 @@ pub fn initialize_project_workspace_with_template(
         prism_core::import::check_clean_tree(&root)?;
         Some(prism_core::import::scan(&root)?)
     } else {
+        // A new project in an existing repository: the same rule as an import.
+        prism_core::import::check_clean_tree(&root)?;
         None
     };
-    let had_git = dossier.is_some() && root.join(".git").exists();
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
 
     // Start from the template workspace's configuration (endpoints, context limits, UI), then
@@ -578,9 +579,16 @@ pub fn initialize_project_workspace_with_template(
     if let Some(cap) = req.run_cap_usd {
         prism_core::budget::set_cap(&root, cap)?;
     }
-    // An existing repository gets one commit of PRISM's files: tickets branch from it.
-    if had_git {
-        prism_core::import::commit_prism_files(&root, &cfg.planning.spec_path)?;
+    // The project ends with one commit of PRISM's files (new repository or existing one):
+    // tickets branch from it, so their worktrees hold the specification.
+    if root.join(".git").exists() {
+        prism_core::import::ensure_prism_ignores(&root);
+        let message = if dossier.is_some() {
+            prism_core::import::IMPORT_COMMIT_MESSAGE
+        } else {
+            prism_core::import::CREATE_COMMIT_MESSAGE
+        };
+        prism_core::import::commit_prism_files_as(&root, &cfg.planning.spec_path, message)?;
     }
 
     build_workspace_snapshot(&root, None, LaunchMode::Stable, vec![])
@@ -1024,6 +1032,11 @@ pub fn list_workspace_models_for_harness(
         if cached.from_cache {
             return Ok(cached);
         }
+        // Looking at a folder is reading: with no PRISM project in it, discovery (which keeps
+        // its result in the folder) waits for an explicit refresh; the configured models show.
+        if !workspace_root.join("prism.config.toml").is_file() {
+            return Ok(cached);
+        }
     }
     let prism_bin = resolve_prism_binary();
     let adapter = CliHarnessAdapter::from_prism_config_cli_only(&cfg, prism_bin)
@@ -1116,7 +1129,8 @@ pub fn dispatch_workspace_planning_chat(
         ),
     };
 
-    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
+        .with_workspace_root(workspace_root);
     let adapter = registry
         .cli_adapter(&planner.pair.harness)
         .map_err(|e| e.to_string())?;
@@ -1270,6 +1284,113 @@ fn load_dag_workspace(
     let (mode, queue) = state.runtime_snapshot(&root)?;
     let path_override = dag_path.map(PathBuf::from);
     build_workspace_snapshot(&root, path_override.as_deref(), mode, queue)
+}
+
+/// The effective permissions of a workspace: the mode and, with their sources, the commands
+/// agents may run (the project's own, git reads, the stack's toolchain and the user's).
+#[tauri::command]
+fn get_effective_permissions(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::permissions::EffectivePermissions, String> {
+    let root = state.resolve_root(workspace_root)?;
+    workspace_effective_permissions(&root)
+}
+
+pub fn workspace_effective_permissions(
+    root: &Path,
+) -> Result<prism_core::permissions::EffectivePermissions, String> {
+    if root.join("prism.config.toml").is_file() {
+        return prism_core::permissions::effective_for_workspace(root);
+    }
+    // No project yet: what a new one would allow before its plan names any command.
+    let cfg = default_prism_config();
+    Ok(prism_core::permissions::effective(
+        &cfg,
+        &cfg.permissions_config(),
+        None,
+        Some(root),
+    ))
+}
+
+/// Allow one more command (a refused one, from its card): one click. Releases the tickets that
+/// wait on it.
+#[tauri::command]
+fn allow_agent_command(
+    state: State<'_, AppState>,
+    command: String,
+    workspace_root: Option<String>,
+) -> Result<prism_core::permissions::EffectivePermissions, String> {
+    let root = state.resolve_root(workspace_root)?;
+    prism_core::permissions::allow_and_release(&root, &command)?;
+    workspace_effective_permissions(&root)
+}
+
+/// Choose the permission mode (`project_commands`, `approved_list`, `allow_everything`).
+#[tauri::command]
+fn set_agent_permission_mode(
+    state: State<'_, AppState>,
+    mode: String,
+    workspace_root: Option<String>,
+) -> Result<prism_core::permissions::EffectivePermissions, String> {
+    let root = state.resolve_root(workspace_root)?;
+    let mode = prism_core::permissions::PermissionMode::parse(&mode)
+        .ok_or_else(|| format!("unknown permission mode '{mode}'"))?;
+    prism_core::permissions::set_mode_and_release(&root, mode)?;
+    workspace_effective_permissions(&root)
+}
+
+/// What the wizard's review step shows: how many project commands the agents of the plan would
+/// be allowed to run (and the mode), before the project exists.
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionPreview {
+    pub mode: String,
+    pub project_commands: usize,
+}
+
+#[tauri::command]
+fn preview_agent_permissions(
+    dag: TicketDag,
+    qa_required_commands: Option<Vec<String>>,
+    run_without_asking: bool,
+    harness: Option<String>,
+    test_strategy: Option<TestStrategy>,
+) -> Result<PermissionPreview, String> {
+    Ok(preview_permissions(
+        &dag,
+        qa_required_commands.as_deref().unwrap_or(&[]),
+        run_without_asking,
+        harness.as_deref().unwrap_or("claude"),
+        test_strategy.unwrap_or_default(),
+    ))
+}
+
+pub fn preview_permissions(
+    dag: &TicketDag,
+    gate_commands: &[String],
+    run_without_asking: bool,
+    harness: &str,
+    test_strategy: TestStrategy,
+) -> PermissionPreview {
+    let mut cfg = default_prism_config();
+    apply_project_setup(
+        &mut cfg,
+        &ProjectSetup {
+            harness: harness.to_string(),
+            planning_model: "planning".into(),
+            execution_model: "fast".into(),
+            e2e_vision_model: None,
+            advisor_model: None,
+            test_strategy,
+            run_without_asking,
+        },
+        gate_commands,
+    );
+    let eff = prism_core::permissions::effective(&cfg, &cfg.permissions_config(), Some(dag), None);
+    PermissionPreview {
+        mode: eff.mode.as_str().to_string(),
+        project_commands: eff.entries.len(),
+    }
 }
 
 #[tauri::command]
@@ -1668,7 +1789,8 @@ pub fn start_workspace_run(
     // registry builds on demand.
     CliHarnessAdapter::from_prism_config(&cfg, resolve_prism_binary())
         .map_err(|e| format!("The run could not start: {e}"))?;
-    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
+        .with_workspace_root(root);
     let mut state = load_or_init_workspace_run_state(root)?;
 
     // A shutdown requested for an earlier run (or a closed window) must not stop this one.
@@ -2216,7 +2338,8 @@ pub fn generate_workspace_project_plan_with(
     let cfg = load_full_prism_config(workspace_root)?;
     // Plan generation runs as role `planner`: `[roles.planner]` may name its own harness.
     let planner = prism_core::planner_agent(&cfg);
-    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
+        .with_workspace_root(workspace_root);
     let adapter = registry
         .cli_adapter(&planner.pair.harness)
         .map_err(|e| e.to_string())?;
@@ -2252,7 +2375,8 @@ pub fn apply_workspace_plan_decisions(
 ) -> Result<GeneratedProjectPlan, String> {
     let cfg = load_full_prism_config(workspace_root)?;
     let planner = prism_core::planner_agent(&cfg);
-    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
+        .with_workspace_root(workspace_root);
     let adapter = registry
         .cli_adapter(&planner.pair.harness)
         .map_err(|e| e.to_string())?;
@@ -2294,7 +2418,8 @@ pub fn suggest_workspace_rewrites(
         return Ok(Vec::new());
     }
     let planner = prism_core::planner_agent(&cfg);
-    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary());
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
+        .with_workspace_root(workspace_root);
     let adapter = registry
         .cli_adapter(&planner.pair.harness)
         .map_err(|e| e.to_string())?;
@@ -2644,7 +2769,11 @@ fn prompt_file_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
 /// Every prompt and agent file with its status (`default` | `modified` | `missing` | `custom`).
 pub fn list_workspace_prompt_files(root: &Path) -> Vec<prism_core::prompts::PromptFileStatus> {
-    prism_core::prompts::ensure_files(root);
+    // Listing is reading: a folder with no PRISM project is not written to (the files appear
+    // when a project is created or imported).
+    if root.join("prism.config.toml").is_file() {
+        prism_core::prompts::ensure_files(root);
+    }
     prism_core::prompts::list_files(root)
 }
 
@@ -3271,6 +3400,10 @@ pub fn run() {
             submit_ticket,
             decide_ticket_gate,
             list_prompt_files,
+            get_effective_permissions,
+            allow_agent_command,
+            set_agent_permission_mode,
+            preview_agent_permissions,
             read_prompt_file,
             save_prompt_file,
             restore_prompt_files,
@@ -3323,6 +3456,74 @@ mod tests {
     use super::*;
     use prism_core::{ModelAssignment, ReleaseMilestone, Ticket, TransitionPolicy};
     use std::time::SystemTime;
+
+    /// Looking at a folder is reading: everything the window asks for when a folder with no PRISM
+    /// project is opened leaves the folder exactly as it was.
+    #[test]
+    fn opening_a_folder_without_a_project_writes_nothing() {
+        let ws = temp_workspace("open-empty");
+        std::fs::write(ws.join("main.py"), "print('hi')\n").unwrap();
+        let before: Vec<_> = std::fs::read_dir(&ws)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+
+        assert!(build_workspace_snapshot(&ws, None, LaunchMode::Stable, Vec::new()).is_err());
+        let _ = load_full_prism_config(&ws);
+        let _ = read_agent_spec_files(&ws);
+        let _ = collect_workspace_files(&ws);
+        let _ = collect_workspace_activity(&ws);
+        let _ = load_or_init_workspace_run_state(&ws);
+        let listed = list_workspace_prompt_files(&ws);
+        assert!(
+            !listed.is_empty(),
+            "the prompt files are still listed (as missing), just not written"
+        );
+        let _ = read_workspace_prompt_file(&ws, ".prism/prompts/README.md");
+        // The model list shows from the configured models, without discovery or a cache file.
+        let models = list_workspace_models(&ws, false).unwrap();
+        assert!(!models.from_cache && !models.verified);
+
+        let after: Vec<_> = std::fs::read_dir(&ws)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(before.len(), after.len(), "{after:?}");
+        assert!(!ws.join(".prism").exists(), "no .prism folder was created");
+        assert!(!ws.join("prism.config.toml").exists());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn permission_preview_counts_project_commands_and_allow_everything_has_no_list() {
+        let dag: TicketDag = serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "P", "architectural_layers": ["Core"],
+            "output_layers": ["Core"], "tickets": [], "milestones": [],
+            "setup_commands": ["npm ci"]
+        }))
+        .unwrap();
+        let gate = vec![
+            "cargo test --quiet".to_string(),
+            "npm run test:e2e".to_string(),
+        ];
+        let preview = preview_permissions(&dag, &gate, false, "claude", TestStrategy::E2eOnly);
+        assert_eq!(preview.mode, "project_commands");
+        // npm ci, cargo test, npm run test:e2e + nine git reads + the cargo and npm toolchains.
+        assert!(preview.project_commands >= 3 + 9, "{preview:?}");
+        let open = preview_permissions(&dag, &gate, true, "claude", TestStrategy::E2eOnly);
+        assert_eq!(open.mode, "allow_everything");
+        assert_eq!(open.project_commands, 0);
+
+        // No project yet: the starter's list, and nothing is written.
+        let ws = temp_workspace("perm-empty");
+        let eff = workspace_effective_permissions(&ws).unwrap();
+        assert_eq!(eff.mode.as_str(), "project_commands");
+        assert!(eff.entries.iter().any(|e| e.command == "git status"));
+        assert!(!ws.join(".prism").exists());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
 
     fn temp_workspace(prefix: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -3889,8 +4090,8 @@ mod phase3_tests {
         let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
         assert_eq!(cfg.harness.active, "claude");
         assert_eq!(
-            cfg.harness.claude_permission_mode.as_deref(),
-            Some("bypassPermissions")
+            cfg.permissions_config().mode,
+            prism_core::permissions::PermissionMode::AllowEverything
         );
         assert_eq!(cfg.planning.test_strategy, TestStrategy::E2eOnly);
         let states = &cfg.state_machines.implementation.states;
@@ -3935,8 +4136,8 @@ mod phase3_tests {
             .all(|t| t.implementation_state == "make_it_red"));
         let cfg = PrismConfig::load_from_file(ws2.join("prism.config.toml")).unwrap();
         assert_eq!(
-            cfg.harness.claude_permission_mode.as_deref(),
-            Some("acceptEdits")
+            cfg.permissions_config().mode,
+            prism_core::permissions::PermissionMode::ProjectCommands
         );
         for dir in [template, ws, ws2] {
             let _ = std::fs::remove_dir_all(dir);

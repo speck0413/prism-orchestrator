@@ -21,6 +21,7 @@ import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import { computeEffectiveModelPool } from '../api/prismClient';
 import { AutomationSettingsSection } from './AutomationSettingsSection';
+import { PermissionsSettingsSection } from './PermissionsSettingsSection';
 import { AgentsSettingsSection } from './AgentsSettingsSection';
 import { PromptFilesSection } from './PromptFilesSection';
 import { WorkflowSettingsSection } from './WorkflowSettingsSection';
@@ -936,6 +937,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <AgentsSettingsSection
           tokens={tokens}
           availableModels={effectivePoolPreview}
+          draft={draft}
+          setDraft={(update) => {
+            setSavedBanner(false);
+            setDraft(update);
+          }}
+          sectionSx={sectionCardSx}
+        />
+
+        <PermissionsSettingsSection
+          tokens={tokens}
+          workspaceRoot={workspaceRoot}
           draft={draft}
           setDraft={(update) => {
             setSavedBanner(false);
