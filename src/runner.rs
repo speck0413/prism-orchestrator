@@ -337,6 +337,10 @@ pub struct TicketRunState {
     /// on the integration branch itself (see `base_broken` in the run state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_base: Option<String>,
+    /// Set when the ticket was parked on another ticket's work (`blocked`, kind `dependency`):
+    /// at its next dispatch PRISM merges the integration branch into the worktree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_base: bool,
     /// Set while the ticket waits (status `awaiting_human`) for a person to answer the request
     /// with this key (see `human_requests` in the run state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,6 +431,7 @@ pub fn new_ticket_run_state(
         host_retry: None,
         quiet_retry: None,
         setup_generation: 0,
+        sync_base: false,
     })
 }
 
@@ -3956,7 +3961,12 @@ where
         launch_config.as_mut(),
         &crate::preflight::search_path(),
     );
-    if !preflight.substitutions.is_empty() {
+    let spec_files_changed = crate::preflight::rewrite_spec_files(
+        workspace_root,
+        &config.planning.spec_path,
+        &crate::preflight::search_path(),
+    );
+    if preflight.changed_files() || spec_files_changed > 0 {
         let _ = config.save_to_file(&config_path);
         let _ = dag.save_to_file(&dag_path);
         if let Some(launch) = &launch_config {
@@ -6845,6 +6855,91 @@ fn reconcile_recovered_state(
     Ok(())
 }
 
+/// The ticket ids (other than `ticket_id`) that `text` names as whole words.
+fn named_ticket_ids(dag: &TicketDag, ticket_id: &str, text: &str) -> Vec<String> {
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+        .map(|w| w.trim_matches(['-', '_', '.']))
+        .collect();
+    dag.tickets
+        .iter()
+        .filter(|t| t.id != ticket_id && words.iter().any(|w| w.eq_ignore_ascii_case(&t.id)))
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+/// Whether `from` reaches `target` through `depends_on` (so `target` depending on `from` would
+/// close a cycle).
+fn depends_transitively(dag: &TicketDag, from: &str, target: &str) -> bool {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut stack = vec![from];
+    while let Some(id) = stack.pop() {
+        if id == target {
+            return true;
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(t) = dag.tickets.iter().find(|t| t.id == id) {
+            stack.extend(t.depends_on.iter().map(String::as_str));
+        }
+    }
+    false
+}
+
+/// Add the ticket(s) named in a `dependency` block to `ticket_id`'s `depends_on` (never a cycle,
+/// never itself). Returns the ids it now waits on, or `None` when the text names no ticket that
+/// can be waited for (the block then goes to a person as before). A named ticket that is already
+/// done counts only the first time (the worktree just needs the integration branch merged in).
+fn wire_dependency(
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket_id: &str,
+    text: &str,
+) -> Option<String> {
+    let mut guard = lock_state(state_lock);
+    let dag = &mut guard.1;
+    let named = named_ticket_ids(dag, ticket_id, text);
+    let mut waiting_on = Vec::new();
+    for dep in named {
+        let already = dag
+            .tickets
+            .iter()
+            .find(|t| t.id == ticket_id)?
+            .depends_on
+            .contains(&dep);
+        let done = dag
+            .tickets
+            .iter()
+            .any(|t| t.id == dep && t.status.is_done());
+        if depends_transitively(dag, &dep, ticket_id) {
+            continue;
+        }
+        if already && done {
+            continue;
+        }
+        if !already {
+            dag.tickets
+                .iter_mut()
+                .find(|t| t.id == ticket_id)?
+                .depends_on
+                .push(dep.clone());
+        }
+        waiting_on.push(dep);
+    }
+    (!waiting_on.is_empty()).then(|| waiting_on.join(", "))
+}
+
+/// Merge the integration branch into a ticket's worktree (its own work committed first), so a
+/// ticket that waited for another ticket's work has it. A conflict is aborted and left to the
+/// merge step, which already handles it.
+fn bring_integration_into_worktree(workspace_root: &Path, wt_path: &Path, ticket: &Ticket) {
+    let integration = detect_git_branch(workspace_root).unwrap_or_else(|_| "master".into());
+    let _ = commit_worktree_changes(wt_path, &format!("wip({}): {}", ticket.id, ticket.title));
+    if run_git_in(wt_path, &["merge", "--no-edit", &integration]).is_err() {
+        let _ = run_git_in(wt_path, &["merge", "--abort"]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_ticket_in_worktree<C>(
     workspace_root: &Path,
@@ -6869,6 +6964,9 @@ where
         let expected_path = worktree_mgr.worktree_path_for(&ticket.id)?;
         let expected_branch = worktree_mgr.branch_for(&ticket.id)?;
         let pair = if expected_path.is_dir() {
+            if std::mem::take(&mut ts.sync_base) {
+                bring_integration_into_worktree(workspace_root, &expected_path, &ticket);
+            }
             (expected_path, expected_branch)
         } else {
             let info = worktree_mgr.prepare(&ticket.id)?;
@@ -8732,8 +8830,53 @@ where
                 )?;
                 return Ok(());
             }
-            AgentSignal::Blocked { reason, .. } => {
+            AgentSignal::Blocked {
+                reason,
+                kind,
+                notes,
+            } => {
                 let blk_reason = reason.clone();
+                // Needs another ticket's work that is not here yet: wire the dependency, park the
+                // ticket uncharged and let it run again once that ticket is verified. No card.
+                if kind
+                    .as_deref()
+                    .is_some_and(|k| k.trim().eq_ignore_ascii_case("dependency"))
+                {
+                    let text = format!("{reason}\n{}", notes.as_deref().unwrap_or_default());
+                    if let Some(waiting_on) = wire_dependency(state_lock, &ticket.id, &text) {
+                        ts.status = TicketStatus::Queued;
+                        ts.sync_base = true;
+                        ts.escalation = None;
+                        let note = rec(
+                            workspace_root,
+                            "parked_on_dependency",
+                            &[("ticket", waiting_on), ("reason", blk_reason.clone())],
+                        );
+                        post_board(
+                            workspace_root,
+                            BoardEntry::new(
+                                ticket.id.clone(),
+                                BoardKind::Comment,
+                                ORCHESTRATOR_ROLE,
+                                note.clone(),
+                            )
+                            .state(current_state.id.clone())
+                            .meta("outcome", "parked_on_dependency"),
+                        );
+                        let mut event = info_event(Some(&ticket.id), "info", note);
+                        event.milestone_id = ticket.milestone_id.clone();
+                        event.state = Some(current_state.id.clone());
+                        event.model = Some(state_model.clone());
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
+                        return Ok(());
+                    }
+                }
                 ts.state_machine.apply_signal(signal)?;
                 ts.status = TicketStatus::Blocked;
                 ts.escalation = Some(EscalationRecord {

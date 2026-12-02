@@ -207,8 +207,16 @@ pub const GIT_READ_ONLY: [&str; 9] = [
 
 /// Local git writes every agent may run: they only touch the ticket's own repository. Never
 /// `push`, `fetch`, `pull`, `remote`, `reset` or `clean`: a rule is a word-boundary prefix, so
-/// `git add:*` cannot match `git push`.
-pub const GIT_LOCAL_WRITE: [&str; 4] = ["git add", "git commit", "git restore", "git stash"];
+/// `git add:*` cannot match `git push`. `merge` and `rebase` only combine local refs in the
+/// ticket's worktree (PRISM brings the integration branch in itself; agents are told not to).
+pub const GIT_LOCAL_WRITE: [&str; 6] = [
+    "git add",
+    "git commit",
+    "git restore",
+    "git stash",
+    "git merge",
+    "git rebase",
+];
 
 /// Simple file setup inside the working folder. Claude Code keeps these confined to the working
 /// directory even with an allow rule (checked with `claude -p`: a path outside is still refused).

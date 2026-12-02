@@ -130,6 +130,8 @@ fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_t
         "git commit",
         "git restore",
         "git stash",
+        "git merge",
+        "git rebase",
         "mkdir",
         "touch",
         "cp",
@@ -783,9 +785,19 @@ fn a_rust_bin_crate_may_run_its_own_binary_set_up_files_and_commit_locally_but_n
             "{c}"
         );
     }
-    for c in ["git add", "git commit", "git restore", "git stash"] {
+    for c in [
+        "git add",
+        "git commit",
+        "git restore",
+        "git stash",
+        "git merge",
+        "git rebase",
+    ] {
         assert!(has(c), "{c}");
     }
+    assert!(rules_match(&entries, "git merge --no-edit master"));
+    assert!(rules_match(&entries, "git rebase master"));
+    assert!(!rules_match(&entries, "git mergetool"));
     assert!(rules_match(&entries, "git add src/a.rs tests/b.rs"));
     assert!(rules_match(&entries, "git commit -q -m \"x\""));
     for never in [

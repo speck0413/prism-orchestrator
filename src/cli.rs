@@ -3581,6 +3581,8 @@ where
     for command in &mut plan.qa_required_commands {
         *command = crate::preflight::rewrite_command(command, &search_path).0;
     }
+    // The specification names the same commands as the tickets; keep them spelled alike.
+    plan.prd_markdown = crate::preflight::rewrite_text(&plan.prd_markdown, &search_path).0;
     let mut out = String::new();
     if let Some(d) = &dossier {
         let _ = writeln!(

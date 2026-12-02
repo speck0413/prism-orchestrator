@@ -22,7 +22,7 @@
 .prism/prompts/board/human-joined.md 34c337b42ba99b84
 .prism/prompts/board/human-request.md 830bf364c541305f 884914e17bd0b452 e886340180f0f544
 .prism/prompts/board/missing-prerequisite.md b48a52ef52531d1c
-.prism/prompts/board/records.md 0bb10a8ccf77418a 0f285810549b362c 1c9692c068dcc5e0 2878f078d246c368 473a83193367c3f0 524d6363d5983300 5d2feef685f7e5c3 6eec91593be07ad8 70f6933c802a530d 7fe2eede25c0271b 8fcd4a799ff091e2 aa9629d6c5968688 abc209601c4a0ccf afdcdc5d088d162a bed14ea42bf156de d49206c203a7b4eb dac34f70b4b4ac06 ec36430ac38cafa9 f1910b12a685e495 ffd50b433feb3345
+.prism/prompts/board/records.md 0bb10a8ccf77418a 0f285810549b362c 1c9692c068dcc5e0 1d085face9a6bcb9 2878f078d246c368 473a83193367c3f0 524d6363d5983300 5d2feef685f7e5c3 6eec91593be07ad8 70f6933c802a530d 7fe2eede25c0271b 8fcd4a799ff091e2 aa9629d6c5968688 abc209601c4a0ccf afdcdc5d088d162a bed14ea42bf156de d49206c203a7b4eb dac34f70b4b4ac06 ec36430ac38cafa9 f1910b12a685e495 ffd50b433feb3345
 .prism/prompts/bridge/markers.md 87bc30156cb81a92
 .prism/prompts/bridge/tool-call-repair.md 27afa8b64bc281a1
 .prism/prompts/bridge/tool-protocol.md 215025c362522772
@@ -82,7 +82,7 @@
 .prism/prompts/shared/deviation-markers.md 2a3d516d7ecb08b7 31362b1177f3e282 9121ae8165ebe640 bf8dd4e738dce63a c33de5bf06b4eb57 f46331a11f695158
 .prism/prompts/shared/efficiency.md 197b9c46296a92cf 36466b5b9a5455cf 36a300340e20473c
 .prism/prompts/shared/regress.md bab373a4378db163
-.prism/prompts/shared/rules.md 168c55c4e1770cf1 27dca465c7ef078d 29203644e7462166 5fa21658722be655 68203d2ac17fa5ec 952ed4571b5488f1 c242d948e31b4052 c5b64b127c039a03 d9e7f2f5baedc5a2
+.prism/prompts/shared/rules.md 168c55c4e1770cf1 27dca465c7ef078d 29203644e7462166 477f10fbf26d69ee 5fa21658722be655 68203d2ac17fa5ec 952ed4571b5488f1 c242d948e31b4052 c5b64b127c039a03 d9e7f2f5baedc5a2
 .prism/prompts/skill/prism-cli.md 205fd308e66f902a aebdea6bf13989de
 .prism/prompts/slice/frame.md 21505ce1c0eb5a75 45de4a02c78647b9 55f81fa3072892d3 a4d986259ec047b2 b6daa0a44e64d909
 .prism/prompts/slice/resume.md 26418a67945bfbee 713a86222970b2f2 9ba07cbe128456b8 f05a04f2ca3dc2f6

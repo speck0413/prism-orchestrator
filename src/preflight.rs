@@ -58,11 +58,18 @@ pub struct MissingProgram {
 pub struct PreflightReport {
     pub substitutions: Vec<Substitution>,
     pub missing: Vec<MissingProgram>,
+    /// Ticket text fields (title, description, acceptance criteria) that were rewritten.
+    pub text_rewrites: usize,
 }
 
 impl PreflightReport {
     pub fn is_clean(&self) -> bool {
-        self.substitutions.is_empty() && self.missing.is_empty()
+        self.substitutions.is_empty() && self.missing.is_empty() && self.text_rewrites == 0
+    }
+
+    /// Whether the files PRISM owns need saving again.
+    pub fn changed_files(&self) -> bool {
+        !self.substitutions.is_empty() || self.text_rewrites > 0
     }
 
     /// Plain lines for the plan summary or the run log (empty when nothing was found).
@@ -274,6 +281,125 @@ pub fn rewrite_command(command: &str, path: &str) -> (String, Vec<(String, Strin
     (out, used)
 }
 
+/// Whether the byte before `at` (skipping blanks) opens a command: line start, a quote or backtick,
+/// a shell separator, a prompt `$` or a colon.
+fn opens_command(text: &str, at: usize) -> bool {
+    match text[..at].trim_end_matches([' ', '\t']).chars().next_back() {
+        None => true,
+        Some(c) => matches!(
+            c,
+            '\n' | '`' | '"' | '\'' | '(' | ';' | '|' | '&' | '$' | ':'
+        ),
+    }
+}
+
+/// `text` (ticket prose, a spec) with each missing `python` / `pip` that is used as a command
+/// replaced by `python3` / `pip3`. Only a whole word counts (`python3`, `pipeline`, `python.org`
+/// and `python-dev` are left alone), and only where it reads as a command: at a command start or
+/// followed by a flag, a `.py` file or a pip subcommand.
+pub fn rewrite_text(text: &str, path: &str) -> (String, Vec<(String, String)>) {
+    let bytes = text.as_bytes();
+    let word_byte = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'$');
+    let mut out = String::with_capacity(text.len());
+    let mut used = Vec::new();
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let program = ["python", "pip"]
+            .into_iter()
+            .find(|p| text[i..].starts_with(p));
+        let Some(program) = program else {
+            i += 1;
+            continue;
+        };
+        let end = i + program.len();
+        let before_ok = i == 0 || !(word_byte(bytes[i - 1]) || bytes[i - 1] == b'.');
+        let after_ok = end >= bytes.len()
+            || !(word_byte(bytes[end])
+                || (bytes[end] == b'.'
+                    && bytes
+                        .get(end + 1)
+                        .is_some_and(|b| b.is_ascii_alphanumeric())));
+        let Some(to) = substitute_for(program, path).filter(|_| before_ok && after_ok) else {
+            i = end;
+            continue;
+        };
+        let next_word: String = text[end..]
+            .trim_start_matches([' ', '\t'])
+            .chars()
+            .take_while(|c| !c.is_whitespace())
+            .collect();
+        let next_word = next_word.trim_end_matches(['.', ',', ';', ')', '`', '"', '\'']);
+        let commandish = opens_command(text, i)
+            || next_word.starts_with('-')
+            || next_word.ends_with(".py")
+            || (program == "pip"
+                && matches!(
+                    next_word,
+                    "install" | "uninstall" | "list" | "freeze" | "show" | "download"
+                ));
+        if commandish {
+            out.push_str(&text[last..i]);
+            out.push_str(to);
+            used.push((program.to_string(), to.to_string()));
+            last = end;
+        }
+        i = end;
+    }
+    out.push_str(&text[last..]);
+    (out, used)
+}
+
+/// Rewrite the command mentions in the spec (`spec_path`) and `docs/PRISM-SPEC.md` under `root`.
+/// Returns how many files changed.
+pub fn rewrite_spec_files(root: &Path, spec_path: &str, path: &str) -> usize {
+    let mut rels: Vec<String> = vec!["docs/PRISM-SPEC.md".to_string()];
+    if !spec_path.trim().is_empty() && spec_path != "docs/PRISM-SPEC.md" {
+        rels.push(spec_path.trim().to_string());
+    }
+    let mut changed = 0;
+    for rel in rels {
+        let Some(rel) = crate::fs_util::safe_relative_path(&rel) else {
+            continue;
+        };
+        let file = root.join(rel);
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let (new, used) = rewrite_text(&text, path);
+        if !used.is_empty() && new != text && std::fs::write(&file, new).is_ok() {
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Rewrite the prose of every ticket (title, description, acceptance criteria) and the project
+/// summary. Returns the number of changed fields.
+fn rewrite_dag_text(dag: &mut TicketDag, path: &str) -> (usize, Vec<(String, String)>) {
+    let mut changed = 0;
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut fix = |field: &mut String| {
+        let (new, used) = rewrite_text(field, path);
+        if !used.is_empty() && new != *field {
+            *field = new;
+            changed += 1;
+            for pair in used {
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+            }
+        }
+    };
+    fix(&mut dag.project_summary);
+    for ticket in &mut dag.tickets {
+        fix(&mut ticket.title);
+        fix(&mut ticket.description);
+        ticket.acceptance_criteria.iter_mut().for_each(&mut fix);
+    }
+    (changed, pairs)
+}
+
 /// Every command string the plan, the configuration and the launch file will run.
 fn for_each_command(
     config: &mut PrismConfig,
@@ -361,14 +487,27 @@ pub fn apply(
             commands,
         })
         .collect();
-    if !substitutions.is_empty() {
+    let (text_rewrites, text_pairs) = rewrite_dag_text(dag, path);
+    let mut recorded: Vec<(String, String, String)> = substitutions
+        .iter()
+        .map(|s| (s.from.clone(), s.to.clone(), s.describe()))
+        .collect();
+    for (from, to) in text_pairs {
+        if !recorded.iter().any(|(f, t, _)| *f == from && *t == to) {
+            let note = format!(
+                "`{from}` is not on this computer's PATH but `{to}` is: ticket text now says `{to}`"
+            );
+            recorded.push((from, to, note));
+        }
+    }
+    if !recorded.is_empty() {
         let record = config.preflight.get_or_insert_with(Default::default);
-        for s in &substitutions {
-            let line = format!("{} -> {}: {}", s.from, s.to, s.describe());
+        for (from, to, note) in &recorded {
+            let line = format!("{from} -> {to}: {note}");
             if !record
                 .substitutions
                 .iter()
-                .any(|l| l.starts_with(&format!("{} -> {}:", s.from, s.to)))
+                .any(|l| l.starts_with(&format!("{from} -> {to}:")))
             {
                 record.substitutions.push(line);
             }
@@ -377,6 +516,7 @@ pub fn apply(
     PreflightReport {
         substitutions,
         missing,
+        text_rewrites,
     }
 }
 
@@ -524,6 +664,118 @@ mod tests {
         let report = apply(&mut config, &mut dag, None, &path);
         let node = report.missing.iter().find(|m| m.program == "node").unwrap();
         assert_eq!(node.install_hint, "Install Node.js from nodejs.org.");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn text_rewrite_changes_commands_only_and_never_python3() {
+        let (dir, path) = fake_path("text", &["python3", "pip3", "sh"]);
+        let t = |s: &str| rewrite_text(s, &path).0;
+        assert_eq!(
+            t("Run `python -m unittest discover -s tests` and `python -m todo add x`."),
+            "Run `python3 -m unittest discover -s tests` and `python3 -m todo add x`."
+        );
+        assert_eq!(
+            t("- Gate: python -m unittest"),
+            "- Gate: python3 -m unittest"
+        );
+        assert_eq!(
+            t("python3 -m todo and python33 x"),
+            "python3 -m todo and python33 x"
+        );
+        assert_eq!(
+            t("run python app.py then pip install x"),
+            "run python3 app.py then pip3 install x"
+        );
+        assert_eq!(
+            t("written in Python with the pipeline; see python.org, python-dev, mypython -m x"),
+            "written in Python with the pipeline; see python.org, python-dev, mypython -m x"
+        );
+        // Once rewritten, a second pass changes nothing.
+        let once = t("`python -m todo`");
+        assert_eq!(t(&once), once);
+        let (both, path_both) = fake_path("text-both", &["python", "python3"]);
+        assert_eq!(
+            rewrite_text("`python -m todo`", &path_both).0,
+            "`python -m todo`"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(both);
+    }
+
+    #[test]
+    fn the_import_evidence_shape_is_rewritten_in_tickets_spec_and_launch_and_recorded_once() {
+        let (dir, path) = fake_path("import", &["python3", "sh"]);
+        let mut dag: TicketDag = serde_json::from_str(
+            r#"{"project_id":"p","project_name":"todo-cli","architectural_layers":["a","b"],
+            "output_layers":["b"],"project_summary":"CLI run as `python -m todo`.",
+            "tickets":[{"id":"T01","title":"Harness for python -m todo","description":"Run `python -m unittest discover -s tests` and `python -m todo list`.",
+            "status":"queued","depends_on":[],"layers_impacted":["a","b"],"implementation_state":"s",
+            "model_assignment":{"model":"m","rationale":"r"},
+            "acceptance_criteria":["`python -m unittest` passes","python3 -m todo list prints items"],
+            "gate_commands":["python -m unittest discover -s tests"]}]}"#,
+        )
+        .unwrap();
+        let mut config = crate::plan_gen::starter_config("claude", "p", "e");
+        let mut launch: LaunchConfig = serde_json::from_str(
+            r#"{"stable":{"command":"python","args":["-m","todo"],"cwd":".","description":"d"},
+            "experimental":{"command":"python","args":["-m","todo"],"cwd":".","description":"d"}}"#,
+        )
+        .unwrap();
+        let report = apply(&mut config, &mut dag, Some(&mut launch), &path);
+        let t = &dag.tickets[0];
+        assert_eq!(t.title, "Harness for python3 -m todo");
+        assert_eq!(
+            t.description,
+            "Run `python3 -m unittest discover -s tests` and `python3 -m todo list`."
+        );
+        assert_eq!(
+            t.acceptance_criteria,
+            vec![
+                "`python3 -m unittest` passes",
+                "python3 -m todo list prints items"
+            ]
+        );
+        assert_eq!(
+            t.gate_commands,
+            vec!["python3 -m unittest discover -s tests"]
+        );
+        assert_eq!(dag.project_summary, "CLI run as `python3 -m todo`.");
+        assert_eq!(launch.stable.command, "python3");
+        assert!(report.text_rewrites >= 4 && report.changed_files());
+        // A second pass (run start) has nothing left to change and records nothing new.
+        let again = apply(&mut config, &mut dag, Some(&mut launch), &path);
+        assert!(again.is_clean());
+        assert_eq!(
+            config
+                .preflight
+                .as_ref()
+                .unwrap()
+                .substitutions
+                .iter()
+                .filter(|l| l.starts_with("python -> python3:"))
+                .count(),
+            1
+        );
+        // The spec files.
+        let root = dir.join("ws");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(
+            root.join("docs/PRD.md"),
+            "run as `python -m todo`.\n- Gate: `python -m unittest discover -s tests`.\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("docs/PRISM-SPEC.md"), "(`python -m todo ...`)").unwrap();
+        assert_eq!(rewrite_spec_files(&root, "docs/PRD.md", &path), 2);
+        assert_eq!(
+            std::fs::read_to_string(root.join("docs/PRD.md")).unwrap(),
+            "run as `python3 -m todo`.\n- Gate: `python3 -m unittest discover -s tests`.\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("docs/PRISM-SPEC.md")).unwrap(),
+            "(`python3 -m todo ...`)"
+        );
+        assert_eq!(rewrite_spec_files(&root, "docs/PRD.md", &path), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 

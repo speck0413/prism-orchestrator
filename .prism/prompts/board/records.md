@@ -11,6 +11,7 @@ attempt_budget_exceeded: budget_exceeded: the dispatch was stopped by the per-di
 sessions_disabled: The harness failed when given a new session for {{ticket_id}} ({{role_key}}): {{error}}. Dispatching again without a session; this ticket's agents start fresh for the rest of this run.
 merge_conflict: Merge conflict with `{{integration_branch}}` on [{{files_list}}] (attempt {{attempt}}/{{max_retries}}); sent back to '{{target_state}}' to resolve it.
 handoff_no_summary: {{ticket_title}} merged (no implementer summary recorded).
+parked_on_dependency: Waiting for {{ticket}}: this ticket needs that work first ({{reason}}). It runs again, with the integration branch merged in, once {{ticket}} is verified.
 escalated: Escalated ({{kind}}): {{reason}}
 prompt_populated: Prompt file {{file}} was missing or empty; it was written from the factory default and read from disk.
 prompt_unknown_placeholder: Prompt file {{file}} uses the placeholder {{placeholder}}, which PRISM does not fill in here; it was left as written.
