@@ -11,8 +11,22 @@ $summary = if ($env:GITHUB_STEP_SUMMARY) { $env:GITHUB_STEP_SUMMARY } else { [Sy
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("prism-smoke-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $work | Out-Null
 $script:failed = $false
-$appId = 'local.prism.desktop'
-$uninstKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$appId"
+$productName = 'PRISM'   # tauri.conf.json productName = the uninstall entry's DisplayName
+
+# The NSIS uninstall entry, found by DisplayName (the key name is up to Tauri's template; a 32-bit
+# installer writing HKLM lands under WOW6432Node). Returns the registry path or $null.
+function Find-UninstallKey([string]$hive) {
+  $roots = @("${hive}:\Software\Microsoft\Windows\CurrentVersion\Uninstall")
+  if ($hive -eq 'HKLM') { $roots += 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall' }
+  foreach ($r in $roots) {
+    if (-not (Test-Path $r)) { continue }
+    foreach ($k in Get-ChildItem $r -ErrorAction SilentlyContinue) {
+      $p = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+      if ($p -and $p.DisplayName -eq $productName) { return $k.PSPath }
+    }
+  }
+  return $null
+}
 
 function Artifact([string]$name) {
   $f = Join-Path $outDir $name
@@ -20,7 +34,12 @@ function Artifact([string]$name) {
   return $f
 }
 
-function Assert([bool]$cond, [string]$msg) { if (-not $cond) { throw $msg } }
+# Accepts any value: arrays (e.g. from -match on a list, or Test-Path on several paths) count as true
+# only when non-empty and free of $false.
+function Assert($cond, [string]$msg) {
+  if ($cond -is [array]) { $cond = ($cond.Count -gt 0) -and -not ($cond -contains $false) }
+  if (-not [bool]$cond) { throw $msg }
+}
 
 function Run-Native([string]$exe, [string[]]$arguments) {
   $o = & $exe @arguments 2>&1 | Out-String
@@ -60,12 +79,16 @@ function Test-Launch([string]$exe) {
 
 function Test-Installer([string]$file, [string]$hive, [string]$root, [string]$startMenuRoot) {
   $script:uninstallFailed = $false
-  $reg = "${hive}:\$uninstKey"
-  Assert (-not (Test-Path $reg)) "uninstall key $reg already present before install"
+  Assert ($null -eq (Find-UninstallKey $hive)) "a $productName uninstall entry is already present in $hive before install"
   $p = Start-Process -FilePath $file -ArgumentList '/S' -Wait -PassThru
   Assert ($p.ExitCode -eq 0) "installer exited $($p.ExitCode)"
+  $reg = Find-UninstallKey $hive
   try {
-    Assert (Test-Path $reg) "uninstall registry key $reg missing"
+    if (-not $reg) {
+      Get-ChildItem "${hive}:\Software\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ItemProperty $_.PSPath } | Format-Table PSChildName, DisplayName, InstallLocation -AutoSize | Out-String | Write-Host
+    }
+    Assert ($null -ne $reg) "no uninstall entry with DisplayName '$productName' in $hive"
     $props = Get-ItemProperty $reg
     Write-Host ($props | Format-List DisplayName, DisplayVersion, InstallLocation, UninstallString | Out-String)
     $dir = ([string]$props.InstallLocation).Trim('"')
@@ -84,7 +107,7 @@ function Test-Installer([string]$file, [string]$hive, [string]$root, [string]$st
   } finally {
     # Uninstall silently. `_?=` makes the NSIS uninstaller run in-process so -Wait works; it then
     # cannot delete itself, so the leftover folder is removed here.
-    $dir2 = (Get-ItemProperty $reg -ErrorAction SilentlyContinue).InstallLocation
+    $dir2 = if ($reg) { (Get-ItemProperty $reg -ErrorAction SilentlyContinue).InstallLocation } else { $null }
     if ($dir2) {
       $dir2 = $dir2.Trim('"')
       $un = Join-Path $dir2 'uninstall.exe'
@@ -96,7 +119,7 @@ function Test-Installer([string]$file, [string]$hive, [string]$root, [string]$st
     }
   }
   Assert (-not $script:uninstallFailed) 'uninstall failed'
-  Assert (-not (Test-Path $reg)) "uninstall key $reg still present after uninstall"
+  Assert ($null -eq (Find-UninstallKey $hive)) "the $productName uninstall entry is still present after uninstall"
   Assert (-not (Test-Path (Join-Path $dir 'prism-desktop.exe'))) 'prism-desktop.exe still present after uninstall'
   $left = Get-ChildItem -Path $startMenuRoot -Filter 'PRISM*.lnk' -Recurse -ErrorAction SilentlyContinue
   Assert ($null -eq $left) 'Start-menu shortcut still present after uninstall'
@@ -127,7 +150,10 @@ Case "CLI zip: extract, --help, init, scaffold list" {
 Case "Portable zip: extract, prism --help, launch ${seconds}s" {
   $d = Join-Path $work 'portable'
   Expand-Archive -Path (Artifact "prism-desktop-$version-$os-$arch-portable.zip") -DestinationPath $d
-  $dir = (Get-ChildItem $d -Directory | Select-Object -First 1).FullName
+  # The folder that holds prism-desktop.exe, whether the zip has a top-level folder or not.
+  $exe = Get-ChildItem $d -Recurse -Filter 'prism-desktop.exe' | Select-Object -First 1
+  Assert ($null -ne $exe) 'prism-desktop.exe missing from portable zip'
+  $dir = $exe.DirectoryName
   foreach ($f in 'prism-desktop.exe', 'prism.exe', 'README.txt') { Assert (Test-Path (Join-Path $dir $f)) "$f missing from portable zip" }
   Assert ((Run-Native (Join-Path $dir 'prism.exe') @('--help')) -match 'PRISM') 'prism.exe --help does not mention PRISM'
   Test-Launch (Join-Path $dir 'prism-desktop.exe')
