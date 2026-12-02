@@ -143,6 +143,10 @@ max_replans_per_subject = 3
 # The fix tickets of one acceptance round are a lineage of their own with this allowance (they do
 # not share the last milestone's).
 # max_replans_per_acceptance_round = 6
+# Each time the high-stakes reviewer sends findings on one milestone (or integration ticket) to the
+# planner is a review round with its own max_replans_per_subject allowance; after this many rounds
+# the next finding goes to a person with a card summarising all rounds (0 = no limit).
+# max_review_rounds_per_milestone = 5
 # Gate lint over the end-to-end test files: PRISM itself scans them at the merge gate and a match
 # fails the gate (the tests drive a fake of the app, not the real app). The scaffold's list is
 # added to this one. Globs default to the plan's `conventions.e2e_test_globs`, else the paths in

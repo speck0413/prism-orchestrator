@@ -571,3 +571,264 @@ fn a_planner_that_escalates_a_review_leaves_the_ticket_waiting_for_a_person() {
     assert!(after.reviews.is_empty() && after.needs_human.is_empty());
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review rounds: every round of findings gets its own planner pass; a reviewer that never
+// converges ends with a person after `[runner].max_review_rounds_per_milestone` rounds.
+// ---------------------------------------------------------------------------------------------
+
+struct RoundsRun {
+    repo: std::path::PathBuf,
+    state: RunState,
+    planner_subjects: Vec<String>,
+}
+
+/// The milestone reviewer finds a new problem on its first `failing_checks` checks. Each planner
+/// pass adds a fresh fix ticket (or replies with `planner_reply` when given, adding nothing).
+fn run_rounds(
+    tag: &str,
+    runner: &str,
+    failing_checks: usize,
+    planner_reply: Option<&'static str>,
+) -> RoundsRun {
+    let repo = workspace(
+        tag,
+        &Cfg {
+            extra: ROLE,
+            runner,
+            ..Cfg::default()
+        },
+        &[("C1", "component", &[])],
+    );
+    let checks = Arc::new(Mutex::new(0usize));
+    let checks_c = Arc::clone(&checks);
+    let claude = FakeHarness::new(
+        "claude",
+        Box::new(move |inv, _| {
+            if env_val(inv, "PRISM_MILESTONE_ID").is_empty() {
+                return advance("reviewed");
+            }
+            let mut n = checks_c.lock().unwrap();
+            *n += 1;
+            if *n <= failing_checks {
+                return Ok(plan_signal(
+                    Some("plan"),
+                    &format!("problem number {n}: stand-in {n} never wired\nmore detail"),
+                ));
+            }
+            advance("milestone ok")
+        }),
+    );
+    let subjects: Log = Arc::default();
+    let subjects_c = Arc::clone(&subjects);
+    let counter = Arc::new(Mutex::new(0usize));
+    let opencode = FakeHarness::new(
+        "opencode",
+        Box::new(move |inv, _| {
+            if env_val(inv, "PRISM_STATE_ID") == "planner" {
+                subjects_c
+                    .lock()
+                    .unwrap()
+                    .push(env_val(inv, "PRISM_PLANNER_SUBJECT"));
+            }
+            advance("ok")
+        }),
+    )
+    .with_stdout_prefix(Box::new(move |inv| {
+        if env_val(inv, "PRISM_STATE_ID") != "planner" {
+            return String::new();
+        }
+        if let Some(reply) = planner_reply {
+            return reply.to_string();
+        }
+        let mut n = counter.lock().unwrap();
+        *n += 1;
+        fenced(serde_json::json!({"rationale": "fix", "actions": [
+            {"action": "add_tickets", "milestone_id": "m1",
+             "tickets": [fix_ticket(&format!("FIX{n}"))]}
+        ]}))
+    }));
+    let registry = FakeRegistry::default().with(claude).with(opencode);
+    let state =
+        run_orchestrator_with_registry(&repo, &opts(1), &registry, &FakeCommands::all_pass())
+            .unwrap();
+    let planner_subjects = subjects.lock().unwrap().clone();
+    RoundsRun {
+        repo,
+        state,
+        planner_subjects,
+    }
+}
+
+#[test]
+fn four_successive_review_rounds_each_get_a_planner_pass() {
+    // One intervention per subject: without a fresh allowance per round, round 2 would already
+    // go to a person.
+    let run = run_rounds("hs-rounds-ok", "max_replans_per_subject = 1", 4, None);
+    assert_eq!(
+        run.state.status,
+        RunStatus::Completed,
+        "{:#?}",
+        run.state.events
+    );
+    assert_eq!(run.planner_subjects, vec!["review:milestone:m1"; 4]);
+    assert!(run.state.needs_human.is_empty());
+    assert_eq!(run.state.review_rounds["review:milestone:m1"].len(), 4);
+    assert!(dag_of(&run.repo).milestones[0].vision_e2e_passed);
+    let _ = std::fs::remove_dir_all(&run.repo);
+}
+
+#[test]
+fn round_six_goes_to_a_person_with_a_card_summarising_all_rounds() {
+    let run = run_rounds("hs-rounds-cap", "max_replans_per_subject = 1", 99, None);
+    assert_eq!(run.state.status, RunStatus::Blocked);
+    assert_eq!(
+        run.planner_subjects.len(),
+        5,
+        "five rounds reached the planner (the default cap)"
+    );
+    assert!(run.state.needs_human.contains_key("review:milestone:m1"));
+    let reason = &run.state.needs_human["review:milestone:m1"];
+    for n in 1..=5 {
+        assert!(
+            reason.contains(&format!("round {n}: 1 fix ticket(s) - problem number {n}")),
+            "{reason}"
+        );
+    }
+    assert!(
+        reason.contains("5 times") && reason.contains("problem number 6"),
+        "{reason}"
+    );
+    let card = read_board(&run.repo)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.subject == "review:milestone:m1" && e.body.contains("Left for a human"))
+        .expect("a card for the person");
+    assert!(card.body.contains("round 3:"), "{}", card.body);
+    assert!(
+        card.body.contains("prism milestone resolve m1 --note"),
+        "{}",
+        card.body
+    );
+    let _ = std::fs::remove_dir_all(&run.repo);
+}
+
+#[test]
+fn a_rejected_plan_within_one_round_still_counts_toward_that_rounds_cap() {
+    // The planner answers with nothing usable: both interventions of round 1 are spent on
+    // retries, then a person is asked, long before the round cap.
+    let run = run_rounds(
+        "hs-rounds-retry",
+        "max_replans_per_subject = 2",
+        99,
+        Some("I could not decide."),
+    );
+    assert_eq!(run.state.status, RunStatus::Blocked);
+    assert_eq!(run.planner_subjects, vec!["review:milestone:m1"; 2]);
+    assert_eq!(run.state.review_rounds["review:milestone:m1"].len(), 1);
+    assert!(run.state.needs_human.contains_key("review:milestone:m1"));
+    let _ = std::fs::remove_dir_all(&run.repo);
+}
+
+fn prism(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_prism"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn prism_milestone_resolve_answers_a_milestone_card_directly_and_through_a_live_runs_inbox() {
+    let run = run_rounds("hs-cli", "max_replans_per_subject = 1", 99, None);
+    let repo = run.repo.clone();
+    let root = repo.to_str().unwrap();
+    assert!(run.state.needs_human.contains_key("review:milestone:m1"));
+
+    // The ticket command points at the milestone command instead of "unknown ticket".
+    for subject in ["review:milestone:m1", "milestone:m1"] {
+        let out = prism(&[
+            "ticket",
+            "resolve",
+            subject,
+            "--note",
+            "x",
+            "--workspace",
+            root,
+        ]);
+        assert!(!out.status.success());
+        let text = String::from_utf8_lossy(&out.stderr).to_string()
+            + &String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("prism milestone resolve m1 --note"),
+            "{subject}: {text}"
+        );
+        assert!(!text.contains("unknown ticket"), "{text}");
+    }
+    // `prism status` names the command.
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_prism"))
+        .arg("status")
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&status.stdout).to_string()
+        + &String::from_utf8_lossy(&status.stderr);
+    assert!(
+        text.contains("Waiting for you: milestone m1")
+            && text.contains("prism milestone resolve m1"),
+        "{text}"
+    );
+
+    // A live run (this process holds the lock): the answer is queued in the inbox.
+    let lock = prism_core::RunLock::acquire(&repo).unwrap();
+    let out = prism(&[
+        "milestone",
+        "resolve",
+        "m1",
+        "--note",
+        "dropped the criterion",
+        "--workspace",
+        root,
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let inbox = std::fs::read_to_string(repo.join(".prism/state/inbox.jsonl")).unwrap();
+    assert!(
+        inbox.contains("\"resolve_milestone\"")
+            && inbox.contains("\"m1\"")
+            && inbox.contains("dropped the criterion"),
+        "{inbox}"
+    );
+    assert!(load_run_state(&repo)
+        .unwrap()
+        .unwrap()
+        .needs_human
+        .contains_key("review:milestone:m1"));
+    drop(lock);
+    std::fs::remove_file(repo.join(".prism/state/inbox.jsonl")).unwrap();
+
+    // No run: applied directly; the milestone is released and everything of its rounds is gone.
+    let out = prism(&[
+        "milestone",
+        "resolve",
+        "review:milestone:m1",
+        "--note",
+        "decided",
+        "--workspace",
+        root,
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after = load_run_state(&repo).unwrap().unwrap();
+    assert!(after.needs_human.is_empty() && after.reviews.is_empty());
+    assert!(after.review_rounds.is_empty());
+    // A missing note is refused.
+    let out = prism(&["milestone", "resolve", "m1", "--workspace", root]);
+    assert!(!out.status.success());
+    let _ = std::fs::remove_dir_all(&repo);
+}

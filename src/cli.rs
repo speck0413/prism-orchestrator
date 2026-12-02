@@ -54,6 +54,7 @@ Usage:
   prism ticket approve <ticket_id> [--note <text>] [--workspace <path>]
   prism ticket reject <ticket_id> --note <text> [--workspace <path>]
   prism ticket resolve <ticket_id> --note <text> [--state <state_id>] [--workspace <path>]
+  prism milestone resolve <milestone_id> --note <text> [--workspace <path>]
   prism plan generate --name <n> --user <text> --workflows <text> --constraints <text>
                       [--discovery <text>] [--workspace <path>] [--dry-run] [--resume] [--config <template>]
                       [--harness <h>] [--planning-model <m>] [--execution-model <m>]
@@ -206,6 +207,11 @@ where
         ["ticket", "approve", rest @ ..] => cmd_ticket_gate(rest, cwd, true),
         ["ticket", "reject", rest @ ..] => cmd_ticket_gate(rest, cwd, false),
         ["ticket", "resolve", rest @ ..] => cmd_ticket_resolve(rest, cwd),
+        ["milestone", "resolve", rest @ ..] => cmd_milestone_resolve(rest, cwd),
+        ["milestone", ..] => Err(CliError::Usage(
+            "unknown `milestone` subcommand; expected `prism milestone resolve <milestone_id> --note <text> [--workspace <path>]`"
+                .into(),
+        )),
         ["plan", "generate", rest @ ..] => cmd_plan_generate(rest, cwd),
         ["import", rest @ ..] => cmd_import(rest, cwd),
         ["plan", ..] => Err(CliError::Usage(
@@ -387,6 +393,23 @@ fn write_acceptance_lines(out: &mut String, state: &crate::runner::RunState) {
             out,
             "    Waiting for you: `prism acceptance approve <issue_id ...|all>` (report: {})",
             acceptance.report.as_deref().unwrap_or("-")
+        );
+    }
+}
+
+/// One line per milestone that waits for a person, naming the command that answers it.
+fn write_milestone_wait_lines(out: &mut String, state: &crate::runner::RunState) {
+    let mut milestones: Vec<&str> = state
+        .needs_human
+        .keys()
+        .filter_map(|k| milestone_of_subject(k))
+        .collect();
+    milestones.sort_unstable();
+    milestones.dedup();
+    for id in milestones {
+        let _ = writeln!(
+            out,
+            "  Waiting for you: milestone {id}. Answer with `prism milestone resolve {id} --note \"<what you did or decided>\"` (not `prism ticket resolve`)."
         );
     }
 }
@@ -610,6 +633,7 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     if let Ok(Some(run_state)) = load_run_state(workspace_root) {
         write_usage_wait_lines(&mut out, &run_state);
         write_environment_lines(&mut out, &run_state);
+        write_milestone_wait_lines(&mut out, &run_state);
         write_acceptance_lines(&mut out, &run_state);
         let mut approvals: Vec<&str> = run_state
             .tickets
@@ -1310,6 +1334,7 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             request.tickets.first().map(String::as_str).unwrap_or("<ticket_id>")
         );
     }
+    write_milestone_wait_lines(&mut out, &state);
     if !awaiting.is_empty() {
         let _ = writeln!(
             out,
@@ -1538,6 +1563,17 @@ fn cmd_ticket_resolve(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         }
     }
     let parsed = parse_ticket_args("resolve", &rest)?;
+    if let Some(milestone_id) = milestone_of_subject(parsed.ticket_id) {
+        return Err(CliError::RunControl(crate::prompts::phrase(
+            &board_workspace_root(cwd, parsed.workspace),
+            "board/records",
+            "milestone_ticket_resolve_hint",
+            &[
+                ("subject", parsed.ticket_id.to_string()),
+                ("milestone_id", milestone_id.to_string()),
+            ],
+        )));
+    }
     if parsed.summary.is_some() || parsed.model.is_some() || parsed.human {
         return Err(CliError::Usage(
             "`prism ticket resolve` takes only <ticket_id>, `--note <text>`, `--state <state_id>` and `--workspace <path>`"
@@ -1563,6 +1599,81 @@ fn cmd_ticket_resolve(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         format!(
             "{} is unblocked and queued again. `prism resume` continues the run.\n",
             parsed.ticket_id
+        )
+    })
+}
+
+/// The milestone ID of a `milestone:<id>` or `review:milestone:<id>` subject.
+fn milestone_of_subject(subject: &str) -> Option<&str> {
+    subject
+        .strip_prefix("review:")
+        .unwrap_or(subject)
+        .strip_prefix("milestone:")
+        .filter(|id| !id.is_empty())
+}
+
+/// `prism milestone resolve <milestone_id> --note <text> [--workspace <path>]`: answer a milestone
+/// that waits for a person (the planner gave up on it, its end-to-end agent reported blocked, or
+/// its high-stakes review never converged). Its end-to-end check runs again.
+fn cmd_milestone_resolve(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let mut id: Option<&str> = None;
+    let mut note: Option<&str> = None;
+    let mut workspace: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            flag @ ("--note" | "--workspace") => {
+                let Some(&value) = args.get(i + 1) else {
+                    return Err(CliError::Usage(format!(
+                        "missing value for `{flag}` in `prism milestone resolve`"
+                    )));
+                };
+                if flag == "--note" {
+                    note = Some(value);
+                } else {
+                    workspace = Some(value);
+                }
+                i += 2;
+            }
+            flag if flag.starts_with("--") => {
+                return Err(CliError::Usage(format!(
+                    "unexpected flag '{flag}' for `prism milestone resolve`"
+                )));
+            }
+            arg => {
+                if id.is_some() {
+                    return Err(CliError::Usage(format!(
+                        "unexpected argument '{arg}' for `prism milestone resolve`; quote the text"
+                    )));
+                }
+                id = Some(arg);
+                i += 1;
+            }
+        }
+    }
+    let id = id.ok_or_else(|| {
+        CliError::Usage("missing <milestone_id> for `prism milestone resolve`".into())
+    })?;
+    let id = milestone_of_subject(id)
+        .or_else(|| id.strip_prefix("milestone:"))
+        .unwrap_or(id);
+    let note = note.map(str::trim).unwrap_or_default();
+    if note.is_empty() {
+        return Err(CliError::Usage(
+            "missing `--note <text>` for `prism milestone resolve <milestone_id> --note <text>`: say what you changed or decided"
+                .into(),
+        ));
+    }
+    let workspace_root = board_workspace_root(cwd, workspace);
+    let run_active = crate::runner::active_run_pid(&workspace_root).is_some();
+    crate::runner::resolve_milestone_block(&workspace_root, id, note)?;
+    Ok(if run_active {
+        format!(
+            "Resolution for milestone {id} sent to the active run; it checks the milestone again at its next wave.\n"
+        )
+    } else {
+        format!(
+            "Milestone {id} is resolved; its end-to-end check runs again. `prism resume` continues the run.\n"
         )
     })
 }

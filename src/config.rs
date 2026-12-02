@@ -527,6 +527,11 @@ pub struct RunnerConfig {
     /// human. 0 disables the planner pass.
     #[serde(default = "default_max_replans_per_subject")]
     pub max_replans_per_subject: u32,
+    /// Times the high-stakes reviewer's findings on one milestone (or integration ticket) go to
+    /// the planner, each a new round with its own `max_replans_per_subject` allowance, before the
+    /// next finding goes to a person with a card summarising all rounds. 0 disables the limit.
+    #[serde(default = "default_max_review_rounds_per_milestone")]
+    pub max_review_rounds_per_milestone: u32,
     /// Planner interventions a ticket created by a planner `split` or `add_tickets` starts with
     /// (at least 1, at most `max_replans_per_subject`): a replacement of a ticket that used up
     /// its own allowance still gets room to be helped.
@@ -681,6 +686,7 @@ impl Default for RunnerConfig {
             thread_budget_chars: DEFAULT_THREAD_BUDGET_CHARS,
             max_qa_rounds: DEFAULT_MAX_QA_ROUNDS,
             max_replans_per_subject: crate::runner::MAX_REPLANS_PER_SUBJECT,
+            max_review_rounds_per_milestone: default_max_review_rounds_per_milestone(),
             max_replans_after_split: default_max_replans_after_split(),
             max_replans_per_lineage: default_max_replans_per_lineage(),
             max_replans_per_acceptance_round: default_max_replans_per_lineage(),
@@ -725,6 +731,10 @@ fn default_max_qa_rounds() -> u32 {
 
 fn default_max_replans_per_subject() -> u32 {
     crate::runner::MAX_REPLANS_PER_SUBJECT
+}
+
+fn default_max_review_rounds_per_milestone() -> u32 {
+    5
 }
 
 fn default_max_replans_after_split() -> u32 {

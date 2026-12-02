@@ -53,7 +53,7 @@ pub use acceptance::{
 };
 pub use base::{base_subject, BaseBroken};
 pub use human::{HumanHint, HumanOption, HumanRequest};
-pub use review::{review_subject, ReviewHold};
+pub use review::{review_subject, ReviewHold, ReviewRound};
 
 /// Relative path under the workspace root for crash-recoverable orchestrator run state.
 pub const RUN_STATE_REL_PATH: &str = ".prism/state/run-state.json";
@@ -504,6 +504,11 @@ pub struct RunState {
     /// [`ReviewHold`]).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub reviews: std::collections::BTreeMap<String, ReviewHold>,
+    /// The rounds of findings the high-stakes reviewer sent to the planner, by planner subject
+    /// (see [`ReviewRound`]); bounded by `[runner].max_review_rounds_per_milestone`. Cleared when
+    /// a person resolves the subject.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub review_rounds: std::collections::BTreeMap<String, Vec<ReviewRound>>,
     /// The release-acceptance stage after the final milestone (see [`AcceptanceState`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acceptance: Option<AcceptanceState>,
@@ -1582,6 +1587,7 @@ pub fn init_run_state_from_workspace(
         human_requests: std::collections::BTreeMap::new(),
         human_hints: std::collections::BTreeMap::new(),
         reviews: std::collections::BTreeMap::new(),
+        review_rounds: std::collections::BTreeMap::new(),
         acceptance: None,
         missing_prerequisites: Vec::new(),
         dispatching: HashSet::new(),
@@ -2086,6 +2092,7 @@ pub(crate) fn resolve_escalation_in_memory(
     state.planner_rejected_plan.remove(&review_key);
     state.replan_attempts.remove(&review_key);
     state.restricted_passes.remove(&review_key);
+    state.review_rounds.remove(&review_key);
     state.updated_at_epoch_secs = now_epoch_secs();
     if state.status == RunStatus::Blocked {
         state.status = RunStatus::Paused;
@@ -2192,6 +2199,7 @@ fn apply_milestone_resolution(
     state.planner_rejected_plan.remove(&review_key);
     state.replan_attempts.remove(&review_key);
     state.restricted_passes.remove(&review_key);
+    state.review_rounds.remove(&review_key);
     forget_lineage(state, &subject);
     if state.status == RunStatus::Blocked {
         state.status = RunStatus::Paused;
@@ -4927,6 +4935,27 @@ fn hand_screened_escalation_on(
 }
 
 /// Leave `subject` for a human: the planner never touches it again until a human resolves it.
+/// For a milestone subject (the milestone itself or its review), the line telling a person how
+/// to answer from the command line; empty for every other subject.
+fn milestone_answer_hint(workspace_root: &Path, subject: &PlanSubject) -> String {
+    let id = match subject {
+        PlanSubject::Milestone(id) => id.as_str(),
+        PlanSubject::Review(s) => match s.strip_prefix("milestone:") {
+            Some(id) => id,
+            None => return String::new(),
+        },
+        _ => return String::new(),
+    };
+    format!(
+        "\n{}",
+        rec(
+            workspace_root,
+            "milestone_answer_hint",
+            &[("milestone_id", id.to_string())]
+        )
+    )
+}
+
 fn mark_needs_human(
     workspace_root: &Path,
     rs: &mut RunState,
@@ -4975,7 +5004,7 @@ fn mark_needs_human(
                 workspace_root,
                 "left_for_human",
                 &[("reason", reason.to_string())],
-            ),
+            ) + &milestone_answer_hint(workspace_root, subject),
         )
         .meta("outcome", "needs_human"),
     );
@@ -5243,6 +5272,39 @@ fn run_planner_pass(
             // An environment problem or a decision gets ONE pass, never the full allowance. It is
             // counted on its own: `replan_attempts` may already hold what a ticket created by a
             // planner split started with, which must not eat the one pass.
+            if let PlanSubject::Review(_) = &subject {
+                let max_rounds = config.runner_config().max_review_rounds_per_milestone;
+                let rounds = rs.review_rounds.get(&key).cloned().unwrap_or_default();
+                if max_rounds > 0 && rounds.len() as u32 > max_rounds {
+                    let latest = rs
+                        .reviews
+                        .get(&key)
+                        .map(|h| h.findings.clone())
+                        .unwrap_or_default();
+                    mark_needs_human(
+                        workspace_root,
+                        rs,
+                        &subject,
+                        ORCHESTRATOR_ROLE,
+                        &rec(
+                            workspace_root,
+                            "needs_human_review_rounds",
+                            &[
+                                ("max_rounds", max_rounds.to_string()),
+                                ("rounds", (rounds.len() as u32 - 1).to_string()),
+                                (
+                                    "summary",
+                                    review::rounds_summary(&rounds[..rounds.len() - 1]),
+                                ),
+                                ("findings", latest),
+                            ],
+                        ),
+                    )?;
+                    rs.updated_at_epoch_secs = now_epoch_secs();
+                    save_run_state(workspace_root, rs)?;
+                    continue;
+                }
+            }
             let restricted = subject.is_restricted(rs);
             let max_attempts = configured_attempts;
             let used = rs.replan_attempts.get(&key).copied().unwrap_or(0);

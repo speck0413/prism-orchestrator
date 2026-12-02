@@ -23,6 +23,9 @@ reason_worker_panic: PRISM worker for {{ticket_id}} panicked: {{panic_message}}.
 needs_human_blocked_again: it is blocked again after the autonomous planner used all {{max_attempts}} interventions allowed for it
 needs_human_planner_exhausted: the autonomous planner used all {{max_attempts}} interventions without resolving it (last error: {{error}})
 needs_human_lineage_exhausted: the autonomous planner used all {{max_attempts}} interventions allowed for {{root}} and the tickets split from it
+needs_human_review_rounds: the high-stakes reviewer's findings already went to the planner {{rounds}} times (at most {{max_rounds}} allowed, [runner].max_review_rounds_per_milestone) and it found another problem, so a person decides.\nRounds so far:\n{{summary}}\nLatest finding:\n{{findings}}
+milestone_answer_hint: To answer: `prism milestone resolve {{milestone_id}} --note "<what you did or decided>"`, or press Resolve on the milestone in the app.
+milestone_ticket_resolve_hint: {{subject}} is a milestone, not a ticket. Answer it with `prism milestone resolve {{milestone_id}} --note "<what you did or decided>"` (add `--workspace <path>` outside the workspace).
 needs_human_milestone_blocked: the milestone end-to-end agent reported blocked: {{reason}}
 planner_checkout_failed: PRISM could not prepare the planner's checkout: {{err}}
 planner_harness_not_started: PRISM could not start the planner's harness '{{harness}}': {{err}}

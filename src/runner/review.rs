@@ -39,6 +39,47 @@ pub struct ReviewHold {
     pub since_epoch_secs: u64,
 }
 
+/// One time the reviewer's findings on a subject went to the planner (a review round).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRound {
+    /// The first line of the findings, shortened.
+    pub title: String,
+    /// Tickets the planner created for the round (filled in once it acted).
+    #[serde(default)]
+    pub fix_tickets: Vec<String>,
+}
+
+/// The summary of all rounds of `rounds` for the card of a person: one line per round with the
+/// number of fix tickets and the title.
+pub(super) fn rounds_summary(rounds: &[ReviewRound]) -> String {
+    rounds
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            format!(
+                "round {}: {} fix ticket(s) - {}",
+                i + 1,
+                r.fix_tickets.len(),
+                r.title
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn round_title(findings: &str) -> String {
+    let line = findings
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("(no findings text)");
+    let mut title: String = line.chars().take(120).collect();
+    if line.chars().count() > 120 {
+        title.push_str("...");
+    }
+    title
+}
+
 impl ReviewHold {
     pub fn is_milestone(&self) -> bool {
         self.subject.starts_with("milestone:")
@@ -61,8 +102,10 @@ pub(super) fn milestone_is_held(rs: &RunState, milestone_id: &str) -> bool {
         .contains_key(&review_subject(&milestone_subject(milestone_id)))
 }
 
-/// Insert (or reopen) the hold of `subject`. A reopened hold keeps its planner attempts, so the
-/// loop review -> plan -> review is bounded by `[runner].max_replans_per_subject`.
+/// Insert (or reopen) the hold of `subject`. Every call is a new review round: the planner's
+/// allowance for the subject (`[runner].max_replans_per_subject`, bounding the retries of a
+/// rejected plan within ONE round) starts again, and the loop review -> plan -> review is bounded
+/// by `[runner].max_review_rounds_per_milestone` instead.
 fn open_hold(rs: &mut RunState, subject: &str, findings: &str, reviewer: &str) -> bool {
     let key = review_subject(subject);
     let first = !rs.reviews.contains_key(&key);
@@ -78,6 +121,14 @@ fn open_hold(rs: &mut RunState, subject: &str, findings: &str, reviewer: &str) -
         },
     );
     rs.planner_feedback.remove(&key);
+    rs.planner_rejected_plan.remove(&key);
+    rs.replan_attempts.remove(&key);
+    rs.restricted_passes.remove(&key);
+    rs.lineage_interventions.remove(&key);
+    rs.review_rounds.entry(key).or_default().push(ReviewRound {
+        title: round_title(findings),
+        fix_tickets: Vec::new(),
+    });
     first
 }
 
@@ -193,6 +244,9 @@ pub(super) fn hold_milestone_for_review(
 /// verified); a ticket hold ends when the ticket's dependencies are verified (see
 /// [`release_reviews`]).
 pub(super) fn mark_handled(rs: &mut RunState, key: &str, fix_tickets: Vec<String>) {
+    if let Some(round) = rs.review_rounds.get_mut(key).and_then(|r| r.last_mut()) {
+        round.fix_tickets = fix_tickets.clone();
+    }
     let milestone = rs.reviews.get(key).is_some_and(|h| h.is_milestone());
     if milestone {
         rs.reviews.remove(key);
