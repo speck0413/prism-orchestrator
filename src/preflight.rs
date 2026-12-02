@@ -305,6 +305,12 @@ pub fn rewrite_text(text: &str, path: &str) -> (String, Vec<(String, String)>) {
     let mut last = 0;
     let mut i = 0;
     while i < bytes.len() {
+        // Step over the inside of multi-byte characters: `python`/`pip` are ASCII, so a match can
+        // only start on a character boundary, and slicing anywhere else would panic.
+        if !text.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
         let program = ["python", "pip"]
             .into_iter()
             .find(|p| text[i..].starts_with(p));
@@ -690,6 +696,12 @@ mod tests {
         assert_eq!(
             t("written in Python with the pipeline; see python.org, python-dev, mypython -m x"),
             "written in Python with the pipeline; see python.org, python-dev, mypython -m x"
+        );
+        // Multi-byte text (from a real plan: `héllo wörld`) must not panic, and commands after it
+        // are still rewritten.
+        assert_eq!(
+            t("Counting `héllo wörld` gives 2 words; run `python -m unittest` — naïve café ✓"),
+            "Counting `héllo wörld` gives 2 words; run `python3 -m unittest` — naïve café ✓"
         );
         // Once rewritten, a second pass changes nothing.
         let once = t("`python -m todo`");
