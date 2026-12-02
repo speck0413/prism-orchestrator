@@ -207,6 +207,7 @@ fn a_timeout_is_reported_to_the_agent_and_the_planner_as_a_timeout_not_a_failure
     let repo = init_workspace(
         "ct-report",
         &Cfg {
+            runner: "dedupe_gate_commands = false",
             states: &states,
             ..Cfg::default()
         },

@@ -541,6 +541,7 @@ fn board_1_runner_records_attempts_reviews_gates_notes_and_handoff_without_agent
     let repo = init_workspace(
         "board-auto",
         &Cfg {
+            runner: "dedupe_gate_commands = false",
             implementation: &states,
             ..Cfg::default()
         },

@@ -227,6 +227,141 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// One environment-variable read in release-build sources that no `cfg` gates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvReadFinding {
+    pub file: String,
+    pub line: usize,
+    pub var: String,
+}
+
+/// Variables every program reads legitimately; never reported.
+const COMMON_ENV_VARS: &[&str] = &[
+    "HOME",
+    "PATH",
+    "USER",
+    "USERNAME",
+    "LANG",
+    "SHELL",
+    "TERM",
+    "DISPLAY",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+    "PROGRAMFILES",
+    "RUST_LOG",
+    "RUST_BACKTRACE",
+    "NO_COLOR",
+    "WAYLAND_DISPLAY",
+    "OUT_DIR",
+];
+
+const COMMON_ENV_PREFIXES: &[&str] = &["XDG_", "CARGO_", "LC_", "GDK_", "WEBKIT_", "GTK_", "QT_"];
+
+fn cfg_gates_to_non_release(line: &str) -> bool {
+    let l = line.trim();
+    (l.starts_with("#[cfg(") || l.starts_with("#![cfg(") || l.starts_with("#[cfg_attr("))
+        && (l.contains("test") || l.contains("debug_assertions") || l.contains("feature"))
+}
+
+/// Environment variables read by the Rust sources of a release build (`src/**`,
+/// `src-tauri/src/**`, other `**/src/**` crates) without a `cfg` that keeps the read out of
+/// release builds: a test-only override (`APP_OPEN_PATH`) that ships in the product.
+///
+/// Deliberately conservative and textual: only `env::var("LITERAL")`, `env::var_os("LITERAL")`,
+/// `env!("LITERAL")` and `option_env!("LITERAL")` are seen (a computed name is not); `build.rs`,
+/// `tests/`, `benches/`, `examples/` and test-named files are skipped; the rest of a file after
+/// `#[cfg(test)]` is skipped; a read counts as gated when `cfg!(...)`/`#[cfg(...)]` naming `test`,
+/// `debug_assertions` or a feature appears on the same line or within the 8 lines before it (so
+/// a gate further up, e.g. on an enclosing module, is not seen and the read is reported);
+/// common system variables are not reported. A hit is a prompt to look, not proof.
+pub fn scan_release_env_reads(root: &Path) -> Vec<EnvReadFinding> {
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    let mut out = Vec::new();
+    for rel in files {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let name = parts.last().copied().unwrap_or("");
+        if !rel.ends_with(".rs")
+            || !parts.contains(&"src")
+            || name == "build.rs"
+            || name == "tests.rs"
+            || name.ends_with("_test.rs")
+            || name.ends_with("_tests.rs")
+            || parts
+                .iter()
+                .any(|p| matches!(*p, "tests" | "benches" | "examples" | "target"))
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(root.join(&rel)) else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#![cfg(") && cfg_gates_to_non_release(trimmed) {
+                break;
+            }
+            if trimmed == "#[cfg(test)]" {
+                break;
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let vars: Vec<String> = env_literal_reads(line)
+                .into_iter()
+                .filter(|var| {
+                    !COMMON_ENV_VARS.contains(&var.as_str())
+                        && !COMMON_ENV_PREFIXES.iter().any(|p| var.starts_with(p))
+                })
+                .collect();
+            if vars.is_empty() {
+                continue;
+            }
+            let gated = (line.contains("cfg!(")
+                && (line.contains("test") || line.contains("debug_assertions")))
+                || lines[index.saturating_sub(8)..index].iter().any(|l| {
+                    cfg_gates_to_non_release(l) || {
+                        let l = l.trim();
+                        l.contains("cfg!(")
+                            && (l.contains("test") || l.contains("debug_assertions"))
+                    }
+                });
+            if !gated {
+                for var in vars {
+                    out.push(EnvReadFinding {
+                        file: rel.clone(),
+                        line: index + 1,
+                        var,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The literal variable names of the env reads on `line`.
+fn env_literal_reads(line: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for needle in ["env::var(", "env::var_os(", "env!("] {
+        for (at, _) in line.match_indices(needle) {
+            // `option_env!(` is found through `env!(` too.
+            let rest = line[at + needle.len()..].trim_start();
+            if let Some(rest) = rest.strip_prefix('"') {
+                if let Some(end) = rest.find('"').filter(|e| *e > 0) {
+                    names.push(rest[..end].to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
 /// One forbidden pattern found in an end-to-end test file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LintFinding {
@@ -1089,6 +1224,61 @@ mod tests {
         );
         assert!(test_location_names_e2e(REAL_LOCATION));
         assert!(!test_location_names_e2e("tests/e2e, src/tests"));
+    }
+
+    #[test]
+    fn ungated_env_reads_in_release_sources_are_found_and_gated_ones_are_not() {
+        let root = std::env::temp_dir().join(format!("prism-hooks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write(
+            &root,
+            "src-tauri/src/main.rs",
+            r#"use std::env;
+fn open() -> Option<String> {
+    let home = std::env::var("HOME").ok();
+    std::env::var("APP_OPEN_PATH").ok()
+}
+#[cfg(any(test, debug_assertions, feature = "e2e"))]
+fn hook() -> Option<String> {
+    std::env::var("APP_EXTRACT_OUTPUT").ok()
+}
+fn inline() -> bool {
+    if cfg!(debug_assertions) { std::env::var_os("APP_INLINE").is_some() } else { false }
+}
+// std::env::var("APP_COMMENTED")
+#[cfg(test)]
+mod tests {
+    fn t() { std::env::var("APP_IN_TESTS").ok(); }
+}
+"#,
+        );
+        write(
+            &root,
+            "src-tauri/build.rs",
+            "fn main() { std::env::var(\"BUILD_ONLY\").ok(); }\n",
+        );
+        write(
+            &root,
+            "src-tauri/tests/e2e.rs",
+            "fn t() { std::env::var(\"IN_TESTS_DIR\").ok(); }\n",
+        );
+        write(&root, "src/lib.rs", "fn x() { let _ = env!(\"CARGO_PKG_NAME\"); let _ = option_env!(\"APP_BUILD_FLAG\"); }\n");
+        let found: Vec<(String, usize, String)> = scan_release_env_reads(&root)
+            .into_iter()
+            .map(|f| (f.file, f.line, f.var))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("src/lib.rs".to_string(), 1, "APP_BUILD_FLAG".to_string()),
+                (
+                    "src-tauri/src/main.rs".to_string(),
+                    4,
+                    "APP_OPEN_PATH".to_string()
+                ),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn write(root: &Path, rel: &str, text: &str) {

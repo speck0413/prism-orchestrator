@@ -536,6 +536,10 @@ pub struct RunnerConfig {
     /// endless re-splitting ends with a human. Reset when a human resolves a member.
     #[serde(default = "default_max_replans_per_lineage")]
     pub max_replans_per_lineage: u32,
+    /// Planner interventions in total for the fix tickets of ONE acceptance round and
+    /// everything split from them (their own lineage, apart from the last milestone's).
+    #[serde(default = "default_max_replans_per_lineage")]
+    pub max_replans_per_acceptance_round: u32,
     /// When set, passed to Claude Code as `--max-budget-usd` for every dispatch. A dispatch stopped
     /// by the budget escalates with kind `budget_exceeded` (planner-resolvable, like the step cap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -610,6 +614,32 @@ pub struct RunnerConfig {
     /// ticket (build output belongs in the worktree, not in scratch). 0 disables. Default 2 GiB.
     #[serde(default = "default_scratch_warn_bytes")]
     pub scratch_warn_bytes: u64,
+    /// Heavy commands (end-to-end suites, release builds, base checks) allowed to run at once,
+    /// apart from `max_parallel` agents; the rest wait for a slot. 0 = no limit. Default 2.
+    #[serde(default = "default_max_parallel_heavy")]
+    pub max_parallel_heavy: usize,
+    /// Which commands are heavy: substrings of the command line, or globs with `*` / `?`. Empty =
+    /// the defaults (`cargo test`, `--release`, `test:e2e`, `e2e`, `playwright`, `tauri build`). A
+    /// command entry `{ command = "...", heavy = true }` is heavy whatever this says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heavy_commands: Vec<String>,
+    /// A heavy command that is both a QA required command and a merge-gate command runs once, at
+    /// the merge gate (the QA step records it as deferred); a failure there goes back to the
+    /// implementer with the output. Default true.
+    #[serde(default = "default_true")]
+    pub dedupe_gate_commands: bool,
+    /// Longest wait (seconds) for a quiet moment (nothing else heavy running) before a failure
+    /// that looks like a timeout is re-checked on the integration branch. Default 900.
+    #[serde(default = "default_quiet_wait_secs")]
+    pub quiet_wait_secs: u64,
+}
+
+fn default_max_parallel_heavy() -> usize {
+    crate::heavy::DEFAULT_MAX_PARALLEL_HEAVY
+}
+
+fn default_quiet_wait_secs() -> u64 {
+    crate::heavy::DEFAULT_QUIET_WAIT_SECS
 }
 
 fn default_scratch_keep_bytes() -> u64 {
@@ -653,6 +683,7 @@ impl Default for RunnerConfig {
             max_replans_per_subject: crate::runner::MAX_REPLANS_PER_SUBJECT,
             max_replans_after_split: default_max_replans_after_split(),
             max_replans_per_lineage: default_max_replans_per_lineage(),
+            max_replans_per_acceptance_round: default_max_replans_per_lineage(),
             max_budget_usd_per_dispatch: None,
             max_run_usd: None,
             session_reuse: SessionReuse::Resume,
@@ -668,6 +699,10 @@ impl Default for RunnerConfig {
             app_smoke: None,
             scratch_keep_bytes: default_scratch_keep_bytes(),
             scratch_warn_bytes: default_scratch_warn_bytes(),
+            max_parallel_heavy: default_max_parallel_heavy(),
+            heavy_commands: Vec::new(),
+            dedupe_gate_commands: true,
+            quiet_wait_secs: default_quiet_wait_secs(),
         }
     }
 }

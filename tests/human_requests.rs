@@ -588,6 +588,119 @@ fn a_planner_that_hands_a_decision_over_supplies_the_options_of_the_card() {
     let _ = fs::remove_dir_all(&run.repo);
 }
 
+/// T112's shape: the ticket first escalated for scope (the planner resumed it, one intervention
+/// spent), then asks for a decision. The decision still gets its own planner pass, and the card
+/// carries what the planner supplied. The first escalation also says "on this machine", which
+/// must not turn an explicit escalate_to_planning into an environment blocker (T118).
+#[test]
+fn a_decision_after_an_earlier_planner_intervention_still_gets_its_pass_and_a_card_with_options() {
+    let repo = init_workspace(
+        "hr-decision-after-scope",
+        &Cfg {
+            runner: "max_human_wait_secs = 0\nmax_replans_per_subject = 3",
+            ..Cfg::default()
+        },
+        "implement",
+        &[("A", &[])],
+        Some("m1"),
+    );
+    let a_calls = Arc::new(AtomicUsize::new(0));
+    let planner_calls = Arc::new(AtomicUsize::new(0));
+    let (a_c, p_c) = (Arc::clone(&a_calls), Arc::clone(&planner_calls));
+    let p_c2 = Arc::clone(&planner_calls);
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(move |inv, _| {
+            if env_val(inv, "PRISM_STATE_ID") == "planner" {
+                p_c.fetch_add(1, Ordering::SeqCst);
+                return advance("planned");
+            }
+            if a_c.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok(AgentSignal::EscalateToPlanning {
+                    target_planning_state: "spec_prd".into(),
+                    reason: "scope: the fix needs lib.rs registration, which is not testable on this machine alone".into(),
+                    notes: None,
+                });
+            }
+            Ok(AgentSignal::Blocked {
+                reason: "Which library renders the pages?".into(),
+                notes: None,
+                kind: Some("decision".into()),
+            })
+        }),
+    )
+    .with_stdout_prefix(Box::new(move |inv| {
+        if env_val(inv, "PRISM_STATE_ID") != "planner" {
+            return String::new();
+        }
+        let plan = if p_c2.load(Ordering::SeqCst) <= 1 {
+            serde_json::json!({"rationale": "widen it", "actions": [
+                {"action": "resume", "ticket_id": "A", "note": "You may touch lib.rs"}]})
+        } else {
+            serde_json::json!({"rationale": "a person must choose", "actions": [
+                {"action": "escalate_human", "reason": "licence choice",
+                 "options": [{"label": "pdfium-render", "detail": "BSD"}, {"label": "mupdf", "detail": "AGPL"}],
+                 "recommended": 2}]})
+        };
+        fenced(plan)
+    }));
+    let done = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    assert_eq!(
+        planner_calls.load(Ordering::SeqCst),
+        2,
+        "the scope escalation and the decision each got a planner pass"
+    );
+    assert_eq!(done.tickets["A"].status, TicketStatus::AwaitingHuman);
+    let cards = cards(&repo);
+    assert_eq!(cards.len(), 1, "{cards:#?}");
+    let card = &cards[0].body;
+    assert!(card.contains("Needs you — decision"), "{card}");
+    assert!(card.contains("1. pdfium-render — BSD"), "{card}");
+    assert!(card.contains("2. mupdf — AGPL (recommended)"), "{card}");
+    assert!(!card.contains("used all"), "{card}");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_decision_card_without_any_options_says_so_instead_of_inventing_a_recommendation() {
+    let run = decision_run_blocked_text(
+        "hr-decision-no-options",
+        "Which approach should the export take?",
+    );
+    let cards = cards(&run);
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0].body;
+    assert!(card.contains("No options were given"), "{card}");
+    assert!(!card.contains("(recommended)"), "{card}");
+    let _ = fs::remove_dir_all(&run);
+}
+
+/// The planner is off; ticket A asks a decision with `text` and no numbered options.
+fn decision_run_blocked_text(tag: &str, text: &'static str) -> std::path::PathBuf {
+    let repo = init_workspace(
+        tag,
+        &Cfg {
+            runner: "max_human_wait_secs = 0\nmax_replans_per_subject = 0",
+            ..Cfg::default()
+        },
+        "implement",
+        &[("A", &[])],
+        Some("m1"),
+    );
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(move |_, _| {
+            Ok(AgentSignal::Blocked {
+                reason: text.into(),
+                notes: None,
+                kind: Some("decision".into()),
+            })
+        }),
+    );
+    run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    repo
+}
+
 #[test]
 fn with_the_planner_switched_off_a_decision_goes_to_a_person_without_a_pass() {
     let run = decision_run("hr-decision-off", None, "max_replans_per_subject = 0");

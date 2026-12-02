@@ -120,7 +120,7 @@ human_request_not_reproduced: it passed on the clean checkout in this run, so th
 human_option_environment_1: Fix the machine or the project setup so that `{{command}}` passes on a clean checkout (install or provision what is missing, raise the limit), then resolve.
 human_option_environment_2: Add a setup script to the repository, list it in `setup_commands` of `.prism/tickets-dag.json`, then resolve.
 human_option_environment_3: Change the gate in `prism.config.toml` (for example run it with fewer workers or leave out the test that needs the missing piece), then resolve.
-human_option_decision_1: Answer in the note which option to take; the ticket then continues with it.
+human_option_decision_1: No options were given (the agent named none and the planner could not supply any): write your decision in the note; the ticket then continues with it.
 human_request_joined: {{ticket}} joined the open request {{subject}} (same cause).
 human_request_resolved: Human answered {{subject}}: {{note}}. Released: {{tickets}}.
 human_request_event: {{subject}} needs a human: {{title}} (affects {{tickets}}).
@@ -129,5 +129,6 @@ needs_human_setup_did_not_help: the setup commands the planner added did not mak
 needs_human_planner_off: the autonomous planner is switched off, so this goes to a person at once
 spend_cap_reached: The run is paused: it has spent ${{spent}} and `[runner] max_run_usd` is ${{cap}}. Nothing new was started once the cap was reached, and the work already running finished. Still pending: {{pending}}. To continue, a person raises the cap (the Raise button, `prism budget raise`, or `prism budget set <usd>`; -1 = unlimited) and runs `prism resume`; an agent cannot change it.
 setup_fixed_retry: {{ticket}}: `{{command}}` failed in a worktree prepared before the planner added setup commands, so the failure says nothing about the ticket or the branch. It runs again in a fresh setup and is not counted against the ticket.
+quiet_timeout_retry: {{ticket}}: `{{command}}` failed with a timeout, but it passes on the integration branch when nothing else runs: the machine was loaded. It runs once more at a quiet moment, with no failure counted; only a repeat counts.
 host_fault_retry: {{ticket}}: `{{command}}` failed with `{{marker}}`, a fault of this machine that did not show on a clean checkout. It runs once more as it is; only a repeat is acted on.
 plan_approved: Plan approved by {{who}} at {{time}}: {{slices}} slice(s), {{checks}} check(s) and {{decisions}} edge-case decision(s) in the specification, {{by_person}} of them confirmed by a person.

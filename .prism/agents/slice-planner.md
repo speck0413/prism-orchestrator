@@ -45,6 +45,7 @@ ceremony, so do not use them where a lighter one fits.
   person instead of failing when the tool is missing.
 
 ## Gates
+- Test hooks stay out of release builds: when a slice's end-to-end test needs an override (an env var that sets a path, a test-only command), say in its criteria that the override is compiled only into debug/test builds (`#[cfg(any(test, debug_assertions, feature = "e2e"))]` or a test feature the harness enables), never into the release binary.
 - When slices carry their own `gate_commands`, each lists only the checks that slice owns. The
   full gate still runs before every merge and at the milestone.
 - A slice that needs a real surface (the built app, a real window, tauri-driver, a real server) says so in its acceptance criteria, and a test double of the app's own backend never replaces it.

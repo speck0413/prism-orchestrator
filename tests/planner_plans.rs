@@ -356,3 +356,74 @@ fn replacements_get_a_fresh_smaller_allowance_and_the_lineage_is_tracked() {
     assert_eq!(rs.lineage_root["T09b"], "T09");
     assert_eq!(rs.lineage_root["T20"], "milestone:m1");
 }
+
+fn base_fix_plan(test_change: Option<&str>) -> PlannerPlan {
+    let mut ticket = serde_json::json!({
+        "title": "Raise the OCR e2e timeout",
+        "description": "The vitest testTimeout of 60 s is shorter than the cargo check the test runs under load.",
+        "acceptance_criteria": ["`npm run test:e2e` passes on the integration branch"],
+        "owned_paths": ["tests/e2e/ocr-module.e2e.ts"]
+    });
+    if let Some(kind) = test_change {
+        ticket["test_change"] = serde_json::json!(kind);
+    }
+    plan(serde_json::json!({"rationale": "timeout", "actions": [
+        {"action": "add_tickets", "tickets": [ticket]}
+    ]}))
+}
+
+#[test]
+fn a_base_fix_ticket_may_own_a_test_file_only_for_a_timeout_or_config_change() {
+    let subject = PlanSubject::Base("npm run test:e2e".into());
+    // Without the declaration a test file is still refused.
+    let (config, mut rs, mut dag) = blocked_workspace("base-fix-test-file");
+    let err = apply_plan(
+        &mut rs,
+        &mut dag,
+        &config,
+        &models(),
+        &subject,
+        &base_fix_plan(None),
+    )
+    .unwrap_err();
+    assert!(err.contains("must not own tests"), "{err}");
+    // Declared as a timeout change: accepted, and the ticket tells its reviewers what may not change.
+    let (config, mut rs, mut dag) = blocked_workspace("base-fix-timeout");
+    apply_plan(
+        &mut rs,
+        &mut dag,
+        &config,
+        &models(),
+        &subject,
+        &base_fix_plan(Some("timeout")),
+    )
+    .unwrap();
+    let fix = dag.tickets.last().unwrap();
+    assert!(fix
+        .owned_paths
+        .contains(&"tests/e2e/ocr-module.e2e.ts".to_string()));
+    assert!(
+        fix.description.starts_with("Test timeout change only"),
+        "{}",
+        fix.description
+    );
+    assert!(
+        fix.acceptance_criteria
+            .iter()
+            .any(|c| c.contains("no assertion")),
+        "{:?}",
+        fix.acceptance_criteria
+    );
+    // A declaration that is not a timeout or config change (assertions) is rejected.
+    let (config, mut rs, mut dag) = blocked_workspace("base-fix-assertions");
+    let err = apply_plan(
+        &mut rs,
+        &mut dag,
+        &config,
+        &models(),
+        &subject,
+        &base_fix_plan(Some("assertions")),
+    )
+    .unwrap_err();
+    assert!(err.contains("`timeout` or `config`"), "{err}");
+}

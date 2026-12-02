@@ -84,6 +84,8 @@ mcp_servers = []
 
 [runner]
 max_human_wait_secs = 0
+# This file tests QA blocking on its own required commands (cargo test is heavy).
+dedupe_gate_commands = false
 
 [planning]
 default_model = "claude-agent/claude-sonnet-5"

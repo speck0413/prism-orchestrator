@@ -147,6 +147,10 @@ export interface RunnerConfig {
   command_timeout_secs?: number | null;
   scratch_keep_bytes?: number;
   scratch_warn_bytes?: number;
+  max_parallel_heavy?: number;
+  heavy_commands?: string[];
+  dedupe_gate_commands?: boolean;
+  quiet_wait_secs?: number;
 }
 
 export interface PlanningConfig {

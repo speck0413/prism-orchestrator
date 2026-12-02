@@ -87,6 +87,22 @@ pub struct NewTicketSpec {
     /// For an `integration` ticket: IDs of the component tickets it wires together.
     #[serde(default)]
     pub integrates: Vec<String>,
+    /// `timeout` or `config`: the ticket changes a test's timeout or configuration only, never an
+    /// assertion. Only then may a fix ticket for a broken base own a test file; the ticket says
+    /// so and its reviewers check that no assertion changed (`planner/messages.md`).
+    #[serde(default)]
+    pub test_change: Option<String>,
+}
+
+impl NewTicketSpec {
+    /// The declared test change when it is one of the two allowed kinds.
+    pub fn config_only_test_change(&self) -> Option<&'static str> {
+        match self.test_change.as_deref().map(|t| t.trim().to_lowercase()) {
+            Some(t) if t == "timeout" => Some("timeout"),
+            Some(t) if t == "config" => Some("config"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -459,6 +475,26 @@ fn build_ticket(
             ],
         ));
     }
+    if spec
+        .test_change
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+        && spec.config_only_test_change().is_none()
+    {
+        return Err(ptext("test_change_invalid", &[("id", id.to_string())]));
+    }
+    let mut acceptance_criteria = acceptance_criteria;
+    let mut description = spec.description.trim().to_string();
+    if let Some(kind) = spec.config_only_test_change() {
+        // The reviewers read the description and the criteria: both say what may not change.
+        description = format!(
+            "{} {description}",
+            ptext("test_change_marker", &[("kind", kind.to_string())])
+        );
+        if acceptance_criteria.len() < crate::plan_gen::MAX_ACCEPTANCE_CRITERIA {
+            acceptance_criteria.push(ptext("test_change_criterion", &[]));
+        }
+    }
     let first_state = config
         .state_machines
         .implementation
@@ -474,7 +510,7 @@ fn build_ticket(
     Ok(Ticket {
         id: id.clone(),
         title: spec.title.trim().to_string(),
-        description: spec.description.trim().to_string(),
+        description,
         status: TicketStatus::Queued,
         depends_on: dedup(
             spec.depends_on
@@ -678,6 +714,28 @@ fn wire_prerequisites(
     Ok(())
 }
 
+/// Whether `text` names the issue id `id` as a whole token (`A-1` is not in `A-10`).
+fn names_issue(text: &str, id: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(id) {
+        let start = from + at;
+        let end = start + id.len();
+        let before_ok = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '-');
+        let after_ok = text[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '-');
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
 fn milestone_of<'a>(dag: &'a TicketDag, milestone_id: &str) -> Option<&'a ReleaseMilestone> {
     dag.milestones.iter().find(|m| m.id == milestone_id)
 }
@@ -738,7 +796,9 @@ pub fn apply_plan(
                         || p.contains("_test.")
                         || p.contains("e2e")
                 });
-                if spec.owned_paths.is_empty() || touches_tests {
+                if spec.owned_paths.is_empty()
+                    || (touches_tests && spec.config_only_test_change().is_none())
+                {
                     return Err(ptext("base_fix_owned_paths", &[]));
                 }
             }
@@ -1128,7 +1188,11 @@ pub fn apply_plan(
                     milestone_id: Some(&milestone_id),
                 };
                 let milestone_key = crate::board::milestone_subject(&milestone_id);
-                let lineage = milestone_key.clone();
+                // The fix tickets of an acceptance round are a lineage of their own.
+                let lineage = match subject {
+                    PlanSubject::Acceptance(round) => crate::runner::acceptance_subject(*round),
+                    _ => milestone_key.clone(),
+                };
                 let (assigned, tickets_owned, renames) = assign_new_ids(
                     dag,
                     tickets,
@@ -1374,6 +1438,45 @@ pub fn apply_plan(
         }
     }
 
+    // A fix ticket owns the files its issues suspect, whatever the planner listed: the planner
+    // cannot see which registration or shell files a fix touches, and an owned-paths escalation
+    // per ticket costs a planner pass each.
+    if let (PlanSubject::Acceptance(_), None, Some(state)) = (
+        subject,
+        outcome.escalate_human.as_ref(),
+        rs.acceptance.as_ref(),
+    ) {
+        let issues = state.issues.clone();
+        let planned = state.planned.clone();
+        for ticket in dag
+            .tickets
+            .iter_mut()
+            .filter(|t| added_ids.contains(&t.id) || amended.contains(&t.id))
+        {
+            let text = format!(
+                "{} {} {}",
+                ticket.title,
+                ticket.description,
+                ticket.acceptance_criteria.join(" ")
+            );
+            for issue in issues
+                .iter()
+                .filter(|i| planned.contains(&i.id) && names_issue(&text, &i.id))
+            {
+                for file in &issue.suspected_files {
+                    let file = file.trim().trim_start_matches("./");
+                    if file.is_empty()
+                        || file.starts_with('/')
+                        || ticket.owned_paths.iter().any(|p| p == file)
+                    {
+                        continue;
+                    }
+                    ticket.owned_paths.push(file.to_string());
+                }
+            }
+        }
+    }
+
     // A ticket subject that stays in play (resumed, amended or untouched) while the plan adds
     // tickets it does not wait for would be dispatched before they merge: say so on the board.
     if let (PlanSubject::Ticket(id), None) = (subject, outcome.escalate_human.as_ref()) {
@@ -1449,6 +1552,8 @@ pub struct PlannerPromptInput<'a> {
     pub max_attempts: u32,
     /// Why the previous plan for this subject was rejected.
     pub previous_error: Option<String>,
+    /// The plan that was rejected (JSON), when it parsed.
+    pub rejected_plan: Option<String>,
     /// The host-fault signature found in a broken base command's output, if any.
     pub signature: Option<String>,
 }
@@ -1547,6 +1652,10 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
         .set(
             "previous_error",
             clipped(input.previous_error.as_deref(), 1500),
+        )
+        .set(
+            "rejected_plan",
+            clipped(input.rejected_plan.as_deref(), 12000),
         )
         .set("gate_output", input.gate_output.trim())
         .set("thread", input.thread.clone())

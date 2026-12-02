@@ -11,3 +11,5 @@ Your job in this step:
   - `"slice"` (default): the defect is in this slice's own work; its implementer fixes it.
   - `"plan"`: the problem is outside this slice: missing wiring in another ticket, a fake harness, a cross-cutting defect, or an acceptance criterion that cannot be met as written. PRISM gives your findings to the planner.
 - Example: {"signal": "regress", "reason": "T07 is never mounted in the app shell; e2e/app.spec.ts mocks the backend", "scope": "plan"}
+
+- Tickets whose description starts with "Test timeout change only" or "Test config change only" may touch test files for a timeout, retry, worker or configuration value and nothing else: read the diff of every test file and `regress` if any assertion, expected value, test name or test count changed, or a test was skipped or removed.

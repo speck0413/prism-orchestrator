@@ -33,7 +33,26 @@ pub struct Markers {
     /// Host faults only the machine's owner can fix (no disk space, no display): straight to a
     /// person, no planner pass.
     pub host_fatal: Vec<String>,
+    /// Wordings of a test or command timeout (vitest "Test timed out in", playwright "Timeout
+    /// 30000ms exceeded", jest "Exceeded timeout of", cargo "has been running for over").
+    pub timeout: Vec<String>,
     pub negation: Vec<String>,
+    /// Words that mark a sentence as being about work that was already there (old, retained
+    /// tests): such a sentence is not scanned for deviations.
+    pub legacy: Vec<String>,
+    /// Section headings (`deviations:`) after which an implementer declares its deviations; when
+    /// one is present only the text after it is scanned.
+    pub heading: Vec<String>,
+}
+
+/// Who wrote the signal being screened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Author {
+    /// An implementer (or any agent that does new work): its `advance` is scanned for
+    /// deviations, but only the part describing its new work.
+    Implementer,
+    /// A reviewer (QA, high-stakes): its `advance` is never scanned for deviations.
+    Reviewer,
 }
 
 impl Markers {
@@ -66,7 +85,10 @@ impl Markers {
                 "environment" => out.environment.push(phrase),
                 "host_error" => out.host_error.push(phrase),
                 "host_fatal" => out.host_fatal.push(phrase),
+                "timeout" => out.timeout.push(phrase),
                 "negation" => out.negation.push(phrase),
+                "legacy" => out.legacy.push(phrase),
+                "heading" => out.heading.push(phrase),
                 _ => {}
             }
         }
@@ -76,6 +98,53 @@ impl Markers {
     /// The first deviation phrase in `text` that is not negated ("no deviation").
     pub fn find_deviation(&self, text: &str) -> Option<String> {
         self.find(&self.deviation, text, true)
+    }
+
+    /// The part of an implementer's `text` that describes its NEW work: the text after a
+    /// `heading` line when one exists (`Deviations: ...`), else every sentence that does not
+    /// contain a `legacy` word (existing, retained, old ...). See `deviation-markers.md`.
+    pub fn new_work_text(&self, text: &str) -> String {
+        let lower = text.to_lowercase();
+        let mut earliest: Option<usize> = None;
+        for h in &self.heading {
+            let mut from = 0;
+            while let Some(at) = lower[from..].find(h.as_str()) {
+                let start = from + at;
+                let line_start = lower[..start].rfind('\n').map_or(0, |i| i + 1);
+                let before = lower[line_start..start].trim_start_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, '-' | '*' | '#' | '>')
+                });
+                if before.is_empty() {
+                    earliest = Some(earliest.map_or(start + h.len(), |e| e.min(start + h.len())));
+                    break;
+                }
+                from = start + h.len();
+            }
+        }
+        if let Some(at) = earliest {
+            // `text` and `lower` may differ in byte length for exotic case folds; fall back.
+            return text.get(at..).unwrap_or(text).to_string();
+        }
+        let mut kept: Vec<&str> = Vec::new();
+        for line in text.lines() {
+            for sentence in line.split(". ") {
+                let l = sentence.to_lowercase();
+                let words: Vec<&str> = l
+                    .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+                    .collect();
+                let legacy = self.legacy.iter().any(|w| {
+                    if w.contains(' ') {
+                        l.contains(w.as_str())
+                    } else {
+                        words.contains(&w.as_str())
+                    }
+                });
+                if !legacy {
+                    kept.push(sentence);
+                }
+            }
+        }
+        kept.join(". ")
     }
 
     /// The first environment phrase in `text`.
@@ -91,6 +160,11 @@ impl Markers {
     /// The first owner-only host-fault signature in a gate's output.
     pub fn find_host_fatal(&self, text: &str) -> Option<String> {
         self.find(&self.host_fatal, text, false)
+    }
+
+    /// The first timeout wording in a failing command's output.
+    pub fn find_timeout(&self, text: &str) -> Option<String> {
+        self.find(&self.timeout, text, false)
     }
 
     fn find(&self, phrases: &[String], text: &str, honour_negation: bool) -> Option<String> {
@@ -151,10 +225,18 @@ fn joined(first: &str, notes: Option<&str>) -> String {
 }
 
 /// Screen the signal of an agent step.
-pub fn screen(markers: &Markers, signal: &AgentSignal) -> Screen {
+///
+/// Explicit signals are never reclassified from free text: an `escalate_to_planning` always
+/// goes to the planner, a `blocked` that names a `kind` is routed by that kind only. Deviation
+/// phrases apply to an implementer's `advance` and only to the part describing its new work;
+/// a reviewer's `advance` is never scanned for them.
+pub fn screen(markers: &Markers, signal: &AgentSignal, author: Author) -> Screen {
     match signal {
         AgentSignal::Advance { summary, .. } => {
-            let text = joined(summary, signal.notes());
+            if author == Author::Reviewer {
+                return Screen::Pass;
+            }
+            let text = markers.new_work_text(&joined(summary, signal.notes()));
             match markers.find_deviation(&text) {
                 Some(marker) => match markers.find_environment(&text) {
                     Some(env) => Screen::Environment {
@@ -184,6 +266,9 @@ pub fn screen(markers: &Markers, signal: &AgentSignal) -> Screen {
             {
                 return Screen::Decision;
             }
+            if kind.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+                return Screen::Pass;
+            }
             match markers.find_environment(&joined(reason, signal.notes())) {
                 Some(marker) => Screen::Environment {
                     marker,
@@ -193,16 +278,7 @@ pub fn screen(markers: &Markers, signal: &AgentSignal) -> Screen {
                 None => Screen::Pass,
             }
         }
-        AgentSignal::EscalateToPlanning { reason, .. } => {
-            match markers.find_environment(&joined(reason, signal.notes())) {
-                Some(marker) => Screen::Environment {
-                    marker,
-                    reason: reason.clone(),
-                    from_advance: false,
-                },
-                None => Screen::Pass,
-            }
-        }
+        AgentSignal::EscalateToPlanning { .. } => Screen::Pass,
         AgentSignal::Regress { .. } => Screen::Pass,
     }
 }
@@ -210,6 +286,10 @@ pub fn screen(markers: &Markers, signal: &AgentSignal) -> Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scr(m: &Markers, s: &AgentSignal) -> Screen {
+        screen(m, s, Author::Implementer)
+    }
 
     fn markers() -> Markers {
         Markers::parse(include_str!(
@@ -238,18 +318,18 @@ mod tests {
     fn a_declared_deviation_is_found_and_a_negated_one_is_not() {
         let m = markers();
         assert!(matches!(
-            screen(
+            scr(
                 &m,
                 &advance("Deviation: ticket asked for tauri-driver, but...")
             ),
             Screen::Deviation { .. }
         ));
         assert_eq!(
-            screen(&m, &advance("All good, no deviation from the ticket")),
+            scr(&m, &advance("All good, no deviation from the ticket")),
             Screen::Pass
         );
         assert!(matches!(
-            screen(
+            scr(
                 &m,
                 &advance("used headless chrome instead of the real window")
             ),
@@ -261,14 +341,14 @@ mod tests {
     fn an_advance_that_discloses_a_gap_is_not_approved_and_host_errors_and_decisions_are_found() {
         let m = markers();
         assert!(matches!(
-            screen(
+            scr(
                 &m,
                 &advance("done; the UI tests still use the IPC stand-in")
             ),
             Screen::Deviation { .. }
         ));
         assert_eq!(
-            screen(
+            scr(
                 &m,
                 &advance("no stand-in left: the e2e drives the real app")
             ),
@@ -290,14 +370,14 @@ mod tests {
             notes: None,
             kind: Some("Decision".into()),
         };
-        assert_eq!(screen(&m, &decision), Screen::Decision);
+        assert_eq!(scr(&m, &decision), Screen::Decision);
     }
 
     #[test]
     fn environment_wins_over_deviation_and_blocked_kind_is_honoured() {
         let m = markers();
         assert!(matches!(
-            screen(
+            scr(
                 &m,
                 &advance("tauri-driver hangs on this machine, used a fake")
             ),
@@ -311,6 +391,66 @@ mod tests {
             notes: None,
             kind: Some("environment".into()),
         };
-        assert!(matches!(screen(&m, &blocked), Screen::Environment { .. }));
+        assert!(matches!(scr(&m, &blocked), Screen::Environment { .. }));
+    }
+
+    #[test]
+    fn phrase_markers_never_override_explicit_signals_or_reviewers() {
+        let m = markers();
+        // T118: Haiku's explicit escalate_to_planning mentioning "on this machine".
+        let esc = AgentSignal::EscalateToPlanning {
+            target_planning_state: "spec_prd".into(),
+            reason: "scope: the fix needs lib.rs registration; not testable on this machine alone"
+                .into(),
+            notes: None,
+        };
+        assert_eq!(scr(&m, &esc), Screen::Pass);
+        // A blocked with a kind of its own is routed by that kind.
+        let blocked = AgentSignal::Blocked {
+            reason: "scope too narrow, hangs on this machine".into(),
+            notes: None,
+            kind: Some("scope".into()),
+        };
+        assert_eq!(scr(&m, &blocked), Screen::Pass);
+        // T115: QA's approval mentions retained stand-in tests.
+        let qa = advance("approved; old stand-in specs for other criteria are retained");
+        assert_eq!(screen(&m, &qa, Author::Reviewer), Screen::Pass);
+        assert_eq!(
+            screen(&m, &advance("workaround for the picker"), Author::Reviewer),
+            Screen::Pass
+        );
+    }
+
+    #[test]
+    fn an_implementer_is_scanned_only_for_its_new_work() {
+        let m = markers();
+        // Retained / pre-existing tests are not new work.
+        assert_eq!(
+            scr(
+                &m,
+                &advance("Added the field. The existing stand-in specs from earlier tickets are retained.")
+            ),
+            Screen::Pass
+        );
+        // A new stand-in is.
+        assert!(matches!(
+            scr(
+                &m,
+                &advance("Added the field. Used a stand-in for the picker.")
+            ),
+            Screen::Deviation { .. }
+        ));
+        // With a deviations section only that section counts.
+        assert_eq!(
+            scr(
+                &m,
+                &advance("Used a stand-in in the summary text.\nDeviations: none")
+            ),
+            Screen::Pass
+        );
+        assert!(matches!(
+            scr(&m, &advance("Done.\nDeviations: used a stand-in for OCR")),
+            Screen::Deviation { .. }
+        ));
     }
 }

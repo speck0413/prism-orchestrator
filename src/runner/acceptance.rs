@@ -226,6 +226,24 @@ fn extract_findings(root: &Path, stdout: &str) -> Result<Findings, String> {
     Err(msg(root, "invalid_no_report", &[]))
 }
 
+/// An issue naming an area that `areas` lacks adds that area (status `partly`, no screenshot)
+/// instead of rejecting the whole report: the walkthrough is expensive and the issue is real.
+fn add_missing_areas(findings: &mut Findings) {
+    for issue in &findings.issues {
+        let name = issue.area.trim();
+        if name.is_empty() || findings.areas.iter().any(|a| a.name.trim() == name) {
+            continue;
+        }
+        findings.areas.push(AreaResult {
+            name: name.to_string(),
+            status: "partly".to_string(),
+            screenshot: String::new(),
+            check: String::new(),
+            notes: "added by PRISM: named by an issue but missing from `areas`".to_string(),
+        });
+    }
+}
+
 /// Check the reviewer's report against the contract. `previous_ids` are the walkthrough issues
 /// of the round before; `shots_dir` is where the screenshots must be.
 fn validate(
@@ -682,6 +700,37 @@ fn run_deterministic<C: CommandRunner + Sync>(
                 .iter()
                 .map(|(file, _)| file.clone())
                 .collect(),
+            origin: ORIGIN_DETERMINISTIC.to_string(),
+        });
+    }
+    // Test-only overrides that ship in the release build (a minor issue: it needs a look).
+    let hooks = crate::real_app::scan_release_env_reads(checkout);
+    if !hooks.is_empty() {
+        let places: Vec<String> = hooks
+            .iter()
+            .take(20)
+            .map(|h| format!("{}:{} ({})", h.file, h.line, h.var))
+            .collect();
+        let mut files: Vec<String> = hooks.iter().map(|h| h.file.clone()).collect();
+        files.dedup();
+        out.issues.push(AcceptanceIssue {
+            id: "D-RELEASE-HOOKS".to_string(),
+            title: msg(
+                workspace_root,
+                "issue_release_hooks_title",
+                &[("count", hooks.len().to_string())],
+            ),
+            severity: Severity::Minor,
+            area: msg(workspace_root, "area_build", &[]),
+            repro_steps: vec![msg(workspace_root, "issue_release_hooks_repro", &[])],
+            expected: msg(workspace_root, "issue_release_hooks_expected", &[]),
+            actual: msg(
+                workspace_root,
+                "issue_release_hooks_actual",
+                &[("places", places.join("; "))],
+            ),
+            evidence: String::new(),
+            suspected_files: files,
             origin: ORIGIN_DETERMINISTIC.to_string(),
         });
     }
@@ -2069,9 +2118,23 @@ impl Walkthrough<'_> {
             .map(|i| i.id.clone())
             .collect();
         let mut previous_error: Option<String> = None;
+        // The first dispatch's session, when the harness reports one: a report that fails
+        // validation is a format problem, so the SAME session is asked to correct it instead of
+        // walking through the application again.
+        let mut session: Option<String> = None;
         for attempt in 1..=2u32 {
-            let prompt = self.prompt(previous_error.as_deref());
-            let output = match self.dispatch(&prompt)? {
+            let prompt = match (&previous_error, &session) {
+                (Some(error), Some(_)) => render_prompt(
+                    root,
+                    "acceptance/correction",
+                    &PromptData::new()
+                        .set("round", self.round.to_string())
+                        .set("error", error.clone()),
+                ),
+                _ => self.prompt(previous_error.as_deref()),
+            };
+            let resume = previous_error.as_ref().and(session.clone());
+            let output = match self.dispatch(&prompt, resume)? {
                 Dispatched::Output(output) => *output,
                 Dispatched::UsageWait => return Ok(WalkthroughResult::UsageWait),
                 Dispatched::Stopped => return Ok(WalkthroughResult::Stopped),
@@ -2090,8 +2153,13 @@ impl Walkthrough<'_> {
                     &[("reason", reason.trim().to_string())],
                 )));
             }
-            let checked = extract_findings(root, &output.stdout)
-                .and_then(|f| validate(root, &f, &previous_ids, self.shots_dir).map(|_| f));
+            if session.is_none() {
+                session = output.session_id.clone().filter(|s| !s.trim().is_empty());
+            }
+            let checked = extract_findings(root, &output.stdout).and_then(|mut f| {
+                add_missing_areas(&mut f);
+                validate(root, &f, &previous_ids, self.shots_dir).map(|_| f)
+            });
             match checked {
                 Ok(findings) => return Ok(WalkthroughResult::Report(findings)),
                 Err(error) => {
@@ -2123,7 +2191,8 @@ impl Walkthrough<'_> {
         Ok(WalkthroughResult::Failed(String::new()))
     }
 
-    fn dispatch(&self, prompt: &str) -> Result<Dispatched, RunnerError> {
+    fn dispatch(&self, prompt: &str, resume: Option<String>) -> Result<Dispatched, RunnerError> {
+        let mut resume = resume;
         let root = self.workspace_root;
         let model = self.pair.model.clone();
         let adapter = match self.registry.adapter(&self.pair.harness) {
@@ -2138,6 +2207,17 @@ impl Walkthrough<'_> {
                     ],
                 )))
             }
+        };
+        // Harnesses that create a session on demand are given its id up front, so a format
+        // correction can resume it.
+        let chosen = if resume.is_none()
+            && adapter.session_support() == crate::harness::SessionSupport::ClientChosen
+        {
+            let id = new_session_id();
+            resume = Some(id.clone());
+            Some(id)
+        } else {
+            None
         };
         crate::prompts::begin_read_log();
         let subject = acceptance_subject(self.round);
@@ -2165,7 +2245,7 @@ impl Walkthrough<'_> {
                 ("PRISM_EXECUTION_PHASE".into(), "acceptance".into()),
                 ("PRISM_WORKSPACE_ROOT".into(), root.display().to_string()),
             ],
-            resume_session: None,
+            resume_session: resume,
         };
         {
             let mut guard = lock_state(self.state_lock);
@@ -2294,6 +2374,10 @@ impl Walkthrough<'_> {
             )?);
             record_event(root, rs, event)?;
             save_run_state(root, rs)?;
+        }
+        let mut output = output;
+        if output.session_id.is_none() {
+            output.session_id = chosen;
         }
         Ok(Dispatched::Output(Box::new(output)))
     }

@@ -140,6 +140,9 @@ max_replans_per_subject = 3
 # max_replans_per_lineage; past it the ticket waits for a human (a human resolving one resets it).
 # max_replans_after_split = 2
 # max_replans_per_lineage = 6
+# The fix tickets of one acceptance round are a lineage of their own with this allowance (they do
+# not share the last milestone's).
+# max_replans_per_acceptance_round = 6
 # Gate lint over the end-to-end test files: PRISM itself scans them at the merge gate and a match
 # fails the gate (the tests drive a fake of the app, not the real app). The scaffold's list is
 # added to this one. Globs default to the plan's `conventions.e2e_test_globs`, else the paths in
@@ -202,6 +205,19 @@ resume_max_context_tokens = 150000
 # scratch_keep_bytes = 1048576
 # A scratch folder larger than this (bytes) at the end of a dispatch raises a board note. 0 = off.
 # scratch_warn_bytes = 2147483648
+# Heavy commands (e2e suites, release builds, the base check) run at most this many at once, apart
+# from max_parallel agents; the rest wait for a slot ("waiting for a heavy-command slot" in
+# `prism status`). 0 = no limit.
+# max_parallel_heavy = 2
+# What counts as heavy: substrings of the command line, or globs (* ?). Empty = the defaults
+# (cargo test, --release, test:e2e, e2e, playwright, tauri build). A command can also be flagged:
+# { command = "make slow", heavy = true }.
+# heavy_commands = ["cargo test", "test:e2e"]
+# A heavy QA required command that is also a merge-gate command runs once, at the merge gate.
+# dedupe_gate_commands = true
+# A failure that looks like a timeout (shared/deviation-markers.md `timeout:` lines) is re-checked
+# on the integration branch at a quiet moment; wait at most this long (seconds) for one.
+# quiet_wait_secs = 900
 
 # =============================================================================
 # Agents: which harness + model runs each role, and what takes over when it runs out

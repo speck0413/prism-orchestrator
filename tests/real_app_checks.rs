@@ -164,32 +164,73 @@ fn a_blocked_environment_signal_goes_straight_to_a_person_and_shows_in_status() 
 }
 
 #[test]
-fn environment_markers_route_a_blocked_or_escalated_ticket_to_a_person() {
-    for (name, reply) in [
-        (
-            "blocked",
-            blocked("tauri-driver hangs on this machine", None),
-        ),
+fn environment_markers_route_a_blocked_ticket_without_a_kind_to_a_person() {
+    let repo = workspace("env-blocked", "", None);
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(|_, _| blocked("tauri-driver hangs on this machine", None)),
+    );
+    let state = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    assert_eq!(escalation(&state, "T01").0, "environment_blocker");
+    assert!(state.needs_human.contains_key("T01"));
+    let _ = fs::remove_dir_all(repo);
+}
+
+/// T118: Haiku's explicit escalate_to_planning with a scope analysis said "on this machine"; it
+/// stays an escalation to the planner. A `blocked` that names its own kind is routed by it too.
+#[test]
+fn an_explicit_escalation_or_a_blocked_with_a_kind_is_never_reclassified_from_its_words() {
+    for (name, reply, kind) in [
         (
             "escalated",
             Ok(AgentSignal::EscalateToPlanning {
                 target_planning_state: "spec_prd".into(),
-                reason: "permission denied writing /dev/dri".into(),
+                reason: "scope: createField needs lib.rs registration; permission denied writing the registry on this machine is just the symptom".into(),
                 notes: None,
             }),
+            "escalate_to_planning",
+        ),
+        (
+            "blocked-kind",
+            blocked("scope too narrow; hangs on this machine otherwise", Some("scope")),
+            "blocked",
         ),
     ] {
-        let repo = workspace(&format!("env-{name}"), "", None);
+        let repo = workspace(&format!("env-explicit-{name}"), "", None);
         let reply = std::sync::Mutex::new(Some(reply));
         let harness = FakeHarness::new(
             "opencode",
             Box::new(move |_, _| reply.lock().unwrap().take().expect("one dispatch")),
         );
         let state = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
-        assert_eq!(escalation(&state, "T01").0, "environment_blocker", "{name}");
-        assert!(state.needs_human.contains_key("T01"), "{name}");
+        assert_eq!(escalation(&state, "T01").0, kind, "{name}");
+        assert_ne!(escalation(&state, "T01").0, "environment_blocker", "{name}");
         let _ = fs::remove_dir_all(repo);
     }
+}
+
+/// T115/T117: QA approves and mentions the retained stand-in specs; that is not a deviation.
+/// The implementer's own advance that mentions the same retained tests is not one either.
+#[test]
+fn an_approval_that_mentions_retained_stand_in_tests_is_not_a_declared_deviation() {
+    let repo = workspace("qa-stand-in", "", None);
+    let harness = FakeHarness::new(
+        "opencode",
+        Box::new(|inv, _| {
+            match env_val(inv, "PRISM_STATE_ID").as_str() {
+            "implement" => advance(
+                "Added the field. The existing stand-in specs for other criteria are retained, untouched.",
+            ),
+            _ => advance(
+                "Approved: the new behaviour is proven in the real app; old stand-in specs predate this ticket.",
+            ),
+        }
+        }),
+    );
+    let state = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    assert_eq!(state.status, RunStatus::Completed, "{:#?}", state.events);
+    assert_eq!(state.tickets["T01"].status, TicketStatus::Verified);
+    let _ = fs::remove_dir_all(repo);
 }
 
 #[test]

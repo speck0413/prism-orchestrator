@@ -12,3 +12,4 @@
 - **Usability & Accessibility:** WCAG 2.1 AA contrast, visible focus rings, keyboard-only operability (`Ctrl+P` primary, `Ctrl+K` backup), frequent actions in `<=2` clicks.
 - **Git Hygiene:** Before staging changes, run `git status` and never stage generated `.wav`, `.webm`, `playwright-output/`, `test-results/`, `playwright-report/`, or build/scratch artifacts (`dist/`, `*.tsbuildinfo`, `target/`).
 - **Deviations:** cannot meet a criterion or a required tool or approach as written? Do not substitute and advance: emit `escalate_to_planning` with the reason (or `blocked` with `"kind": "environment"` when the machine is the cause).
+- Test-only hooks (an env var like `APP_OPEN_PATH` that lets a test steer the app) exist only in debug/test builds (a build flag or feature), never in the release binary; release acceptance flags ungated env reads.

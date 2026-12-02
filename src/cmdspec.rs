@@ -9,6 +9,7 @@
 use serde::{Deserialize, Deserializer};
 
 const PREFIX: &str = "[timeout ";
+const HEAVY_PREFIX: &str = "[heavy]";
 
 /// The string form of `command` with an optional timeout.
 pub fn encode(command: &str, timeout_secs: Option<u64>) -> String {
@@ -18,9 +19,30 @@ pub fn encode(command: &str, timeout_secs: Option<u64>) -> String {
     }
 }
 
+/// The string form of `command` with an optional timeout and the `heavy` flag (the command takes
+/// a heavy-command slot, see `[runner] max_parallel_heavy`).
+pub fn encode_with(command: &str, timeout_secs: Option<u64>, heavy: bool) -> String {
+    let inner = encode(command, timeout_secs);
+    if heavy {
+        format!("{HEAVY_PREFIX} {inner}")
+    } else {
+        inner
+    }
+}
+
+/// Whether the entry carries the `heavy` flag (`{ command = "...", heavy = true }`).
+pub fn is_flagged_heavy(entry: &str) -> bool {
+    entry.trim_start().starts_with(HEAVY_PREFIX)
+}
+
 /// Split an entry into its timeout override (seconds) and the shell command.
 pub fn parse(entry: &str) -> (Option<u64>, &str) {
-    let trimmed = entry.trim_start();
+    let mut trimmed = entry.trim_start();
+    let mut had_heavy = false;
+    if let Some(rest) = trimmed.strip_prefix(HEAVY_PREFIX) {
+        trimmed = rest.trim_start();
+        had_heavy = true;
+    }
     if let Some(rest) = trimmed.strip_prefix(PREFIX) {
         if let Some((secs, command)) = rest.split_once(']') {
             if let Some(n) = secs
@@ -32,6 +54,9 @@ pub fn parse(entry: &str) -> (Option<u64>, &str) {
                 return (Some(n), command.trim());
             }
         }
+    }
+    if had_heavy {
+        return (None, trimmed.trim());
     }
     (None, entry)
 }
@@ -54,6 +79,8 @@ struct Spec {
     command: String,
     #[serde(default)]
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    heavy: bool,
 }
 
 /// `deserialize_with` for a command list: strings and `{ command, timeout_secs }` tables.
@@ -66,7 +93,7 @@ where
         .into_iter()
         .map(|e| match e {
             Entry::Text(t) => t,
-            Entry::Spec(s) => encode(&s.command, s.timeout_secs),
+            Entry::Spec(s) => encode_with(&s.command, s.timeout_secs, s.heavy),
         })
         .collect())
 }
@@ -74,6 +101,33 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heavy_flag_round_trips_and_is_stripped_from_the_command() {
+        let e = encode_with("npm run suite", Some(60), true);
+        assert!(is_flagged_heavy(&e));
+        assert_eq!(parse(&e), (Some(60), "npm run suite"));
+        let e = encode_with("npm run suite", None, true);
+        assert_eq!(parse(&e), (None, "npm run suite"));
+        assert_eq!(command_of(&e), "npm run suite");
+        assert!(!is_flagged_heavy("npm run suite"));
+    }
+
+    #[test]
+    fn a_table_entry_can_carry_the_heavy_flag() {
+        #[derive(serde::Deserialize)]
+        struct Cfg {
+            #[serde(deserialize_with = "de_commands")]
+            commands: Vec<String>,
+        }
+        let cfg: Cfg = toml::from_str(
+            "commands = [\"plain\", { command = \"make slow\", heavy = true, timeout_secs = 90 }]",
+        )
+        .unwrap();
+        assert!(!is_flagged_heavy(&cfg.commands[0]));
+        assert!(is_flagged_heavy(&cfg.commands[1]));
+        assert_eq!(parse(&cfg.commands[1]), (Some(90), "make slow"));
+    }
 
     #[test]
     fn encode_and_parse_round_trip() {

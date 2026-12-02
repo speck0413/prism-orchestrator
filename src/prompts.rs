@@ -117,6 +117,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "acceptance",
+        "acceptance/correction",
+        "Release acceptance: asks the same session to correct a report that failed validation",
+        true
+    ),
+    prompt!(
+        "acceptance",
         "acceptance/report",
         "Release acceptance: the report of a round (report.md)",
         false

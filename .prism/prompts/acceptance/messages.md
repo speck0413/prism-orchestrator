@@ -32,6 +32,10 @@ issue_standin_title: {{stand_in}} of {{total}} end-to-end specs drive a stand-in
 issue_standin_expected: Every end-to-end spec drives the real, built application and fails on a wrong result.
 issue_standin_actual: These specs match a stand-in pattern: {{files}}
 issue_standin_repro: Run PRISM's e2e inventory over the whole suite, or open the listed files and look for the matching lines.
+issue_release_hooks_title: {{count}} environment-variable read(s) in the release sources are not gated by cfg
+issue_release_hooks_expected: Test-only overrides (an env var that changes a path or behaviour for tests) are compiled only into debug or test builds, for example behind #[cfg(any(test, debug_assertions, feature = "e2e"))].
+issue_release_hooks_actual: These reads reach the release build: {{places}}. PRISM's check is textual and conservative (literal names, a cfg within 8 lines above); a hit may be a legitimate setting. Read each one and gate the test-only ones.
+issue_release_hooks_repro: Search the Rust sources for env::var, env::var_os, env! and option_env! with a literal name and look at the lines named.
 e2e_found_summary: {{stand_in}} of {{e2e_total}} end-to-end specs drive a stand-in
 e2e_none_summary: no end-to-end specs found under {{globs}}
 issue_no_e2e_title: No end-to-end specs were found under {{globs}}

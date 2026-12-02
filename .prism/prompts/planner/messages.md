@@ -56,4 +56,7 @@ prerequisite_for_done: ticket '{{ticket_id}}' is {{status}}; a finished ticket c
 prerequisite_cycle: prerequisite_for '{{ticket_id}}' would create a cycle: new ticket '{{new_id}}' already depends on it (directly or through other tickets)
 planner_made_prerequisite: Planner made {{new_ids}} prerequisites of {{ticket_id}}: it is not dispatched until they are verified.
 prerequisites_not_wired: WARNING: this plan added {{new_ids}} but {{ticket_id}} does not wait for them, so it is dispatched again at once, before they are merged. If they are prerequisites of {{ticket_id}}, list it in the action's `prerequisite_for`.
-base_fix_owned_paths: a fix ticket for a broken integration branch must list `owned_paths` (the broken product files) and must not own tests or e2e files: editing, skipping or weakening tests is a workaround, not a fix
+base_fix_owned_paths: a fix ticket for a broken integration branch must list `owned_paths` (the broken product files) and must not own tests or e2e files: editing, skipping or weakening tests is a workaround, not a fix. The one exception is a test's timeout or configuration: set `test_change` to `timeout` or `config` on that ticket (it may then own the test file and may not change any assertion)
+test_change_invalid: ticket {{id}} sets `test_change` to something other than `timeout` or `config`; use one of those for a test's timeout or configuration change, or leave it out
+test_change_marker: Test {{kind}} change only — no assertion, expected value, test name or test count may change; only timeout, retry, worker or configuration values.
+test_change_criterion: `git diff` of the test files shows only a timeout or configuration change; no assertion, expected value, test name or test count differs.

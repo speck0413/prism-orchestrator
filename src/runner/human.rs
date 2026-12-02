@@ -185,7 +185,14 @@ pub(super) fn raise(
     let (options, recommended) = if spec.options.is_empty() {
         (Vec::new(), 0)
     } else {
-        (spec.options.clone(), spec.recommended.clamp(1, 3))
+        (
+            spec.options.clone(),
+            if spec.recommended == 0 {
+                0
+            } else {
+                spec.recommended.clamp(1, 3)
+            },
+        )
     };
     let rows: Vec<crate::prompts::Row> = options
         .iter()
@@ -279,6 +286,7 @@ pub(crate) fn close(rs: &mut RunState, dag: &mut TicketDag, key: &str, note: &st
         }
         let _ = resolve_escalation_in_memory(rs, dag, id, note, None);
         rs.replan_attempts.remove(id);
+        rs.restricted_passes.remove(id);
         rs.human_hints.remove(id);
     }
     rs.human_requests.remove(key);
@@ -294,6 +302,7 @@ pub(crate) fn close(rs: &mut RunState, dag: &mut TicketDag, key: &str, note: &st
     if let Some(command) = command {
         rs.base_broken.remove(&command);
         rs.replan_attempts.remove(key);
+        rs.restricted_passes.remove(key);
     }
     tickets
 }
@@ -574,7 +583,7 @@ pub(super) fn raise_pending(
                         label: rec(workspace_root, "human_option_decision_1", &[]),
                         detail: String::new(),
                     }];
-                    recommended = 1;
+                    recommended = 0;
                 }
                 raise(
                     workspace_root,

@@ -385,9 +385,18 @@ impl RunControlStatus {
         self.working
             .iter()
             .filter(|a| a.kind == crate::runner::ActiveStepKind::Command)
-            .map(|a| match a.command.as_deref() {
-                Some(command) => format!("{} {}: {command}", a.ticket_id, a.state_id),
-                None => format!("{} {}", a.ticket_id, a.state_id),
+            .map(|a| {
+                let waiting = if a.waiting_for_heavy {
+                    " (waiting for a heavy-command slot)"
+                } else {
+                    ""
+                };
+                match a.command.as_deref() {
+                    Some(command) => {
+                        format!("{} {}: {command}{waiting}", a.ticket_id, a.state_id)
+                    }
+                    None => format!("{} {}{waiting}", a.ticket_id, a.state_id),
+                }
             })
             .collect()
     }

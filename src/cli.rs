@@ -1373,7 +1373,12 @@ fn write_run_control_lines(out: &mut String, workspace_root: &Path) {
         if step.kind == crate::runner::ActiveStepKind::Command {
             let _ = writeln!(
                 out,
-                "    Running: {} {}{} for {secs}s",
+                "    {}: {} {}{} for {secs}s",
+                if step.waiting_for_heavy {
+                    "Waiting for a heavy-command slot"
+                } else {
+                    "Running"
+                },
                 step.ticket_id,
                 step.state_id,
                 step.command

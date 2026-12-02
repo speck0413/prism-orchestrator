@@ -92,6 +92,9 @@ fn integration_head(workspace_root: &Path) -> Option<String> {
 }
 
 /// Run `entry` once on a clean checkout of the integration HEAD (cached per command and HEAD).
+/// The run takes a heavy-command slot. `quiet` waits for a moment when nothing else heavy runs,
+/// keeps the others out meanwhile and ignores the cache: the answer to "is it really broken" for
+/// a failure that looks like a timeout.
 pub(super) fn run_on_base<C: CommandRunner + ?Sized>(
     workspace_root: &Path,
     dag_path: &Path,
@@ -99,6 +102,7 @@ pub(super) fn run_on_base<C: CommandRunner + ?Sized>(
     command_runner: &C,
     state_lock: &Mutex<(RunState, TicketDag)>,
     entry: &str,
+    quiet: bool,
 ) -> BaseOutcome {
     let Some(head) = integration_head(workspace_root) else {
         return BaseOutcome::Unknown;
@@ -110,12 +114,16 @@ pub(super) fn run_on_base<C: CommandRunner + ?Sized>(
         format!("{head}|{}", setup_now.join("\n")),
     );
     let _one_at_a_time = CHECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let cached = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .get(&key)
-        .cloned();
+    let cached = if quiet {
+        None
+    } else {
+        CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .get(&key)
+            .cloned()
+    };
     let log = match cached {
         Some(hit) => hit.log,
         None => {
@@ -138,7 +146,17 @@ pub(super) fn run_on_base<C: CommandRunner + ?Sized>(
             if run_setup_commands(command_runner, &setup, &checkout, None).is_err() {
                 return BaseOutcome::Unknown;
             }
+            let heavy = crate::heavy::global();
+            let permit = if quiet {
+                heavy.acquire_quiet(&shutdown_requested, &mut || {})
+            } else {
+                heavy.acquire(&shutdown_requested, &mut || {})
+            };
+            let Some(_permit) = permit else {
+                return BaseOutcome::Unknown;
+            };
             let log = run_entry(command_runner, entry, &checkout);
+            drop(_permit);
             if shutdown_requested() {
                 return BaseOutcome::Unknown;
             }
@@ -196,14 +214,40 @@ pub(super) fn park_if_base_broken<C: CommandRunner + ?Sized>(
             return Ok(false);
         }
     }
-    let outcome = run_on_base(
+    // A failure that looks like a timeout is what a loaded machine produces: the base is
+    // checked at a quiet moment (nothing else heavy running), never under the load that caused it.
+    let markers = crate::screening::Markers::load(workspace_root);
+    let own_output = format!("{}\n{}", failing.stdout, failing.stderr);
+    let own_timeout = markers.find_timeout(&own_output).is_some();
+    let mut quiet_ran = own_timeout;
+    let mut outcome = run_on_base(
         workspace_root,
         dag_path,
         worktree_mgr,
         command_runner,
         state_lock,
         &entry,
+        own_timeout,
     );
+    if !quiet_ran {
+        if let BaseOutcome::Fails { log, .. } = &outcome {
+            if markers
+                .find_timeout(&format!("{}\n{}", log.stdout, log.stderr))
+                .is_some()
+            {
+                quiet_ran = true;
+                outcome = run_on_base(
+                    workspace_root,
+                    dag_path,
+                    worktree_mgr,
+                    command_runner,
+                    state_lock,
+                    &entry,
+                    true,
+                );
+            }
+        }
+    }
     // The planner may have added its setup commands while the base was being checked: this
     // ticket's worktree lacks them, so its failure (and a check that passed with them) is stale.
     if retry_after_setup_fix(workspace_root, dag_path, state_lock, ts, &plain)? {
@@ -212,11 +256,42 @@ pub(super) fn park_if_base_broken<C: CommandRunner + ?Sized>(
     // The machine's own failure: the output says so even when the clean checkout passed. The
     // owner-only causes (disk, display) win over the ones the project can fix, and the first
     // fixable phrase of the marker file names the cause (real causes are listed before symptoms).
-    let markers = crate::screening::Markers::load(workspace_root);
-    let output = format!("{}\n{}", failing.stdout, failing.stderr);
+    let output = own_output;
     let fatal = markers.find_host_fatal(&output);
     let signature = fatal.clone().or_else(|| markers.find_host_error(&output));
     let is_fatal = fatal.is_some();
+    // The base passes when nothing else is running, so the ticket's timeout was the load's:
+    // it runs once more at a quiet moment, with no count against it.
+    if quiet_ran
+        && own_timeout
+        && signature.is_none()
+        && matches!(outcome, BaseOutcome::Passes { .. })
+        && ts.quiet_retry.as_deref() != Some(plain.as_str())
+    {
+        ts.quiet_retry = Some(plain.clone());
+        crate::heavy::global().request_quiet(&ts.ticket_id, &plain);
+        ts.waiting_for_base = None;
+        ts.escalation = None;
+        ts.status = TicketStatus::InProgress;
+        let message = rec(
+            workspace_root,
+            "quiet_timeout_retry",
+            &[("ticket", ts.ticket_id.clone()), ("command", plain.clone())],
+        );
+        post_board(
+            workspace_root,
+            BoardEntry::new(
+                ts.ticket_id.clone(),
+                BoardKind::Comment,
+                ORCHESTRATOR_ROLE,
+                message.clone(),
+            )
+            .meta("outcome", "quiet_timeout_retry"),
+        );
+        let event = info_event(Some(&ts.ticket_id), "quiet_timeout_retry", message);
+        persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))?;
+        return Ok(true);
+    }
     let (head, base_log, reproduced) = match outcome {
         BaseOutcome::Fails { head, log } => (head, Some(log), true),
         BaseOutcome::Passes { head } if signature.is_some() => (head, None, false),
@@ -472,6 +547,7 @@ pub(super) fn recheck_base_broken<C: CommandRunner + ?Sized>(
             command_runner,
             state_lock,
             &record.entry,
+            false,
         ) {
             BaseOutcome::Passes { head } => {
                 release_base_broken(
@@ -558,6 +634,7 @@ fn release_base_broken(
     rs.needs_human.remove(&subject);
     if !keep_attempts {
         rs.replan_attempts.remove(&subject);
+        rs.restricted_passes.remove(&subject);
     }
     rs.planner_feedback.remove(&subject);
     let mut requeued = Vec::new();

@@ -343,6 +343,10 @@ pub struct TicketRunState {
     /// the same fault counts (see `base::park_if_base_broken`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_retry: Option<String>,
+    /// The command whose timeout-looking failure this ticket already got one quiet retry for
+    /// (see `base::park_if_base_broken`): not charged, and only once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_retry: Option<String>,
     /// The run's `setup_generation` when this ticket's worker prepared its worktree: a ticket
     /// whose generation is behind the run's checked out before the planner's setup fix, so a
     /// gate failure there says nothing about the integration branch (see `park_if_base_broken`).
@@ -414,6 +418,7 @@ pub fn new_ticket_run_state(
         waiting_for_base: None,
         awaiting_request: None,
         host_retry: None,
+        quiet_retry: None,
         setup_generation: 0,
     })
 }
@@ -440,6 +445,11 @@ pub struct RunState {
     /// Planner interventions so far, keyed by ticket ID or `milestone:<id>`.
     #[serde(default)]
     pub replan_attempts: HashMap<String, u32>,
+    /// Planner passes spent on a subject that gets exactly one (an environment problem or a
+    /// decision), counted apart from `replan_attempts`: a ticket a planner created starts with
+    /// part of its allowance spent, and that must not take away its one pass.
+    #[serde(default)]
+    pub restricted_passes: HashMap<String, u32>,
     /// Ticket created by a planner split or `add_tickets` -> the original subject its lineage
     /// started from (see `[runner].max_replans_per_lineage`).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -461,6 +471,10 @@ pub struct RunState {
     /// Why the planner's last plan for a subject was rejected; fed back on its next attempt.
     #[serde(default)]
     pub planner_feedback: HashMap<String, String>,
+    /// The plan (JSON) whose rejection is in `planner_feedback`, when the plan itself parsed:
+    /// the next attempt is asked to correct only the rejected part of it.
+    #[serde(default)]
+    pub planner_rejected_plan: HashMap<String, String>,
     /// Token usage summed per harness that actually ran the dispatches.
     #[serde(default)]
     pub usage_by_harness: HashMap<String, TokenUsage>,
@@ -553,6 +567,13 @@ pub struct ActiveStep {
     /// The command a command step is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The command is queued for a heavy-command slot (`[runner] max_parallel_heavy`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waiting_for_heavy: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl ActiveStep {
@@ -565,6 +586,7 @@ impl ActiveStep {
             since_epoch_secs,
             kind: ActiveStepKind::Agent,
             command: None,
+            waiting_for_heavy: false,
         }
     }
 
@@ -577,6 +599,7 @@ impl ActiveStep {
             since_epoch_secs: now_epoch_secs(),
             kind: ActiveStepKind::Command,
             command: command.map(str::to_string),
+            waiting_for_heavy: false,
         }
     }
 }
@@ -636,8 +659,58 @@ impl CommandTracker<'_> {
             self.state_lock,
             ActiveStep::command(&self.subject, self.label, Some(command)),
         );
+        let heavy = crate::heavy::global();
+        let quiet = heavy.take_quiet(&self.subject, crate::cmdspec::command_of(command));
+        if !quiet && !heavy.is_heavy(command) {
+            return run_entry(runner, command, dir);
+        }
+        // A heavy command queues for a heavy slot; a quiet retry waits for the machine to be idle.
+        let mut on_wait = || self.mark_waiting(true);
+        let permit = if quiet {
+            heavy.acquire_quiet(&shutdown_requested, &mut on_wait)
+        } else {
+            heavy.acquire(&shutdown_requested, &mut on_wait)
+        };
+        let Some(_permit) = permit else {
+            return CommandExecutionLog {
+                command: crate::cmdspec::command_of(command).to_string(),
+                exit_code: None,
+                success: false,
+                stdout: String::new(),
+                stderr: "interrupted while waiting for a heavy-command slot".to_string(),
+                timed_out_after_secs: None,
+            };
+        };
+        self.mark_waiting(false);
         run_entry(runner, command, dir)
     }
+
+    /// Show (or clear) "waiting for a heavy-command slot" on this command's active step.
+    fn mark_waiting(&self, waiting: bool) {
+        let mut guard = lock_state(self.state_lock);
+        if let Some(step) = guard
+            .0
+            .active_steps
+            .iter_mut()
+            .find(|a| a.ticket_id == self.subject)
+        {
+            step.waiting_for_heavy = waiting;
+            if !waiting {
+                step.since_epoch_secs = now_epoch_secs();
+            }
+        }
+        let _ = save_run_state(self.workspace_root, &guard.0);
+    }
+}
+
+/// Apply `[runner]` heavy-command settings to this process.
+fn configure_heavy(config: &PrismConfig) {
+    let r = config.runner_config();
+    crate::heavy::global().configure(
+        r.max_parallel_heavy,
+        &r.heavy_commands,
+        Duration::from_secs(r.quiet_wait_secs),
+    );
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1087,6 +1160,23 @@ fn merge_gate_commands(config: &PrismConfig) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A heavy required command of the merge-gate state that the merge gate runs again anyway
+/// (`[runner] dedupe_gate_commands`): the QA step leaves it to the gate, so a heavy suite runs
+/// once per ticket. The gate runs on the would-be integration result, so it is the stronger check.
+fn deferred_to_merge_gate(config: &PrismConfig, state: &StateDefinition, entry: &str) -> bool {
+    if !config.runner_config().dedupe_gate_commands
+        || !state.is_merge_gate()
+        || state.is_milestone_scope()
+        || !crate::heavy::global().is_heavy(entry)
+    {
+        return false;
+    }
+    let plain = crate::cmdspec::command_of(entry).trim();
+    merge_gate_commands(config)
+        .iter()
+        .any(|g| crate::cmdspec::command_of(g).trim() == plain)
+}
+
 /// Name of PRISM's own end-to-end lint in gate logs (it is not a shell command).
 pub const E2E_LINT_COMMAND: &str = "prism e2e-lint";
 
@@ -1476,12 +1566,14 @@ pub fn init_run_state_from_workspace(
         events: Vec::new(),
         pending_milestone_replans: Vec::new(),
         replan_attempts: HashMap::new(),
+        restricted_passes: HashMap::new(),
         lineage_root: HashMap::new(),
         lineage_interventions: HashMap::new(),
         usage_by_model: HashMap::new(),
         usage_by_role: HashMap::new(),
         needs_human: HashMap::new(),
         planner_feedback: HashMap::new(),
+        planner_rejected_plan: HashMap::new(),
         usage_by_harness: HashMap::new(),
         usage_on_fallback: TokenUsage::default(),
         waiting_for_usage: Vec::new(),
@@ -1985,12 +2077,15 @@ pub(crate) fn resolve_escalation_in_memory(
     }
     state.needs_human.remove(ticket_id);
     state.planner_feedback.remove(ticket_id);
+    state.planner_rejected_plan.remove(ticket_id);
     // A review held for the planner ends with the human's decision.
     let review_key = review_subject(ticket_id);
     state.reviews.remove(&review_key);
     state.needs_human.remove(&review_key);
     state.planner_feedback.remove(&review_key);
+    state.planner_rejected_plan.remove(&review_key);
     state.replan_attempts.remove(&review_key);
+    state.restricted_passes.remove(&review_key);
     state.updated_at_epoch_secs = now_epoch_secs();
     if state.status == RunStatus::Blocked {
         state.status = RunStatus::Paused;
@@ -2030,6 +2125,7 @@ fn apply_escalation_resolution(
         resolve_escalation_in_memory(state, dag, ticket_id, resolution_note, resume_state)?;
     // A human decision gives the planner a fresh allowance for this ticket.
     state.replan_attempts.remove(ticket_id);
+    state.restricted_passes.remove(ticket_id);
     forget_lineage(state, ticket_id);
     post_board(
         workspace_root,
@@ -2086,12 +2182,16 @@ fn apply_milestone_resolution(
         .retain(|r| r.milestone_id != milestone_id);
     state.needs_human.remove(&subject);
     state.planner_feedback.remove(&subject);
+    state.planner_rejected_plan.remove(&subject);
     state.replan_attempts.remove(&subject);
+    state.restricted_passes.remove(&subject);
     let review_key = review_subject(&subject);
     state.reviews.remove(&review_key);
     state.needs_human.remove(&review_key);
     state.planner_feedback.remove(&review_key);
+    state.planner_rejected_plan.remove(&review_key);
     state.replan_attempts.remove(&review_key);
+    state.restricted_passes.remove(&review_key);
     forget_lineage(state, &subject);
     if state.status == RunStatus::Blocked {
         state.status = RunStatus::Paused;
@@ -3692,6 +3792,7 @@ where
     crate::process_util::set_command_timeout_secs(
         config.runner_config().command_timeout_secs.unwrap_or(0),
     );
+    configure_heavy(&config);
 
     let dag_path = options
         .dag_path
@@ -4888,6 +4989,36 @@ fn mark_needs_human(
     record_event(workspace_root, rs, event)
 }
 
+/// The subject was resolved (a person answered) while its planner pass was in flight: the late
+/// result is dropped and says so. Returns whether it was.
+fn discard_if_resolved(
+    workspace_root: &Path,
+    rs: &mut RunState,
+    dag: &TicketDag,
+    subject: &PlanSubject,
+    model: &str,
+) -> Result<bool, RunnerError> {
+    if planner_subjects(rs, dag).contains(subject) {
+        return Ok(false);
+    }
+    let key = subject.key();
+    rs.planner_feedback.remove(&key);
+    rs.planner_rejected_plan.remove(&key);
+    record_event(
+        workspace_root,
+        rs,
+        planner_event(
+            subject,
+            "planner",
+            model,
+            format!("Planner result for {key} discarded: it was resolved while the planner was working."),
+        ),
+    )?;
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    save_run_state(workspace_root, rs)?;
+    Ok(true)
+}
+
 /// Record a planner attempt that changed nothing: the error is fed back on the next attempt, and
 /// after the last allowed attempt the subject is left for a human.
 #[allow(clippy::too_many_arguments)]
@@ -4903,7 +5034,10 @@ fn reject_plan(
     let key = subject.key();
     let error = truncate_output(error, 1500);
     let mut guard = lock_state(state_lock);
-    let (ref mut rs, _) = *guard;
+    let (ref mut rs, ref dag) = *guard;
+    if discard_if_resolved(workspace_root, rs, dag, subject, model)? {
+        return Ok(());
+    }
     rs.planner_feedback.insert(key.clone(), error.clone());
     post_board(
         workspace_root,
@@ -5106,14 +5240,18 @@ fn run_planner_pass(
             if !planner_subjects(rs, dag).contains(&subject) {
                 continue;
             }
-            // An environment problem or a decision gets ONE pass, never the full allowance.
-            let max_attempts = if subject.is_restricted(rs) {
-                configured_attempts.min(1)
-            } else {
-                configured_attempts
-            };
+            // An environment problem or a decision gets ONE pass, never the full allowance. It is
+            // counted on its own: `replan_attempts` may already hold what a ticket created by a
+            // planner split started with, which must not eat the one pass.
+            let restricted = subject.is_restricted(rs);
+            let max_attempts = configured_attempts;
             let used = rs.replan_attempts.get(&key).copied().unwrap_or(0);
-            if used >= max_attempts {
+            let (exhausted, shown_max) = if restricted {
+                (rs.restricted_passes.get(&key).copied().unwrap_or(0) >= 1, 1)
+            } else {
+                (used >= max_attempts, max_attempts)
+            };
+            if exhausted {
                 mark_needs_human(
                     workspace_root,
                     rs,
@@ -5122,7 +5260,7 @@ fn run_planner_pass(
                     &rec(
                         workspace_root,
                         "needs_human_blocked_again",
-                        &[("max_attempts", max_attempts.to_string())],
+                        &[("max_attempts", shown_max.to_string())],
                     ),
                 )?;
                 rs.updated_at_epoch_secs = now_epoch_secs();
@@ -5132,8 +5270,12 @@ fn run_planner_pass(
             // The whole lineage of a split ticket is bounded too.
             let root = lineage_root_of(rs, &key);
             let lineage_used = rs.lineage_interventions.get(&root).copied().unwrap_or(0);
-            let lineage_max = config.runner_config().max_replans_per_lineage;
-            if lineage_max > 0 && lineage_used >= lineage_max {
+            let lineage_max = if root.starts_with("acceptance:") {
+                config.runner_config().max_replans_per_acceptance_round
+            } else {
+                config.runner_config().max_replans_per_lineage
+            };
+            if !restricted && lineage_max > 0 && lineage_used >= lineage_max {
                 mark_needs_human(
                     workspace_root,
                     rs,
@@ -5154,9 +5296,15 @@ fn run_planner_pass(
             }
             // Counted before the dispatch, so a crash mid-intervention cannot loop forever.
             rs.lineage_interventions.insert(root, lineage_used + 1);
+            if restricted {
+                *rs.restricted_passes.entry(key.clone()).or_insert(0) += 1;
+            }
             rs.replan_attempts.insert(key.clone(), used + 1);
             save_run_state(workspace_root, rs)?;
-            (used + 1, max_attempts)
+            (
+                if restricted { 1 } else { used + 1 },
+                if restricted { 1 } else { max_attempts },
+            )
         };
         plan_one_subject(
             workspace_root,
@@ -5197,6 +5345,9 @@ fn plan_one_subject(
     let give_back_attempt = |state_lock: &Mutex<(RunState, TicketDag)>| -> Result<(), RunnerError> {
         let mut guard = lock_state(state_lock);
         if let Some(used) = guard.0.replan_attempts.get_mut(&key) {
+            *used = used.saturating_sub(1);
+        }
+        if let Some(used) = guard.0.restricted_passes.get_mut(&key) {
             *used = used.saturating_sub(1);
         }
         let root = lineage_root_of(&guard.0, &key);
@@ -5448,6 +5599,11 @@ fn plan_one_subject(
         runner_cfg.thread_budget_chars,
         &labels,
     );
+    let rejected_plan = lock_state(state_lock)
+        .0
+        .planner_rejected_plan
+        .get(&key)
+        .cloned();
     let prompt = build_planner_prompt(&PlannerPromptInput {
         workspace_root,
         planner_guidance: planner_guidance(workspace_root, config),
@@ -5471,6 +5627,7 @@ fn plan_one_subject(
         attempt,
         max_attempts,
         previous_error,
+        rejected_plan,
         signature: match subject {
             PlanSubject::Base(command) => lock_state(state_lock)
                 .0
@@ -5741,6 +5898,13 @@ fn plan_one_subject(
 
     // Apply to copies; commit only a plan that is valid as a whole.
     let mut guard = lock_state(state_lock);
+    {
+        let (ref mut rs, ref dag) = *guard;
+        if discard_if_resolved(workspace_root, rs, dag, subject, &model)? {
+            scratch_guard.finish = true;
+            return Ok(());
+        }
+    }
     let mut next_rs = guard.0.clone();
     let mut next_dag = guard.1.clone();
     let applied: Result<PlanOutcome, String> = crate::prompts::with_root(workspace_root, || {
@@ -5804,6 +5968,10 @@ fn plan_one_subject(
     let outcome = match applied {
         Ok(outcome) => outcome,
         Err(error) => {
+            // Kept so the retry changes only what was rejected.
+            if let Ok(json) = serde_json::to_string_pretty(&plan) {
+                guard.0.planner_rejected_plan.insert(key.clone(), json);
+            }
             drop(guard);
             return reject_plan(
                 workspace_root,
@@ -5856,6 +6024,7 @@ fn plan_one_subject(
         finish_scratch(workspace_root, config, ts.0);
     }
     rs.planner_feedback.remove(&key);
+    rs.planner_rejected_plan.remove(&key);
     if !outcome.setup_commands_added.is_empty() {
         // Worktrees prepared before this moment lack the setup; same lock hold as the plan swap.
         rs.setup_generation += 1;
@@ -6457,6 +6626,28 @@ where
                             .map(|c| (c, true)),
                     );
                 for (cmd_str, must_fail) in commands {
+                    if !must_fail && deferred_to_merge_gate(config, &current_state, cmd_str) {
+                        let mut event = info_event(
+                            Some(&ticket.id),
+                            "command_deferred",
+                            format!(
+                                "required command `{}` of step '{}' deferred to the merge gate (it runs once, there)",
+                                crate::cmdspec::command_of(cmd_str),
+                                current_state.id
+                            ),
+                        );
+                        event.milestone_id = ticket.milestone_id.clone();
+                        event.state = Some(current_state.id.clone());
+                        event.command = Some(crate::cmdspec::command_of(cmd_str).to_string());
+                        persist_ticket_update(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ts,
+                            Some(event),
+                        )?;
+                        continue;
+                    }
                     let log = CommandTracker {
                         workspace_root,
                         state_lock,
@@ -7435,7 +7626,13 @@ where
             // the machine goes to a person.
             let output_signal = if step_kind == StepKind::Agent {
                 let markers = crate::screening::Markers::load(workspace_root);
-                match crate::screening::screen(&markers, &output_signal) {
+                let author =
+                    if current_state.has_role(StateRole::Qa) || role_key == HIGH_STAKES_ROLE {
+                        crate::screening::Author::Reviewer
+                    } else {
+                        crate::screening::Author::Implementer
+                    };
+                match crate::screening::screen(&markers, &output_signal, author) {
                     crate::screening::Screen::Pass => output_signal,
                     crate::screening::Screen::Deviation { marker, text } => {
                         let reason = render_note(
@@ -7648,6 +7845,21 @@ where
             ts.last_command_logs.clear();
 
             for cmd_str in &current_state.required_commands {
+                if deferred_to_merge_gate(config, &current_state, cmd_str) {
+                    let mut event = info_event(
+                        Some(&ticket.id),
+                        "command_deferred",
+                        format!(
+                            "required_command `{}` deferred to the merge gate (it runs once, there)",
+                            crate::cmdspec::command_of(cmd_str)
+                        ),
+                    );
+                    event.milestone_id = ticket.milestone_id.clone();
+                    event.state = Some(current_state.id.clone());
+                    event.command = Some(crate::cmdspec::command_of(cmd_str).to_string());
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                    continue;
+                }
                 let log = CommandTracker {
                     workspace_root,
                     state_lock,
@@ -10110,7 +10322,8 @@ where
         // app) does not get the milestone tagged.
         if !is_commands_step && matches!(signal, AgentSignal::Advance { .. }) {
             let markers = crate::screening::Markers::load(workspace_root);
-            match crate::screening::screen(&markers, &signal) {
+            match crate::screening::screen(&markers, &signal, crate::screening::Author::Implementer)
+            {
                 crate::screening::Screen::Deviation { marker, text } => {
                     signal = AgentSignal::Regress {
                         target_state: String::new(),
@@ -11577,5 +11790,42 @@ policy = "to_any"
                 stdout: "429".into(),
             }
         ));
+    }
+
+    /// Item 12 of the polish-run notes: a person answered while the planner was working. The
+    /// late result is dropped (and says so) instead of leaving a stale `needs_human`.
+    #[test]
+    fn a_planner_result_for_a_subject_that_was_resolved_meanwhile_is_discarded() {
+        let root = std::env::temp_dir().join(format!(
+            "prism-discard-unit-{}-{}",
+            std::process::id(),
+            now_epoch_secs()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut rs: RunState = serde_json::from_value(serde_json::json!({
+            "run_id": "r", "status": "running", "dag_path": "d", "domain_profile": "cli_script",
+            "max_parallel": 1, "integration_branch": "main", "started_at_epoch_secs": 0,
+            "updated_at_epoch_secs": 0, "pause_requested": false, "tickets": {}
+        }))
+        .unwrap();
+        let dag: TicketDag = serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "p", "architectural_layers": ["Core"],
+            "output_layers": ["Core"], "tickets": []
+        }))
+        .unwrap();
+        // No blocked ticket is left for the subject: the answer arrived first.
+        let subject = PlanSubject::Ticket("T112".into());
+        rs.planner_feedback.insert("T112".into(), "old".into());
+        let discarded = discard_if_resolved(&root, &mut rs, &dag, &subject, "m").unwrap();
+        assert!(discarded);
+        assert!(rs.needs_human.is_empty() && rs.planner_feedback.is_empty());
+        assert!(
+            rs.events
+                .iter()
+                .any(|e| e.message.contains("discarded") && e.ticket_id.as_deref() == Some("T112")),
+            "{:#?}",
+            rs.events
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

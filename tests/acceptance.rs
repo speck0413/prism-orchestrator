@@ -1186,6 +1186,39 @@ fn the_whole_e2e_suite_is_counted_including_a_stand_in_spec_written_before_accep
 }
 
 #[test]
+fn an_ungated_env_override_in_the_release_sources_is_a_minor_issue_with_file_and_line() {
+    let repo = workspace("acc-hooks", "max_rounds = 1", "max_replans_per_subject = 3");
+    std::fs::create_dir_all(repo.join("src-tauri/src")).unwrap();
+    std::fs::write(
+        repo.join("src-tauri/src/main.rs"),
+        "fn open() {\n    let _ = std::env::var(\"APP_OPEN_PATH\");\n}\n#[cfg(debug_assertions)]\nfn hook() { let _ = std::env::var(\"APP_GATED\"); }\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-q", "-m", "app"]);
+    let run = run_with(&repo, vec![clean_report()], &Commands::new(|_, _| false), 1);
+    assert_eq!(run.state.status, RunStatus::Completed);
+    let issues: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(repo.join(".prism/acceptance/round-1/issues.json")).unwrap(),
+    )
+    .unwrap();
+    let hooks = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "D-RELEASE-HOOKS")
+        .expect("the release-hook issue");
+    assert_eq!(hooks["severity"], "minor");
+    let actual = hooks["actual"].as_str().unwrap();
+    assert!(
+        actual.contains("src-tauri/src/main.rs:2 (APP_OPEN_PATH)"),
+        "{actual}"
+    );
+    assert!(!actual.contains("APP_GATED"), "{actual}");
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
 fn zero_end_to_end_specs_in_an_application_is_a_major_issue_not_a_clean_result() {
     let repo = workspace(
         "acc-no-e2e",
@@ -1396,5 +1429,212 @@ fn with_the_planner_disabled_issues_end_as_accepted_with_open_issues_no_tag_and_
     assert!(card.body.contains("no release tag"), "{}", card.body);
     let status = run_cli(["status"], &repo).unwrap();
     assert!(status.contains("open issues"), "{status}");
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+type Strings = Arc<Mutex<Vec<String>>>;
+type ReportBy = Box<dyn Fn(usize) -> serde_json::Value + Send + Sync>;
+
+/// Harnesses for a run whose reviewer answers with `reports` (index = round - 1; `None` entries
+/// are never used) and whose planner is `plan_for(prompt, call_number)`.
+fn custom_registry(
+    reports: Vec<ReportBy>,
+    sessions: bool,
+    plan_for: impl Fn(&str, usize) -> String + Send + Sync + 'static,
+) -> (FakeRegistry, Strings, Strings) {
+    let walks: Arc<Mutex<Vec<String>>> = Arc::default();
+    let planner_prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (walks_c, pp_c) = (Arc::clone(&walks), Arc::clone(&planner_prompts));
+    let seen: Arc<Mutex<usize>> = Arc::default();
+    let mut claude = FakeHarness::always_advance("claude");
+    if sessions {
+        claude = claude.with_sessions();
+    }
+    let claude = claude.with_stdout_prefix(Box::new(move |inv| {
+        if env_val(inv, "PRISM_EXECUTION_PHASE") != "acceptance" {
+            return String::new();
+        }
+        walks_c.lock().unwrap().push(inv.prompt.clone());
+        let n = {
+            let mut n = seen.lock().unwrap();
+            *n += 1;
+            *n
+        };
+        let round: usize = env_val(inv, "PRISM_ACCEPTANCE_ROUND").parse().unwrap();
+        let pick = reports.get(round - 1).unwrap_or(reports.last().unwrap());
+        let value = pick(n);
+        save_screens(inv, &value);
+        fenced(value)
+    }));
+    let opencode =
+        FakeHarness::always_advance("opencode").with_stdout_prefix(Box::new(move |inv| {
+            if env_val(inv, "PRISM_STATE_ID") != "planner" {
+                return String::new();
+            }
+            let mut calls = pp_c.lock().unwrap();
+            calls.push(inv.prompt.clone());
+            plan_for(&inv.prompt, calls.len())
+        }));
+    (
+        FakeRegistry::default().with(claude).with(opencode),
+        walks,
+        planner_prompts,
+    )
+}
+
+#[test]
+fn an_issue_naming_an_area_that_is_not_listed_adds_the_area_instead_of_rejecting_the_report() {
+    let repo = workspace("acc-unknown-area", "", "max_replans_per_subject = 3");
+    let (registry, walks, _) = custom_registry(
+        vec![Box::new(|_| {
+            report(
+                90,
+                &[("Export", "works")],
+                vec![issue("A-01", "minor", "Settings dialog")],
+                &[],
+            )
+        })],
+        true,
+        |_, _| String::new(),
+    );
+    let state =
+        run_orchestrator_with_registry(&repo, &opts(1), &registry, &Commands::new(|_, _| false))
+            .unwrap();
+    assert_eq!(state.status, RunStatus::Completed, "{:#?}", state.events);
+    assert_eq!(walks.lock().unwrap().len(), 1, "no second walkthrough");
+    let acc = state.acceptance.as_ref().unwrap();
+    assert!(acc.issues.iter().any(|i| i.id == "A-01"));
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_report_that_fails_validation_is_corrected_in_the_same_session_not_walked_through_again() {
+    let repo = workspace("acc-same-session", "", "max_replans_per_subject = 3");
+    let (registry, walks, _) = custom_registry(
+        vec![Box::new(|n| {
+            if n == 1 {
+                // An area that is not `works` and no issue for it: a format problem.
+                report(80, &[("Export", "broken")], vec![], &[])
+            } else {
+                report(100, &[("Export", "works")], vec![], &[])
+            }
+        })],
+        true,
+        |_, _| String::new(),
+    );
+    let state =
+        run_orchestrator_with_registry(&repo, &opts(1), &registry, &Commands::new(|_, _| false))
+            .unwrap();
+    assert_eq!(state.status, RunStatus::Completed, "{:#?}", state.events);
+    let calls: Vec<_> = registry
+        .get("claude")
+        .dispatches()
+        .into_iter()
+        .filter(|c| c.phase == "acceptance")
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].session, None);
+    assert_eq!(
+        calls[1].session.as_deref(),
+        Some("session-claude"),
+        "the correction resumes the walkthrough's session"
+    );
+    let walks = walks.lock().unwrap();
+    assert!(
+        walks[1].contains("Do NOT redo the walkthrough"),
+        "{}",
+        walks[1]
+    );
+    assert!(
+        walks[1].contains("the area `Export` is not `works` but no issue names it"),
+        "{}",
+        walks[1]
+    );
+    assert!(
+        !walks[1].contains("Walk through"),
+        "the correction is not the full walkthrough prompt"
+    );
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_rejected_acceptance_plan_is_corrected_only_where_rejected_and_fix_tickets_get_their_files_and_own_lineage(
+) {
+    let repo = workspace("acc-retry-lineage", "", "max_replans_per_subject = 3");
+    let ticket = |id: &str, issue_id: &str, layers: serde_json::Value| {
+        serde_json::json!({
+            "id": id, "title": format!("Fix {issue_id}"),
+            "description": format!("Fix the acceptance issue {issue_id}"),
+            "acceptance_criteria": ["the user can complete the flow in the running app"],
+            "owned_paths": ["src/app/"], "layers_impacted": layers
+        })
+    };
+    let (registry, _, planner_prompts) = custom_registry(
+        vec![
+            Box::new(|_| {
+                report(
+                    50,
+                    &[("Export", "broken"), ("Open", "broken")],
+                    vec![
+                        issue("A-01", "major", "Export"),
+                        issue("A-02", "major", "Open"),
+                    ],
+                    &[],
+                )
+            }),
+            Box::new(|_| {
+                report(
+                    100,
+                    &[("Export", "works"), ("Open", "works")],
+                    vec![],
+                    &[("A-01", "fixed"), ("A-02", "fixed")],
+                )
+            }),
+        ],
+        false,
+        move |_, n| {
+            // Attempt 1: FIXB lives in one layer only (rejected). Attempt 2: only FIXB changes.
+            let second = if n == 1 {
+                serde_json::json!(["Core"])
+            } else {
+                serde_json::json!(["Core", "CLI"])
+            };
+            format!(
+                "```json\n{}\n```\n",
+                serde_json::json!({"rationale": "fix them", "actions": [
+                    {"action": "add_tickets", "milestone_id": "m1", "tickets": [
+                        ticket("FIXA", "A-01", serde_json::json!(["Core", "CLI"])),
+                        ticket("FIXB", "A-02", second)]}
+                ]})
+            )
+        },
+    );
+    let state =
+        run_orchestrator_with_registry(&repo, &opts(1), &registry, &Commands::new(|_, _| false))
+            .unwrap();
+    assert_eq!(state.status, RunStatus::Completed, "{:#?}", state.events);
+    let prompts = planner_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2, "one rejection, one corrected plan");
+    assert!(
+        prompts[1].contains("The rejected plan was") && prompts[1].contains("\"FIXA\""),
+        "the retry shows the rejected plan: {}",
+        prompts[1]
+    );
+    assert!(
+        prompts[1].contains("change only what the rejection names"),
+        "{}",
+        prompts[1]
+    );
+    let dag = dag_of(&repo);
+    let fix_a = dag.tickets.iter().find(|t| t.id == "FIXA").unwrap();
+    assert!(
+        fix_a.owned_paths.contains(&"src/export.rs".to_string())
+            && fix_a.owned_paths.contains(&"src/app/".to_string()),
+        "{:?}",
+        fix_a.owned_paths
+    );
+    // The acceptance round's fix tickets are a lineage of their own, not the milestone's.
+    assert_eq!(state.lineage_root["FIXA"], "acceptance:round-1");
+    assert_eq!(state.lineage_root["FIXB"], "acceptance:round-1");
     let _ = std::fs::remove_dir_all(&repo);
 }
