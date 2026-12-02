@@ -72,7 +72,7 @@ function Test-Launch([string]$exe) {
     # WebView2 child processes are left to exit with the parent; make sure none survive.
     Get-Process -Name 'prism-desktop' -ErrorAction SilentlyContinue | Stop-Process -Force
   }
-  $err = Get-Content $log -Raw
+  $err = [string](Get-Content $log -Raw)
   Assert ($err -notmatch '(?i)panicked') "panic in app stderr`n$err"
   Write-Host "app still running after ${seconds}s, no panic"
 }
