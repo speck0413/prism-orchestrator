@@ -121,9 +121,13 @@ export interface DualStateMachineConfig {
 /** `[permissions].mode`: what agents may run. */
 export type PermissionMode = 'project_commands' | 'approved_list' | 'allow_everything';
 
-/** `[permissions]`. Absent = `project_commands`. */
+/** `[permissions].reviewers`: what milestone and release-acceptance reviewers may run. */
+export type ReviewerPermissions = 'allow_everything' | 'same_as_agents';
+
+/** `[permissions]`. Absent = `project_commands`, reviewers `allow_everything`. */
 export interface PermissionsConfig {
   mode: PermissionMode;
+  reviewers?: ReviewerPermissions;
   /** Commands the user approved (a command or its leading words). */
   allowed_commands?: string[];
 }
@@ -139,6 +143,7 @@ export interface AllowEntry {
 /** The mode and the effective allowlist (empty for allow_everything). */
 export interface EffectivePermissions {
   mode: PermissionMode;
+  reviewers: ReviewerPermissions;
   entries: AllowEntry[];
 }
 
@@ -924,6 +929,8 @@ export interface RunControlStatus {
   awaiting_human: string[];
   awaiting_approval: string[];
   blocked: string[];
+  /** Cards and decisions that are not tickets and wait for a person (`acceptance:round-1`). */
+  waiting_subjects?: string[];
   waiting_for_usage: string[];
   waiting_for_base?: string[];
   /** The release-acceptance stage (after the final milestone): round, percent, issue counts. */
@@ -958,10 +965,15 @@ export function runStatusLine(status: RunControlStatus | null): string {
   switch (status.phase) {
     case 'running': {
       const waitingOnYou = [
-        ...new Set([...status.blocked, ...status.awaiting_human, ...status.awaiting_approval]),
+        ...new Set([
+          ...status.blocked,
+          ...status.awaiting_human,
+          ...status.awaiting_approval,
+          ...(status.waiting_subjects ?? []),
+        ]),
       ].sort();
       if (status.working.length === 0 && waitingOnYou.length > 0) {
-        return `Running · waiting for you: ${waitingOnYou.join(', ')}`;
+        return `Waiting for you: ${waitingOnYou.join(', ')}`;
       }
       const n = status.working.filter((w) => w.kind !== 'command').length;
       const checks = status.working

@@ -80,11 +80,68 @@ impl PermissionMode {
     }
 }
 
+/// What milestone and release-acceptance reviewers may run (`[permissions].reviewers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewerPermissions {
+    /// Reviewers run anything in their own throwaway copy of the project (default): exploratory
+    /// app testing cannot be written as an allowlist.
+    #[default]
+    AllowEverything,
+    /// Reviewers get the same permissions as the other agents.
+    SameAsAgents,
+}
+
+impl ReviewerPermissions {
+    pub fn allows_everything(self) -> bool {
+        self == ReviewerPermissions::AllowEverything
+    }
+
+    pub const ALL: [ReviewerPermissions; 2] = [
+        ReviewerPermissions::AllowEverything,
+        ReviewerPermissions::SameAsAgents,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewerPermissions::AllowEverything => "allow_everything",
+            ReviewerPermissions::SameAsAgents => "same_as_agents",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "allow_everything" => Some(ReviewerPermissions::AllowEverything),
+            "same_as_agents" => Some(ReviewerPermissions::SameAsAgents),
+            _ => None,
+        }
+    }
+
+    /// One sentence for the person choosing.
+    pub fn describe(self) -> &'static str {
+        match self {
+            ReviewerPermissions::AllowEverything => {
+                "Reviewers run any command in their own throwaway copy of the project, so they can drive the app, set environment variables and use fixtures."
+            }
+            ReviewerPermissions::SameAsAgents => {
+                "Reviewers get the same permissions as the other agents; a command outside them is refused and asks you."
+            }
+        }
+    }
+}
+
+/// `PRISM_EXECUTION_PHASE` values of the reviewers that [`ReviewerPermissions`] applies to:
+/// milestone checks and release-acceptance walkthroughs (and their correction resumes).
+pub const REVIEWER_PHASES: [&str; 2] = ["milestone_vision_e2e", "acceptance"];
+
 /// `[permissions]` in `prism.config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PermissionsConfig {
     #[serde(default)]
     pub mode: PermissionMode,
+    /// What milestone and release-acceptance reviewers may run.
+    #[serde(default)]
+    pub reviewers: ReviewerPermissions,
     /// Commands the user approved (a command or its leading words: `cargo test`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_commands: Vec<String>,
@@ -129,6 +186,8 @@ pub struct AllowEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectivePermissions {
     pub mode: PermissionMode,
+    /// What milestone and release-acceptance reviewers may run.
+    pub reviewers: ReviewerPermissions,
     /// The allowlist; empty for `allow_everything` (everything is allowed).
     pub entries: Vec<AllowEntry>,
 }
@@ -809,6 +868,7 @@ pub fn effective(
     if permissions.mode.allows_everything() {
         return EffectivePermissions {
             mode: permissions.mode,
+            reviewers: permissions.reviewers,
             entries: Vec::new(),
         };
     }
@@ -823,6 +883,7 @@ pub fn effective(
     }
     EffectivePermissions {
         mode: permissions.mode,
+        reviewers: permissions.reviewers,
         entries,
     }
 }
@@ -868,6 +929,12 @@ pub fn claude_allowed_tools_args(entries: &[AllowEntry]) -> Vec<String> {
 pub fn render_section(permissions: &PermissionsConfig) -> String {
     let mut out = String::from("[permissions]\n");
     out.push_str(&format!("mode = \"{}\"\n", permissions.mode.as_str()));
+    if permissions.reviewers != ReviewerPermissions::default() {
+        out.push_str(&format!(
+            "reviewers = \"{}\"\n",
+            permissions.reviewers.as_str()
+        ));
+    }
     if !permissions.allowed_commands.is_empty() {
         out.push_str("allowed_commands = [\n");
         for c in &permissions.allowed_commands {
@@ -1096,6 +1163,28 @@ pub fn set_mode_and_release(workspace: &Path, mode: PermissionMode) -> Result<us
     })
 }
 
+/// Set who reviewers may run what for (the rest of `[permissions]` is kept).
+pub fn set_reviewers(workspace: &Path, reviewers: ReviewerPermissions) -> Result<(), String> {
+    let config = PrismConfig::load_from_file(workspace.join("prism.config.toml"))
+        .map_err(|e| format!("could not read prism.config.toml: {e}"))?;
+    let mut permissions = current_permissions(workspace, &config.permissions_config());
+    permissions.reviewers = reviewers;
+    write_permissions(workspace, &permissions)
+}
+
+/// The line about reviewers shown by `prism permissions show` and the plan summary.
+pub fn reviewers_line(effective: &EffectivePermissions) -> String {
+    if effective.mode.allows_everything() {
+        return "Reviewers (milestone and release checks): allow_everything, like every agent."
+            .to_string();
+    }
+    format!(
+        "Reviewers (milestone and release checks): {} - {}",
+        effective.reviewers.as_str(),
+        effective.reviewers.describe()
+    )
+}
+
 /// The text of `prism permissions show`.
 pub fn describe(effective: &EffectivePermissions, user_only_note: bool) -> String {
     let mut out = format!(
@@ -1103,6 +1192,8 @@ pub fn describe(effective: &EffectivePermissions, user_only_note: bool) -> Strin
         effective.mode.as_str(),
         effective.mode.describe()
     );
+    out.push_str(&reviewers_line(effective));
+    out.push('\n');
     if effective.mode.allows_everything() {
         out.push_str(ALLOW_EVERYTHING_WARNING);
         out.push('\n');
@@ -1124,7 +1215,7 @@ pub fn describe(effective: &EffectivePermissions, user_only_note: bool) -> Strin
         ));
     }
     out.push_str(
-        "Change it: `prism permissions allow '<command>'`, `prism permissions remove '<command>'`, `prism permissions mode <project_commands|approved_list|allow_everything>`.\n",
+        "Change it: `prism permissions allow '<command>'`, `prism permissions remove '<command>'`, `prism permissions mode <project_commands|approved_list|allow_everything>`, `prism permissions reviewers <allow_everything|same_as_agents>`.\n",
     );
     out
 }
@@ -1208,6 +1299,7 @@ mod tests {
             &dir,
             &PermissionsConfig {
                 mode: PermissionMode::AllowEverything,
+                reviewers: ReviewerPermissions::SameAsAgents,
                 allowed_commands: vec!["make \"x\"".into()],
             },
         )
@@ -1219,6 +1311,7 @@ mod tests {
         let parsed: toml::Value = toml::from_str(&text).unwrap();
         let back: PermissionsConfig = parsed["permissions"].clone().try_into().unwrap();
         assert_eq!(back.mode, PermissionMode::AllowEverything);
+        assert_eq!(back.reviewers, ReviewerPermissions::SameAsAgents);
         assert_eq!(back.allowed_commands, vec!["make \"x\""]);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -23,6 +23,7 @@ task:
 {{thread}}
 guardrails:
 - Do NOT fix or commit anything — the checkout is deleted afterwards and only this exact commit is tagged. If a requirement is missing or broken, emit `regress` with specific defects.
+- Work only inside your checkout and the scratch folder `$PRISM_SCRATCH`; never touch files outside the project. Use the network only if the application itself needs it. Stop every process you start (servers, windows, drivers) before you finish.
 {{> shared/rules}}
 output_format:
 End your final response with ONE single-line JSON AgentSignal on its own line, nothing after it.

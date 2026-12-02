@@ -2102,13 +2102,13 @@ const previewUserCommands = new Map<string, string[]>();
 function previewEffectivePermissions(workspaceRoot?: string): EffectivePermissions {
   const key = workspaceRoot ?? activeBrowserWorkspaceRoot ?? '';
   const mode = previewPermissionModes.get(key) ?? 'project_commands';
-  if (mode === 'allow_everything') return { mode, entries: [] };
+  if (mode === 'allow_everything') return { mode, reviewers: 'allow_everything', entries: [] };
   const user = (previewUserCommands.get(key) ?? []).map((command) => ({
     command,
     source: 'user' as const,
     origin: 'added by you',
   }));
-  return { mode, entries: [...PREVIEW_PROJECT_COMMANDS, ...user] };
+  return { mode, reviewers: 'allow_everything', entries: [...PREVIEW_PROJECT_COMMANDS, ...user] };
 }
 
 /** What agents may run in a workspace: the mode and the allowed commands with their sources. */

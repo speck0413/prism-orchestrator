@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Button, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
-import type { AllowEntry, PermissionMode, PrismConfig } from '../types/prism';
+import type { AllowEntry, PermissionMode, PrismConfig, ReviewerPermissions } from '../types/prism';
 import { getEffectivePermissions } from '../api/prismClient';
 
 export const PERMISSION_MODES: { value: PermissionMode; label: string; description: string }[] = [
@@ -25,6 +25,25 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string; descripti
   },
 ];
 
+export const REVIEWER_PERMISSIONS: {
+  value: ReviewerPermissions;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: 'allow_everything',
+    label: 'Allow everything (default)',
+    description:
+      'Reviewers run any command in their own throwaway copy of the project, so they can drive the app, set environment variables and use fixtures.',
+  },
+  {
+    value: 'same_as_agents',
+    label: 'Same as the other agents',
+    description:
+      'Reviewers get the same permissions as the other agents; a command outside them is refused and asks you.',
+  },
+];
+
 export const ALLOW_EVERYTHING_WARNING =
   'Warning: allow everything lets agents run ANY command and touch ANY file your account can, with no prompt and no review. Use it only in a sandbox, container or VM with no secrets or production credentials in reach.';
 
@@ -45,6 +64,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
   sectionSx,
 }) => {
   const mode: PermissionMode = draft.permissions?.mode ?? 'project_commands';
+  const reviewers: ReviewerPermissions = draft.permissions?.reviewers ?? 'allow_everything';
   const userCommands = draft.permissions?.allowed_commands ?? [];
   const [projectRows, setProjectRows] = useState<AllowEntry[]>([]);
   const [newCommand, setNewCommand] = useState('');
@@ -68,6 +88,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
       ...prev,
       permissions: {
         mode: prev.permissions?.mode ?? 'project_commands',
+        reviewers: prev.permissions?.reviewers ?? 'allow_everything',
         allowed_commands: prev.permissions?.allowed_commands ?? [],
         ...patch,
       },
@@ -204,6 +225,48 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
             list from its next step.
           </Typography>
         </Box>
+      )}
+
+      <Typography sx={{ fontSize: '12px', fontWeight: 700, mt: 1 }}>
+        Reviewers (milestone and release checks)
+      </Typography>
+      <Box
+        role="radiogroup"
+        aria-label="Reviewers (milestone and release checks)"
+        sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}
+      >
+        {REVIEWER_PERMISSIONS.map((option) => (
+          <label
+            key={option.value}
+            style={{ display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}
+          >
+            <input
+              type="radio"
+              name="reviewer-permissions"
+              data-testid={`settings-reviewers-${option.value}`}
+              checked={reviewers === option.value}
+              onChange={() => setPermissions({ reviewers: option.value })}
+            />
+            <span>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>{option.label}</span>
+              <br />
+              <span
+                data-testid={`settings-reviewers-${option.value}-description`}
+                style={{ fontSize: 11, color: tokens.textMuted }}
+              >
+                {option.description}
+              </span>
+            </span>
+          </label>
+        ))}
+      </Box>
+      {reviewers === 'allow_everything' && mode !== 'allow_everything' && (
+        <Typography
+          data-testid="settings-reviewers-warning"
+          sx={{ fontSize: '12px', color: '#d7ba7d', fontWeight: 600 }}
+        >
+          {ALLOW_EVERYTHING_WARNING}
+        </Typography>
       )}
     </Box>
   );

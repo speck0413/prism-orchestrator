@@ -1048,6 +1048,15 @@ impl CliHarnessAdapter {
     /// mode other than `acceptEdits` / `bypassPermissions` set by hand (`plan`, `auto`) passes
     /// through untouched, as before `[permissions]` existed.
     pub fn claude_permission_args(&self) -> (String, Vec<crate::permissions::AllowEntry>) {
+        self.claude_permission_args_for(false)
+    }
+
+    /// As [`Self::claude_permission_args`]; a reviewer (milestone check or release acceptance)
+    /// runs without an allowlist when `[permissions].reviewers` is `allow_everything`.
+    pub fn claude_permission_args_for(
+        &self,
+        reviewer: bool,
+    ) -> (String, Vec<crate::permissions::AllowEntry>) {
         let explicit = self.claude_permission_mode.clone();
         let hand_set = explicit.as_deref().filter(|m| {
             !matches!(*m, "acceptEdits" | "bypassPermissions")
@@ -1060,7 +1069,10 @@ impl CliHarnessAdapter {
             return (mode.to_string(), Vec::new());
         }
         match self.effective_permissions() {
-            Some(eff) if eff.mode.allows_everything() => {
+            Some(eff)
+                if eff.mode.allows_everything()
+                    || (reviewer && eff.reviewers.allows_everything()) =>
+            {
                 ("bypassPermissions".to_string(), Vec::new())
             }
             Some(eff) => ("acceptEdits".to_string(), eff.entries),
@@ -1075,17 +1087,22 @@ impl CliHarnessAdapter {
     /// need to run for tests to run, so the default is `workspace-write`; `allow_everything`
     /// bypasses approvals and the sandbox.
     pub fn apply_codex_permissions(&self, spec: &mut HarnessCommandSpec) {
+        self.apply_codex_permissions_for(spec, false);
+    }
+
+    pub fn apply_codex_permissions_for(&self, spec: &mut HarnessCommandSpec, reviewer: bool) {
         let Some(eff) = self.effective_permissions() else {
             return;
         };
         if spec.args.first().map(String::as_str) != Some("exec") {
             return;
         }
-        let flags: Vec<String> = if eff.mode.allows_everything() {
-            vec!["--dangerously-bypass-approvals-and-sandbox".to_string()]
-        } else {
-            vec!["--sandbox".to_string(), "workspace-write".to_string()]
-        };
+        let flags: Vec<String> =
+            if eff.mode.allows_everything() || (reviewer && eff.reviewers.allows_everything()) {
+                vec!["--dangerously-bypass-approvals-and-sandbox".to_string()]
+            } else {
+                vec!["--sandbox".to_string(), "workspace-write".to_string()]
+            };
         for (i, f) in flags.into_iter().enumerate() {
             spec.args.insert(1 + i, f);
         }
@@ -1100,7 +1117,16 @@ impl CliHarnessAdapter {
         spec: &mut HarnessCommandSpec,
         effective_model: Option<&str>,
     ) {
-        let (permission_mode, allowed) = self.claude_permission_args();
+        self.apply_claude_runtime_flags_for(spec, effective_model, false);
+    }
+
+    pub fn apply_claude_runtime_flags_for(
+        &self,
+        spec: &mut HarnessCommandSpec,
+        effective_model: Option<&str>,
+        reviewer: bool,
+    ) {
+        let (permission_mode, allowed) = self.claude_permission_args_for(reviewer);
         spec.args.push("--permission-mode".to_string());
         spec.args.push(permission_mode);
         spec.args
@@ -1438,6 +1464,11 @@ impl HarnessAdapter for CliHarnessAdapter {
             None
         };
 
+        // Milestone checks and release-acceptance walkthroughs are reviewers.
+        let is_reviewer = effective.env.iter().any(|(k, v)| {
+            k == "PRISM_EXECUTION_PHASE"
+                && crate::permissions::REVIEWER_PHASES.contains(&v.as_str())
+        });
         let mut spec = self.build_command(&effective);
         if is_real_opencode && spec.args.first().map(String::as_str) == Some("run") {
             let mut insert_idx = 1;
@@ -1456,7 +1487,7 @@ impl HarnessAdapter for CliHarnessAdapter {
                 .and_then(|s| s.to_str())
                 .is_some_and(|s| s.eq_ignore_ascii_case("codex"))
         {
-            self.apply_codex_permissions(&mut spec);
+            self.apply_codex_permissions_for(&mut spec, is_reviewer);
         }
 
         // Real Claude Code: the prompt goes on stdin (no 128 KiB argv limit, not visible in `ps`),
@@ -1469,7 +1500,7 @@ impl HarnessAdapter for CliHarnessAdapter {
             }
             spec.args.push("--output-format".to_string());
             spec.args.push("json".to_string());
-            self.apply_claude_runtime_flags(&mut spec, effective.model.as_deref());
+            self.apply_claude_runtime_flags_for(&mut spec, effective.model.as_deref(), is_reviewer);
             // The scratch folder is outside the worktree: Claude Code may write there only when
             // it is an added directory. It is not an allowlist entry.
             if let Some(scratch) = effective

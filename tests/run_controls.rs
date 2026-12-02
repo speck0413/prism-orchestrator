@@ -315,16 +315,13 @@ fn the_run_stays_alive_while_everything_waits_for_a_person_and_continues_when_th
         // The only ticket waits for a person; the run does not exit.
         wait_until("the run waits for you", Duration::from_secs(20), || {
             run_control_status(&repo)
-                .map(|s| s.status_line() == "Running · waiting for you: T01")
+                .map(|s| s.status_line() == "Waiting for you: T01")
                 .unwrap_or(false)
         });
         std::thread::sleep(Duration::from_millis(700));
         assert!(!run.is_finished(), "the run is still alive");
         let status = run_cli(["status"], &repo).unwrap();
-        assert!(
-            status.contains("Run: Running · waiting for you: T01"),
-            "{status}"
-        );
+        assert!(status.contains("Run: Waiting for you: T01"), "{status}");
         assert!(status.contains("Waiting for a human: T01"), "{status}");
 
         // Their answer arrives through the inbox and the run carries on by itself.
@@ -410,4 +407,74 @@ fn the_wait_for_a_person_is_bounded_and_zero_ends_the_run_at_once() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(state.status, RunStatus::Paused);
     let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn the_status_says_waiting_for_you_when_only_a_card_waits_and_no_agent_works() {
+    use prism_core::run_control::{RunControlStatus, RunPhase};
+    let status = RunControlStatus {
+        phase: RunPhase::Running,
+        pid: Some(1),
+        pause_pending: false,
+        working: vec![],
+        awaiting_human: vec![],
+        awaiting_approval: vec![],
+        blocked: vec![],
+        waiting_subjects: vec!["acceptance:round-1".to_string()],
+        waiting_for_usage: vec![],
+        waiting_for_base: vec![],
+        acceptance: None,
+    };
+    let line = status.status_line();
+    assert_eq!(line, "Waiting for you: acceptance:round-1");
+    assert!(!line.contains("Running") && !line.contains("0 agents"));
+}
+
+#[test]
+fn progress_lines_are_terse_and_only_for_notable_events() {
+    use prism_core::runner::{progress_line, RunEvent};
+    let event = |kind: &str, message: &str| RunEvent {
+        timestamp_epoch_secs: 3_661,
+        ticket_id: None,
+        milestone_id: None,
+        event_type: kind.to_string(),
+        state: None,
+        model: None,
+        command: None,
+        exit_code: None,
+        tokens: None,
+        usage: None,
+        estimated: false,
+        session: None,
+        agent: None,
+        config: None,
+        message: message.to_string(),
+    };
+    assert_eq!(
+        progress_line(&event(
+            "info",
+            "Dispatching T01 (implement) to haiku in /tmp/long/worktree/path (resuming session x, idle 3s)"
+        ))
+        .unwrap(),
+        "[01:01:01] Dispatching T01 (implement) to haiku"
+    );
+    assert!(progress_line(&event(
+        "merge",
+        "Merged prism/wt-t01 and marked T01 Verified."
+    ))
+    .unwrap()
+    .ends_with("Merged prism/wt-t01 and marked T01 Verified."));
+    let wait = progress_line(&event(
+        "human_wait",
+        "Waiting for you: acceptance:round-1. Nothing else can move until you answer. Lots more text.",
+    ))
+    .unwrap();
+    assert!(
+        wait.contains("Waiting for you: acceptance:round-1."),
+        "{wait}"
+    );
+    assert!(!wait.contains("Lots more text"), "{wait}");
+    assert!(progress_line(&event("usage", "x used 10 tokens")).is_none());
+    assert!(progress_line(&event("command_exit", "passed")).is_none());
+    assert!(progress_line(&event("info", "Prepared isolated worktree /x")).is_none());
 }

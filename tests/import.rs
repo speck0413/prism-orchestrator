@@ -563,6 +563,12 @@ fn a_dry_run_import_plans_the_delta_and_writes_nothing() {
         out.contains("Gate commands: npm run build && npm run lint"),
         "{out}"
     );
+    assert_eq!(
+        out.matches("Reviewers may run anything in their own copy of the project; change with `prism permissions reviewers same_as_agents`")
+            .count(),
+        1,
+        "{out}"
+    );
     let after: Vec<_> = std::fs::read_dir(&root)
         .unwrap()
         .flatten()

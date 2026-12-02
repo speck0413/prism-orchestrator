@@ -349,6 +349,10 @@ pub struct RunControlStatus {
     pub awaiting_approval: Vec<String>,
     /// Blocked tickets (a person resolves them).
     pub blocked: Vec<String>,
+    /// Cards and decisions that are not tickets and wait for a person: a release-acceptance
+    /// decision (`acceptance:round-1`), a milestone, a request.
+    #[serde(default)]
+    pub waiting_subjects: Vec<String>,
     /// Tickets waiting for an exhausted agent to come back.
     pub waiting_for_usage: Vec<String>,
     /// Tickets waiting for the integration branch to be fixed (a command fails on it too).
@@ -367,6 +371,7 @@ impl RunControlStatus {
             .iter()
             .chain(&self.awaiting_human)
             .chain(&self.awaiting_approval)
+            .chain(&self.waiting_subjects)
             .cloned()
             .collect();
         all.sort();
@@ -410,10 +415,7 @@ impl RunControlStatus {
     pub fn status_line(&self) -> String {
         match self.phase {
             RunPhase::Running if self.working.is_empty() && !self.waiting_for_you().is_empty() => {
-                format!(
-                    "Running · waiting for you: {}",
-                    self.waiting_for_you().join(", ")
-                )
+                format!("Waiting for you: {}", self.waiting_for_you().join(", "))
             }
             RunPhase::Running => {
                 let n = self.agents_working();
@@ -471,6 +473,7 @@ pub fn run_control_status(workspace_root: &Path) -> Result<RunControlStatus, Run
         awaiting_human: Vec::new(),
         awaiting_approval: Vec::new(),
         blocked: Vec::new(),
+        waiting_subjects: Vec::new(),
         waiting_for_usage: Vec::new(),
         waiting_for_base: Vec::new(),
         acceptance: None,
@@ -479,6 +482,7 @@ pub fn run_control_status(workspace_root: &Path) -> Result<RunControlStatus, Run
         return Ok(status);
     };
     status.acceptance = state.acceptance.as_ref().map(|a| a.summary());
+    status.waiting_subjects = crate::runner::people_wait_subjects(&state);
     let mut ids: Vec<&String> = state.tickets.keys().collect();
     ids.sort();
     for id in ids {
@@ -633,6 +637,7 @@ mod tests {
             awaiting_human: Vec::new(),
             awaiting_approval: Vec::new(),
             blocked: blocked.iter().map(|s| s.to_string()).collect(),
+            waiting_subjects: Vec::new(),
             waiting_for_usage: Vec::new(),
             waiting_for_base: Vec::new(),
             acceptance: None,
@@ -648,7 +653,7 @@ mod tests {
         // Nothing active: the wait for a person is the headline.
         assert_eq!(
             status(vec![], &["T11"]).status_line(),
-            "Running · waiting for you: T11"
+            "Waiting for you: T11"
         );
         // A check runs: it is shown, the person's wait is not the headline.
         assert_eq!(

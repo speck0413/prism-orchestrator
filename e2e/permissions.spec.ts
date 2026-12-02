@@ -76,6 +76,27 @@ test.describe('What agents may run', () => {
     await expect(page.getByTestId('settings-permission-list')).toBeVisible();
   });
 
+  test('Reviewers choice: allow everything by default with its warning, same as agents hides it; saving keeps it', async ({
+    page,
+  }) => {
+    await openSettings(page);
+    await expect(page.getByTestId('settings-reviewers-allow_everything')).toBeChecked();
+    await expect(
+      page.getByTestId('settings-reviewers-allow_everything-description'),
+    ).toContainText('own throwaway copy of the project');
+    await expect(
+      page.getByTestId('settings-reviewers-same_as_agents-description'),
+    ).toContainText('same permissions as the other agents');
+    await expect(page.getByTestId('settings-reviewers-warning')).toContainText(
+      'ANY command and touch ANY file',
+    );
+    await page.getByTestId('settings-reviewers-same_as_agents').check();
+    await expect(page.getByTestId('settings-reviewers-warning')).toHaveCount(0);
+    await page.getByTestId('settings-save-all-btn').click();
+    await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
+    await expect(page.getByTestId('settings-reviewers-same_as_agents')).toBeChecked();
+  });
+
   test('the review step of the wizard says how many project commands agents may run', async ({
     page,
   }) => {

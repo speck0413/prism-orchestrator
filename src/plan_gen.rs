@@ -4199,6 +4199,11 @@ pub fn apply_project_setup(
         } else {
             crate::permissions::PermissionMode::ProjectCommands
         },
+        reviewers: config
+            .permissions
+            .as_ref()
+            .map(|p| p.reviewers)
+            .unwrap_or_default(),
         allowed_commands: config
             .permissions
             .as_ref()

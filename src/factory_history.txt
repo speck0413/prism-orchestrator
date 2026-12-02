@@ -16,7 +16,7 @@
 .prism/prompts/acceptance/messages.md 0c7f897be5917736 2fa38837989057c5 6ae2ecc2ab827e20 d7fbe67d4dd84c61
 .prism/prompts/acceptance/report.md 637c07e6fc4159b2 f1633ecc5c6765fc
 .prism/prompts/acceptance/subject.md c2e39eac5423b30c
-.prism/prompts/acceptance/walkthrough.md 059e08d84daf30eb a6e69e365c296792 d2c9c53791f30a67
+.prism/prompts/acceptance/walkthrough.md 059e08d84daf30eb 3b02252184e8baaa a6e69e365c296792 d2c9c53791f30a67
 .prism/prompts/board/human-assigned.md 6161f0b1fc56327f
 .prism/prompts/board/human-gate.md cc98001f4d77b971
 .prism/prompts/board/human-joined.md 34c337b42ba99b84
@@ -26,7 +26,7 @@
 .prism/prompts/bridge/markers.md 87bc30156cb81a92
 .prism/prompts/bridge/tool-call-repair.md 27afa8b64bc281a1
 .prism/prompts/bridge/tool-protocol.md 215025c362522772
-.prism/prompts/milestone/verify.md 21ef1809c10128a8 4e90dc8e118d8e1f f64a738e3ff6a05b
+.prism/prompts/milestone/verify.md 21ef1809c10128a8 2d6177543fa31b6c 4e90dc8e118d8e1f f64a738e3ff6a05b
 .prism/prompts/notes/base-fixed.md 727a4ba657eafc50
 .prism/prompts/notes/check-failed.md 6e3ad94a301a749f
 .prism/prompts/notes/command-failed.md 4821347ea39546ff 9f7d9db6599e4a73 e2a337640f0cffcd

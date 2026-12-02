@@ -703,6 +703,7 @@ fn prism_permissions_shows_allows_removes_and_sets_the_mode() {
         cfg.permissions,
         Some(PermissionsConfig {
             mode: PermissionMode::AllowEverything,
+            reviewers: Default::default(),
             allowed_commands: vec![]
         })
     );
@@ -998,5 +999,119 @@ fn claude_gets_the_scratch_folder_as_an_added_directory_and_not_as_an_allowlist_
     // Without a scratch folder the flag is absent.
     let plain = invoke_args(&ws, &args_file);
     assert!(!plain.iter().any(|a| a == "--add-dir"));
+    let _ = fs::remove_dir_all(&ws);
+}
+
+/// Argv of a dispatch in `phase` (`PRISM_EXECUTION_PHASE`), or of a plain one.
+fn invoke_args_in_phase(ws: &Path, args_file: &Path, phase: Option<&str>) -> Vec<String> {
+    let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
+    let adapter = CliHarnessAdapter::from_prism_config(&cfg, "prism")
+        .unwrap()
+        .with_permissions(&cfg, Some(ws.to_path_buf()));
+    use prism_core::HarnessAdapter;
+    adapter
+        .invoke(&HarnessInvocation {
+            working_dir: ws.to_path_buf(),
+            prompt: "do it".into(),
+            model: Some("sonnet".into()),
+            skill_file: None,
+            env: phase
+                .map(|p| vec![("PRISM_EXECUTION_PHASE".to_string(), p.to_string())])
+                .unwrap_or_default(),
+            resume_session: None,
+        })
+        .expect("fake claude runs");
+    fs::read_to_string(args_file)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn permission_mode_of(args: &[String]) -> String {
+    let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+    args[at + 1].clone()
+}
+
+#[test]
+fn reviewers_bypass_by_default_and_follow_the_agents_with_same_as_agents() {
+    // Default: milestone checks and acceptance run with bypassPermissions and no allowlist;
+    // implementers and QA keep the allowlist.
+    let (ws, args_file) = workspace("perm-reviewers-default", "");
+    for phase in ["milestone_vision_e2e", "acceptance"] {
+        let args = invoke_args_in_phase(&ws, &args_file, Some(phase));
+        assert_eq!(permission_mode_of(&args), "bypassPermissions", "{phase}");
+        assert!(allowed(&args).is_empty(), "{phase}: {args:?}");
+    }
+    let agent = invoke_args_in_phase(&ws, &args_file, Some("slice_implementation"));
+    assert_eq!(permission_mode_of(&agent), "acceptEdits");
+    assert!(!allowed(&agent).is_empty());
+    let _ = fs::remove_dir_all(&ws);
+
+    // same_as_agents: reviewers get exactly what the agents get.
+    let (ws, args_file) = workspace(
+        "perm-reviewers-same",
+        "[permissions]\nmode = \"project_commands\"\nreviewers = \"same_as_agents\"",
+    );
+    let agent = invoke_args_in_phase(&ws, &args_file, Some("slice_implementation"));
+    for phase in ["milestone_vision_e2e", "acceptance"] {
+        let args = invoke_args_in_phase(&ws, &args_file, Some(phase));
+        assert_eq!(permission_mode_of(&args), "acceptEdits", "{phase}");
+        assert_eq!(allowed(&args), allowed(&agent), "{phase}");
+    }
+    let _ = fs::remove_dir_all(&ws);
+
+    // allow_everything mode is unchanged by either setting.
+    for reviewers in ["allow_everything", "same_as_agents"] {
+        let (ws, args_file) = workspace(
+            &format!("perm-reviewers-all-{reviewers}"),
+            &format!("[permissions]\nmode = \"allow_everything\"\nreviewers = \"{reviewers}\""),
+        );
+        for phase in [Some("slice_implementation"), Some("acceptance"), None] {
+            let args = invoke_args_in_phase(&ws, &args_file, phase);
+            assert_eq!(permission_mode_of(&args), "bypassPermissions");
+            assert!(allowed(&args).is_empty());
+        }
+        let _ = fs::remove_dir_all(&ws);
+    }
+}
+
+#[test]
+fn prism_permissions_shows_and_sets_the_reviewers_choice() {
+    let (ws, _) = workspace("perm-reviewers-cli", "");
+    let shown = cli(&ws, &["permissions", "show"]).unwrap();
+    assert!(
+        shown.contains("Reviewers (milestone and release checks): allow_everything"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("prism permissions reviewers <allow_everything|same_as_agents>"),
+        "{shown}"
+    );
+    let out = cli(&ws, &["permissions", "reviewers", "same_as_agents"]).unwrap();
+    assert!(out.contains("same_as_agents"), "{out}");
+    assert!(!out.contains(ALLOW_EVERYTHING_WARNING), "{out}");
+    let shown = cli(&ws, &["permissions", "show"]).unwrap();
+    assert!(
+        shown.contains("Reviewers (milestone and release checks): same_as_agents"),
+        "{shown}"
+    );
+    let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
+    assert_eq!(
+        cfg.permissions_config().reviewers,
+        permissions::ReviewerPermissions::SameAsAgents
+    );
+    // The mode and the user's list are kept.
+    assert_eq!(
+        cfg.permissions_config().mode,
+        PermissionMode::ProjectCommands
+    );
+    let out = cli(&ws, &["permissions", "reviewers", "allow_everything"]).unwrap();
+    assert!(out.contains(ALLOW_EVERYTHING_WARNING), "{out}");
+    let err = cli(&ws, &["permissions", "reviewers", "nobody"]).unwrap_err();
+    assert!(
+        err.contains("reviewers <allow_everything|same_as_agents>"),
+        "{err}"
+    );
     let _ = fs::remove_dir_all(&ws);
 }

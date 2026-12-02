@@ -39,7 +39,8 @@ Usage:
   prism usage [--config <path>]
   prism doctor [--workspace <path>]
   prism permissions show | allow <command> | remove <command>
-                    | mode <project_commands|approved_list|allow_everything> [--workspace <path>]
+                    | mode <project_commands|approved_list|allow_everything>
+                    | reviewers <allow_everything|same_as_agents> [--workspace <path>]
   prism clean [--dry-run] [--workspace <path>]
   prism prompts list | diff <file> | restore <file>|--all [--workspace <path>]
   prism scaffold list | show <id> | restore <id>|--all [--workspace <path>]
@@ -98,7 +99,7 @@ Commands:
   ticket resolve <ticket_id>     Unblock a blocked ticket with a note (optionally at a given state)
   doctor                         Check that the tools this project's plan needs are installed
   permissions                    What agents may run: show the mode and the allowed commands (and where each
-                                 came from), allow or remove a command, or choose the mode
+                                 came from), allow or remove a command, choose the mode, or choose what reviewers may run
   prompts list|diff|restore      Show which prompt and agent files differ from the factory defaults,
                                  what changed, or put a file back (nothing else ever overwrites an edit)
   scaffold list|show|apply|restore  The project scaffolds a plan can start from: list them, describe one,
@@ -1318,12 +1319,16 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         max_run_usd: max_usd,
     };
 
+    // A redirected `> run.log` shows what the run is doing, one terse line per notable event.
+    crate::runner::set_progress_stdout(true);
     let state = crate::runner::run_orchestrator_with_registry(
         workspace_root,
         &options,
         &registry,
         &command_runner,
-    )?;
+    );
+    crate::runner::set_progress_stdout(false);
+    let state = state?;
 
     let verified_count = state
         .tickets
@@ -1889,7 +1894,7 @@ fn cmd_permissions(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let (root, rest) = workspace_arg(args, cwd);
     let usage = || {
         CliError::Usage(
-            "expected `prism permissions show`, `prism permissions allow <command>`, `prism permissions remove <command>` or `prism permissions mode <project_commands|approved_list|allow_everything>` (add `--workspace <path>` for another workspace)"
+            "expected `prism permissions show`, `prism permissions allow <command>`, `prism permissions remove <command>` or `prism permissions mode <project_commands|approved_list|allow_everything>` or `prism permissions reviewers <allow_everything|same_as_agents>` (add `--workspace <path>` for another workspace)"
                 .into(),
         )
     };
@@ -1944,6 +1949,19 @@ fn cmd_permissions(args: &[&str], cwd: &Path) -> Result<String, CliError> {
                         "{released} ticket card(s) waiting on a refused command were released."
                     );
                 }
+            }
+            Ok(out)
+        }
+        ["reviewers", choice] => {
+            let choice = permissions::ReviewerPermissions::parse(choice).ok_or_else(usage)?;
+            permissions::set_reviewers(&root, choice).map_err(fail)?;
+            let mut out = format!(
+                "Reviewers (milestone and release checks): {} - {}\n",
+                choice.as_str(),
+                choice.describe()
+            );
+            if choice.allows_everything() {
+                let _ = writeln!(out, "{}", permissions::ALLOW_EVERYTHING_WARNING);
             }
             Ok(out)
         }
@@ -3629,6 +3647,12 @@ where
             out,
             "  Agents may run the project's own commands (tests, build, format, lint) and edit files; `prism permissions show` lists them; add one with `prism permissions allow '<command>'`."
         );
+        if config.permissions_config().reviewers.allows_everything() {
+            let _ = writeln!(
+                out,
+                "  Reviewers may run anything in their own copy of the project; change with `prism permissions reviewers same_as_agents`."
+            );
+        }
     }
     for (model, usage) in planning_usage_by_model(&plan.planning_calls) {
         let _ = writeln!(

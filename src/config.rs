@@ -1206,6 +1206,7 @@ impl PrismConfig {
             } else {
                 PermissionMode::ProjectCommands
             },
+            reviewers: Default::default(),
             allowed_commands: Vec::new(),
         }
     }

@@ -1508,11 +1508,62 @@ pub fn events_log_path(workspace_root: &Path) -> PathBuf {
 
 /// Record a run event: append it to `events.jsonl` (the complete history) and keep only the most
 /// recent [`MAX_EVENTS_IN_RUN_STATE`] in `state.events`, so `run-state.json` stays small.
+static PROGRESS_TO_STDOUT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Turn the one-line progress on stdout on or off (`prism run` turns it on, so a redirected
+/// `> run.log` shows what the run is doing).
+pub fn set_progress_stdout(on: bool) {
+    PROGRESS_TO_STDOUT.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The terse stdout line of a notable event (a dispatch, a merge, a milestone, acceptance, a wait
+/// for a person, an escalation or an error); `None` for the rest.
+pub fn progress_line(event: &RunEvent) -> Option<String> {
+    let message = event.message.trim();
+    let text: String = match event.event_type.as_str() {
+        "merge" | "milestone_e2e" | "acceptance" | "escalation" | "error" => message.to_string(),
+        "info" if message.starts_with("Dispatching ") => {
+            // Drop the checkout path and the session detail: the log stays one short line.
+            let cut = [" in /", " at /"]
+                .iter()
+                .filter_map(|m| message.find(m))
+                .min()
+                .unwrap_or(message.len());
+            message[..cut].to_string()
+        }
+        "human_wait" => {
+            let first = message.split(". ").next().unwrap_or(message);
+            format!("{first}. `prism status` shows what each one needs.")
+        }
+        _ => return None,
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = if text.chars().count() > 200 {
+        let cut: String = text.chars().take(200).collect();
+        format!("{cut}...")
+    } else {
+        text
+    };
+    let secs = event.timestamp_epoch_secs % 86_400;
+    Some(format!(
+        "[{:02}:{:02}:{:02}] {text}",
+        secs / 3600,
+        (secs / 60) % 60,
+        secs % 60
+    ))
+}
+
 pub fn record_event(
     workspace_root: &Path,
     state: &mut RunState,
     event: RunEvent,
 ) -> Result<(), RunnerError> {
+    if PROGRESS_TO_STDOUT.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Some(line) = progress_line(&event) {
+            println!("{line}");
+        }
+    }
     let path = events_log_path(workspace_root);
     let io_err = |source: std::io::Error| RunnerError::StateIo {
         path: path.display().to_string(),
@@ -4976,7 +5027,16 @@ pub(crate) fn people_wait_list(rs: &RunState, dag: &TicketDag) -> Vec<String> {
         })
         .map(|t| t.id.clone())
         .collect();
-    out.extend(rs.needs_human.keys().cloned());
+    out.extend(people_wait_subjects(rs));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What waits for a person besides tickets that are blocked or awaiting a human: open requests,
+/// an acceptance decision and milestones nobody re-planned.
+pub(crate) fn people_wait_subjects(rs: &RunState) -> Vec<String> {
+    let mut out: Vec<String> = rs.needs_human.keys().cloned().collect();
     out.extend(acceptance::waits_for_approval(rs));
     out.extend(
         rs.pending_milestone_replans
@@ -6376,6 +6436,30 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// refused: its stated reason names one of them (the whole command or its program and
 /// subcommand), or it states no reason and no kind at all. Any other reason (a contradiction in
 /// the criteria, a failing gate, an environment fault) keeps its own route.
+/// The refused commands of one step as one terse list for the single board note: each command cut
+/// to a line, at most [`DENIAL_NOTE_MAX`] of them, the rest counted.
+fn denial_list(denials: &[String]) -> String {
+    const DENIAL_NOTE_MAX: usize = 5;
+    const DENIAL_NOTE_CHARS: usize = 160;
+    let mut parts: Vec<String> = denials
+        .iter()
+        .take(DENIAL_NOTE_MAX)
+        .map(|d| {
+            let one_line = d.split_whitespace().collect::<Vec<_>>().join(" ");
+            if one_line.chars().count() > DENIAL_NOTE_CHARS {
+                let cut: String = one_line.chars().take(DENIAL_NOTE_CHARS).collect();
+                format!("{cut}...")
+            } else {
+                one_line
+            }
+        })
+        .collect();
+    if denials.len() > DENIAL_NOTE_MAX {
+        parts.push(format!("and {} more", denials.len() - DENIAL_NOTE_MAX));
+    }
+    parts.join("`, `")
+}
+
 fn refusal_explains_stop(signal: &AgentSignal, denials: &[String]) -> bool {
     let (reason, kind) = match signal {
         AgentSignal::Blocked { reason, kind, .. } => (reason.as_str(), kind.as_deref()),
@@ -8145,25 +8229,29 @@ where
                 seen
             };
             let repeated_denial = denials.iter().any(|c| ts.last_denied.contains(c));
+            // The same refusals as the previous dispatch of this step add nothing to the board.
+            let already_noted = !denials.is_empty() && ts.last_denied == denials;
             ts.last_denied = denials.clone();
             if !denials.is_empty() {
                 let note = rec(
                     workspace_root,
                     "permission_denials_noted",
-                    &[("commands", denials.join("`, `"))],
+                    &[("commands", denial_list(&denials))],
                 );
-                post_board(
-                    workspace_root,
-                    BoardEntry::new(
-                        ticket.id.clone(),
-                        BoardKind::Comment,
-                        ORCHESTRATOR_ROLE,
-                        note.clone(),
-                    )
-                    .model(state_model.clone())
-                    .state(current_state.id.clone())
-                    .meta("outcome", "permission_denials"),
-                );
+                if !already_noted {
+                    post_board(
+                        workspace_root,
+                        BoardEntry::new(
+                            ticket.id.clone(),
+                            BoardKind::Comment,
+                            ORCHESTRATOR_ROLE,
+                            note.clone(),
+                        )
+                        .model(state_model.clone())
+                        .state(current_state.id.clone())
+                        .meta("outcome", "permission_denials"),
+                    );
+                }
                 let mut event = info_event(Some(&ticket.id), "info", note);
                 event.milestone_id = ticket.milestone_id.clone();
                 event.state = Some(current_state.id.clone());
@@ -10916,7 +11004,7 @@ where
                 let note = rec(
                     workspace_root,
                     "permission_denials_noted",
-                    &[("commands", seen.join("`, `"))],
+                    &[("commands", denial_list(&seen))],
                 );
                 post_board(
                     workspace_root,
@@ -12234,6 +12322,23 @@ fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, RunnerError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn many_refusals_of_one_step_become_one_short_list() {
+        let denials: Vec<String> = (1..=8)
+            .map(|i| format!("cmd{i} {}", "x ".repeat(200)))
+            .collect();
+        let list = super::denial_list(&denials);
+        assert!(list.contains("cmd1 x"), "{list}");
+        assert!(list.contains("cmd5"), "{list}");
+        assert!(!list.contains("cmd6"), "{list}");
+        assert!(list.ends_with("and 3 more"), "{list}");
+        assert!(list.len() < 1_000, "terse: {}", list.len());
+        assert_eq!(
+            super::denial_list(&["git  status\n--short".into()]),
+            "git status --short"
+        );
+    }
+
     use super::*;
 
     #[test]

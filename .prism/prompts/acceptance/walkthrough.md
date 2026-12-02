@@ -60,6 +60,7 @@ guardrails:
 - Report only what you observed in the running application — a user cannot see source code, so a claim from reading code is not evidence.
 - Never mark a capability `works` without an evidence file and, where the product saves or produces output, an independent check of that output.
 - Never invent or reuse another capability's evidence.
+- Work only inside your checkout and the scratch folder `$PRISM_SCRATCH`; never touch files outside the project. Use the network only if the application itself needs it. Stop every process you start (servers, windows, drivers) before you finish.
 {{> shared/rules}}
 output_format:
 End your final response with ONE fenced json block holding exactly this object, then the AgentSignal on its own line, nothing after it.

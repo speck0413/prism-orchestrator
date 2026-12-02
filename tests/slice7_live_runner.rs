@@ -1051,6 +1051,20 @@ agent_spec = ".prism/agents/vision-e2e.md"
     assert!(out.status.success(), "prism run failed: stderr={stderr}");
     assert!(stdout.contains("PRISM Run: Completed"), "stdout: {stdout}");
     assert!(stdout.contains("1 verified"), "stdout: {stdout}");
+    // One terse progress line per notable event, so `> run.log` is useful.
+    let progress: Vec<&str> = stdout.lines().filter(|l| l.starts_with('[')).collect();
+    assert!(
+        progress.iter().any(|l| l.contains("Dispatching T01")),
+        "stdout: {stdout}"
+    );
+    assert!(
+        progress.iter().any(|l| l.contains("Merged")),
+        "stdout: {stdout}"
+    );
+    assert!(
+        progress.iter().all(|l| !l.contains(repo.to_str().unwrap())),
+        "no checkout paths in progress lines: {stdout}"
+    );
     assert!(repo.join("cli-T01.txt").is_file());
     assert!(run_state_path(&repo).is_file());
 
