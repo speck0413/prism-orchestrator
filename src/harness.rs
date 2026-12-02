@@ -3,9 +3,7 @@ use crate::state_machine::AgentSignal;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -571,7 +569,9 @@ pub trait HttpProbeClient {
     ) -> Result<HttpProbeResponse, HarnessError>;
 }
 
-/// Default HTTP probe client backed by `curl` (supports HTTPS + Tailnet CA with zero extra crate deps).
+/// Default HTTP probe client: the bundled in-process client in [`crate::http`] (HTTPS through
+/// rustls with the operating system's trust store, so a Tailnet CA works). The name is kept from
+/// the `curl` days.
 #[derive(Debug, Clone)]
 pub struct CurlHttpProbeClient {
     pub connect_timeout_secs: u64,
@@ -588,115 +588,27 @@ impl Default for CurlHttpProbeClient {
 }
 
 impl CurlHttpProbeClient {
-    fn run_curl(
+    fn run_request(
         &self,
-        method: &str,
         url: &str,
         bearer_token: Option<&str>,
         json_body: Option<&str>,
     ) -> Result<HttpProbeResponse, HarnessError> {
-        let mut cmd = Command::new("curl");
-        cmd.args([
-            "-sS",
-            "--connect-timeout",
-            &self.connect_timeout_secs.to_string(),
-            "--max-time",
-            &self.max_time_secs.to_string(),
-            "-X",
-            method,
-            "-w",
-            "\n%{http_code}",
-        ]);
-        let body_tmp_path = if let Some(body) = json_body {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let tmp = std::env::temp_dir().join(format!(
-                "prism-curl-body-{}-{nanos}.json",
-                std::process::id()
-            ));
-            std::fs::write(&tmp, body).map_err(|e| HarnessError::HttpProbeFailed {
-                url: url.to_string(),
-                reason: format!("failed to write temporary request body: {e}"),
-            })?;
-            cmd.args([
-                "-H",
-                "Content-Type: application/json",
-                "--data-binary",
-                &format!("@{}", tmp.display()),
-            ]);
-            Some(tmp)
-        } else {
-            None
+        let opts = crate::http::HttpOptions {
+            connect_timeout_secs: self.connect_timeout_secs,
+            max_time_secs: self.max_time_secs,
+            bearer_token,
+            ..Default::default()
         };
-        let has_token = bearer_token.map(str::trim).filter(|t| !t.is_empty());
-        if has_token.is_some() {
-            cmd.args(["-K", "-"]);
-            cmd.stdin(Stdio::piped());
-        }
-        cmd.arg(url);
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                if let Some(ref tmp) = body_tmp_path {
-                    let _ = std::fs::remove_file(tmp);
-                }
-                return Err(HarnessError::HttpProbeFailed {
-                    url: url.to_string(),
-                    reason: format!("failed to spawn curl: {e}"),
-                });
-            }
-        };
-
-        if let Some(token) = has_token {
-            if let Some(mut stdin) = child.stdin.take() {
-                let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
-                let line = format!("header = \"Authorization: Bearer {escaped}\"\n");
-                let _ = stdin.write_all(line.as_bytes());
-            }
-        }
-
-        let output_res = child.wait_with_output();
-        if let Some(ref tmp) = body_tmp_path {
-            let _ = std::fs::remove_file(tmp);
-        }
-        let output = output_res.map_err(|e| HarnessError::HttpProbeFailed {
-            url: url.to_string(),
-            reason: format!("failed waiting for curl: {e}"),
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(HarnessError::HttpProbeFailed {
+        crate::http::request(url, json_body, &opts)
+            .map(|r| HttpProbeResponse {
+                status: r.status,
+                body: r.body,
+            })
+            .map_err(|reason| HarnessError::HttpProbeFailed {
                 url: url.to_string(),
-                reason: if stderr.is_empty() {
-                    format!(
-                        "curl failed ({})",
-                        crate::runner::exit_text(output.status.code())
-                    )
-                } else {
-                    stderr
-                },
-            });
-        }
-
-        let raw = String::from_utf8_lossy(&output.stdout).into_owned();
-        let (body, status_str) = match raw.rsplit_once('\n') {
-            Some((b, code)) => (b.to_string(), code.trim()),
-            None => (String::new(), raw.trim()),
-        };
-        let status = status_str
-            .parse::<u16>()
-            .map_err(|_| HarnessError::HttpProbeFailed {
-                url: url.to_string(),
-                reason: format!("invalid HTTP status code '{status_str}' from curl"),
-            })?;
-
-        Ok(HttpProbeResponse { status, body })
+                reason,
+            })
     }
 }
 
@@ -706,7 +618,7 @@ impl HttpProbeClient for CurlHttpProbeClient {
         url: &str,
         bearer_token: Option<&str>,
     ) -> Result<HttpProbeResponse, HarnessError> {
-        self.run_curl("GET", url, bearer_token, None)
+        self.run_request(url, bearer_token, None)
     }
 
     fn post_json(
@@ -715,7 +627,7 @@ impl HttpProbeClient for CurlHttpProbeClient {
         bearer_token: Option<&str>,
         json_body: &str,
     ) -> Result<HttpProbeResponse, HarnessError> {
-        self.run_curl("POST", url, bearer_token, Some(json_body))
+        self.run_request(url, bearer_token, Some(json_body))
     }
 }
 
@@ -822,25 +734,95 @@ pub struct PermissionContext {
 }
 
 /// Check whether an executable binary exists on the provided `PATH` value.
+///
+/// On Windows this honours `PATHEXT` (so `claude.cmd`, `.bat` and `.exe` are all found).
 pub fn find_executable_in_path_env(
     binary_name: &str,
     path_env: Option<&std::ffi::OsStr>,
 ) -> Option<PathBuf> {
+    let pathext = std::env::var_os("PATHEXT");
+    find_executable_with(
+        binary_name,
+        path_env,
+        pathext.as_deref(),
+        cfg!(windows),
+        &is_executable_file,
+    )
+}
+
+/// The extensions Windows tries for a bare command name, from a `PATHEXT` value (with a sensible
+/// default when it is unset or empty). Each entry starts with a dot, lower case.
+pub fn windows_path_extensions(pathext: Option<&std::ffi::OsStr>) -> Vec<String> {
+    let mut list: Vec<String> = pathext
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .split(';')
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| e.len() > 1 && e.starts_with('.'))
+        .collect();
+    if list.is_empty() {
+        list = [".com", ".exe", ".bat", ".cmd"]
+            .iter()
+            .map(|e| e.to_string())
+            .collect();
+    }
+    list
+}
+
+/// Lookup logic with everything injected so it can be tested on any platform: the `PATH`, the
+/// `PATHEXT`, whether Windows rules apply, and what counts as an executable file.
+///
+/// Windows rules: a name that already has an extension from `PATHEXT` is tried as is; otherwise
+/// every `PATHEXT` extension is tried in order. A bare name without an extension is not run by
+/// Windows, so it is not accepted there. Other platforms try the exact name only.
+pub fn find_executable_with(
+    binary_name: &str,
+    path_env: Option<&std::ffi::OsStr>,
+    pathext: Option<&std::ffi::OsStr>,
+    windows: bool,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let path_env = path_env?;
+    if binary_name.is_empty() {
+        return None;
+    }
+    let exts = if windows {
+        windows_path_extensions(pathext)
+    } else {
+        Vec::new()
+    };
+    let lower = binary_name.to_ascii_lowercase();
+    let has_ext = exts.iter().any(|e| lower.ends_with(e.as_str()));
     for dir in std::env::split_paths(path_env) {
-        let candidate = dir.join(binary_name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
+        if !windows || has_ext {
+            let candidate = dir.join(binary_name);
+            if is_file(&candidate) {
+                return Some(candidate);
+            }
         }
-        #[cfg(windows)]
-        {
-            let exe_candidate = dir.join(format!("{binary_name}.exe"));
-            if is_executable_file(&exe_candidate) {
-                return Some(exe_candidate);
+        if windows && !has_ext {
+            for ext in &exts {
+                let candidate = dir.join(format!("{binary_name}{ext}"));
+                if is_file(&candidate) {
+                    return Some(candidate);
+                }
             }
         }
     }
     None
+}
+
+/// The program to run for a harness's default binary name: on Windows the full path of the
+/// `.cmd`/`.bat`/`.exe` found on `PATH` (the process spawner only appends `.exe` itself), else
+/// the bare name.
+fn resolve_default_binary(name: &str) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(found) = find_executable_in_path_env(name, std::env::var_os("PATH").as_deref())
+        {
+            return found;
+        }
+    }
+    PathBuf::from(name)
 }
 
 #[cfg(unix)]
@@ -860,8 +842,12 @@ fn is_executable_file(path: &Path) -> bool {
 /// Resolve the Antigravity CLI binary: prefer `agy` if executable on `$PATH`,
 /// falling back to `antigravity`.
 pub fn resolve_antigravity_binary_in_path(path_env: Option<&std::ffi::OsStr>) -> PathBuf {
-    if find_executable_in_path_env("agy", path_env).is_some() {
-        PathBuf::from("agy")
+    if let Some(found) = find_executable_in_path_env("agy", path_env) {
+        if cfg!(windows) {
+            found
+        } else {
+            PathBuf::from("agy")
+        }
     } else {
         PathBuf::from("antigravity")
     }
@@ -880,7 +866,7 @@ impl CliHarnessAdapter {
     ) -> Self {
         let binary_path = binary_override.unwrap_or_else(|| match &kind {
             HarnessKind::Antigravity => resolve_antigravity_binary(),
-            _ => PathBuf::from(kind.default_binary()),
+            _ => resolve_default_binary(kind.default_binary()),
         });
         Self {
             kind,
@@ -1216,7 +1202,10 @@ impl CliHarnessAdapter {
         let mut cli_err: Option<String> = None;
 
         let spec = self.build_discover_models_command();
-        match Command::new(&spec.program).args(&spec.args).output() {
+        match crate::process_util::command(&spec.program)
+            .args(&spec.args)
+            .output()
+        {
             Ok(output) if output.status.success() => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let models =
@@ -1527,7 +1516,7 @@ impl HarnessAdapter for CliHarnessAdapter {
             spec.args.insert(0, "--output-format".to_string());
         }
 
-        let mut cmd = Command::new(&spec.program);
+        let mut cmd = crate::process_util::command(&spec.program);
         cmd.args(&spec.args)
             .current_dir(&spec.working_dir)
             .env("PWD", &spec.working_dir);
@@ -2622,6 +2611,74 @@ pub(crate) fn extract_fenced_blocks(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_lookup_honours_pathext_and_order() {
+        use std::ffi::OsString;
+        let path = std::env::join_paths(["/a", "/b"]).unwrap();
+        let present = |files: &'static [&'static str]| {
+            move |p: &Path| files.iter().any(|f| p == Path::new(f))
+        };
+        let pathext = OsString::from(".COM;.EXE;.BAT;.CMD");
+        let find =
+            |name: &str, ext: Option<&OsString>, win: bool, files: &'static [&'static str]| {
+                super::find_executable_with(
+                    name,
+                    Some(path.as_os_str()),
+                    ext.map(|e| e.as_os_str()),
+                    win,
+                    &present(files),
+                )
+            };
+        // npm style install: only claude.cmd exists
+        assert_eq!(
+            find("claude", Some(&pathext), true, &["/b/claude.cmd"]),
+            Some(PathBuf::from("/b/claude.cmd"))
+        );
+        // .exe wins over .cmd in the same folder, per PATHEXT order
+        assert_eq!(
+            find(
+                "claude",
+                Some(&pathext),
+                true,
+                &["/a/claude.cmd", "/a/claude.exe"]
+            ),
+            Some(PathBuf::from("/a/claude.exe"))
+        );
+        // .bat found for another harness; extension case does not matter
+        let bat = OsString::from(".Bat");
+        assert_eq!(
+            find("codex", Some(&bat), true, &["/a/codex.bat"]),
+            Some(PathBuf::from("/a/codex.bat"))
+        );
+        // unset PATHEXT falls back to the default list
+        assert_eq!(
+            find("pi", None, true, &["/a/pi.cmd"]),
+            Some(PathBuf::from("/a/pi.cmd"))
+        );
+        // a name that already has an executable extension is tried as given
+        assert_eq!(
+            find("claude.cmd", Some(&pathext), true, &["/a/claude.cmd"]),
+            Some(PathBuf::from("/a/claude.cmd"))
+        );
+        // a bare extensionless file is not runnable on Windows
+        assert_eq!(find("claude", Some(&pathext), true, &["/a/claude"]), None);
+        // non-Windows: exact name only
+        assert_eq!(
+            find(
+                "claude",
+                Some(&pathext),
+                false,
+                &["/a/claude.cmd", "/b/claude"]
+            ),
+            Some(PathBuf::from("/b/claude"))
+        );
+        // no PATH at all
+        assert_eq!(
+            super::find_executable_with("claude", None, None, true, &present(&[])),
+            None
+        );
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

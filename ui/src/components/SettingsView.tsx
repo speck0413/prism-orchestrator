@@ -19,7 +19,8 @@ import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import { computeEffectiveModelPool } from '../api/prismClient';
+import { computeEffectiveModelPool, configuredFallbackModels } from '../api/prismClient';
+import { BusyButton } from './BusyButton';
 import { AutomationSettingsSection } from './AutomationSettingsSection';
 import { PermissionsSettingsSection } from './PermissionsSettingsSection';
 import { AgentsSettingsSection } from './AgentsSettingsSection';
@@ -166,6 +167,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     (config.models?.list_models_command ?? []).join(' '),
   );
   const [refreshingModels, setRefreshingModels] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [checkingEndpoint, setCheckingEndpoint] = useState<string | null>(null);
   const [endpointCheckResult, setEndpointCheckResult] =
     useState<ModelCheckReport | null>(null);
@@ -225,9 +227,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const discoveredCandidates =
     modelCatalog && modelCatalog.discovered_models.length > 0
       ? modelCatalog.discovered_models
-      : Object.keys(draft.context_limits)
-          .filter((k) => k !== 'default')
-          .sort();
+      : configuredFallbackModels(draft);
   const effectivePoolPreview = computeEffectiveModelPool(
     modelsDraft,
     discoveredCandidates,
@@ -257,8 +257,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleSaveAll = async () => {
-    await onSaveFullConfig(draft);
-    setSavedBanner(true);
+    setSavingConfig(true);
+    try {
+      await onSaveFullConfig(draft);
+      setSavedBanner(true);
+    } finally {
+      setSavingConfig(false);
+    }
   };
 
   const handleSaveStandupOnly = async (next: StandupReviewConfig) => {
@@ -444,14 +449,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Config saved
               </Typography>
             )}
-            <Button
+            <BusyButton
               variant="contained"
               size="small"
               data-testid="settings-save-all-btn"
+              busy={savingConfig}
+              busyLabel="Saving…"
               onClick={() => void handleSaveAll()}
             >
               Save configuration
-            </Button>
+            </BusyButton>
             <Button variant="outlined" size="small" onClick={onToggleTheme}>
               {themeMode === 'dark+' ? 'Light theme' : 'Dark+ theme'}
             </Button>
@@ -612,16 +619,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   border: `1px solid ${tokens.border}`,
                 }}
               />
-              <Button
+              <BusyButton
                 size="small"
                 variant="outlined"
                 data-testid="settings-refresh-models-btn"
-                disabled={refreshingModels}
+                busy={refreshingModels}
+                busyLabel="Refreshing…"
                 startIcon={<RefreshOutlinedIcon sx={{ fontSize: 15 }} />}
                 onClick={() => void handleRefreshModelsClick()}
               >
-                {refreshingModels ? 'Refreshing...' : 'Refresh models'}
-              </Button>
+                Refresh models
+              </BusyButton>
             </Box>
           </Box>
 
@@ -894,15 +902,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {ep.base_url} · model: <code>{ep.model}</code>
                       </Typography>
                     </Box>
-                    <Button
+                    <BusyButton
                       size="small"
                       variant="outlined"
                       data-testid={`settings-check-endpoint-${key}`}
-                      disabled={checkingEndpoint === key}
+                      busy={checkingEndpoint === key}
+                      busyLabel="Checking…"
                       onClick={() => void handleCheckEndpointClick(key)}
                     >
-                      {checkingEndpoint === key ? 'Checking...' : 'Check endpoint'}
-                    </Button>
+                      Check endpoint
+                    </BusyButton>
                   </Box>
                 ))}
               {endpointCheckResult && (

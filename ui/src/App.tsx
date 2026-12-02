@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
   Chip,
+  CircularProgress,
   CssBaseline,
   Dialog,
   DialogActions,
@@ -108,6 +109,11 @@ import { UsagePanel } from './components/UsagePanel';
 import { COST_TRACKING_EVENT } from './components/BudgetControls';
 import { costUsd, formatCost, formatTokens, sumUsage, totalTokens } from './utils/format';
 
+/** The model list is looked up again in the background when its cache is older than a day. */
+const MODEL_CACHE_MAX_AGE_SECS = 24 * 60 * 60;
+/** The git report is several git processes; while its view is open it is read this often. */
+const GIT_REPORT_INTERVAL_MS = 10_000;
+
 export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [fullConfig, setFullConfig] = useState<PrismConfig | null>(null);
@@ -137,8 +143,8 @@ export const App: React.FC = () => {
   const [usageOpen, setUsageOpen] = useState<boolean>(false);
   // A change the active run was asked to make but has not applied yet.
   const [requestNotice, setRequestNotice] = useState<string | null>(null);
-  // True from pressing Run until the runner shows up (or fails to).
-  const [runStarting, setRunStarting] = useState<boolean>(false);
+  // True while the Engineering Drawer shows its git view: the only place the git report is read.
+  const [gitViewOpen, setGitViewOpen] = useState<boolean>(false);
   const [controlStatus, setControlStatus] = useState<RunControlStatus | null>(null);
   const [launchingApp, setLaunchingApp] = useState<boolean>(false);
   const [lastLaunchResult, setLastLaunchResult] = useState<LaunchResult | null>(
@@ -171,15 +177,28 @@ export const App: React.FC = () => {
   const tokens = FACET_TOKENS[themeMode];
   const muiTheme = useMemo(() => createFacetTheme(themeMode), [themeMode]);
 
-  const hydrateWorkspaceExtras = useCallback(async (workspaceRoot?: string) => {
-    const [cfg, allWs, openWs, specs, files, git, catalog, liveRun, liveActivity] = await Promise.all([
+  // The background model probe: workspaces being probed, workspaces already tried this session,
+  // and the workspace on screen (so a late answer for another one is dropped).
+  const modelProbeInFlight = useRef(new Set<string>());
+  const modelProbeTried = useRef(new Set<string>());
+  const shownRoot = useRef<string | undefined>(undefined);
+
+  const snapshotRoot = snapshot?.workspace_root;
+  useEffect(() => {
+    shownRoot.current = snapshotRoot;
+  }, [snapshotRoot]);
+
+  const hydrateWorkspaceExtras = useCallback(async (workspaceRoot?: string, probeModels = true) => {
+    // Only what the board needs. The git report waits for the Engineering Drawer, and the model
+    // list is what is already known (the cache or the configuration): looking for new models
+    // runs in the background below and never holds the board back.
+    const [cfg, allWs, openWs, specs, files, catalog, liveRun, liveActivity] = await Promise.all([
       loadFullConfig(workspaceRoot),
       listWorkspaces(),
       listOpenWorkspaces(),
       listAgentSpecs(workspaceRoot),
       listWorkspaceFiles(workspaceRoot),
-      getGitStatusAndDiff(workspaceRoot).catch(() => null),
-      listAvailableModels(false, workspaceRoot).catch(() => null),
+      listAvailableModels(false, workspaceRoot, undefined, true).catch(() => null),
       getRunState(workspaceRoot).catch(() => null),
       getWorkspaceActivity(workspaceRoot).catch(() => null),
     ]);
@@ -188,10 +207,34 @@ export const App: React.FC = () => {
     setOpenWorkspaces(openWs);
     setAgentSpecs(specs);
     setWorkspaceFiles(files);
-    setGitReport(git);
     setModelCatalog(catalog);
     setRunState(liveRun);
     setActivity(liveActivity);
+    const stale =
+      catalog !== null &&
+      (!catalog.from_cache ||
+        Date.now() / 1000 - catalog.updated_at_epoch_secs > MODEL_CACHE_MAX_AGE_SECS);
+    // Once per workspace per session, one at a time, and only if that workspace is still the one
+    // shown when the answer arrives.
+    const probeKey = workspaceRoot ?? '';
+    if (
+      stale &&
+      probeModels &&
+      isDesktopRuntime() &&
+      !modelProbeInFlight.current.has(probeKey) &&
+      !modelProbeTried.current.has(probeKey)
+    ) {
+      modelProbeTried.current.add(probeKey);
+      modelProbeInFlight.current.add(probeKey);
+      void listAvailableModels(true, workspaceRoot)
+        .then((fresh) => {
+          const shown = shownRoot.current;
+          // Dropped when another workspace has been opened since.
+          if (!shown || !workspaceRoot || workspaceRoot === shown) setModelCatalog(fresh);
+        })
+        .catch(() => undefined)
+        .finally(() => modelProbeInFlight.current.delete(probeKey));
+    }
   }, []);
 
   const refreshWorkspace = useCallback(async () => {
@@ -207,7 +250,7 @@ export const App: React.FC = () => {
       const folder = folderFromDagError(message);
       if (isMissingProjectError(message)) {
         setAttemptedRoot(folder);
-        await hydrateWorkspaceExtras(folder ?? undefined).catch(() => undefined);
+        await hydrateWorkspaceExtras(folder ?? undefined, false).catch(() => undefined);
       }
     }
   }, [hydrateWorkspaceExtras]);
@@ -216,6 +259,8 @@ export const App: React.FC = () => {
     void refreshWorkspace();
   }, [refreshWorkspace]);
 
+  // "Starting" is reported by the backend until the runner holds the run lock.
+  const runStarting = activity?.starting === true;
   const runActive =
     (activity?.active_run_pid ?? null) !== null || runStarting || runState?.status === 'running';
 
@@ -226,31 +271,31 @@ export const App: React.FC = () => {
     const root = snapshot?.workspace_root;
     if (!root || !isDesktopRuntime()) return;
     let cancelled = false;
+    // A tick that is still waiting for the backend is not stacked on by the next one.
+    let inFlight = false;
     const tick = () => {
-      void getWorkspaceActivity(root)
-        .then((next) => {
-          if (cancelled) return;
-          setActivity(next);
-          if (next.active_run_pid !== null) setRunStarting(false);
-          if (next.pending_requests === 0) {
-            setRequestNotice((prev) => (prev && next.active_run_pid === null ? null : prev));
-          }
-        })
-        .catch(() => undefined);
-      void getRunState(root)
-        .then((next) => !cancelled && setRunState(next))
-        .catch(() => undefined);
-      void loadDagWorkspace(undefined, root)
-        .then((snap) => !cancelled && setSnapshot(snap))
-        .catch(() => undefined);
-      if (runActive) {
-        void getGitStatusAndDiff(root)
-          .then((git) => !cancelled && setGitReport(git))
-          .catch(() => undefined);
-        void listWorkspaceFiles(root)
-          .then((files) => !cancelled && setWorkspaceFiles(files))
-          .catch(() => undefined);
-      }
+      if (inFlight) return;
+      inFlight = true;
+      const calls = [
+        getWorkspaceActivity(root)
+          .then((next) => {
+            if (cancelled) return;
+            setActivity(next);
+            if (next.pending_requests === 0) {
+              setRequestNotice((prev) => (prev && next.active_run_pid === null ? null : prev));
+            }
+          })
+          .catch(() => undefined),
+        getRunState(root)
+          .then((next) => !cancelled && setRunState(next))
+          .catch(() => undefined),
+        loadDagWorkspace(undefined, root)
+          .then((snap) => !cancelled && setSnapshot(snap))
+          .catch(() => undefined),
+      ];
+      void Promise.all(calls).finally(() => {
+        inFlight = false;
+      });
     };
     const timer = window.setInterval(tick, runActive ? 1500 : 4000);
     return () => {
@@ -259,12 +304,27 @@ export const App: React.FC = () => {
     };
   }, [runActive, snapshot?.workspace_root]);
 
-  // Pressing Run is optimistic for a few seconds; after that only the real state counts.
+  // The file list changes when the run does: refresh it on run events (at most every 2 s), not on
+  // a timer.
+  const runEventMark = `${runState?.events?.length ?? 0}:${runState?.updated_at_epoch_secs ?? 0}`;
+  const lastFilesRefresh = useRef<{ mark: string; at: number }>({ mark: runEventMark, at: 0 });
   useEffect(() => {
-    if (!runStarting) return;
-    const timer = window.setTimeout(() => setRunStarting(false), 8000);
-    return () => window.clearTimeout(timer);
-  }, [runStarting]);
+    const root = snapshot?.workspace_root;
+    if (!root || !isDesktopRuntime() || !runActive) return;
+    if (lastFilesRefresh.current.mark === runEventMark) return;
+    const wait = Math.max(0, lastFilesRefresh.current.at + 2000 - Date.now());
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      lastFilesRefresh.current = { mark: runEventMark, at: Date.now() };
+      void listWorkspaceFiles(root)
+        .then((files) => !cancelled && setWorkspaceFiles(files))
+        .catch(() => undefined);
+    }, wait);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [runEventMark, runActive, snapshot?.workspace_root]);
 
   // Sync CSS focus ring variable for non-MUI native elements
   useEffect(() => {
@@ -344,15 +404,41 @@ export const App: React.FC = () => {
         setHomeHubOpen(false);
         setSettingsOpen(false);
         if (isMissingProjectError(message)) {
-          await hydrateWorkspaceExtras(workspaceRoot).catch(() => undefined);
+          await hydrateWorkspaceExtras(workspaceRoot, false).catch(() => undefined);
         }
       }
     },
     [hydrateWorkspaceExtras],
   );
 
+  /** Start (or resume) the run of one workspace and show "starting" at once. */
+  const startRunAt = useCallback(async (root?: string) => {
+    try {
+      const result = await startExecutionRun(2, root);
+      setRunState(result.state);
+      if (result.already_running) {
+        setRequestNotice(result.message);
+      } else {
+        setRequestNotice(null);
+        // The backend now reports "starting"; show it without waiting for the next tick.
+        const live = await getWorkspaceActivity(root).catch(() => null);
+        if (live) setActivity(live);
+      }
+      const updatedSnap = await loadDagWorkspace(undefined, root);
+      setSnapshot(updatedSnap);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleStartOrResumeRun = useCallback(
+    () => startRunAt(snapshot?.workspace_root),
+    [startRunAt, snapshot?.workspace_root],
+  );
+
   const handleCreateProject = useCallback(
-    async (request: CreateProjectRequest) => {
+    async (request: CreateProjectRequest, options: { startBuilding: boolean }) => {
       const nextSnap = await createProjectWorkspace(request);
       setSnapshot(nextSnap);
       setError(null);
@@ -366,8 +452,12 @@ export const App: React.FC = () => {
       setHomeHubOpen(false);
       setSettingsOpen(false);
       await hydrateWorkspaceExtras(nextSnap.workspace_root);
+      // Unattended is the default: the build starts as soon as the project exists.
+      if (options.startBuilding) {
+        await startRunAt(nextSnap.workspace_root);
+      }
     },
-    [hydrateWorkspaceExtras],
+    [hydrateWorkspaceExtras, startRunAt],
   );
 
   const handleOpenFileInEditor = useCallback(
@@ -472,7 +562,6 @@ export const App: React.FC = () => {
     async (result: ControlResult): Promise<ControlResult> => {
       setRunState(result.state);
       setRequestNotice(result.applied ? null : result.message);
-      if (result.applied) setRunStarting(false);
       const root = snapshot?.workspace_root;
       const [snap, liveActivity] = await Promise.all([
         loadDagWorkspace(undefined, root).catch(() => null),
@@ -485,31 +574,12 @@ export const App: React.FC = () => {
     [snapshot?.workspace_root],
   );
 
-  const handleStartOrResumeRun = useCallback(async () => {
-    try {
-      const result = await startExecutionRun(2, snapshot?.workspace_root);
-      setRunState(result.state);
-      if (result.already_running) {
-        setRequestNotice(result.message);
-      } else {
-        setRequestNotice(null);
-        setRunStarting(isDesktopRuntime());
-      }
-      const updatedSnap = await loadDagWorkspace(undefined, snapshot?.workspace_root);
-      setSnapshot(updatedSnap);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [snapshot?.workspace_root]);
-
   /** Stop now (after the confirmation dialog): agents die, steps in flight are requeued. */
   const handleStopRun = useCallback(async () => {
     try {
       const result = await stopExecutionRun(snapshot?.workspace_root);
       setRunState(result.state);
       setRequestNotice(result.message);
-      setRunStarting(false);
       setError(null);
       const root = snapshot?.workspace_root;
       const [snap, status] = await Promise.all([
@@ -735,11 +805,15 @@ export const App: React.FC = () => {
     setGitReport(report);
   }, [snapshot?.workspace_root]);
 
+  // The git report is read while the drawer's git view is open: when it opens, then at most every
+  // 10 s (each report is several git processes).
   useEffect(() => {
-    if (drawerOpen) {
-      void handleRefreshGit();
-    }
-  }, [drawerOpen, handleRefreshGit]);
+    if (!drawerOpen || !gitViewOpen) return;
+    void handleRefreshGit();
+    if (!isDesktopRuntime()) return;
+    const timer = window.setInterval(() => void handleRefreshGit(), GIT_REPORT_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [drawerOpen, gitViewOpen, handleRefreshGit]);
 
   const selectedTicket = useMemo(() => {
     if (!snapshot || !selectedTicketId) return null;
@@ -926,9 +1000,9 @@ export const App: React.FC = () => {
                 <RunControls
                   tokens={tokens}
                   status={controlStatus}
-                  onPause={() => void handlePauseRun()}
+                  onPause={handlePauseRun}
                   onStop={handleStopRun}
-                  onResume={() => void handleStartOrResumeRun()}
+                  onResume={handleStartOrResumeRun}
                 />
               )}
 
@@ -993,6 +1067,25 @@ export const App: React.FC = () => {
                   }}
                   onOpenFolder={() => setHomeHubOpen(true)}
                 />
+              ) : !snapshot && error === null ? (
+                <Box
+                  data-testid="app-loading"
+                  role="status"
+                  aria-live="polite"
+                  sx={{
+                    flex: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 1.5,
+                    color: tokens.textMuted,
+                  }}
+                >
+                  <CircularProgress size={20} thickness={4} color="inherit" />
+                  <Typography sx={{ fontSize: '13px', color: 'inherit' }}>
+                    Loading your project…
+                  </Typography>
+                </Box>
               ) : (
                 <>
                   {snapshot && activeTab === 'kanban' && (
@@ -1089,6 +1182,7 @@ export const App: React.FC = () => {
                 runState={runState}
                 lastLaunchResult={lastLaunchResult}
                 onRefreshGit={() => void handleRefreshGit()}
+                onGitViewChange={setGitViewOpen}
                 onClose={() => setDrawerOpen(false)}
               />
             )}

@@ -352,9 +352,9 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
 
       await page
         .getByTestId('settings-models-allowed')
-        .fill('claude-sonnet-5.5, inkling-2-mini, claude-haiku');
-      await page.getByTestId('settings-models-denied').fill('claude-haiku');
-      await page.getByTestId('settings-alias-balanced').fill('claude-sonnet-5.5');
+        .fill('claude-sonnet-5-5, inkling-2-mini, claude-haiku-5-5');
+      await page.getByTestId('settings-models-denied').fill('claude-haiku-5-5');
+      await page.getByTestId('settings-alias-balanced').fill('claude-sonnet-5-5');
       await expect(
         page.getByTestId('settings-effective-models-pool'),
       ).toContainText('Effective selectable pool (2)');
@@ -425,13 +425,13 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await page.getByTestId('kanban-card-T03').click();
       await page.getByTestId('inspector-model-override').click();
       await expect(
-        page.getByRole('option', { name: /claude-sonnet-5\.5/ }),
+        page.getByRole('option', { name: /claude-sonnet-5-5/ }),
       ).toBeVisible();
       await expect(
         page.getByRole('option', { name: /inkling-2-mini/ }),
       ).toBeVisible();
       await expect(
-        page.getByRole('option', { name: 'claude-haiku', exact: true }),
+        page.getByRole('option', { name: 'claude-haiku-5-5', exact: true }),
       ).toHaveCount(0);
       await pause(page, 600);
       await page.keyboard.press('Escape');

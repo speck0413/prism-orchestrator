@@ -3773,6 +3773,7 @@ where
             agent_template_root: None,
             spec_record: Some(&plan.spec_record),
             approved_by: Some("cli"),
+            defer_initial_commit: false,
         },
     )?;
     if let Some(d) = &dossier {
@@ -3847,13 +3848,7 @@ fn board_workspace_root(cwd: &Path, workspace_arg: Option<&str>) -> PathBuf {
     if let Some(root) = std::env::var_os("PRISM_WORKSPACE_ROOT").filter(|v| !v.is_empty()) {
         return PathBuf::from(root);
     }
-    let common_dir = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(cwd)
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()));
+    let common_dir = crate::gitread::common_dir(cwd);
     match common_dir {
         Some(dir) if dir.file_name().and_then(|n| n.to_str()) == Some(".git") => dir
             .parent()

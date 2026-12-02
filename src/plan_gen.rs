@@ -185,7 +185,7 @@ pub struct LintFinding {
     /// `too_many_acceptance_criteria` | `no_acceptance_criteria` | `no_owned_paths` |
     /// `overlapping_owned_paths` | `milestone_too_large` | `missing_gate_commands` |
     /// `missing_launch_commands` | `missing_stack_justification` | `unknown_dependency` |
-    /// `dependency_cycle` | `unknown_layer` | `single_layer` | `not_vertical` (a preference) | `unknown_milestone` | `no_slices` |
+    /// `dependency_cycle` | `unknown_layer` | `unknown_output_layer` | `single_layer` | `not_vertical` (a preference) | `unknown_milestone` | `no_slices` |
     /// `repair_rejected` | `shared_file_not_owned` | `shared_file_unordered`
     pub code: String,
     /// A ticket ID, epic ID, milestone ID, or `plan`.
@@ -1805,6 +1805,24 @@ fn lint_outline(outline: &Outline, root: &Path, project_name: &str) -> Vec<LintF
             ));
         }
     }
+    let layers = outline.architectural_layers.join(" | ");
+    if outline.output_layers.is_empty() {
+        out.push(LintFinding::new(
+            "unknown_output_layer",
+            "plan",
+            lint_text("unknown_output_layer.empty", &[("layers", layers.clone())]),
+        ));
+    }
+    for layer in unknown_output_layers(outline) {
+        out.push(LintFinding::new(
+            "unknown_output_layer",
+            "plan",
+            lint_text(
+                "unknown_output_layer",
+                &[("layer", layer), ("layers", layers.clone())],
+            ),
+        ));
+    }
     if outline.gate_commands.iter().all(|c| c.trim().is_empty()) {
         out.push(LintFinding::new(
             "missing_gate_commands",
@@ -2565,15 +2583,46 @@ fn parse_outline(text: &str) -> Result<Outline, String> {
     if outline.architectural_layers.is_empty() {
         return Err("`architectural_layers` is empty".into());
     }
-    if outline.output_layers.is_empty()
-        || !outline
-            .output_layers
-            .iter()
-            .all(|l| outline.architectural_layers.contains(l))
-    {
-        return Err("`output_layers` must be a non-empty subset of `architectural_layers`".into());
-    }
+    // A near-miss of one layer's name (case, a trailing parenthetical) is that layer. Anything
+    // else is a lint finding the repair round fixes, never a reason to throw the outline away.
+    outline.output_layers = outline
+        .output_layers
+        .iter()
+        .map(|l| matching_layer(l, &outline.architectural_layers).unwrap_or_else(|| l.clone()))
+        .collect();
     Ok(outline)
+}
+
+/// The one architectural layer `name` means: an exact match, else the only layer equal to it
+/// once case and a trailing `(...)` are ignored.
+fn matching_layer(name: &str, layers: &[String]) -> Option<String> {
+    if layers.iter().any(|l| l == name) {
+        return Some(name.to_string());
+    }
+    let key = |s: &str| {
+        let s = s.trim();
+        let s = match s.rfind(" (") {
+            Some(i) if s.ends_with(')') => &s[..i],
+            _ => s,
+        };
+        s.trim().to_lowercase()
+    };
+    let wanted = key(name);
+    let mut found = layers.iter().filter(|l| key(l) == wanted);
+    match (found.next(), found.next()) {
+        (Some(only), None) => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// `output_layers` entries that are not architectural layers.
+fn unknown_output_layers(outline: &Outline) -> Vec<String> {
+    outline
+        .output_layers
+        .iter()
+        .filter(|l| !outline.architectural_layers.contains(l))
+        .cloned()
+        .collect()
 }
 
 fn parse_epic_slices(text: &str) -> Result<Vec<SliceSpec>, String> {
@@ -2663,6 +2712,26 @@ fn normalize_outline(outline: &mut Outline, warnings: &mut Vec<LintFinding>) {
     }
     if outline.domain_profile.trim().is_empty() {
         outline.domain_profile = "ui_ux_app".into();
+    }
+    // What the repair round left: unknown output layers are dropped, and with none left the
+    // user-facing (last) architectural layer is the output layer.
+    let unknown = unknown_output_layers(outline);
+    if !unknown.is_empty() || outline.output_layers.is_empty() {
+        let layers = outline.architectural_layers.clone();
+        outline.output_layers.retain(|l| layers.contains(l));
+        if outline.output_layers.is_empty() {
+            if let Some(last) = layers.last() {
+                outline.output_layers.push(last.clone());
+            }
+        }
+        warnings.push(LintFinding::new(
+            "unknown_output_layer",
+            "plan",
+            lint_text(
+                "unknown_output_layer.2",
+                &[("kept", outline.output_layers.join(" | "))],
+            ),
+        ));
     }
 }
 
@@ -4308,21 +4377,37 @@ pub struct ProjectFiles<'a> {
     /// Who approved the plan (`wizard`, `cli`): a logged approval event with the time. `None`
     /// logs nothing.
     pub approved_by: Option<&'a str>,
+    /// For a folder that is not a repository yet: `git init` (and the identity) but no first
+    /// commit. The caller still has files to write and then makes the one commit with
+    /// [`commit_initial_workspace`], so a new project has one commit, not two.
+    pub defer_initial_commit: bool,
 }
 
-fn run_git(root: &Path, args: &[&str]) -> Result<String, PlanGenError> {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()
-        .map_err(io_err(format!("failed to run git {args:?}")))?;
-    if !out.status.success() {
-        return Err(PlanGenError::Other(format!(
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+/// The first commit of a new repository: everything in the folder that `.gitignore` leaves in.
+/// In-process (libgit2) unless the repository has commit hooks (an `init.templateDir` or
+/// `core.hooksPath` that supplies them): libgit2 runs none, so then the `git` command line makes
+/// the commit and the hooks run as the user set them up.
+pub fn commit_initial_workspace(root: &Path, message: &str) -> Result<(), PlanGenError> {
+    if !crate::gitread::has_commit_hooks(root) {
+        return crate::gitread::commit_all(root, message)
+            .map(|_| ())
+            .map_err(PlanGenError::Other);
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    for args in [vec!["add", "-A"], vec!["commit", "-m", message]] {
+        let out = crate::process_util::command("git")
+            .arg("--no-optional-locks")
+            .args(&args)
+            .current_dir(root)
+            .output()
+            .map_err(io_err(format!("failed to run git {args:?}")))?;
+        if !out.status.success() {
+            return Err(PlanGenError::Other(format!(
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Write a project workspace: configuration, specification, ticket DAG (every ticket queued in
@@ -4464,22 +4549,11 @@ pub fn write_project_workspace(
     }
 
     if !workspace_root.join(".git").exists() {
-        run_git(workspace_root, &["init"])?;
-        let has_name = run_git(workspace_root, &["config", "user.name"])
-            .map(|out| !out.trim().is_empty())
-            .unwrap_or(false);
-        if !has_name {
-            run_git(
-                workspace_root,
-                &["config", "user.name", "PRISM Orchestrator"],
-            )?;
-            run_git(workspace_root, &["config", "user.email", "prism@local.dev"])?;
+        crate::gitread::init_repo(workspace_root).map_err(PlanGenError::Other)?;
+        crate::gitread::ensure_identity(workspace_root).map_err(PlanGenError::Other)?;
+        if !files.defer_initial_commit {
+            commit_initial_workspace(workspace_root, "chore(prism): initialize project workspace")?;
         }
-        run_git(workspace_root, &["add", "-A"])?;
-        run_git(
-            workspace_root,
-            &["commit", "-m", "chore(prism): initialize project workspace"],
-        )?;
     }
 
     // A new plan starts a new run: stale run state of an earlier plan would not match the DAG.
@@ -4698,6 +4772,46 @@ mod tests {
             listing.contains("unknown_command_exits_with_usage_error"),
             "{listing}"
         );
+    }
+
+    #[test]
+    fn output_layer_near_misses_resolve_and_unknown_ones_are_repairable_not_fatal() {
+        let layers: Vec<String> = vec![
+            "bundled PDFium rendering library".into(),
+            "Vite + TypeScript UI (feature folders)".into(),
+            "Tauri shell".into(),
+        ];
+        assert_eq!(
+            matching_layer("vite + typescript ui", &layers).as_deref(),
+            Some("Vite + TypeScript UI (feature folders)")
+        );
+        assert_eq!(
+            matching_layer("Tauri shell", &layers).as_deref(),
+            Some("Tauri shell")
+        );
+        assert_eq!(matching_layer("ui", &layers), None);
+
+        // The reply Inkling 2 Mini gave twice in local run E: parsed, near-miss resolved.
+        let reply = r#"{"spec_markdown":"Spec","epics":[{"id":"E1","title":"Open"}],
+            "architectural_layers":["bundled PDFium rendering library","Vite + TypeScript UI (feature folders)","Tauri shell"],
+            "output_layers":["Tauri shell","Vite + TypeScript UI"]}"#;
+        let outline = parse_outline(reply).expect("a layer near-miss must not reject the outline");
+        assert_eq!(
+            outline.output_layers,
+            vec!["Tauri shell", "Vite + TypeScript UI (feature folders)"]
+        );
+        assert!(unknown_output_layers(&outline).is_empty());
+
+        // A name that matches nothing survives parsing for the repair round, then normalising
+        // falls back to the user-facing (last) layer with a warning.
+        let reply = r#"{"spec_markdown":"Spec","epics":[{"id":"E1","title":"Open"}],
+            "architectural_layers":["core","app shell"],"output_layers":["ui"]}"#;
+        let mut outline = parse_outline(reply).expect("an unknown output layer is a lint finding");
+        assert_eq!(unknown_output_layers(&outline), vec!["ui"]);
+        let mut warnings = Vec::new();
+        normalize_outline(&mut outline, &mut warnings);
+        assert_eq!(outline.output_layers, vec!["app shell"]);
+        assert!(warnings.iter().any(|w| w.code == "unknown_output_layer"));
     }
 
     #[test]

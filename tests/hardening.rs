@@ -2112,3 +2112,95 @@ fn d15_oversized_prompt_for_argv_harness_is_a_clear_error_not_a_spawn_failure() 
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Harness whose `state` never ends with a JSON signal, only prose; every other state advances.
+fn prose_only_in(state: &'static str) -> FakeHarness {
+    FakeHarness::new(Box::new(move |inv, _| {
+        if env_val(inv, "PRISM_STATE_ID") == state {
+            return Err(HarnessError::MissingSignal {
+                stdout: "All checks are green. Final state: component suite (10 tests) pass."
+                    .into(),
+            });
+        }
+        advance()
+    }))
+}
+
+#[test]
+fn implement_work_reported_in_prose_goes_on_to_verification_after_one_retry() {
+    let repo = init_workspace(
+        "prose-implement",
+        &Cfg::default(),
+        "make_it_red",
+        &[("T01", &[])],
+        None,
+    );
+    let harness = prose_only_in("make_it_green");
+    let state = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    assert_eq!(
+        harness.states_for("T01"),
+        vec![
+            "make_it_red",
+            "make_it_green",
+            "make_it_green",
+            "perform_qa"
+        ],
+        "one retry asking for the signal, then the work is handed to QA"
+    );
+    assert_eq!(state.tickets["T01"].status, TicketStatus::Verified);
+    let events = fs::read_to_string(repo.join(".prism/state/events.jsonl")).unwrap();
+    assert!(
+        events.contains("ended without a JSON signal again"),
+        "the hand-on is recorded"
+    );
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_review_step_without_a_signal_is_never_treated_as_a_pass() {
+    let repo = init_workspace(
+        "prose-qa",
+        &Cfg::default(),
+        "make_it_red",
+        &[("T01", &[])],
+        None,
+    );
+    let harness = prose_only_in("perform_qa");
+    let state = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    assert_ne!(state.tickets["T01"].status, TicketStatus::Verified);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+/// Every child process goes through `process_util::command` (or `hide_console`), which keeps
+/// Windows from opening a console window for it. A bare `Command::new` anywhere else brings the
+/// windows back.
+#[test]
+fn every_child_process_is_started_without_a_console_window() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    walk(&root.join("src"), &mut files);
+    walk(&root.join("src-tauri/src"), &mut files);
+    let offenders: Vec<String> = files
+        .iter()
+        .filter(|f| !f.ends_with("process_util.rs"))
+        .filter_map(|f| {
+            let text = fs::read_to_string(f).ok()?;
+            text.contains("Command::new(")
+                .then(|| f.strip_prefix(root).unwrap().display().to_string())
+        })
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "use prism_core::process_util::command instead of Command::new in: {offenders:?}"
+    );
+}

@@ -7,7 +7,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 const SLUG = '{{project_slug}}';
-const PORT = 4444;
 const onLinux = process.platform === 'linux';
 
 // `cargo install` puts tauri-driver in cargo's bin folder, which a non-login shell may not have.
@@ -58,8 +57,29 @@ const build = spawnSync(
 );
 if (build.status !== 0) process.exit(build.status ?? 1);
 
+// Free ports picked at run time, never fixed ones: another suite (a parallel ticket, another
+// project) may be running its own tauri-driver and WebKitWebDriver on this machine.
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+const PORT = await freePort();
+let NATIVE_PORT = await freePort();
+while (NATIVE_PORT === PORT) NATIVE_PORT = await freePort();
+
 const binary = path.resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'debug', `${SLUG}-app`);
-const driver = spawn('tauri-driver', ['--port', String(PORT)], { stdio: 'inherit' });
+const driver = spawn(
+  'tauri-driver',
+  ['--port', String(PORT), '--native-port', String(NATIVE_PORT)],
+  { stdio: 'inherit' },
+);
 let finished = false;
 const stop = () => {
   if (!finished) {

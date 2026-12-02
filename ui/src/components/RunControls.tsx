@@ -9,15 +9,16 @@ import {
   DialogTitle,
   Typography,
 } from '@mui/material';
+import { BusyButton } from './BusyButton';
 import type { FacetTokens } from '../theme/facetTheme';
 import { acceptanceLine, runStatusLine, type RunControlStatus } from '../types/prism';
 
 interface RunControlsProps {
   tokens: FacetTokens;
   status: RunControlStatus | null;
-  onPause: () => void;
+  onPause: () => Promise<void> | void;
   onStop: () => Promise<void> | void;
-  onResume: () => void;
+  onResume: () => Promise<void> | void;
 }
 
 const BUTTON_SX = { height: 24, fontSize: '12px', textTransform: 'none', px: 1.5 } as const;
@@ -39,12 +40,31 @@ export const RunControls: React.FC<RunControlsProps> = ({
 }) => {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [pausing, setPausing] = useState(false);
+  const [starting, setStarting] = useState(false);
   const phase = status?.phase ?? 'not_started';
   const active = phase === 'running' || phase === 'pausing';
   const canPause = phase === 'running';
   const canResume = !active && phase !== 'completed';
   const label = phase === 'not_started' ? 'Start' : 'Resume';
   const working = status?.working ?? [];
+
+  const pause = async () => {
+    setPausing(true);
+    try {
+      await onPause();
+    } finally {
+      setPausing(false);
+    }
+  };
+  const resume = async () => {
+    setStarting(true);
+    try {
+      await onResume();
+    } finally {
+      setStarting(false);
+    }
+  };
 
   const confirmStop = async () => {
     setStopping(true);
@@ -89,43 +109,49 @@ export const RunControls: React.FC<RunControlsProps> = ({
         </Typography>
       )}
       <span style={{ display: wrap }} data-testid="exec-pause-btn">
-        <Button
+        <BusyButton
           size="small"
           variant="outlined"
           data-testid="run-control-pause"
+          busy={pausing || phase === 'pausing'}
+          busyLabel="Pausing…"
           disabled={!canPause}
-          onClick={onPause}
+          onClick={() => void pause()}
           title="Pause after the agent steps in progress finish"
           sx={BUTTON_SX}
         >
           Pause (after current steps)
-        </Button>
+        </BusyButton>
       </span>
-      <Button
+      <BusyButton
         size="small"
         variant="outlined"
         color="error"
         data-testid="run-control-stop"
+        busy={stopping}
+        busyLabel="Stopping…"
         disabled={!active}
         onClick={() => setConfirmOpen(true)}
         title="Stop all agents immediately"
         sx={BUTTON_SX}
       >
         Stop now
-      </Button>
+      </BusyButton>
       <span style={{ display: wrap }} data-testid="exec-run-btn">
         <span style={{ display: wrap }} data-testid="exec-resume-btn">
-          <Button
+          <BusyButton
             size="small"
             variant="contained"
             data-testid="run-control-resume"
+            busy={starting}
+            busyLabel={label === 'Start' ? 'Starting…' : 'Resuming…'}
             disabled={!canResume}
-            onClick={onResume}
+            onClick={() => void resume()}
             title="Start the run again; stopped steps are redone"
             sx={BUTTON_SX}
           >
             {label}
-          </Button>
+          </BusyButton>
         </span>
       </span>
       {status && (status.awaiting_human.length > 0 || status.awaiting_approval.length > 0) && (

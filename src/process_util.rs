@@ -8,6 +8,40 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+/// Windows `CREATE_NO_WINDOW`: a console program started by PRISM gets no console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Number of child processes PRISM has built through [`command`] since start (every spawn goes
+/// through it). A debug counter: tests read it to prove a code path is fully in-process.
+static SPAWN_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Child processes requested through [`command`] so far in this process.
+pub fn spawned_process_count() -> u64 {
+    SPAWN_COUNT.load(Ordering::Relaxed)
+}
+
+/// A [`Command`] for `program` that never opens a console window on Windows. PRISM runs git,
+/// cargo, npm, agent CLIs and gates from a GUI app with no console of its own, so without this
+/// flag Windows shows a new console window for every child process. Use it for every child
+/// process PRISM starts.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    SPAWN_COUNT.fetch_add(1, Ordering::Relaxed);
+    let mut cmd = Command::new(program);
+    hide_console(&mut cmd);
+    cmd
+}
+
+/// Sets [`command`]'s no-console-window flag on a `Command` built elsewhere (no-op off Windows).
+pub fn hide_console(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Captured result from running a subprocess inside an isolated process group.
 #[derive(Debug, Clone)]
 pub struct IsolatedCommandOutput {
@@ -133,11 +167,12 @@ pub fn terminate_all_children() -> usize {
     groups.len()
 }
 
-/// Best-effort kill of a process and its descendants with the system `taskkill` (no extra
-/// crates). Windows only; child cleanup there is best-effort (no job objects).
+/// Best-effort kill of a process and its descendants with the system `taskkill`. It stays a
+/// child process: walking and killing a tree through the Windows API is a larger change than this
+/// rare path (shutdown, timeouts) is worth. Windows only; child cleanup there is best-effort (no job objects).
 #[cfg(windows)]
 pub(crate) fn kill_process_tree_windows(pid: u32) {
-    let _ = Command::new("taskkill")
+    let _ = command("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -145,7 +180,7 @@ pub(crate) fn kill_process_tree_windows(pid: u32) {
         .status();
 }
 
-/// True if a process with this PID currently exists (Unix `kill(pid, 0)`, Windows `tasklist`). On other
+/// True if a process with this PID currently exists (Unix `kill(pid, 0)`, Windows `OpenProcess`). On other
 /// platforms a PID is assumed alive unless it is `0`.
 pub fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
@@ -164,16 +199,24 @@ pub fn pid_is_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        // `tasklist` prints the matching row (containing the PID) or an "INFO: No tasks" line.
-        // If it cannot be run, assume the process is alive (the safe answer for a run lock).
-        match Command::new("tasklist")
-            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        {
-            Ok(out) => String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")),
-            Err(_) => true,
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        /// `STILL_ACTIVE`: the exit code of a process that has not exited.
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: plain Win32 calls; the handle is closed before returning.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                // An invalid PID means no such process; anything else (e.g. access denied)
+                // is the safe answer for a run lock: assume alive.
+                return GetLastError() != ERROR_INVALID_PARAMETER;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            ok == 0 || code == STILL_ACTIVE
         }
     }
     #[cfg(not(any(unix, windows)))]
@@ -238,6 +281,7 @@ pub fn run_command_isolated(
     {
         cmd.process_group(0);
     }
+    hide_console(cmd);
 
     cmd.stdin(if stdin_payload.is_some() {
         Stdio::piped()

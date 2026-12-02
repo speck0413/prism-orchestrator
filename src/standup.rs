@@ -3,7 +3,6 @@ use crate::dag::{ReleaseMilestone, TicketDag};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use thiserror::Error;
 
 /// One feature-by-feature segment authored by `.prism/agents/standup-demo.md`.
@@ -194,7 +193,7 @@ impl PlaywrightCaptureAdapter for CliPlaywrightAdapter {
         }
 
         let args = self.command_args(req);
-        let output = Command::new(&self.program)
+        let output = crate::process_util::command(&self.program)
             .args(&args)
             .current_dir(&req.workspace_root)
             .output()
@@ -392,7 +391,7 @@ impl TtsAdapter for KokoroTtsAdapter {
                     self.binary.display()
                 ),
             })?;
-        let output = Command::new(&spec.program)
+        let output = crate::process_util::command(&spec.program)
             .args(&spec.args)
             .output()
             .map_err(|err| StandupError::TtsSynthesis {
@@ -803,7 +802,7 @@ fn mux_video_and_narration_webm(
     };
 
     let tmp_output = output_path.with_extension("mux.webm");
-    let mut cmd = Command::new(&ffmpeg_bin);
+    let mut cmd = crate::process_util::command(&ffmpeg_bin);
     cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(video_path);
 

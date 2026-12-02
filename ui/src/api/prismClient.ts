@@ -251,19 +251,21 @@ function computeActiveAliases(
   return active;
 }
 
-function configuredFallbackModels(config: PrismConfig): string[] {
+const CLAUDE_PREVIEW_MODEL_IDS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+
+/** The models a project actually chose: defaults, roles, endpoints and aliases. */
+export function configuredFallbackModels(config: PrismConfig): string[] {
   const modelsCfg = config.models ?? createDefaultModelsConfig();
   const set = new Set<string>();
-  for (const k of Object.keys(config.context_limits)) {
-    if (k !== 'default' && k.trim()) {
-      set.add(resolveModelAlias(modelsCfg, k));
-    }
-  }
+  // Context-limit keys are limits, not choices: never part of the model list.
   if (config.planning.default_model.trim()) {
     set.add(resolveModelAlias(modelsCfg, config.planning.default_model));
   }
   if (config.planning.default_execution_model.trim()) {
     set.add(resolveModelAlias(modelsCfg, config.planning.default_execution_model));
+  }
+  for (const role of Object.values(config.roles ?? {})) {
+    if (role.model?.trim()) set.add(resolveModelAlias(modelsCfg, role.model.trim()));
   }
   for (const [epKey, ep] of Object.entries(modelsCfg.endpoints)) {
     if (epKey.trim()) set.add(epKey.trim());
@@ -982,6 +984,15 @@ function summarizeBrowserWorkspace(record: BrowserWorkspaceRecord): WorkspaceSum
   };
 }
 
+/**
+ * Preview only: the browser tests set `window.__PRISM_PREVIEW_DELAY_MS` so the mock answers
+ * slowly enough for a busy state to be seen. Unset, nothing waits.
+ */
+async function previewDelay(): Promise<void> {
+  const ms = Number((window as unknown as { __PRISM_PREVIEW_DELAY_MS?: number }).__PRISM_PREVIEW_DELAY_MS ?? 0);
+  if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function loadDagWorkspace(
   dagPath?: string,
   workspaceRoot?: string,
@@ -992,6 +1003,7 @@ export async function loadDagWorkspace(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  await previewDelay();
   return buildBrowserSnapshot(getBrowserWorkspace(workspaceRoot));
 }
 
@@ -1126,6 +1138,7 @@ export async function createProjectWorkspace(
   if (isTauriRuntime()) {
     return invoke<WorkspaceSnapshot>('create_project_workspace', { request });
   }
+  await previewDelay();
   // Preview only: lets the browser tests see what the wizard sent.
   (window as unknown as { __prismPreviewLastCreate?: CreateProjectRequest }).__prismPreviewLastCreate =
     structuredClone(request);
@@ -1195,6 +1208,7 @@ export async function saveFullConfig(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  await previewDelay();
   const record = getBrowserWorkspace(workspaceRoot);
   record.config = structuredClone(config);
   const configured = configuredFallbackModels(record.config);
@@ -1357,14 +1371,18 @@ export async function listAvailableModels(
   refresh = false,
   workspaceRoot?: string,
   harnessOverride?: string,
+  /** Only what is already known (the cache or the configured models): never probes. */
+  cacheOnly = false,
 ): Promise<ModelCatalog> {
   if (isTauriRuntime()) {
     return invoke<ModelCatalog>('list_available_models', {
       refresh,
       harnessOverride: harnessOverride ?? null,
       workspaceRoot: workspaceRoot ?? null,
+      cacheOnly,
     });
   }
+  if (refresh) await previewDelay();
   if (workspaceRoot && previewFolderProblem(workspaceRoot)) {
     const models = [STARTER_PLANNING_MODEL, STARTER_EXECUTION_MODEL];
     return {
@@ -1384,26 +1402,11 @@ export async function listAvailableModels(
   const record = getBrowserWorkspace(workspaceRoot);
   const activeHarness = harnessOverride?.trim() || record.config.harness.active;
   if (refresh) {
+    // Claude only, like a machine that has only Claude Code installed.
     const harnessSpecific =
-      activeHarness === 'antigravity' || activeHarness === 'agy'
-        ? [
-            'gemini-4-neon-high',
-            'gemini-4-carbon-medium',
-            'gemini-4-argon-medium',
-            'inkling-2-mini',
-          ]
-        : activeHarness === 'claude'
-          ? ['haiku', 'opus', 'sonnet', 'claude-sonnet-5-5', 'inkling-2-mini']
-          : [
-              'claude-agent/claude-sonnet-5',
-              'claude-haiku',
-              'claude-sonnet',
-              'claude-sonnet-5.5',
-              'claude-opus',
-              'gemini-neon',
-              'inkling-2-mini',
-              'local-qwen',
-            ];
+      activeHarness === 'claude'
+        ? ['haiku', 'sonnet', 'opus', ...CLAUDE_PREVIEW_MODEL_IDS]
+        : [...CLAUDE_PREVIEW_MODEL_IDS];
     const discovered = [
       ...new Set([...configuredFallbackModels(record.config), ...harnessSpecific]),
     ].sort();
@@ -1658,6 +1661,7 @@ export async function startExecutionRun(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  await previewDelay();
   const record = getBrowserWorkspace(workspaceRoot);
   const now = Math.floor(Date.now() / 1000);
   record.run_state.status = 'running';
@@ -1855,6 +1859,7 @@ export async function pauseExecutionRun(workspaceRoot?: string): Promise<Control
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  await previewDelay();
   const record = getBrowserWorkspace(workspaceRoot);
   const now = Math.floor(Date.now() / 1000);
   record.run_state.pause_requested = true;

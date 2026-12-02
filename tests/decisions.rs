@@ -466,6 +466,7 @@ fn creating_the_project_writes_the_record_and_logs_the_approval_with_its_time() 
             agent_template_root: None,
             spec_record: Some(&plan.spec_record),
             approved_by: Some("wizard"),
+            defer_initial_commit: false,
         },
     )
     .unwrap();
@@ -514,6 +515,7 @@ fn creating_the_project_writes_the_record_and_logs_the_approval_with_its_time() 
             agent_template_root: None,
             spec_record: None,
             approved_by: None,
+            defer_initial_commit: false,
         },
     )
     .unwrap();

@@ -1143,6 +1143,7 @@ fn project_setup_tdd_uses_the_tdd_machine_first_state_and_accept_edits_when_not_
             agent_template_root: None,
             spec_record: None,
             approved_by: None,
+            defer_initial_commit: false,
         },
     )
     .unwrap();
@@ -1233,6 +1234,7 @@ fn planner_ignore_patterns_reach_the_projects_gitignore() {
                 agent_template_root: None,
                 spec_record: None,
                 approved_by: None,
+                defer_initial_commit: false,
             },
         )
         .unwrap();
@@ -1927,6 +1929,7 @@ fn a_written_project_workspace_holds_the_factory_scaffolds() {
             agent_template_root: None,
             spec_record: None,
             approved_by: None,
+            defer_initial_commit: false,
         },
     )
     .unwrap();

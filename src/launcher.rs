@@ -2,7 +2,6 @@ use crate::config::PrismConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use thiserror::Error;
 
 /// Relative path under the workspace root for launch configuration.
@@ -165,7 +164,7 @@ pub fn launch_workspace_app(
             exec_result
         }
         LaunchMode::Experimental => {
-            let head_ref = run_git(workspace_root, &["rev-parse", "--short", "HEAD"])
+            let head_ref = crate::gitread::head_sha(workspace_root, true)
                 .map(|sha| format!("HEAD ({})", sha.trim()))
                 .unwrap_or_else(|_| "HEAD".to_string());
             execute_launch_target(mode, &head_ref, workspace_root, target)
@@ -272,7 +271,7 @@ fn execute_launch_target(
         format!("{} {}", target.command, target.args.join(" "))
     };
 
-    let mut cmd = Command::new(&target.command);
+    let mut cmd = crate::process_util::command(&target.command);
     cmd.args(&target.args).current_dir(&run_dir);
     cmd.env(
         "PRISM_LAUNCH_MODE",
@@ -335,8 +334,11 @@ fn execute_launch_target(
     })
 }
 
+/// Runs the `git` command line: worktree add/remove for the stable-tag checkout (a write libgit2
+/// handles less completely) and the tag listing, whose version ordering is git's own.
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<String, LauncherError> {
-    let output = Command::new("git")
+    let output = crate::process_util::command("git")
+        .arg("--no-optional-locks")
         .args(args)
         .current_dir(repo_root)
         .output()

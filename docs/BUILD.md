@@ -65,3 +65,16 @@ cargo clippy --all-targets -- -D warnings
 npm run build
 npx playwright test
 ```
+
+### Real-app responsiveness check (Linux)
+
+Drives the release `prism-desktop` through `tauri-driver` on Xvfb + `dbus-run-session` (with
+`WEBKIT_DISABLE_DMABUF_RENDERER=1`), creates a project and starts a run on a stub harness while a
+slow git hook and a slow prerequisite check make both take seconds, and fails if the window stops
+answering for more than 250 ms:
+
+```bash
+npm run build && cargo build --release --bin prism-desktop --bin prism
+python3 scripts/uat/responsiveness_smoke.py            # --limit-ms, --hook-secs, --keep
+```
+

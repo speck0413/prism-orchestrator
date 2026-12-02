@@ -575,23 +575,17 @@ pub fn parse_clock_time(text: &str) -> Option<ClockTime> {
     })
 }
 
-/// Seconds since local midnight right now, in `time_zone` (the system zone when `None`). Asked
-/// of `date`, which knows the zone database; `None` when that fails.
+/// Seconds since local midnight right now, in `time_zone` (the system zone when `None`),
+/// read in-process with `jiff` (system zone database, bundled one on Windows); `None` when the
+/// zone is unknown.
 pub fn local_seconds_of_day(time_zone: Option<&str>) -> Option<u32> {
-    let mut cmd = std::process::Command::new("date");
-    cmd.arg("+%H:%M:%S");
-    if let Some(tz) = time_zone {
-        cmd.env("TZ", tz);
-    }
-    let out = cmd.output().ok().filter(|o| o.status.success())?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut parts = text.trim().split(':').map(|p| p.parse::<u32>());
-    let (h, m, s) = (
-        parts.next()?.ok()?,
-        parts.next()?.ok()?,
-        parts.next()?.ok()?,
-    );
-    Some(h * 3600 + m * 60 + s)
+    let now = jiff::Timestamp::now();
+    let zoned = match time_zone {
+        Some(tz) => now.in_tz(tz).ok()?,
+        None => now.to_zoned_datetime(jiff::tz::TimeZone::system()),
+    };
+    let t = zoned.time();
+    Some(t.hour() as u32 * 3600 + t.minute() as u32 * 60 + t.second() as u32)
 }
 
 /// The next time the clock shows `target_secs_of_day`, given that it shows `now_secs_of_day` at

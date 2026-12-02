@@ -661,9 +661,27 @@ fn cli_models_list_and_check_work_against_mock_cli_and_local_http_server() {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
+            // The client may send the headers and the body in separate writes: read until the
+            // whole request (headers plus Content-Length bytes) has arrived.
+            let mut raw: Vec<u8> = Vec::new();
             let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw).to_ascii_lowercase();
+                let complete = text.find("\r\n\r\n").is_some_and(|split| {
+                    let length = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    raw.len() >= split + 4 + length
+                });
+                if n == 0 || complete {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&raw).into_owned();
             seen_clone.lock().unwrap().push(req.clone());
 
             let (status, body) = if req.starts_with("GET /v1/models") {

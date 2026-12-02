@@ -37,7 +37,6 @@ use crate::worktree::{WorktreeError, WorktreeManager};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -852,13 +851,13 @@ impl CommandRunner for ShellCommandRunner {
     ) -> CommandExecutionLog {
         #[cfg(unix)]
         let mut cmd = {
-            let mut c = Command::new("sh");
+            let mut c = crate::process_util::command("sh");
             c.args(["-c", command]).current_dir(working_dir);
             c
         };
         #[cfg(windows)]
         let mut cmd = {
-            let mut c = Command::new("cmd");
+            let mut c = crate::process_util::command("cmd");
             c.args(["/C", command]).current_dir(working_dir);
             c
         };
@@ -3500,9 +3499,10 @@ fn run_scaffold_step<C: CommandRunner + Sync>(
         }
         args.extend(["commit", "--allow-empty", "-m", &subject, "-m", &trailer]);
         run_git_in(workspace_root, &args)?;
-        Ok(run_git_in(workspace_root, &["rev-parse", "HEAD"])?
-            .trim()
-            .to_string())
+        crate::gitread::head_sha(workspace_root, false).map_err(|stderr| RunnerError::Git {
+            command: "git rev-parse HEAD".into(),
+            stderr,
+        })
     })();
     let commit = match committed {
         Ok(commit) => commit,
@@ -5336,9 +5336,13 @@ fn reject_plan(
 /// Commit everything in a ticket worktree on its branch (orchestrator-owned paths excluded).
 /// Returns whether a commit was made.
 fn commit_worktree_changes(wt_path: &Path, message: &str) -> Result<bool, RunnerError> {
-    let status = run_git_in(wt_path, &["status", "--porcelain"])?;
-    let in_merge = run_git_in(wt_path, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok();
-    if status.trim().is_empty() && !in_merge {
+    let status =
+        crate::gitread::status_entries(wt_path, false).map_err(|stderr| RunnerError::Git {
+            command: "git status --porcelain".into(),
+            stderr,
+        })?;
+    let in_merge = crate::gitread::ref_exists(wt_path, "MERGE_HEAD");
+    if status.is_empty() && !in_merge {
         return Ok(false);
     }
     run_git_in(wt_path, &["add", "--all"])?;
@@ -5371,7 +5375,7 @@ fn apply_split_git(
     let orig_path = worktree_mgr.worktree_path_for(original_ticket)?;
     if orig_path.is_dir() {
         // An unfinished merge is dropped; the replacement merges the integration branch again.
-        if run_git_in(&orig_path, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok()
+        if crate::gitread::ref_exists(&orig_path, "MERGE_HEAD")
             && run_git_in(&orig_path, &["merge", "--abort"]).is_err()
         {
             let _ = run_git_in(&orig_path, &["reset", "--merge"]);
@@ -5389,16 +5393,7 @@ fn apply_split_git(
             )?;
         }
     }
-    let branch_exists = run_git_in(
-        workspace_root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{orig_branch}"),
-        ],
-    )
-    .is_ok();
+    let branch_exists = crate::gitread::branch_exists(workspace_root, &orig_branch);
     if let (Some(inherit), true) = (inherit_into, branch_exists) {
         let new_branch = worktree_mgr.branch_for(inherit)?;
         run_git_in(workspace_root, &["branch", "-f", &new_branch, &orig_branch])?;
@@ -5903,8 +5898,11 @@ fn plan_one_subject(
         },
     });
 
-    let prepared = run_git_in(workspace_root, &["rev-parse", "HEAD"])
-        .map(|out| out.trim().to_string())
+    let prepared = crate::gitread::head_sha(workspace_root, false)
+        .map_err(|stderr| RunnerError::Git {
+            command: "git rev-parse HEAD".into(),
+            stderr,
+        })
         .and_then(|sha| {
             prepare_detached_checkout(
                 workspace_root,
@@ -7733,6 +7731,52 @@ where
                 guard.0.active_steps.retain(|a| a.ticket_id != ticket.id);
                 let _ = save_run_state(workspace_root, &guard.0);
             }
+            // The implement step finished its turn but, even after one retry asking for nothing
+            // but the JSON line, still ended without a signal: small models often report success
+            // in prose ("All checks are green ..."). The work is in the worktree and the following
+            // steps verify it, so hand it on instead of discarding it; a reviewer sends it back if
+            // it is not done.
+            let invoked = match invoked {
+                Err(HarnessError::MissingSignal { stdout })
+                    if signal_format_retries >= 1
+                        && !shutdown_requested()
+                        && step_kind == StepKind::Agent
+                        && current_state.id == implement_state_id(&ts.state_machine)
+                        && ts.state_machine.current_index + 1 < ts.state_machine.states.len()
+                        && !stdout.trim().is_empty() =>
+                {
+                    let mut event = info_event(
+                        Some(&ticket.id),
+                        "info",
+                        format!(
+                            "{} ({}) ended without a JSON signal again after {signal_format_retries} retry; its work goes on to be verified by the next step.",
+                            ticket.id, current_state.id
+                        ),
+                    );
+                    event.milestone_id = ticket.milestone_id.clone();
+                    event.state = Some(current_state.id.clone());
+                    event.model = Some(state_model.clone());
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                    Ok(crate::harness::HarnessOutput {
+                        exit_code: Some(0),
+                        signal: AgentSignal::Advance {
+                            target_state: None,
+                            summary: format!(
+                                "(no JSON signal; summary from the agent's last output) {}",
+                                tail_output(&stdout, 400)
+                            ),
+                            notes: None,
+                            setup_commands_add: Vec::new(),
+                        },
+                        stdout,
+                        stderr: String::new(),
+                        usage: None,
+                        session_id: dispatch_session.clone(),
+                        permission_denials: Vec::new(),
+                    })
+                }
+                other => other,
+            };
             let output = match invoked {
                 Ok(out) => {
                     signal_format_retries = 0;
@@ -12432,12 +12476,18 @@ fn extract_or_estimate_tokens(stdout: &str, prompt: &str) -> usize {
 }
 
 fn detect_git_branch(repo_root: &Path) -> Result<String, RunnerError> {
-    let out = run_git_in(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    Ok(out.trim().to_string())
+    crate::gitread::current_branch(repo_root).map_err(|stderr| RunnerError::Git {
+        command: "git rev-parse --abbrev-ref HEAD".into(),
+        stderr,
+    })
 }
 
+/// Runs the `git` command line. Reads that libgit2 answers identically (branch, HEAD, status,
+/// MERGE_HEAD) live in `gitread`; what stays here is commits, merges, resets, checkouts and
+/// worktree/branch writes, where the user's hooks, merge drivers and `.gitattributes` must apply,
+/// plus diff and log queries whose output format PRISM parses.
 fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, RunnerError> {
-    let output = Command::new("git")
+    let output = crate::process_util::command("git")
         .args(args)
         .current_dir(dir)
         .output()

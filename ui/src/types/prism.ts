@@ -1053,6 +1053,8 @@ export interface TicketUsage {
 
 export interface WorkspaceActivity {
   active_run_pid: number | null;
+  /** A run was asked for and its runner has not taken the run lock yet. */
+  starting?: boolean;
   board: BoardEntry[];
   usage_by_model: Record<string, TokenUsage>;
   usage_by_role: Record<string, TokenUsage>;

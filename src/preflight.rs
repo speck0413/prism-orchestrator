@@ -109,17 +109,14 @@ pub fn program_exists(program: &str, path: &str) -> bool {
     if program.is_empty() {
         return false;
     }
-    std::env::split_paths(path).any(|dir| {
-        let candidates: Vec<std::path::PathBuf> = if cfg!(windows) {
-            ["", ".exe", ".cmd", ".bat", ".com"]
-                .iter()
-                .map(|ext| dir.join(format!("{program}{ext}")))
-                .collect()
-        } else {
-            vec![dir.join(program)]
-        };
-        candidates.iter().any(|c| is_executable_file(c))
-    })
+    crate::harness::find_executable_with(
+        program,
+        Some(std::ffi::OsStr::new(path)),
+        std::env::var_os("PATHEXT").as_deref(),
+        cfg!(windows),
+        &is_executable_file,
+    )
+    .is_some()
 }
 
 fn is_executable_file(path: &Path) -> bool {

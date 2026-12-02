@@ -7,7 +7,6 @@
 //! of the reasons lives in `.prism/prompts/reasons/setup-command-rejected.md`.
 
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 /// Longest accepted entry, in characters.
 const MAX_LEN: usize = 500;
@@ -55,12 +54,7 @@ fn inside(path: &Path, roots: &[&Path]) -> bool {
 }
 
 fn git_ignored(worktree: &Path, rel: &str) -> bool {
-    Command::new("git")
-        .args(["check-ignore", "-q", "--", rel])
-        .current_dir(worktree)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    crate::gitread::is_ignored(worktree, rel)
 }
 
 /// Check one entry. `worktree` is the ticket's checkout (its diff and the repo are both there);

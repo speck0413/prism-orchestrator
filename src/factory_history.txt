@@ -10,7 +10,7 @@
 .prism/agents/standup-demo.md 8ed6fe6fa51b99fa b09d301a284e31f0
 .prism/agents/tdd-author.md 01006688f2182825 77b0bf9d5d41bb42 9a04577082e1e90f beb6c178d1583e40
 .prism/agents/vision-e2e.md 063d3f9ca81b6481 2734696a46f5bba5 2b6c060c418e1f82 3f9a830b048f9668 578922c27fc77b31 ee0bf5c7b6ee53db
-.prism/prompts/README.md 0b5c74eb8d663fe4 0e2009f7802434ac 1452e3cb78cfa55b 170a0020bf6afdb8 1b99826855809504 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 5c89eeae715fe000 623af686bc53e2ef 62a668a6816f82a6 6c4d6c0153b9ef01 78cc9a61cf801a4c 83fdefabde248ab2 94346acbe7c5cff1 cfe5c1e3f8eb0669 d0fe57923ffea267 da7f3a1df59a6d39 e0032c9293cdae1d e58583fed00718bc e6bc50e74f19cd56 ef009530b2ab0e88 f3ee3d0965386a39
+.prism/prompts/README.md 0b5c74eb8d663fe4 0e2009f7802434ac 1452e3cb78cfa55b 170a0020bf6afdb8 1b99826855809504 293d3094720dc360 3028ba9a8c0383b3 533a3988367bc00d 5c89eeae715fe000 5d43e7c2c3651158 623af686bc53e2ef 62a668a6816f82a6 6c4d6c0153b9ef01 78cc9a61cf801a4c 83fdefabde248ab2 94346acbe7c5cff1 cfe5c1e3f8eb0669 d0fe57923ffea267 da7f3a1df59a6d39 e0032c9293cdae1d e58583fed00718bc e6bc50e74f19cd56 ef009530b2ab0e88 f3ee3d0965386a39
 .prism/prompts/acceptance/card.md c44f5fd281394fa7
 .prism/prompts/acceptance/correction.md 7f57dfdcbcf9a7bd 9825548e2e059f58
 .prism/prompts/acceptance/messages.md 0c7f897be5917736 2fa38837989057c5 6ae2ecc2ab827e20 d7fbe67d4dd84c61
@@ -32,7 +32,7 @@
 .prism/prompts/notes/command-failed.md 4821347ea39546ff 9f7d9db6599e4a73 e2a337640f0cffcd
 .prism/prompts/notes/gate-approved.md ea5dc4dd3bcb6a9a
 .prism/prompts/notes/gate-rejected.md 5d28ae4d2e9cad60
-.prism/prompts/notes/harness-retry.md cbf9274c13cc0b00 fefc874cd9e1a08c
+.prism/prompts/notes/harness-retry.md cbf9274c13cc0b00 e1b6a464cd3c5444 fefc874cd9e1a08c
 .prism/prompts/notes/merge-conflict.md 50ea71f9785293f2 8a0092f0b7ae626e
 .prism/prompts/notes/merge-gate-failure.md 42f8f54d38e53e1f 73f16078f4db24ce a05dc84b9b68b508
 .prism/prompts/notes/must-fail-refused.md cc27fe9ac23ab091 e92e8ac46cee7385
@@ -47,7 +47,7 @@
 .prism/prompts/plan/import-discovery.md b1cf328d83dbfa05
 .prism/prompts/plan/import-dossier.md fd0c0b4044a69dfd
 .prism/prompts/plan/import-spec.md 99908bf5770e3c8c
-.prism/prompts/plan/lint-messages.md 080b5d4533a30952 2db1d6697c5b431a 7238476512cdea58 7249bbccce9b2da2 a4b81b0cb70c311d bf9881af071df6bb e027e6e1892190bd
+.prism/prompts/plan/lint-messages.md 080b5d4533a30952 2db1d6697c5b431a 45e613d9f84776f6 7238476512cdea58 7249bbccce9b2da2 a4b81b0cb70c311d bf9881af071df6bb e027e6e1892190bd
 .prism/prompts/plan/merge-repair.md 2edb694eefae6c0c a8b370a2e7082be6 f46886f1dfb18e19
 .prism/prompts/plan/outline.md 593ac6a19e97fe38 611bb06c20d9ef87 70a8e5141830a0f2 a371cc409c624bbf cae976824331e928 cd1ad9dc6a999047 d4fd23b60c49dca8
 .prism/prompts/plan/repair.md 4c3748060ac6e299 87f2efb1ea1ed02c
@@ -125,7 +125,7 @@
 .prism/scaffolds/rust-tauri-app/files/crates/registry/Cargo.toml ce7efc83c0c34668
 .prism/scaffolds/rust-tauri-app/files/crates/registry/src/lib.rs 72c372f68ef50eea
 .prism/scaffolds/rust-tauri-app/files/crates/registry/tests/registry.rs 891d412a7d0d90e6
-.prism/scaffolds/rust-tauri-app/files/e2e/app/native.ts 63b9ef6951edcc58
+.prism/scaffolds/rust-tauri-app/files/e2e/app/native.ts 63b9ef6951edcc58 a72539c24dc46a8c
 .prism/scaffolds/rust-tauri-app/files/e2e/app/shell.spec.ts 7129f50d1bc8d81a
 .prism/scaffolds/rust-tauri-app/files/e2e/component/harness.spec.ts e331db4bafc2f592
 .prism/scaffolds/rust-tauri-app/files/e2e/component/support.ts bed46296963e4820
@@ -137,7 +137,7 @@
 .prism/scaffolds/rust-tauri-app/files/playwright.app.config.ts bf078e7bf255ca8c
 .prism/scaffolds/rust-tauri-app/files/playwright.config.ts 787e3fd6e143a31c bad12301336ba63b
 .prism/scaffolds/rust-tauri-app/files/scripts/app-smoke.sh 0125f3b7b42094af
-.prism/scaffolds/rust-tauri-app/files/scripts/e2e-app.mjs 40c538f60f2cb6a0
+.prism/scaffolds/rust-tauri-app/files/scripts/e2e-app.mjs 3b9e692d8b539eed 40c538f60f2cb6a0
 .prism/scaffolds/rust-tauri-app/files/src-tauri/Cargo.toml fc602e796b56e8fd
 .prism/scaffolds/rust-tauri-app/files/src-tauri/build.rs 95416c440195fa41
 .prism/scaffolds/rust-tauri-app/files/src-tauri/capabilities/default.json ff13d6253f52ca20

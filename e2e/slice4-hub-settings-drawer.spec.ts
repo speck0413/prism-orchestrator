@@ -91,7 +91,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     );
     await page.getByTestId('wizard-project-name').fill('Vector Notes');
     await page.getByTestId('wizard-planning-model-select').click();
-    await page.getByRole('option', { name: 'gemini-neon' }).click();
+    await page.getByRole('option', { name: 'inkling-2-mini' }).click();
     await page.getByTestId('wizard-next-btn').click();
 
     // Step 2: Harness / Skills / MCP quick check
@@ -103,7 +103,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     // Step 3: Spec & PRD preview (with top AI summary block) + Slice confirmation
     await expect(page.getByTestId('wizard-step-3')).toBeVisible();
     await expect(page.getByTestId('wizard-ai-summary')).toContainText('Vector Notes');
-    await expect(page.getByTestId('wizard-ai-summary')).toContainText('gemini-neon');
+    await expect(page.getByTestId('wizard-ai-summary')).toContainText('inkling-2-mini');
     await expect(page.getByTestId('wizard-prd-preview')).toContainText('PRD — Vector Notes');
 
     // Create & open workspace

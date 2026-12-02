@@ -1,6 +1,5 @@
 use crate::dag::TicketDag;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use thiserror::Error;
 
 /// Metadata for a prepared isolated git worktree.
@@ -151,11 +150,7 @@ impl WorktreeManager {
     }
 
     fn ensure_git_repo(&self) -> Result<(), WorktreeError> {
-        let output = Command::new("git")
-            .args(["rev-parse", "--git-dir"])
-            .current_dir(&self.repo_root)
-            .output()?;
-        if !output.status.success() {
+        if !crate::gitread::is_repo(&self.repo_root) {
             return Err(WorktreeError::NotGitRepository(
                 self.repo_root.display().to_string(),
             ));
@@ -164,16 +159,13 @@ impl WorktreeManager {
     }
 
     fn branch_exists(&self, branch: &str) -> Result<bool, WorktreeError> {
-        let ref_name = format!("refs/heads/{branch}");
-        let output = Command::new("git")
-            .args(["rev-parse", "--verify", "--quiet", &ref_name])
-            .current_dir(&self.repo_root)
-            .output()?;
-        Ok(output.status.success())
+        Ok(crate::gitread::branch_exists(&self.repo_root, branch))
     }
 
+    /// Stays the `git` command line: worktree add/remove/prune and branch deletion are writes
+    /// that libgit2 handles less completely than git (hooks, sparse and submodule handling).
     fn run_git(&self, args: &[&str]) -> Result<String, WorktreeError> {
-        let output = Command::new("git")
+        let output = crate::process_util::command("git")
             .args(args)
             .current_dir(&self.repo_root)
             .output()?;

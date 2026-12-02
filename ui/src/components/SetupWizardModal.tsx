@@ -48,6 +48,7 @@ import type {
 } from '../types/prism';
 import {
   applyPlanDecisions,
+  configuredFallbackModels,
   getWindowPrefs,
   listWorkflows,
   previewAgentPermissions,
@@ -55,6 +56,7 @@ import {
   setWindowPrefs,
   suggestRewrites,
 } from '../api/prismClient';
+import { BusyButton } from './BusyButton';
 import { WorkflowDiagram } from './WorkflowSettingsSection';
 import {
   ChecksCard,
@@ -86,7 +88,10 @@ interface SetupWizardModalProps {
    */
   requireGeneratedPlan?: boolean;
   onClose: () => void;
-  onCreateProject: (request: CreateProjectRequest) => Promise<void>;
+  onCreateProject: (
+    request: CreateProjectRequest,
+    options: { startBuilding: boolean },
+  ) => Promise<void>;
   onDispatchPlanningChat?: (
     prompt: string,
     ticketIds?: string[],
@@ -202,6 +207,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     'playwright-e2e',
   ]);
   const [submitting, setSubmitting] = useState(false);
+  // Unattended is the default: creating the project also starts the build.
+  const [startAfterCreate, setStartAfterCreate] = useState(true);
 
   // Importing an existing project: what the scan of the folder found, how the person runs it,
   // and the checks PRISM will run before a change is merged (editable on the review step).
@@ -362,9 +369,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     if (effectiveModels.length > 0) {
       return [...effectiveModels];
     }
-    const fromCfg = initialConfig
-      ? Object.keys(initialConfig.context_limits).filter((k) => k !== 'default')
-      : [];
+    const fromCfg = initialConfig ? configuredFallbackModels(initialConfig) : [];
     const base =
       fromCfg.length > 0
         ? fromCfg
@@ -782,7 +787,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         budget: livePlan?.budget ?? null,
         run_cap_usd: approvedCap,
         spec_record: livePlan?.spec_record ?? null,
-      });
+      }, { startBuilding: startAfterCreate });
       onClose();
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : String(err));
@@ -1473,20 +1478,18 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   </Typography>
                 </Box>
                 {onGenerateProjectPlan && (
-                  <Button
+                  <BusyButton
                     size="small"
                     variant="contained"
                     data-testid="wizard-generate-spec-btn"
-                    disabled={generatingPlan || (requireGeneratedPlan && !briefReady)}
+                    busy={generatingPlan}
+                    busyLabel="Planning…"
+                    disabled={requireGeneratedPlan && !briefReady}
                     onClick={() => void handleGeneratePlan()}
                     sx={{ height: 26, fontSize: '12px', flexShrink: 0 }}
                   >
-                    {generatingPlan
-                      ? 'Planning…'
-                      : livePlan
-                        ? 'Build the plan again'
-                        : 'Build the plan'}
-                  </Button>
+                    {livePlan ? 'Build the plan again' : 'Build the plan'}
+                  </BusyButton>
                 )}
               </Box>
               <Typography sx={{ fontSize: '13px', color: 'inherit' }}>
@@ -1909,6 +1912,21 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               Build the plan first.
             </Typography>
           )}
+          {step === stepLabels.length - 1 && (
+            <FormControlLabel
+              sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: '12px' } }}
+              control={
+                <Checkbox
+                  size="small"
+                  checked={!startAfterCreate}
+                  disabled={submitting}
+                  onChange={(e) => setStartAfterCreate(!e.target.checked)}
+                  inputProps={{ 'data-testid': 'wizard-just-create-checkbox' } as React.InputHTMLAttributes<HTMLInputElement>}
+                />
+              }
+              label="Just create it, I'll start later"
+            />
+          )}
           {step > 0 && (
             <Button
               size="small"
@@ -1935,15 +1953,17 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               {checkingAnswers ? 'Checking…' : 'Next'}
             </Button>
           ) : (
-            <Button
+            <BusyButton
               size="small"
               variant="contained"
               data-testid="wizard-create-btn"
-              disabled={submitting || generatingPlan || reviewing || !projectName.trim() || !canCreate}
+              busy={submitting}
+              busyLabel={startAfterCreate ? 'Creating and starting…' : 'Creating…'}
+              disabled={generatingPlan || reviewing || !projectName.trim() || !canCreate}
               onClick={() => void handleConfirmCreate()}
             >
-              {submitting ? 'Creating…' : 'Create project'}
-            </Button>
+              {startAfterCreate ? 'Create and start building' : 'Create project'}
+            </BusyButton>
           )}
         </Box>
       </DialogActions>

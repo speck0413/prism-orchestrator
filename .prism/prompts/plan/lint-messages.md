@@ -20,6 +20,9 @@ path_outside_roots: owned path `{{path}}` is not under a declared source root ({
 missing_slice_gate.2: other slices carry their own `gate_commands` but this one has none; give them for every slice or for none.
 unknown_prerequisite: `requires` names `{{name}}`, which is not one of the plan's prerequisites ({{prerequisites}}).
 unknown_layer: names layer `{{layer}}`; use the exact names: {{layers}}.
+unknown_output_layer: `output_layers` names `{{layer}}`, which is not one of `architectural_layers`; copy the user-facing layer's name exactly: {{layers}}.
+unknown_output_layer.empty: `output_layers` is empty; list the layer the user or caller reaches, copied exactly from: {{layers}}.
+unknown_output_layer.2: `output_layers` named layers that are not in `architectural_layers`; PRISM kept: {{kept}}.
 not_vertical: reaches no user-facing layer (a preference, not an error): prefer slices that include one of: {{layers}}.
 single_layer: lives entirely in the {{layer}} layer; every slice must span at least two layers (one of: {{layers}}). Add the layer it connects to.
 unknown_dependency.2: depends on `epic:{{other}}`, but this capability area may only build on: {{allowed}}.

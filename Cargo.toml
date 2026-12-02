@@ -19,10 +19,19 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 toml = "0.8"
+# Bundled, in-process replacements for child processes (curl, date, git reads). rustls (ring) and a
+# vendored libgit2 keep the release build portable: no system OpenSSL, musl-friendly.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+jiff = "1"
 
 # Unix-only: signal handlers, process-group signalling and advisory file locks.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Windows-only: process liveness without spawning `tasklist`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Keep dependencies minimal and auditable (cargo audit)

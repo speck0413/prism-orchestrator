@@ -375,7 +375,7 @@ pub trait PriceFetcher {
     fn fetch_aws(&self) -> Result<PriceTable, String>;
 }
 
-/// `curl` for URLs (no extra crates), the `aws` CLI for `source = "aws"`.
+/// The bundled HTTP client for URLs, the `aws` CLI for `source = "aws"`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CurlFetcher;
 
@@ -428,28 +428,29 @@ impl PriceFetcher for CurlFetcher {
         if !url.contains("://") {
             return std::fs::read_to_string(url).map_err(|e| format!("{url}: {e}"));
         }
-        let mut cmd = Command::new("curl");
-        cmd.args([
-            "-sS",
-            "-f",
-            "-L",
-            "--connect-timeout",
-            "6",
-            "--max-time",
-            &FETCH_TIMEOUT_SECS.to_string(),
-            "-A",
-            USER_AGENT,
-            url,
-        ]);
-        run_with_timeout(cmd, FETCH_TIMEOUT_SECS + 5)
-            .map_err(|e| format!("could not fetch {url}: {e}"))
+        let opts = crate::http::HttpOptions {
+            connect_timeout_secs: 6,
+            max_time_secs: FETCH_TIMEOUT_SECS,
+            user_agent: Some(USER_AGENT),
+            follow_redirects: true,
+            ..Default::default()
+        };
+        let reply = crate::http::request(url, None, &opts)
+            .map_err(|e| format!("could not fetch {url}: {e}"))?;
+        if reply.status >= 400 {
+            return Err(format!(
+                "could not fetch {url}: HTTP status {}",
+                reply.status
+            ));
+        }
+        Ok(reply.body)
     }
 
     fn fetch_aws(&self) -> Result<PriceTable, String> {
-        let mut version = Command::new("aws");
+        let mut version = crate::process_util::command("aws");
         version.arg("--version");
         run_with_timeout(version, 10).map_err(|_| "the `aws` CLI is not installed".to_string())?;
-        let mut cmd = Command::new("aws");
+        let mut cmd = crate::process_util::command("aws");
         cmd.args([
             "pricing",
             "get-products",

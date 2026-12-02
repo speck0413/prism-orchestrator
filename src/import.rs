@@ -1124,24 +1124,12 @@ fn git_subjects(root: &Path) -> Vec<String> {
     if !root.join(".git").exists() {
         return Vec::new();
     }
-    let out = std::process::Command::new("git")
-        .args([
-            "log",
-            "-n",
-            &MAX_COMMITS.to_string(),
-            "--no-color",
-            "--pretty=format:%s",
-        ])
-        .current_dir(root)
-        .output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(|l| redact_line(l.trim()))
-            .filter(|l| !l.is_empty())
-            .collect(),
-        _ => Vec::new(),
-    }
+    crate::gitread::log_subjects(root, MAX_COMMITS)
+        .unwrap_or_default()
+        .iter()
+        .map(|l| redact_line(l.trim()))
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 fn collect_docs(root: &Path, files: &[String]) -> Vec<DocExcerpt> {
@@ -1563,8 +1551,12 @@ pub const IMPORT_COMMIT_MESSAGE: &str = "PRISM: import project (spec, config)";
 /// wizard): PRISM's files, so ticket worktrees branched from HEAD see the specification.
 pub const CREATE_COMMIT_MESSAGE: &str = "PRISM: create project (spec, config)";
 
+/// Stays the `git` command line: the import commit is made in the user's own repository, where
+/// their commit hooks must run (libgit2 runs none), and `add` honours their pathspec rules.
 fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    std::process::Command::new("git")
+    // `--no-optional-locks`: never contend for the index lock a running orchestrator holds.
+    crate::process_util::command("git")
+        .arg("--no-optional-locks")
         .args(args)
         .current_dir(root)
         .output()
@@ -1578,16 +1570,12 @@ pub fn check_clean_tree(root: &Path) -> Result<(), String> {
     if !root.join(".git").exists() {
         return Ok(());
     }
-    let out = git_output(root, &["status", "--porcelain", "--untracked-files=all"])?;
-    if !out.status.success() {
-        return Err(format!(
-            "git status failed in {}: {}",
-            root.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let dirty: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
+    // In-process status (libgit2), untracked files listed one by one; ignored files do not count.
+    let entries = crate::gitread::status_entries(root, true)
+        .map_err(|e| format!("git status failed in {}: {e}", root.display()))?;
+    let dirty: Vec<String> = entries
+        .iter()
+        .map(|e| e.porcelain_line())
         .filter(|l| !l.starts_with("?? .prism/"))
         .map(|l| l.trim().to_string())
         .collect();

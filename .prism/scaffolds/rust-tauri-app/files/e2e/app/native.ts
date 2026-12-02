@@ -1,6 +1,8 @@
 // A minimal WebDriver client for the REAL built app: `tauri-driver` starts the binary and
 // WebKitWebDriver drives its window. Nothing here mocks Tauri or the backend.
-const DRIVER = process.env.DRIVER_URL ?? 'http://127.0.0.1:4444';
+// `npm run e2e:app` picks free ports and sets DRIVER_URL; run the suite through it.
+const DRIVER = process.env.DRIVER_URL ?? '';
+if (!DRIVER) throw new Error('DRIVER_URL is not set; run `npm run e2e:app`');
 const ELEMENT_KEY = 'element-6066-11e4-a52e-4f735466cecf';
 
 async function webdriver(method: string, path: string, body?: unknown): Promise<any> {

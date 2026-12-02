@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Chip, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
@@ -24,6 +24,8 @@ interface EngineeringDrawerProps {
   runState?: RunState | null;
   lastLaunchResult?: LaunchResult | null;
   onRefreshGit: () => void;
+  /** Tells the app whether the git view is the one showing, so it polls git only then. */
+  onGitViewChange?: (open: boolean) => void;
   onClose: () => void;
 }
 
@@ -98,9 +100,14 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
   runState = null,
   lastLaunchResult = null,
   onRefreshGit,
+  onGitViewChange,
   onClose,
 }) => {
   const [drawerTab, setDrawerTab] = useState<'git' | 'audit'>('git');
+  useEffect(() => {
+    onGitViewChange?.(drawerTab === 'git');
+    return () => onGitViewChange?.(false);
+  }, [drawerTab, onGitViewChange]);
   const [selectedDiffPath, setSelectedDiffPath] = useState<string>('');
 
   const activeDiffFile = useMemo(() => {

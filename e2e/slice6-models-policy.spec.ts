@@ -45,7 +45,7 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
       page.getByRole('option', { name: /inkling-2-mini/ }),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: /claude-sonnet-5\.5/ }),
+      page.getByRole('option', { name: /claude-sonnet-5-5/ }),
     ).toBeVisible();
     await page.keyboard.press('Escape');
     await page.getByTestId('inspector-close-btn').click();
@@ -87,21 +87,21 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     // 3. Configure deterministic policy: (discovered ∩ allowed) − denied
     await page
       .getByTestId('settings-models-allowed')
-      .fill('claude-sonnet-5.5, inkling-2-mini, claude-haiku');
-    await page.getByTestId('settings-models-denied').fill('claude-haiku');
-    await page.getByTestId('settings-alias-balanced').fill('claude-sonnet-5.5');
-    await page.getByTestId('settings-alias-reasoning').fill('claude-sonnet-5.5');
+      .fill('claude-sonnet-5-5, inkling-2-mini, claude-haiku-5-5');
+    await page.getByTestId('settings-models-denied').fill('claude-haiku-5-5');
+    await page.getByTestId('settings-alias-balanced').fill('claude-sonnet-5-5');
+    await page.getByTestId('settings-alias-reasoning').fill('claude-sonnet-5-5');
 
-    // Live effective pool preview strictly shows only claude-sonnet-5.5 and inkling-2-mini
+    // Live effective pool preview strictly shows only claude-sonnet-5-5 and inkling-2-mini
     const pool = page.getByTestId('settings-effective-models-pool');
     await expect(
-      page.getByTestId('settings-effective-model-claude-sonnet-5.5'),
+      page.getByTestId('settings-effective-model-claude-sonnet-5-5'),
     ).toBeVisible();
     await expect(
       page.getByTestId('settings-effective-model-inkling-2-mini'),
     ).toBeVisible();
     await expect(
-      page.getByTestId('settings-effective-model-claude-haiku'),
+      page.getByTestId('settings-effective-model-claude-haiku-5-5'),
     ).toHaveCount(0);
     await expect(
       page.getByTestId('settings-effective-model-claude-opus'),
@@ -116,30 +116,30 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
 
     await page.getByTestId('activity-settings-btn').click();
     await expect(page.getByTestId('settings-models-allowed')).toHaveValue(
-      'claude-sonnet-5.5, inkling-2-mini, claude-haiku',
+      'claude-sonnet-5-5, inkling-2-mini, claude-haiku-5-5',
     );
     await expect(page.getByTestId('settings-models-denied')).toHaveValue(
-      'claude-haiku',
+      'claude-haiku-5-5',
     );
     await expect(page.getByTestId('settings-alias-balanced')).toHaveValue(
-      'claude-sonnet-5.5',
+      'claude-sonnet-5-5',
     );
     await expect(page.getByTestId('settings-alias-reasoning')).toHaveValue(
-      'claude-sonnet-5.5',
+      'claude-sonnet-5-5',
     );
 
     // Settings Planning Mode default model dropdown reflects filtered effective pool
     await page.getByTestId('settings-planning-model-select').click();
     await expect(
-      page.getByRole('option', { name: 'claude-sonnet-5.5', exact: true }),
+      page.getByRole('option', { name: 'claude-sonnet-5-5', exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole('option', { name: 'inkling-2-mini', exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: 'claude-haiku', exact: true }),
+      page.getByRole('option', { name: 'claude-haiku-5-5', exact: true }),
     ).toHaveCount(0);
-    await page.getByRole('option', { name: 'claude-sonnet-5.5', exact: true }).click();
+    await page.getByRole('option', { name: 'claude-sonnet-5-5', exact: true }).click();
     await page.getByTestId('settings-save-all-btn').click();
     await page.getByRole('button', { name: 'Close' }).click();
 
@@ -151,13 +151,13 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
       page.getByRole('option', { name: /inkling-2-mini/ }),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: /claude-sonnet-5\.5/ }),
+      page.getByRole('option', { name: /claude-sonnet-5-5/ }),
     ).toBeVisible();
     await expect(
       page.getByRole('option', { name: 'claude-opus', exact: true }),
     ).toHaveCount(0);
     await expect(
-      page.getByRole('option', { name: 'gemini-neon', exact: true }),
+      page.getByRole('option', { name: 'claude-opus-5-5', exact: true }),
     ).toHaveCount(0);
 
     // Select inkling-2-mini and verify ticket badge updates
@@ -174,13 +174,13 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
     await page.getByTestId('wizard-planning-model-select').click();
     await expect(
-      page.getByRole('option', { name: 'claude-sonnet-5.5', exact: true }),
+      page.getByRole('option', { name: 'claude-sonnet-5-5', exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole('option', { name: 'inkling-2-mini', exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: 'claude-haiku', exact: true }),
+      page.getByRole('option', { name: 'claude-haiku-5-5', exact: true }),
     ).toHaveCount(0);
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Cancel' }).click();

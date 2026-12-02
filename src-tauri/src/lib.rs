@@ -23,7 +23,6 @@ use prism_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -226,11 +225,26 @@ impl Default for WorkspaceRuntimeState {
     }
 }
 
-pub struct AppState {
+/// The app's shared state. Cloning is cheap (a shared pointer), so a command can hand its
+/// own copy to a worker thread.
+#[derive(Clone)]
+pub struct AppState(Arc<AppStateInner>);
+
+impl std::ops::Deref for AppState {
+    type Target = AppStateInner;
+    fn deref(&self) -> &AppStateInner {
+        &self.0
+    }
+}
+
+pub struct AppStateInner {
     active_workspace_root: Mutex<PathBuf>,
     known_workspaces: Mutex<Vec<PathBuf>>,
     runtime_by_workspace: Mutex<HashMap<PathBuf, WorkspaceRuntimeState>>,
     pause_flags: Mutex<HashMap<PathBuf, Arc<AtomicBool>>>,
+    /// One lock per workspace for the commands that read, change and write its files, so two of
+    /// them (now on separate worker threads) cannot interleave. Never held across a runner spawn.
+    mutation_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
 impl AppState {
@@ -243,12 +257,22 @@ impl AppState {
                 feedback_queue: Vec::new(),
             },
         );
-        Self {
+        Self(Arc::new(AppStateInner {
             active_workspace_root: Mutex::new(workspace_root.clone()),
             known_workspaces: Mutex::new(vec![workspace_root]),
             runtime_by_workspace: Mutex::new(runtime_map),
             pause_flags: Mutex::new(HashMap::new()),
-        }
+            mutation_locks: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// The lock that serialises read-modify-write commands on one workspace.
+    fn mutation_lock(&self, root: &Path) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .mutation_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.entry(root.to_path_buf()).or_default().clone()
     }
 
     fn resolve_root(&self, workspace_root: Option<String>) -> Result<PathBuf, String> {
@@ -362,15 +386,11 @@ fn load_config_summary(workspace_root: &Path) -> ConfigSummary {
     }
 }
 
+/// The only context limit a new project starts with. Per-model limits are the owner's to add;
+/// no model names are written into a project that did not choose them.
 fn default_context_limits() -> HashMap<String, usize> {
     let mut context_limits = HashMap::new();
     context_limits.insert("default".into(), 100_000);
-    context_limits.insert("claude-haiku".into(), 100_000);
-    context_limits.insert("claude-sonnet".into(), 150_000);
-    context_limits.insert("claude-agent/claude-sonnet-5".into(), 150_000);
-    context_limits.insert("claude-sonnet-5.5".into(), 150_000);
-    context_limits.insert("claude-opus".into(), 150_000);
-    context_limits.insert("gemini-neon".into(), 200_000);
     context_limits
 }
 
@@ -492,11 +512,10 @@ pub fn initialize_project_workspace_with_template(
     };
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
 
-    // Start from the template workspace's configuration (endpoints, context limits, UI), then
-    // apply the wizard's choices; the implementation machine always comes from the test strategy.
-    let mut cfg = template_root
-        .and_then(|t| PrismConfig::load_from_file(t.join("prism.config.toml")).ok())
-        .unwrap_or_else(default_prism_config);
+    // Start from the neutral starter configuration, never from the open project's endpoints,
+    // aliases or models (the template workspace only supplies agent spec files), then apply the
+    // wizard's choices; the implementation machine always comes from the test strategy.
+    let mut cfg = default_prism_config();
     cfg.harness.skills = req.skills.clone();
     cfg.harness.mcp_servers = req.mcp_servers.clone();
     cfg.planning.generic_prompt_due_diligence = req.generic_prompt_due_diligence;
@@ -549,6 +568,7 @@ pub fn initialize_project_workspace_with_template(
         None => None,
     };
 
+    let fresh_repository = !root.join(".git").exists();
     write_project_workspace(
         &root,
         &cfg,
@@ -560,6 +580,8 @@ pub fn initialize_project_workspace_with_template(
             agent_template_root: template_root,
             spec_record: req.spec_record.as_ref(),
             approved_by: Some("wizard"),
+            // One commit for the whole new project, after the budget files below.
+            defer_initial_commit: fresh_repository,
         },
     )
     .map_err(|e| e.to_string())?;
@@ -581,7 +603,14 @@ pub fn initialize_project_workspace_with_template(
     }
     // The project ends with one commit of PRISM's files (new repository or existing one):
     // tickets branch from it, so their worktrees hold the specification.
-    if root.join(".git").exists() {
+    if fresh_repository {
+        prism_core::import::ensure_prism_ignores(&root);
+        prism_core::plan_gen::commit_initial_workspace(
+            &root,
+            prism_core::import::CREATE_COMMIT_MESSAGE,
+        )
+        .map_err(|e| e.to_string())?;
+    } else if root.join(".git").exists() {
         prism_core::import::ensure_prism_ignores(&root);
         let message = if dossier.is_some() {
             prism_core::import::IMPORT_COMMIT_MESSAGE
@@ -963,45 +992,28 @@ fn parse_unified_diff(raw_diff: &str) -> Vec<GitDiffFile> {
 }
 
 pub fn collect_git_diff_report(workspace_root: &Path) -> Result<GitDiffReport, String> {
-    let run_git = |args: &[&str]| -> Result<String, String> {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(workspace_root)
-            .output()
-            .map_err(|e| format!("failed to execute git: {e}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("git {:?} failed: {}", args, stderr.trim()));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    };
+    // All reads are in-process (libgit2): no `git` child process per poll, and no index lock
+    // that a run's own commits and merges could contend for.
+    use prism_core::gitread;
 
-    let branch = run_git(&["rev-parse", "--abbrev-ref", "HEAD"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "detached".into());
+    let branch = gitread::current_branch(workspace_root).unwrap_or_else(|_| "detached".into());
 
-    let status_raw = run_git(&["status", "--porcelain"]).unwrap_or_default();
-    let status_entries: Vec<GitStatusEntry> = status_raw
-        .lines()
-        .filter(|line| line.len() >= 4)
-        .map(|line| GitStatusEntry {
-            code: line[..2].trim().to_string(),
-            path: line[3..].trim().to_string(),
+    let status_entries: Vec<GitStatusEntry> = gitread::status_entries(workspace_root, false)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| GitStatusEntry {
+            code: e.code.trim().to_string(),
+            path: e.path,
         })
         .collect();
 
-    let diff_raw = run_git(&["diff"]).unwrap_or_default();
+    let diff_raw = gitread::diff_workdir_patch(workspace_root).unwrap_or_default();
     let diff_files = parse_unified_diff(&diff_raw);
 
     let cfg = load_full_prism_config(workspace_root).unwrap_or_else(|_| default_prism_config());
     let pattern = format!("{}*", cfg.git.stable_tag_prefix);
-    let tags_raw = run_git(&["tag", "--list", &pattern, "--sort=-creatordate"]).unwrap_or_default();
-    let stable_tags: Vec<String> = tags_raw
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect();
+    let stable_tags: Vec<String> =
+        gitread::tags_newest_first(workspace_root, &pattern).unwrap_or_default();
 
     Ok(GitDiffReport {
         branch,
@@ -1015,11 +1027,11 @@ pub fn list_workspace_models(workspace_root: &Path, refresh: bool) -> Result<Mod
     list_workspace_models_for_harness(workspace_root, refresh, None)
 }
 
-pub fn list_workspace_models_for_harness(
+/// The configuration with the harness the caller asked to look at (if any) made active.
+fn config_for_harness(
     workspace_root: &Path,
-    refresh: bool,
     harness_override: Option<&str>,
-) -> Result<ModelCatalog, String> {
+) -> Result<PrismConfig, String> {
     let mut cfg = load_full_prism_config(workspace_root)?;
     if let Some(h) = harness_override.map(str::trim).filter(|s| !s.is_empty()) {
         if cfg.harness.active != h {
@@ -1027,6 +1039,28 @@ pub fn list_workspace_models_for_harness(
             cfg.harness.binary_path = None;
         }
     }
+    Ok(cfg)
+}
+
+/// The models PRISM already knows (the cache when there is one, the configured ones otherwise);
+/// never runs the harness or touches the network.
+pub fn cached_workspace_models(
+    workspace_root: &Path,
+    harness_override: Option<&str>,
+) -> Result<ModelCatalog, String> {
+    let cfg = config_for_harness(workspace_root, harness_override)?;
+    Ok(resolve_model_catalog_cached_or_configured(
+        workspace_root,
+        &cfg,
+    ))
+}
+
+pub fn list_workspace_models_for_harness(
+    workspace_root: &Path,
+    refresh: bool,
+    harness_override: Option<&str>,
+) -> Result<ModelCatalog, String> {
+    let cfg = config_for_harness(workspace_root, harness_override)?;
     if !refresh {
         let cached = resolve_model_catalog_cached_or_configured(workspace_root, &cfg);
         if cached.from_cache {
@@ -1274,27 +1308,50 @@ pub fn apply_standup_review_config(
     Ok(standup_review)
 }
 
+/// Run blocking work (files, git, processes, network) off the window's thread. A Tauri command
+/// declared `fn` runs on the thread that paints the window, so every command that does I/O is
+/// `async` and does its work here.
+async fn blocking<T, F>(work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("the background task failed: {e}"))?
+}
+
 #[tauri::command]
-fn load_dag_workspace(
+async fn load_dag_workspace(
     state: State<'_, AppState>,
     dag_path: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<WorkspaceSnapshot, String> {
-    let root = state.resolve_root(workspace_root)?;
-    let (mode, queue) = state.runtime_snapshot(&root)?;
-    let path_override = dag_path.map(PathBuf::from);
-    build_workspace_snapshot(&root, path_override.as_deref(), mode, queue)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let (mode, queue) = state.runtime_snapshot(&root)?;
+        let path_override = dag_path.map(PathBuf::from);
+        build_workspace_snapshot(&root, path_override.as_deref(), mode, queue)
+    })
+    .await
 }
 
 /// The effective permissions of a workspace: the mode and, with their sources, the commands
 /// agents may run (the project's own, git reads, the stack's toolchain and the user's).
 #[tauri::command]
-fn get_effective_permissions(
+async fn get_effective_permissions(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<prism_core::permissions::EffectivePermissions, String> {
-    let root = state.resolve_root(workspace_root)?;
-    workspace_effective_permissions(&root)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        workspace_effective_permissions(&root)
+    })
+    .await
 }
 
 pub fn workspace_effective_permissions(
@@ -1316,28 +1373,38 @@ pub fn workspace_effective_permissions(
 /// Allow one more command (a refused one, from its card): one click. Releases the tickets that
 /// wait on it.
 #[tauri::command]
-fn allow_agent_command(
+async fn allow_agent_command(
     state: State<'_, AppState>,
     command: String,
     workspace_root: Option<String>,
 ) -> Result<prism_core::permissions::EffectivePermissions, String> {
-    let root = state.resolve_root(workspace_root)?;
-    prism_core::permissions::allow_and_release(&root, &command)?;
-    workspace_effective_permissions(&root)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        prism_core::permissions::allow_and_release(&root, &command)?;
+        workspace_effective_permissions(&root)
+    })
+    .await
 }
 
 /// Choose the permission mode (`project_commands`, `approved_list`, `allow_everything`).
 #[tauri::command]
-fn set_agent_permission_mode(
+async fn set_agent_permission_mode(
     state: State<'_, AppState>,
     mode: String,
     workspace_root: Option<String>,
 ) -> Result<prism_core::permissions::EffectivePermissions, String> {
-    let root = state.resolve_root(workspace_root)?;
-    let mode = prism_core::permissions::PermissionMode::parse(&mode)
-        .ok_or_else(|| format!("unknown permission mode '{mode}'"))?;
-    prism_core::permissions::set_mode_and_release(&root, mode)?;
-    workspace_effective_permissions(&root)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let mode = prism_core::permissions::PermissionMode::parse(&mode)
+            .ok_or_else(|| format!("unknown permission mode '{mode}'"))?;
+        prism_core::permissions::set_mode_and_release(&root, mode)?;
+        workspace_effective_permissions(&root)
+    })
+    .await
 }
 
 /// What the wizard's review step shows: how many project commands the agents of the plan would
@@ -1394,154 +1461,209 @@ pub fn preview_permissions(
 }
 
 #[tauri::command]
-fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<WorkspaceSummary>, String> {
-    let active = state
-        .active_workspace_root
-        .lock()
-        .map_err(|_| "failed to lock active_workspace_root".to_string())?
-        .clone();
-    let known = state
-        .known_workspaces
-        .lock()
-        .map_err(|_| "failed to lock known_workspaces".to_string())?
-        .clone();
-    let mut out = Vec::new();
-    for root in known {
-        if let Ok(summary) = summarize_workspace(&root, root == active) {
-            out.push(summary);
+async fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<WorkspaceSummary>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let active = state
+            .active_workspace_root
+            .lock()
+            .map_err(|_| "failed to lock active_workspace_root".to_string())?
+            .clone();
+        let known = state
+            .known_workspaces
+            .lock()
+            .map_err(|_| "failed to lock known_workspaces".to_string())?
+            .clone();
+        let mut out = Vec::new();
+        for root in known {
+            if let Ok(summary) = summarize_workspace(&root, root == active) {
+                out.push(summary);
+            }
         }
-    }
-    Ok(out)
+        Ok(out)
+    })
+    .await
 }
 
 #[tauri::command]
-fn open_workspace(
+async fn open_workspace(
     state: State<'_, AppState>,
     workspace_root: String,
 ) -> Result<WorkspaceSnapshot, String> {
-    let root = PathBuf::from(workspace_root.trim());
-    // Opening a PRISM workspace is one of the moments missing prompt and agent files are
-    // written from their factory defaults (existing files are never touched).
-    if root.join("prism.config.toml").is_file() {
-        prism_core::prompts::ensure_files(&root);
-    }
-    let (mode, queue) = state.runtime_snapshot(&root)?;
-    let snapshot = build_workspace_snapshot(&root, None, mode, queue)?;
-    {
-        let mut known = state
-            .known_workspaces
-            .lock()
-            .map_err(|_| "failed to lock known_workspaces".to_string())?;
-        if !known.contains(&root) {
-            known.push(root.clone());
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = PathBuf::from(workspace_root.trim());
+        // Opening a PRISM workspace is one of the moments missing prompt and agent files are
+        // written from their factory defaults (existing files are never touched).
+        if root.join("prism.config.toml").is_file() {
+            prism_core::prompts::ensure_files(&root);
         }
-    }
-    {
-        let mut active = state
-            .active_workspace_root
-            .lock()
-            .map_err(|_| "failed to lock active_workspace_root".to_string())?;
-        *active = root;
-    }
-    Ok(snapshot)
+        let (mode, queue) = state.runtime_snapshot(&root)?;
+        let snapshot = build_workspace_snapshot(&root, None, mode, queue)?;
+        {
+            let mut known = state
+                .known_workspaces
+                .lock()
+                .map_err(|_| "failed to lock known_workspaces".to_string())?;
+            if !known.contains(&root) {
+                known.push(root.clone());
+            }
+        }
+        {
+            let mut active = state
+                .active_workspace_root
+                .lock()
+                .map_err(|_| "failed to lock active_workspace_root".to_string())?;
+            *active = root;
+        }
+        Ok(snapshot)
+    })
+    .await
 }
 
 #[tauri::command]
-fn create_project_workspace(
+async fn create_project_workspace(
     state: State<'_, AppState>,
     request: CreateProjectRequest,
 ) -> Result<WorkspaceSnapshot, String> {
-    let template_root = state.active_workspace_root.lock().ok().map(|g| g.clone());
-    let snapshot = initialize_project_workspace_with_template(&request, template_root.as_deref())?;
-    let root = PathBuf::from(&snapshot.workspace_root);
-    {
-        let mut known = state
-            .known_workspaces
-            .lock()
-            .map_err(|_| "failed to lock known_workspaces".to_string())?;
-        if !known.contains(&root) {
-            known.push(root.clone());
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let template_root = state.active_workspace_root.lock().ok().map(|g| g.clone());
+        let snapshot =
+            initialize_project_workspace_with_template(&request, template_root.as_deref())?;
+        let root = PathBuf::from(&snapshot.workspace_root);
+        {
+            let mut known = state
+                .known_workspaces
+                .lock()
+                .map_err(|_| "failed to lock known_workspaces".to_string())?;
+            if !known.contains(&root) {
+                known.push(root.clone());
+            }
         }
-    }
-    {
-        let mut active = state
-            .active_workspace_root
-            .lock()
-            .map_err(|_| "failed to lock active_workspace_root".to_string())?;
-        *active = root;
-    }
-    Ok(snapshot)
+        {
+            let mut active = state
+                .active_workspace_root
+                .lock()
+                .map_err(|_| "failed to lock active_workspace_root".to_string())?;
+            *active = root;
+        }
+        Ok(snapshot)
+    })
+    .await
 }
 
 #[tauri::command]
-fn load_full_config(
+async fn load_full_config(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<PrismConfig, String> {
-    let root = state.resolve_root(workspace_root)?;
-    load_full_prism_config(&root)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        load_full_prism_config(&root)
+    })
+    .await
 }
 
 #[tauri::command]
-fn save_full_config(
+async fn save_full_config(
     state: State<'_, AppState>,
     config: PrismConfig,
     workspace_root: Option<String>,
 ) -> Result<WorkspaceSnapshot, String> {
-    let root = state.resolve_root(workspace_root)?;
-    save_full_prism_config(&root, &config)?;
-    let (mode, queue) = state.runtime_snapshot(&root)?;
-    build_workspace_snapshot(&root, None, mode, queue)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        save_full_prism_config(&root, &config)?;
+        let (mode, queue) = state.runtime_snapshot(&root)?;
+        build_workspace_snapshot(&root, None, mode, queue)
+    })
+    .await
 }
 
 #[tauri::command]
-fn list_agent_specs(
+async fn list_agent_specs(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<Vec<AgentSpecFile>, String> {
-    let root = state.resolve_root(workspace_root)?;
-    read_agent_spec_files(&root)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        read_agent_spec_files(&root)
+    })
+    .await
 }
 
 #[tauri::command]
-fn save_agent_spec(
+async fn save_agent_spec(
     state: State<'_, AppState>,
     relative_path: String,
     content: String,
     workspace_root: Option<String>,
 ) -> Result<AgentSpecFile, String> {
-    let root = state.resolve_root(workspace_root)?;
-    write_agent_spec_file(&root, &relative_path, &content)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        write_agent_spec_file(&root, &relative_path, &content)
+    })
+    .await
 }
 
 #[tauri::command]
-fn list_workspace_files(
+async fn list_workspace_files(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<Vec<WorkspaceFileEntry>, String> {
-    let root = state.resolve_root(workspace_root)?;
-    collect_workspace_files(&root)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        collect_workspace_files(&root)
+    })
+    .await
 }
 
 #[tauri::command]
-fn read_workspace_file(
+async fn read_workspace_file(
     state: State<'_, AppState>,
     relative_path: String,
     workspace_root: Option<String>,
 ) -> Result<WorkspaceFileContent, String> {
-    let root = state.resolve_root(workspace_root)?;
-    read_workspace_file_safe(&root, &relative_path)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        read_workspace_file_safe(&root, &relative_path)
+    })
+    .await
 }
 
 #[tauri::command]
-fn write_workspace_file(
+async fn write_workspace_file(
     state: State<'_, AppState>,
     relative_path: String,
     content: String,
     workspace_root: Option<String>,
 ) -> Result<WorkspaceFileContent, String> {
-    let root = state.resolve_root(workspace_root)?;
-    write_workspace_file_safe(&root, &relative_path, &content)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        write_workspace_file_safe(&root, &relative_path, &content)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1562,26 +1684,38 @@ async fn generate_standup_review(
 }
 
 #[tauri::command]
-fn get_git_status_and_diff(
+async fn get_git_status_and_diff(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<GitDiffReport, String> {
-    let root = state.resolve_root(workspace_root)?;
-    collect_git_diff_report(&root)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        collect_git_diff_report(&root)
+    })
+    .await
 }
 
 #[tauri::command]
-fn override_ticket_model(
+async fn override_ticket_model(
     state: State<'_, AppState>,
     ticket_id: String,
     model: String,
     rationale: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<WorkspaceSnapshot, String> {
-    let root = state.resolve_root(workspace_root)?;
-    apply_model_override(&root, &ticket_id, &model, rationale.as_deref())?;
-    let (mode, queue) = state.runtime_snapshot(&root)?;
-    build_workspace_snapshot(&root, None, mode, queue)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        apply_model_override(&root, &ticket_id, &model, rationale.as_deref())?;
+        let (mode, queue) = state.runtime_snapshot(&root)?;
+        build_workspace_snapshot(&root, None, mode, queue)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1614,15 +1748,20 @@ fn queue_ticket_feedback(
 }
 
 #[tauri::command]
-fn update_standup_review_config(
+async fn update_standup_review_config(
     state: State<'_, AppState>,
     standup_review: StandupReviewConfig,
     workspace_root: Option<String>,
 ) -> Result<WorkspaceSnapshot, String> {
-    let root = state.resolve_root(workspace_root)?;
-    apply_standup_review_config(&root, standup_review)?;
-    let (mode, queue) = state.runtime_snapshot(&root)?;
-    build_workspace_snapshot(&root, None, mode, queue)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        apply_standup_review_config(&root, standup_review)?;
+        let (mode, queue) = state.runtime_snapshot(&root)?;
+        build_workspace_snapshot(&root, None, mode, queue)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1642,50 +1781,74 @@ fn set_launch_mode(
 }
 
 #[tauri::command]
-fn list_available_models(
+async fn list_available_models(
     state: State<'_, AppState>,
     refresh: bool,
     harness_override: Option<String>,
     workspace_root: Option<String>,
+    cache_only: Option<bool>,
 ) -> Result<ModelCatalog, String> {
-    let root = state.resolve_root(workspace_root)?;
-    list_workspace_models_for_harness(&root, refresh, harness_override.as_deref())
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        if cache_only.unwrap_or(false) {
+            return cached_workspace_models(&root, harness_override.as_deref());
+        }
+        list_workspace_models_for_harness(&root, refresh, harness_override.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
-fn check_model_endpoint(
+async fn check_model_endpoint(
     state: State<'_, AppState>,
     model: String,
     workspace_root: Option<String>,
 ) -> Result<ModelCheckReport, String> {
-    let root = state.resolve_root(workspace_root)?;
-    probe_workspace_model_endpoint(&root, &model)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        probe_workspace_model_endpoint(&root, &model)
+    })
+    .await
 }
 
 #[tauri::command]
-fn launch_workspace_app(
+async fn launch_workspace_app(
     state: State<'_, AppState>,
     mode: LaunchMode,
     workspace_root: Option<String>,
 ) -> Result<LaunchResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    {
-        let mut map = state
-            .runtime_by_workspace
-            .lock()
-            .map_err(|_| "failed to lock runtime_by_workspace".to_string())?;
-        map.entry(root.clone()).or_default().launch_mode = mode;
-    }
-    core_launch_workspace_app(&root, mode).map_err(|e| e.to_string())
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        {
+            let mut map = state
+                .runtime_by_workspace
+                .lock()
+                .map_err(|_| "failed to lock runtime_by_workspace".to_string())?;
+            map.entry(root.clone()).or_default().launch_mode = mode;
+        }
+        core_launch_workspace_app(&root, mode).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_run_state(
+async fn get_run_state(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<RunState, String> {
-    let root = state.resolve_root(workspace_root)?;
-    load_or_init_workspace_run_state(&root)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        load_or_init_workspace_run_state(&root)
+    })
+    .await
 }
 
 /// Result of asking for a run to start.
@@ -1764,6 +1927,45 @@ pub fn record_run_failure(workspace_root: &Path, err: &RunnerError) {
     let _ = save_run_state(workspace_root, &state);
 }
 
+fn starting_runs() -> &'static Mutex<std::collections::HashSet<PathBuf>> {
+    static STARTING: std::sync::OnceLock<Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    STARTING.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Owns the "starting" mark of one workspace. Only a successful claim makes a guard, and it
+/// clears the mark when dropped (when the runner thread ends, or when starting fails early), so
+/// nobody clears a mark that another start owns.
+struct StartingGuard(PathBuf);
+
+impl StartingGuard {
+    /// Mark `root` as starting. `None` when another start already holds the mark: mark and check
+    /// are one step, so two concurrent starts cannot both go on.
+    fn claim(root: &Path) -> Option<Self> {
+        let mut set = starting_runs().lock().ok()?;
+        set.insert(root.to_path_buf())
+            .then(|| Self(root.to_path_buf()))
+    }
+}
+
+impl Drop for StartingGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = starting_runs().lock() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+/// True from the moment a run was asked for until the runner holds the run lock (its thread is
+/// syncing files, checking prerequisites, preparing), and false once the run is active or ended.
+pub fn run_is_starting(root: &Path) -> bool {
+    let marked = starting_runs()
+        .lock()
+        .map(|set| set.contains(root))
+        .unwrap_or(false);
+    marked && active_run_pid(root).is_none()
+}
+
 /// Start the orchestrator for `root` on a background thread.
 ///
 /// Returns "already running" without touching any file when a run is active. Everything that can
@@ -1774,14 +1976,32 @@ pub fn start_workspace_run(
     max_parallel: usize,
     pause_flag: Arc<AtomicBool>,
 ) -> Result<StartRunResult, String> {
-    if let Some(pid) = active_run_pid(root) {
-        return Ok(StartRunResult {
+    // Claim and check in one step: a second start while one is starting, or a run is active,
+    // starts nothing. The guard also clears the claim if anything below fails before the thread.
+    let already = |pid: Option<u32>, message: String| -> Result<StartRunResult, String> {
+        Ok(StartRunResult {
             started: false,
             already_running: true,
-            active_pid: Some(pid),
-            message: format!("A run is already active for this workspace (process {pid})."),
+            active_pid: pid,
+            message,
             state: load_or_init_workspace_run_state(root)?,
-        });
+        })
+    };
+    let Some(starting) = StartingGuard::claim(root) else {
+        let pid = active_run_pid(root);
+        return already(
+            pid,
+            match pid {
+                Some(pid) => format!("A run is already active for this workspace (process {pid})."),
+                None => "A run is already starting for this workspace.".into(),
+            },
+        );
+    };
+    if let Some(pid) = active_run_pid(root) {
+        return already(
+            Some(pid),
+            format!("A run is already active for this workspace (process {pid})."),
+        );
     }
     let cfg = load_full_prism_config(root)
         .map_err(|e| format!("The run could not start: prism.config.toml is not usable: {e}"))?;
@@ -1799,7 +2019,10 @@ pub fn start_workspace_run(
 
     let bg_root = root.to_path_buf();
     let max_p = max_parallel.max(1);
+    // "Starting" until the runner holds the run lock (see `run_is_starting`); the thread owns
+    // the claim from here on.
     std::thread::spawn(move || {
+        let _starting = starting;
         let opts = RunnerOptions {
             dag_path: None,
             config_path: Some(bg_root.join("prism.config.toml")),
@@ -1828,35 +2051,36 @@ pub fn start_workspace_run(
         started: true,
         already_running: false,
         active_pid: None,
-        message: match prism_core::doctor(root) {
-            Ok(statuses) if statuses.iter().any(|s| !s.present) => format!(
-                "Run started. Some tools this project needs are not installed; slices that need them wait for you:\n{}",
-                prism_core::describe_missing_prerequisites(&statuses)
-            ),
-            _ => "Run started.".into(),
-        },
+        // The runner checks the plan's prerequisites itself, off this call, and reports what is
+        // missing as an event and a request for the person; nothing is run here.
+        message: "Run started.".into(),
         state,
     })
 }
 
 #[tauri::command]
-fn start_execution_run(
+async fn start_execution_run(
     state: State<'_, AppState>,
     max_parallel: Option<usize>,
     workspace_root: Option<String>,
 ) -> Result<StartRunResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    let pause_flag = {
-        let mut flags = state
-            .pause_flags
-            .lock()
-            .map_err(|_| "failed to lock pause_flags".to_string())?;
-        flags
-            .entry(root.clone())
-            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
-            .clone()
-    };
-    start_workspace_run(&root, max_parallel.unwrap_or(2), pause_flag)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let pause_flag = {
+            let mut flags = state
+                .pause_flags
+                .lock()
+                .map_err(|_| "failed to lock pause_flags".to_string())?;
+            flags
+                .entry(root.clone())
+                .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+                .clone()
+        };
+        start_workspace_run(&root, max_parallel.unwrap_or(2), pause_flag)
+    })
+    .await
 }
 
 /// Ask for a pause. With an active run this is a request: the run pauses itself once the agent
@@ -1935,26 +2159,36 @@ async fn stop_execution_run(
 /// What the run is doing (phase, process, agents working, what waits), for any run in this
 /// workspace: one started from the app or from the `prism` command.
 #[tauri::command]
-fn get_run_control_status(
+async fn get_run_control_status(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<prism_core::run_control::RunControlStatus, String> {
-    let root = state.resolve_root(workspace_root)?;
-    prism_core::run_control::run_control_status(&root).map_err(|e| e.to_string())
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        prism_core::run_control::run_control_status(&root).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn pause_execution_run(
+async fn pause_execution_run(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<ControlResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    if let Ok(flags) = state.pause_flags.lock() {
-        if let Some(flag) = flags.get(&root) {
-            flag.store(true, Ordering::SeqCst);
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        if let Ok(flags) = state.pause_flags.lock() {
+            if let Some(flag) = flags.get(&root) {
+                flag.store(true, Ordering::SeqCst);
+            }
         }
-    }
-    pause_workspace_run(&root)
+        pause_workspace_run(&root)
+    })
+    .await
 }
 
 /// Resolve a ticket's escalation. With an active run this is a request applied by the runner.
@@ -1980,15 +2214,20 @@ pub fn resolve_workspace_escalation(
 }
 
 #[tauri::command]
-fn resolve_escalation(
+async fn resolve_escalation(
     state: State<'_, AppState>,
     ticket_id: String,
     resolution_note: String,
     resume_state: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<ControlResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    resolve_workspace_escalation(&root, &ticket_id, &resolution_note, resume_state.as_deref())
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        resolve_workspace_escalation(&root, &ticket_id, &resolution_note, resume_state.as_deref())
+    })
+    .await
 }
 
 /// Resolve a milestone that waits for a human; its end-to-end check is dispatched again.
@@ -2012,14 +2251,19 @@ pub fn resolve_workspace_milestone(
 }
 
 #[tauri::command]
-fn resolve_milestone(
+async fn resolve_milestone(
     state: State<'_, AppState>,
     milestone_id: String,
     resolution_note: String,
     workspace_root: Option<String>,
 ) -> Result<ControlResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    resolve_workspace_milestone(&root, &milestone_id, &resolution_note)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        resolve_workspace_milestone(&root, &milestone_id, &resolution_note)
+    })
+    .await
 }
 
 /// Assign a ticket to a person (`model` = None) or to a model.
@@ -2046,14 +2290,21 @@ pub fn assign_workspace_ticket(
 }
 
 #[tauri::command]
-fn assign_ticket(
+async fn assign_ticket(
     state: State<'_, AppState>,
     ticket_id: String,
     model: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<ControlResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    assign_workspace_ticket(&root, &ticket_id, model.as_deref())
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assign_workspace_ticket(&root, &ticket_id, model.as_deref())
+    })
+    .await
 }
 
 /// A person approves or rejects a ticket parked at a human gate. A rejection needs a note; the
@@ -2083,15 +2334,22 @@ pub fn decide_workspace_ticket_gate(
 }
 
 #[tauri::command]
-fn decide_ticket_gate(
+async fn decide_ticket_gate(
     state: State<'_, AppState>,
     ticket_id: String,
     approved: bool,
     note: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<ControlResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    decide_workspace_ticket_gate(&root, &ticket_id, approved, note.as_deref().unwrap_or(""))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        decide_workspace_ticket_gate(&root, &ticket_id, approved, note.as_deref().unwrap_or(""))
+    })
+    .await
 }
 
 /// A person hands in their work on a human-assigned ticket; QA, gates and merge follow.
@@ -2117,14 +2375,21 @@ pub fn submit_workspace_ticket(
 }
 
 #[tauri::command]
-fn submit_ticket(
+async fn submit_ticket(
     state: State<'_, AppState>,
     ticket_id: String,
     summary: String,
     workspace_root: Option<String>,
 ) -> Result<ControlResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    submit_workspace_ticket(&root, &ticket_id, &summary)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        submit_workspace_ticket(&root, &ticket_id, &summary)
+    })
+    .await
 }
 
 /// Post a comment as the human to a ticket, a milestone (`milestone:<id>`) or `general`.
@@ -2158,14 +2423,21 @@ pub fn post_workspace_board_comment(
 }
 
 #[tauri::command]
-fn post_board_comment(
+async fn post_board_comment(
     state: State<'_, AppState>,
     subject: String,
     body: String,
     workspace_root: Option<String>,
 ) -> Result<ControlResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    post_workspace_board_comment(&root, &subject, &body)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        post_workspace_board_comment(&root, &subject, &body)
+    })
+    .await
 }
 
 /// Override a decision PRISM took itself (`prism decision override`).
@@ -2189,14 +2461,21 @@ pub fn override_workspace_decision(
 }
 
 #[tauri::command]
-fn override_decision(
+async fn override_decision(
     state: State<'_, AppState>,
     decision_id: String,
     choice: String,
     workspace_root: Option<String>,
 ) -> Result<ControlResult, String> {
-    let root = state.resolve_root(workspace_root)?;
-    override_workspace_decision(&root, &decision_id, &choice)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        override_workspace_decision(&root, &decision_id, &choice)
+    })
+    .await
 }
 
 /// A board entry with the token usage of the dispatch it reports, when one can be matched.
@@ -2221,6 +2500,9 @@ pub struct TicketUsage {
 pub struct WorkspaceActivity {
     /// PID of the process running the orchestrator, if a run is active.
     pub active_run_pid: Option<u32>,
+    /// A run was asked for and its runner has not taken the run lock yet (it is preparing).
+    #[serde(default)]
+    pub starting: bool,
     /// Every board entry, oldest first.
     pub board: Vec<BoardEntryView>,
     pub usage_by_model: HashMap<String, TokenUsage>,
@@ -2241,21 +2523,118 @@ pub struct WorkspaceActivity {
     pub pending_requests: usize,
 }
 
-fn read_all_events(workspace_root: &Path) -> Vec<RunEvent> {
-    std::fs::read_to_string(events_log_path(workspace_root))
-        .map(|raw| {
-            raw.lines()
-                .filter_map(|line| serde_json::from_str::<RunEvent>(line).ok())
-                .collect()
-        })
-        .unwrap_or_default()
+/// What the activity view takes from one `usage` event.
+#[derive(Clone)]
+struct UsageRow {
+    subject: String,
+    state: String,
+    timestamp: u64,
+    usage: TokenUsage,
+    resumed: bool,
+}
+
+/// The usage events read so far from one workspace's `events.jsonl`, and where reading stopped.
+#[derive(Default)]
+struct EventTail {
+    /// Bytes consumed: the end of the last complete line read.
+    offset: u64,
+    /// The first bytes of the file when it was read, to notice a replaced (rotated) file.
+    head: Vec<u8>,
+    rows: Vec<UsageRow>,
+}
+
+const EVENT_HEAD_BYTES: usize = 64;
+
+fn event_tails() -> &'static Mutex<HashMap<PathBuf, EventTail>> {
+    static TAILS: std::sync::OnceLock<Mutex<HashMap<PathBuf, EventTail>>> =
+        std::sync::OnceLock::new();
+    TAILS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn usage_row(event: RunEvent) -> Option<UsageRow> {
+    if event.event_type != "usage" {
+        return None;
+    }
+    let usage = event.usage?;
+    let subject = match (&event.ticket_id, &event.milestone_id) {
+        (Some(ticket), _) => ticket.clone(),
+        (None, Some(milestone)) => prism_core::milestone_subject(milestone),
+        (None, None) => prism_core::board::GENERAL_SUBJECT.to_string(),
+    };
+    Some(UsageRow {
+        subject,
+        state: event.state.unwrap_or_default(),
+        timestamp: event.timestamp_epoch_secs,
+        resumed: event.session.as_ref().is_some_and(|s| s.resumed),
+        usage,
+    })
+}
+
+/// Read what `events.jsonl` gained since the last call and fold it into `tail`. A file that got
+/// shorter, or whose first bytes changed, was truncated or replaced: it is read again from the
+/// start. A last line without its newline yet (the runner is mid-write) waits for the next call.
+fn advance_event_tail(path: &Path, tail: &mut EventTail) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        *tail = EventTail::default();
+        return;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut head = vec![0u8; EVENT_HEAD_BYTES.min(len as usize)];
+    if file.read_exact(&mut head).is_err() {
+        *tail = EventTail::default();
+        return;
+    }
+    let replaced = len < tail.offset
+        || head.len() < tail.head.len()
+        || head[..tail.head.len()] != tail.head[..];
+    if replaced {
+        *tail = EventTail::default();
+    }
+    tail.head = head;
+    if len == tail.offset || file.seek(SeekFrom::Start(tail.offset)).is_err() {
+        return;
+    }
+    let mut fresh = Vec::new();
+    if file
+        .take(len - tail.offset)
+        .read_to_end(&mut fresh)
+        .is_err()
+    {
+        return;
+    }
+    let Some(complete) = fresh.iter().rposition(|b| *b == b'\n').map(|i| i + 1) else {
+        return;
+    };
+    tail.offset += complete as u64;
+    for line in String::from_utf8_lossy(&fresh[..complete]).lines() {
+        if let Some(row) = serde_json::from_str::<RunEvent>(line)
+            .ok()
+            .and_then(usage_row)
+        {
+            tail.rows.push(row);
+        }
+    }
+}
+
+/// The usage events of a workspace, oldest first. Only the part of the log written since the
+/// last call is read; the polling window asks every few seconds during a long run.
+fn read_usage_events(workspace_root: &Path) -> Vec<UsageRow> {
+    let path = events_log_path(workspace_root);
+    let Ok(mut tails) = event_tails().lock() else {
+        return Vec::new();
+    };
+    let tail = tails.entry(workspace_root.to_path_buf()).or_default();
+    advance_event_tail(&path, tail);
+    tail.rows.clone()
 }
 
 /// Collect the board, usage totals and per-ticket usage of a workspace (read-only).
 pub fn collect_workspace_activity(workspace_root: &Path) -> WorkspaceActivity {
-    let events = read_all_events(workspace_root);
+    let rows = read_usage_events(workspace_root);
     let mut activity = WorkspaceActivity {
         active_run_pid: active_run_pid(workspace_root),
+        starting: run_is_starting(workspace_root),
         ..WorkspaceActivity::default()
     };
     if let Ok(Some(state)) = load_run_state(workspace_root) {
@@ -2271,38 +2650,20 @@ pub fn collect_workspace_activity(workspace_root: &Path) -> WorkspaceActivity {
 
     // (subject, state) -> usage events, oldest first; each is handed to at most one board entry.
     let mut usage_events: Vec<(String, String, u64, TokenUsage, bool)> = Vec::new();
-    for event in &events {
-        if event.event_type != "usage" {
-            continue;
-        }
-        let Some(usage) = event.usage.clone() else {
-            continue;
-        };
-        let subject = match (&event.ticket_id, &event.milestone_id) {
-            (Some(ticket), _) => ticket.clone(),
-            (None, Some(milestone)) => prism_core::milestone_subject(milestone),
-            (None, None) => prism_core::board::GENERAL_SUBJECT.to_string(),
-        };
-        let resumed = event.session.as_ref().is_some_and(|s| s.resumed);
-        if resumed {
-            activity.resumed.accumulate(&usage);
+    for row in rows {
+        if row.resumed {
+            activity.resumed.accumulate(&row.usage);
         } else {
-            activity.fresh.accumulate(&usage);
+            activity.fresh.accumulate(&row.usage);
         }
-        let per_ticket = activity.by_ticket.entry(subject.clone()).or_default();
-        per_ticket.usage.accumulate(&usage);
-        if resumed {
+        let per_ticket = activity.by_ticket.entry(row.subject.clone()).or_default();
+        per_ticket.usage.accumulate(&row.usage);
+        if row.resumed {
             per_ticket.resumed_dispatches += 1;
         } else {
             per_ticket.fresh_dispatches += 1;
         }
-        usage_events.push((
-            subject,
-            event.state.clone().unwrap_or_default(),
-            event.timestamp_epoch_secs,
-            usage,
-            false,
-        ));
+        usage_events.push((row.subject, row.state, row.timestamp, row.usage, false));
     }
 
     let board = read_board(workspace_root).unwrap_or_default();
@@ -2339,12 +2700,17 @@ pub fn collect_workspace_activity(workspace_root: &Path) -> WorkspaceActivity {
 }
 
 #[tauri::command]
-fn get_workspace_activity(
+async fn get_workspace_activity(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<WorkspaceActivity, String> {
-    let root = state.resolve_root(workspace_root)?;
-    Ok(collect_workspace_activity(&root))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        Ok(collect_workspace_activity(&root))
+    })
+    .await
 }
 
 /// Generate a project plan with the planning model (see `prism_core::plan_gen`). The planner runs
@@ -2506,59 +2872,86 @@ async fn suggest_rewrites(
 
 /// The spending cap, what was spent, the planner's proposal and the open budget requests.
 #[tauri::command]
-fn get_budget(
+async fn get_budget(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<prism_core::budget::BudgetView, String> {
-    let root = state.resolve_root(workspace_root)?;
-    Ok(prism_core::budget::view(&root))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        Ok(prism_core::budget::view(&root))
+    })
+    .await
 }
 
 /// Settings save: `usd` is the cap, `-1` unlimited. A person's action.
 #[tauri::command]
-fn set_run_cap(
+async fn set_run_cap(
     state: State<'_, AppState>,
     usd: f64,
     workspace_root: Option<String>,
 ) -> Result<prism_core::budget::BudgetView, String> {
-    let root = state.resolve_root(workspace_root)?;
-    prism_core::budget::set_cap(&root, usd)?;
-    Ok(prism_core::budget::view(&root))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        prism_core::budget::set_cap(&root, usd)?;
+        Ok(prism_core::budget::view(&root))
+    })
+    .await
 }
 
 /// "Approve cap" on the planner's proposal (optionally with an edited amount). A person's action.
 #[tauri::command]
-fn approve_budget_proposal(
+async fn approve_budget_proposal(
     state: State<'_, AppState>,
     usd: Option<f64>,
     workspace_root: Option<String>,
 ) -> Result<prism_core::budget::BudgetView, String> {
-    let root = state.resolve_root(workspace_root)?;
-    prism_core::budget::approve_proposal(&root, usd)?;
-    Ok(prism_core::budget::view(&root))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        prism_core::budget::approve_proposal(&root, usd)?;
+        Ok(prism_core::budget::view(&root))
+    })
+    .await
 }
 
 /// The pause card's "Raise cap to $Y". A person's action; Resume continues the run.
 #[tauri::command]
-fn raise_run_cap(
+async fn raise_run_cap(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<prism_core::budget::BudgetView, String> {
-    let root = state.resolve_root(workspace_root)?;
-    prism_core::budget::raise_cap(&root)?;
-    Ok(prism_core::budget::view(&root))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        prism_core::budget::raise_cap(&root)?;
+        Ok(prism_core::budget::view(&root))
+    })
+    .await
 }
 
 /// Settings: switch cost tracking and limits on or off. A person's action.
 #[tauri::command]
-fn set_budget_enabled(
+async fn set_budget_enabled(
     state: State<'_, AppState>,
     enabled: bool,
     workspace_root: Option<String>,
 ) -> Result<prism_core::budget::BudgetView, String> {
-    let root = state.resolve_root(workspace_root)?;
-    prism_core::budget::set_enabled(&root, enabled)?;
-    Ok(prism_core::budget::view(&root))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        prism_core::budget::set_enabled(&root, enabled)?;
+        Ok(prism_core::budget::view(&root))
+    })
+    .await
 }
 
 /// The price source, when it was fetched, and the prices of this project's roles. `refresh` is
@@ -2633,20 +3026,25 @@ async fn get_cost_projection(
 
 /// Approve (optionally with another amount) or decline an agent's budget request.
 #[tauri::command]
-fn decide_budget_request(
+async fn decide_budget_request(
     state: State<'_, AppState>,
     id: String,
     approve: bool,
     usd: Option<f64>,
     workspace_root: Option<String>,
 ) -> Result<prism_core::budget::BudgetView, String> {
-    let root = state.resolve_root(workspace_root)?;
-    if approve {
-        prism_core::budget::approve_request(&root, &id, usd)?;
-    } else {
-        prism_core::budget::decline_request(&root, &id)?;
-    }
-    Ok(prism_core::budget::view(&root))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        if approve {
+            prism_core::budget::approve_request(&root, &id, usd)?;
+        } else {
+            prism_core::budget::decline_request(&root, &id)?;
+        }
+        Ok(prism_core::budget::view(&root))
+    })
+    .await
 }
 
 /// What PRISM found in a folder the person wants to import (nothing is written).
@@ -2868,41 +3266,61 @@ pub fn restore_workspace_prompt_files(
 }
 
 #[tauri::command]
-fn list_prompt_files(
+async fn list_prompt_files(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<Vec<prism_core::prompts::PromptFileStatus>, String> {
-    Ok(list_workspace_prompt_files(
-        &state.resolve_root(workspace_root)?,
-    ))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        Ok(list_workspace_prompt_files(
+            &state.resolve_root(workspace_root)?,
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
-fn read_prompt_file(
+async fn read_prompt_file(
     state: State<'_, AppState>,
     path: String,
     workspace_root: Option<String>,
 ) -> Result<PromptFileContent, String> {
-    read_workspace_prompt_file(&state.resolve_root(workspace_root)?, &path)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        read_workspace_prompt_file(&state.resolve_root(workspace_root)?, &path)
+    })
+    .await
 }
 
 #[tauri::command]
-fn save_prompt_file(
+async fn save_prompt_file(
     state: State<'_, AppState>,
     path: String,
     content: String,
     workspace_root: Option<String>,
 ) -> Result<PromptFileContent, String> {
-    save_workspace_prompt_file(&state.resolve_root(workspace_root)?, &path, &content)
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        save_workspace_prompt_file(&state.resolve_root(workspace_root)?, &path, &content)
+    })
+    .await
 }
 
 #[tauri::command]
-fn restore_prompt_files(
+async fn restore_prompt_files(
     state: State<'_, AppState>,
     path: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<Vec<String>, String> {
-    restore_workspace_prompt_files(&state.resolve_root(workspace_root)?, path.as_deref())
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        restore_workspace_prompt_files(&state.resolve_root(workspace_root)?, path.as_deref())
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2998,70 +3416,95 @@ pub fn import_workspace_workflow(
 }
 
 #[tauri::command]
-fn list_workflows(
+async fn list_workflows(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
 ) -> Result<WorkflowListing, String> {
-    let root = state.resolve_root(workspace_root).ok();
-    Ok(list_workspace_workflows(root.as_deref()))
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root).ok();
+        Ok(list_workspace_workflows(root.as_deref()))
+    })
+    .await
 }
 
 #[tauri::command]
-fn apply_workflow(
+async fn apply_workflow(
     state: State<'_, AppState>,
     id: String,
     params: Option<BTreeMap<String, Vec<String>>>,
     workspace_root: Option<String>,
 ) -> Result<prism_core::workflow::ApplyReport, String> {
-    apply_workspace_workflow(
-        &state.resolve_root(workspace_root)?,
-        &id,
-        &params.unwrap_or_default(),
-    )
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        apply_workspace_workflow(
+            &state.resolve_root(workspace_root)?,
+            &id,
+            &params.unwrap_or_default(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-fn save_workflow(
+async fn save_workflow(
     state: State<'_, AppState>,
     name: String,
     description: Option<String>,
     in_workspace: Option<bool>,
     workspace_root: Option<String>,
 ) -> Result<String, String> {
-    save_workspace_workflow(
-        &state.resolve_root(workspace_root)?,
-        &name,
-        description.as_deref().unwrap_or_default(),
-        in_workspace.unwrap_or(false),
-    )
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        save_workspace_workflow(
+            &state.resolve_root(workspace_root)?,
+            &name,
+            description.as_deref().unwrap_or_default(),
+            in_workspace.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-fn export_workflow(
+async fn export_workflow(
     state: State<'_, AppState>,
     id: String,
     dest: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<String, String> {
-    export_workspace_workflow(
-        &state.resolve_root(workspace_root)?,
-        &id,
-        dest.as_deref().unwrap_or_default(),
-    )
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        export_workspace_workflow(
+            &state.resolve_root(workspace_root)?,
+            &id,
+            dest.as_deref().unwrap_or_default(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-fn import_workflow(
+async fn import_workflow(
     state: State<'_, AppState>,
     path: String,
     in_workspace: Option<bool>,
     workspace_root: Option<String>,
 ) -> Result<String, String> {
-    import_workspace_workflow(
-        &state.resolve_root(workspace_root)?,
-        &path,
-        in_workspace.unwrap_or(false),
-    )
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        import_workspace_workflow(
+            &state.resolve_root(workspace_root)?,
+            &path,
+            in_workspace.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3291,20 +3734,26 @@ fn window_prefs_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-fn get_window_prefs(app: tauri::AppHandle) -> Result<WindowPrefs, String> {
-    Ok(load_window_prefs(&window_prefs_path(&app)?))
+async fn get_window_prefs(app: tauri::AppHandle) -> Result<WindowPrefs, String> {
+    blocking(move || Ok(load_window_prefs(&window_prefs_path(&app)?))).await
 }
 
 #[tauri::command]
-fn set_window_prefs(app: tauri::AppHandle, prefs: WindowPrefs) -> Result<WindowPrefs, String> {
-    let path = window_prefs_path(&app)?;
-    // The remembered geometry is the app's to keep; Settings only changes the choices.
-    let mut next = prefs;
-    next.default_width = next.default_width.max(MIN_WINDOW_WIDTH);
-    next.default_height = next.default_height.max(MIN_WINDOW_HEIGHT);
-    next.last = load_window_prefs(&path).last;
-    save_window_prefs(&path, &next)?;
-    Ok(next)
+async fn set_window_prefs(
+    app: tauri::AppHandle,
+    prefs: WindowPrefs,
+) -> Result<WindowPrefs, String> {
+    blocking(move || {
+        let path = window_prefs_path(&app)?;
+        // The remembered geometry is the app's to keep; Settings only changes the choices.
+        let mut next = prefs;
+        next.default_width = next.default_width.max(MIN_WINDOW_WIDTH);
+        next.default_height = next.default_height.max(MIN_WINDOW_HEIGHT);
+        next.last = load_window_prefs(&path).last;
+        save_window_prefs(&path, &next)?;
+        Ok(next)
+    })
+    .await
 }
 
 /// Size, place and show the main window when the app starts.
@@ -3557,6 +4006,147 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
+    fn usage_event_line(ts: u64, ticket: &str) -> String {
+        let event = RunEvent {
+            config: None,
+            timestamp_epoch_secs: ts,
+            ticket_id: Some(ticket.into()),
+            milestone_id: None,
+            event_type: "usage".into(),
+            state: Some("implement".into()),
+            model: None,
+            command: None,
+            exit_code: None,
+            tokens: None,
+            usage: Some(TokenUsage::default()),
+            session: None,
+            estimated: false,
+            agent: None,
+            message: "usage".into(),
+        };
+        serde_json::to_string(&event).unwrap()
+    }
+
+    #[test]
+    fn event_tail_reads_only_new_lines_and_survives_truncation() {
+        use std::io::Write;
+        let ws = temp_workspace("event-tail");
+        let log = events_log_path(&ws);
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+
+        // No log yet.
+        assert!(read_usage_events(&ws).is_empty());
+
+        std::fs::write(&log, format!("{}\n", usage_event_line(10, "T1"))).unwrap();
+        assert_eq!(read_usage_events(&ws).len(), 1);
+        // Nothing new: same answer, and the offset does not move.
+        assert_eq!(read_usage_events(&ws).len(), 1);
+
+        // A line the runner is still writing (no newline yet) waits for its newline.
+        let partial = usage_event_line(20, "T2");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        f.write_all(partial.as_bytes()).unwrap();
+        f.flush().unwrap();
+        assert_eq!(read_usage_events(&ws).len(), 1);
+        f.write_all(b"\n").unwrap();
+        f.flush().unwrap();
+        let rows = read_usage_events(&ws);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].subject, "T2");
+
+        // Only the new bytes are parsed: garbage already consumed is never looked at again, and
+        // an unparsable line is skipped.
+        f.write_all(b"not json\n").unwrap();
+        f.write_all(format!("{}\n", usage_event_line(30, "T3")).as_bytes())
+            .unwrap();
+        drop(f);
+        assert_eq!(read_usage_events(&ws).len(), 3);
+
+        // Truncated and rewritten shorter: read again from the start.
+        std::fs::write(&log, format!("{}\n", usage_event_line(99, "T9"))).unwrap();
+        let rows = read_usage_events(&ws);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].subject, "T9");
+
+        // Replaced by a longer file with different content: also read again.
+        let replaced: String = (0..5)
+            .map(|i| format!("{}\n", usage_event_line(200 + i, "R")))
+            .collect();
+        std::fs::write(&log, replaced).unwrap();
+        assert_eq!(read_usage_events(&ws).len(), 5);
+
+        // Removed: nothing.
+        std::fs::remove_file(&log).unwrap();
+        assert!(read_usage_events(&ws).is_empty());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_run_is_starting_only_until_the_runner_holds_the_lock() {
+        let ws = temp_workspace("starting");
+        assert!(!run_is_starting(&ws));
+        let guard = StartingGuard::claim(&ws).expect("first claim");
+        assert!(run_is_starting(&ws));
+        // A second claim fails and must not clear the first one's mark.
+        assert!(StartingGuard::claim(&ws).is_none());
+        assert!(run_is_starting(&ws));
+        drop(guard);
+        assert!(!run_is_starting(&ws));
+        // Free again afterwards.
+        assert!(StartingGuard::claim(&ws).is_some());
+        assert!(!run_is_starting(&ws));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn mutation_locks_are_per_workspace_and_shared() {
+        let state = AppState::new(PathBuf::from("/tmp/a"));
+        let a1 = state.mutation_lock(Path::new("/tmp/a"));
+        let a2 = state.mutation_lock(Path::new("/tmp/a"));
+        let b = state.mutation_lock(Path::new("/tmp/b"));
+        assert!(Arc::ptr_eq(&a1, &a2));
+        assert!(!Arc::ptr_eq(&a1, &b));
+        // Two workers counting under the lock never interleave their read and write.
+        let counter = Arc::new(Mutex::new(0u32));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let lock = state.mutation_lock(Path::new("/tmp/a"));
+                let counter = counter.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        let _g = lock.lock().unwrap();
+                        let read = *counter.lock().unwrap();
+                        std::thread::yield_now();
+                        *counter.lock().unwrap() = read + 1;
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(*counter.lock().unwrap(), 400);
+    }
+
+    #[test]
+    fn concurrent_starts_yield_exactly_one_claim() {
+        let ws = temp_workspace("double-start");
+        let winners: Vec<_> = (0..16)
+            .map(|_| {
+                let ws = ws.clone();
+                std::thread::spawn(move || StartingGuard::claim(&ws))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(winners.iter().filter(|g| g.is_some()).count(), 1);
+
+        drop(winners);
+        assert!(!run_is_starting(&ws));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
     fn temp_workspace(prefix: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -3608,9 +4198,9 @@ mod tests {
         )
         .unwrap();
 
-        let updated = apply_model_override(&temp_dir, "T05", "claude-sonnet", None).unwrap();
+        let updated = apply_model_override(&temp_dir, "T05", "claude-sonnet-5-5", None).unwrap();
         let t05 = updated.tickets.iter().find(|t| t.id == "T05").unwrap();
-        assert_eq!(t05.model_assignment.model, "claude-sonnet");
+        assert_eq!(t05.model_assignment.model, "claude-sonnet-5-5");
         assert!(t05.model_assignment.user_override);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -3849,7 +4439,7 @@ mod tests {
         let temp_dir = temp_workspace("git-diff");
 
         let run_git = |args: &[&str]| {
-            let status = Command::new("git")
+            let status = prism_core::process_util::command("git")
                 .args(args)
                 .current_dir(&temp_dir)
                 .status()
@@ -3931,6 +4521,8 @@ mod tests {
 
         // Configure strict allowlist + denylist in prism.config.toml
         let mut cfg = load_full_prism_config(&temp_dir).unwrap();
+        // The project chose these; context-limit keys are not choices.
+        cfg.planning.default_model = "claude-sonnet-5.5".into();
         let mut models = cfg.models_config();
         models.allowed = vec![
             "claude-sonnet-5.5".into(),
@@ -4097,6 +4689,39 @@ mod phase3_tests {
     }
 
     #[test]
+    fn default_config_names_no_models_and_a_new_project_ignores_the_open_one() {
+        let limits = default_context_limits();
+        assert_eq!(limits.len(), 1);
+        assert!(limits.contains_key("default"));
+
+        let template = temp_workspace("tmpl-cfg");
+        let ws = temp_workspace("create-neutral");
+        std::fs::write(
+            template.join("prism.config.toml"),
+            "[models.endpoints.local-qwen]\nmodel = \"qwen-x\"\nbase_url = \"http://127.0.0.1:1/v1\"\n\n[models.aliases]\nfast = \"gemini-neon\"\n\n[context_limits]\ndefault = 5\ngemini-neon = 7\n",
+        )
+        .unwrap();
+        initialize_project_workspace_with_template(&request(&ws, "claude"), Some(&template))
+            .unwrap();
+        let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
+        let text = std::fs::read_to_string(ws.join("prism.config.toml")).unwrap();
+        assert!(
+            !text.contains("gemini") && !text.contains("local-qwen"),
+            "{text}"
+        );
+        assert!(cfg.models_config().endpoints.is_empty());
+        let keys: Vec<_> = cfg.context_limits.keys().cloned().collect();
+        assert_eq!(keys, vec!["default".to_string()]);
+        // The fallback model list is only what the project chose.
+        let pool = cfg.configured_fallback_models();
+        assert!(
+            pool.iter()
+                .all(|m| m.starts_with("claude-") || m == "big-model" || m == "small-model"),
+            "{pool:?}"
+        );
+    }
+
+    #[test]
     fn project_creation_writes_an_unattended_ready_workspace() {
         let template = temp_workspace("template");
         let ws = temp_workspace("create");
@@ -4112,6 +4737,19 @@ mod phase3_tests {
         let snapshot =
             initialize_project_workspace_with_template(&request(&ws, "claude"), Some(&template))
                 .unwrap();
+        // A new project is one commit holding everything, the budget files included.
+        let git = |args: &[&str]| {
+            let out = prism_core::process_util::command("git")
+                .args(args)
+                .current_dir(&ws)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(git(&["rev-list", "--count", "HEAD"]), "1");
+        assert!(git(&["log", "-1", "--pretty=%s"]).contains("create project"));
+        assert!(git(&["ls-files", ".prism"]).contains(".prism/budget"));
+        assert_eq!(git(&["status", "--porcelain"]), "");
         // Never the request's states or statuses: always queued in the machine's first state.
         assert!(snapshot
             .dag

@@ -600,7 +600,7 @@ fn send_terminate(pid: u32) -> Result<(), RunnerError> {
 /// on the next start because the PID is no longer alive.
 #[cfg(windows)]
 fn send_terminate(pid: u32) -> Result<(), RunnerError> {
-    let status = std::process::Command::new("taskkill")
+    let status = crate::process_util::command("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

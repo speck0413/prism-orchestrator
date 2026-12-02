@@ -1221,17 +1221,13 @@ impl PrismConfig {
         self.models_config().resolve_alias(model_or_alias)
     }
 
-    /// Collect all configured concrete model identifiers as an offline/fallback candidate pool.
+    /// Collect the concrete model identifiers the project actually chose (defaults, endpoints,
+    /// aliases) as an offline/fallback candidate pool. `[context_limits]` keys are limits, not
+    /// choices, and are deliberately not included.
     pub fn configured_fallback_models(&self) -> Vec<String> {
         let models_cfg = self.models_config();
         let mut set = HashSet::new();
 
-        for key in self.context_limits.keys() {
-            let trimmed = key.trim();
-            if !trimmed.is_empty() && trimmed != "default" {
-                set.insert(models_cfg.resolve_alias(trimmed));
-            }
-        }
         for key in [
             &self.planning.default_model,
             &self.planning.default_execution_model,
@@ -1239,6 +1235,16 @@ impl PrismConfig {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
                 set.insert(models_cfg.resolve_alias(trimmed));
+            }
+        }
+        for role in self.roles.values() {
+            if let Some(m) = role
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                set.insert(models_cfg.resolve_alias(m));
             }
         }
         for (ep_key, ep) in &models_cfg.endpoints {
@@ -1798,6 +1804,19 @@ mod tests {
             std::env::temp_dir().join(format!("prism-cfg-{prefix}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn fallback_models_are_the_projects_choices_not_context_limit_keys() {
+        let mut cfg = sample_config();
+        cfg.context_limits.insert("gemini-neon".into(), 200_000);
+        cfg.context_limits.insert("claude-agent/x".into(), 1);
+        let models = cfg.configured_fallback_models();
+        assert!(!models
+            .iter()
+            .any(|m| m.contains("gemini") || m.contains("agent/")));
+        assert!(models.contains(&"claude-opus".to_string()));
+        assert!(models.contains(&"claude-haiku".to_string()));
     }
 
     fn sample_config() -> PrismConfig {
