@@ -30,3 +30,6 @@ test-results/
 
 # Large demo media (kept locally, not versioned)
 demo/*.mp4
+
+# Release sidecar staged by CI
+/src-tauri/binaries/

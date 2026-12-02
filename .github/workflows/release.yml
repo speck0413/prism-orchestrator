@@ -1,12 +1,23 @@
 name: Release
 
 # Tag push (vX.Y.Z): build every artifact and publish a GitHub release.
-# Manual run (workflow_dispatch): build everything and create only a DRAFT release, so the
-# pipeline can be tested without publishing anything. See docs/RELEASING.md.
+# Manual run (workflow_dispatch): build everything and, by default, create only a DRAFT release,
+# so the pipeline can be tested without publishing anything. A manual run publishes a real
+# release only when the `draft` input is explicitly set to false. See docs/RELEASING.md.
+# Each OS builds and then install-tests its own artifacts on the same machine.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      draft:
+        description: "Create a draft release (leave true for a dry run)"
+        type: boolean
+        default: true
+      version:
+        description: "Version used for file names and the release tag (manual runs only)"
+        type: string
+        default: "0.0.0-dev"
 
 permissions:
   contents: read
@@ -36,7 +47,9 @@ jobs:
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-          RUN_NUMBER: ${{ github.run_number }}
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
           cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
@@ -49,8 +62,20 @@ jobs:
               exit 1
             fi
           else
-            version="${cargo_version}-dev.${RUN_NUMBER}"
-            draft=true
+            version="${INPUT_VERSION:-0.0.0-dev}"
+            case "$version" in
+              ""|*[!0-9A-Za-z.+-]*) echo "::error::invalid version '$version'"; exit 1 ;;
+            esac
+            # Only an explicit draft=false publishes from a manual run.
+            if [ "$EVENT" = workflow_dispatch ] && [ "$INPUT_DRAFT" = false ]; then
+              draft=false
+              if [ "$version" = "0.0.0-dev" ] || [ "$version" != "$cargo_version" ]; then
+                echo "::error::a non-draft manual release needs version == Cargo.toml version ($cargo_version), not '$version'"
+                exit 1
+              fi
+            else
+              draft=true
+            fi
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
@@ -139,6 +164,21 @@ jobs:
             fi
           fi
 
+      # The desktop app launches the `prism` CLI found next to its own executable. Tauri bundles an
+      # external binary into every installer/bundle (next to the app, with the target triple
+      # stripped), so stage the CLI as `binaries/prism-<host triple>[.exe]`. The sidecar is enabled
+      # only for release builds through src-tauri/tauri.release*.conf.json (CI builds without it).
+      - name: Stage prism CLI as Tauri sidecar
+        env:
+          CLI_TARGET: ${{ matrix.cli_target }}
+        run: |
+          set -euo pipefail
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          ext=""; [ "$OS" = windows ] && ext=".exe"
+          mkdir -p src-tauri/binaries
+          cp "target/$CLI_TARGET/release/prism$ext" "src-tauri/binaries/prism-$triple$ext"
+          ls -l src-tauri/binaries
+
       # Builds the frontend (beforeBuildCommand) and the desktop bundles. No tagName/releaseId is
       # given, so the action only builds; uploading is done by the release job.
       - name: Build desktop app
@@ -147,7 +187,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         with:
           tauriScript: tauri
-          args: --bundles ${{ matrix.bundles }}
+          args: --bundles ${{ matrix.bundles }} --config src-tauri/tauri.release.conf.json
 
       - name: Collect desktop bundles
         run: |
@@ -170,7 +210,7 @@ jobs:
               copy nsis exe
               mv "out/prism-desktop-${VERSION}-${OS}-${ARCH}.exe" "out/prism-desktop-${VERSION}-${OS}-${ARCH}-user-setup.exe"
               rm -f "$bundle"/nsis/*.exe
-              tauri build --bundles nsis --config '{"bundle":{"windows":{"nsis":{"installMode":"perMachine"}}}}'
+              tauri build --bundles nsis --config src-tauri/tauri.release-allusers.conf.json
               copy nsis exe
               mv "out/prism-desktop-${VERSION}-${OS}-${ARCH}.exe" "out/prism-desktop-${VERSION}-${OS}-${ARCH}-allusers-setup.exe"
               ;;
@@ -183,6 +223,29 @@ jobs:
         env:
           CLI_TARGET: ${{ matrix.cli_target }}
         run: .github/scripts/package-portable.sh
+
+      # One machine per OS builds and installs: only out/ (the files users download) is used here.
+      - name: Install Linux smoke-test dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth dbus dbus-x11 libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 \
+            librsvg2-2 libxdo3 libgl1-mesa-dri
+
+      - name: Install and smoke-test (Linux)
+        if: matrix.os == 'linux'
+        env:
+          SMOKE_EXPECT_STATIC: "1"
+        run: .github/scripts/smoke-linux.sh
+
+      - name: Install and smoke-test (macOS)
+        if: matrix.os == 'macos'
+        run: .github/scripts/smoke-macos.sh
+
+      - name: Install and smoke-test (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: .github/scripts/smoke-windows.ps1
 
       - uses: actions/upload-artifact@v7.0.2
         with:

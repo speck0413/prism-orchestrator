@@ -31,15 +31,33 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a ve
 - **Linux**: the AppImage and the `.tar.gz` are per-user/portable (no root; the tarball needs WebKitGTK 4.1 and GTK 3 from the distro); the `.deb` is the system install.
 - **CLI**: a single binary; place it in `~/bin` or `/usr/local/bin`.
 
-The desktop app has no bundled resource files; it launches the `prism` CLI found next to its own executable (else on `PATH`), which is why the Linux and Windows portable archives include it. The macOS `.app` does not embed it, so `prism` must be on `PATH`.
+The desktop app has no bundled resource files; it launches the `prism` CLI found next to its own executable (else on `PATH`). Release builds therefore bundle the CLI as a Tauri external binary (`externalBin` in `src-tauri/tauri.release.conf.json` and `tauri.release-allusers.conf.json`, used only by the release workflow; the workflow stages the CLI as `src-tauri/binaries/prism-<host triple>`). Tauri installs it as `prism` next to the app in the Windows installers (`prism.exe`), the `.deb` (`/usr/bin/prism`), the AppImage and the macOS `.app` (`Contents/MacOS/prism`). The portable archives ship it beside the app too.
 
 Every runner builds natively (no GUI cross-compilation). The `release` job (the only job with `contents: write`) downloads all artifacts, writes `SHA256SUMS` over them with `sha256sum`, portable archives are built by `.github/scripts/package-portable.sh`. `SHA256SUMS` covers every file in the release. The notes (`.github/scripts/release-notes.sh`) list each artifact and also append the unsigned-build caveats and the checksums) and creates the release with `gh release create`.
 
 Toolchain: Rust `1.93.1` (installed with the runners' rustup), Node 22, `@tauri-apps/cli` 2.13.0, `tauri-apps/tauri-action` v0.6.2 (used to build; it does not upload). All third-party actions are pinned to full version tags; pinning to commit SHAs is stronger and is a worthwhile follow-up.
 
+## Install smoke tests
+
+Each OS job builds and then tests on the same machine, after packaging and before upload. The step uses only the files in `out/` (what users download), never the build tree, writes a PASS/FAIL table to the job summary and fails the job on any failure. Scripts: `.github/scripts/smoke-linux.sh`, `smoke-macos.sh`, `smoke-windows.ps1` (shared helpers in `smoke-lib.sh`).
+
+- **Linux** (`ubuntu-22.04`): CLI tarball (`--help`, `init` in a fresh repo must fail cleanly, `scaffold list`, static link); portable tarball and AppImage (`--appimage-extract-and-run`) launched under `xvfb-run` + `dbus-run-session` with `WEBKIT_DISABLE_DMABUF_RENDERER=1`, pass if the app is still running after 10 s with no panic on stderr; `.deb` installed with apt (binary, `prism` CLI and `.desktop` entry present), launched, then removed and checked.
+- **Windows** (`windows-2022`): CLI zip; portable zip (`prism.exe --help`, launch); per-user setup (`/S`: `%LOCALAPPDATA%`, `HKCU` uninstall key `local.prism.desktop`, Start-menu shortcut, installed `prism.exe`, launch, silent uninstall, removal checks); all-users setup (same under `Program Files` and `HKLM`).
+- **macOS** (`macos-15`): CLI tarball; `.dmg` (attach, copy to a temp Applications folder, strip quarantine, launch the executable inside the `.app`, detach); `.app.zip` (`ditto -x -k`, launch).
+
+Not proven: the Windows UAC prompt (runners are elevated), the macOS Gatekeeper first-launch dialog (quarantine is stripped, as a user does after Right-click > Open), SmartScreen, and real GPU rendering (Linux runs software-rendered under Xvfb; a launch that stays alive shows the process and webview start, not that the UI looks right). The Linux job also has the `-dev` packages installed, so a missing runtime dependency of the portable tarball or AppImage would not show; the `.deb` resolves its own dependencies through apt.
+
+To run the Linux script by hand against a directory of artifacts: `VERSION=x ARCH=x86_64 OUT_DIR=/path/to/out SMOKE_SKIP=appimage,deb .github/scripts/smoke-linux.sh`.
+
 ## Test the pipeline without publishing
 
-Run the **Release** workflow from the Actions tab (`workflow_dispatch`) on any branch. It builds everything and creates a **draft** release tagged `v<Cargo version>-dev.<run number>` (a draft is visible only to people with write access, and the tag is not created until a draft is published). Download the files, check them, then delete the draft. The workflow artifacts are also kept for 7 days.
+Run the **Release** workflow from the Actions tab or the CLI (`workflow_dispatch`) on any branch:
+
+```bash
+gh workflow run release.yml --ref <branch> -f draft=true -f version=0.0.0-dev
+```
+
+Inputs: `draft` (default `true`) and `version` (default `0.0.0-dev`, used for file names and the tag `v<version>`). A manual run creates a **draft** release (visible only to people with write access; the tag is not created until the draft is published) unless `draft` is explicitly `false`, and a non-draft manual run is refused unless `version` equals the Cargo version. Tag pushes always create a normal release. Download the files, check them, then delete the draft (use a new `version`, or delete the old draft, before re-running with the same one). The workflow artifacts are also kept for 7 days.
 
 ## Checksums
 
@@ -49,7 +67,7 @@ Run the **Release** workflow from the Actions tab (`workflow_dispatch`) on any b
 
 Nothing is code-signed or notarized.
 
-- **macOS**: the app is ad-hoc signed (`signingIdentity: "-"`) so it runs on Apple silicon, but Gatekeeper blocks the first launch. Right-click and Open, or `xattr -dr com.apple.quarantine /Applications/PRISM.app`. Same for the downloaded `prism` binary.
+- **macOS**: the app is ad-hoc signed (`signingIdentity: "-"`) so it runs on Apple silicon, but Gatekeeper blocks the first launch. Right-click the app and choose Open (a plain double-click shows "cannot be opened because the developer cannot be verified"; on macOS 15 also allow it in System Settings > Privacy & Security > Open Anyway), or run `xattr -dr com.apple.quarantine /Applications/PRISM.app`. Same for the downloaded `prism` binary (`xattr -d com.apple.quarantine prism`). The smoke test strips quarantine itself, so this dialog is untested.
 - **Windows**: SmartScreen warns ("Windows protected your PC"); More info, then Run anyway.
 - **Linux**: no warning; make AppImages and the CLI executable.
 
