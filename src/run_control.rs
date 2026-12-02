@@ -232,6 +232,9 @@ pub enum ControlRequest {
     /// A person approved release-acceptance issues for the planner (`prism acceptance approve`):
     /// issue ids, or `all`.
     AcceptanceApprove { ids: Vec<String> },
+    /// A person overrode a decision PRISM took itself (`prism decision override`): the decision
+    /// id and the option number or the person's own text.
+    DecisionOverride { id: String, choice: String },
     /// Reassign a ticket to a model (`model` = model ID or alias) or to a human (`model` = None).
     AssignTicket {
         ticket_id: String,

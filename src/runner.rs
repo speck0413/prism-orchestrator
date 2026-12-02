@@ -45,6 +45,7 @@ use thiserror::Error;
 
 mod acceptance;
 mod base;
+mod decide;
 pub(crate) mod human;
 mod review;
 pub use acceptance::{
@@ -52,6 +53,7 @@ pub use acceptance::{
     AcceptancePhase, AcceptanceState, AcceptanceSummary, RoundRecord,
 };
 pub use base::{base_subject, BaseBroken};
+pub use decide::AutoDecision;
 pub use human::{HumanHint, HumanOption, HumanRequest};
 pub use review::{review_subject, ReviewHold, ReviewRound};
 
@@ -504,6 +506,9 @@ pub struct RunState {
     /// What was tried and which options the planner offered, by subject, for the request.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub human_hints: std::collections::BTreeMap<String, HumanHint>,
+    /// Decisions PRISM applied itself (`[runner].auto_decide`), open to a person's override.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_decisions: Vec<AutoDecision>,
     /// Reviews of the high-stakes reviewer held for the planner, by planner subject
     /// (`review:<ticket or milestone:id>`); the reviewed ticket or milestone waits (see
     /// [`ReviewHold`]).
@@ -1602,6 +1607,7 @@ pub fn init_run_state_from_workspace(
         setup_generation: 0,
         human_requests: std::collections::BTreeMap::new(),
         human_hints: std::collections::BTreeMap::new(),
+        auto_decisions: Vec::new(),
         reviews: std::collections::BTreeMap::new(),
         review_rounds: std::collections::BTreeMap::new(),
         acceptance: None,
@@ -1949,6 +1955,33 @@ pub fn assign_ticket(
     dag.save_to_file(&dag_path)?;
     save_run_state(workspace_root, &state)?;
     Ok(true)
+}
+
+/// Override a decision PRISM took itself (`prism decision override <id> <option|text>`): the
+/// choice is recorded in the specification and a follow-up ticket is created when the ticket
+/// already ran with the old one. Same return convention as [`submit_ticket`]; with `Ok(true)`
+/// the message says what was done.
+pub fn override_decision(
+    workspace_root: &Path,
+    id: &str,
+    choice: &str,
+) -> Result<(bool, String), RunnerError> {
+    if active_run_pid(workspace_root).is_some() {
+        append_inbox_request(
+            workspace_root,
+            &ControlRequest::DecisionOverride {
+                id: id.trim().to_string(),
+                choice: choice.trim().to_string(),
+            },
+        )?;
+        return Ok((false, String::new()));
+    }
+    let (config, dag_path, mut dag, mut state) = load_for_ticket_command(workspace_root)?;
+    let message = decide::apply_override(workspace_root, &config, &mut state, &mut dag, id, choice)
+        .map_err(RunnerError::TicketAction)?;
+    dag.save_to_file(&dag_path)?;
+    save_run_state(workspace_root, &state)?;
+    Ok((true, message))
 }
 
 /// Request a cooperative pause on the workspace's `RunState`.
@@ -2488,6 +2521,19 @@ fn apply_inbox_requests(
                 match acceptance::apply_approval(workspace_root, rs, &ids) {
                     Ok(message) => {
                         record_event(workspace_root, rs, info_event(None, "acceptance", message))?;
+                        if rs.status != RunStatus::Running {
+                            rs.status = RunStatus::Running;
+                        }
+                    }
+                    Err(problem) => {
+                        record_event(workspace_root, rs, info_event(None, "error", problem))?
+                    }
+                }
+            }
+            Ok(ControlRequest::DecisionOverride { id, choice }) => {
+                match decide::apply_override(workspace_root, config, rs, dag, &id, &choice) {
+                    Ok(message) => {
+                        record_event(workspace_root, rs, info_event(None, "info", message))?;
                         if rs.status != RunStatus::Running {
                             rs.status = RunStatus::Running;
                         }
@@ -4208,6 +4254,8 @@ where
                     &dag_path,
                     &state_lock,
                     config.runner_config().max_replans_per_subject > 0,
+                    config.runner_config().auto_decide,
+                    &config.planning.spec_path,
                 )?;
 
                 // Reviews held for the planner: a ticket whose fix tickets are verified goes back
@@ -6179,6 +6227,7 @@ fn plan_one_subject(
                     })
                     .collect(),
                 recommended: outcome.escalate_recommended.unwrap_or(1),
+                explicit: outcome.escalate_recommended.is_some_and(|n| n >= 1),
                 tried,
                 command: String::new(),
                 skipped: String::new(),

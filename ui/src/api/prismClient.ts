@@ -1981,6 +1981,22 @@ export async function postBoardComment(
   throw new Error(DESKTOP_ONLY);
 }
 
+/** Override a decision PRISM took itself: an option number or the person's own text. */
+export async function overrideDecision(
+  decisionId: string,
+  choice: string,
+  workspaceRoot?: string,
+): Promise<ControlResult> {
+  if (isTauriRuntime()) {
+    return invoke<ControlResult>('override_decision', {
+      decisionId,
+      choice,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  throw new Error(DESKTOP_ONLY);
+}
+
 /** Assign a ticket to a model, or to the human when `model` is null. */
 export async function assignTicket(
   ticketId: string,

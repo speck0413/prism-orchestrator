@@ -7,3 +7,4 @@ Package `{{project_snake}}` at the project root (flat layout, standard library o
 - `tests/` uses `unittest`; `tests/test_cli.py` runs the real entry point through `subprocess`. Add `tests/test_<command>.py` per command.
 - Gates: `python3 -m compileall`, then `python3 -m unittest discover -s tests -t .`.
 - Add a third-party dependency only when the standard library cannot do the job; declare it in `pyproject.toml` and as a setup command.
+- Documented behaviour (asserted by `tests/test_cli.py`): `version` prints `<name> <version>`; an unknown command is a usage error (argparse "invalid choice", exit 2). A feature that changes this must also change that test.

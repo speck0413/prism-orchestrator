@@ -1039,6 +1039,65 @@ pub fn render_files(
     }
 }
 
+/// One test the scaffold ships: the file and the test's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScaffoldTest {
+    pub file: String,
+    pub name: String,
+}
+
+/// The tests the rendered scaffold ships (Rust `#[test] fn`, Python `def test_*`, `test("...")` /
+/// `it("...")` in TypeScript), so a planner knows which behaviour is already asserted.
+pub fn scaffold_tests(
+    scaffold: &Scaffold,
+    params: &Resolved,
+) -> Result<Vec<ScaffoldTest>, ScaffoldError> {
+    let mut out = Vec::new();
+    for file in render_files(scaffold, params)? {
+        let Some(text) = is_text(&file.bytes) else {
+            continue;
+        };
+        let lower = file.path.to_lowercase();
+        if !(lower.contains("test") || lower.contains("e2e") || lower.contains("spec")) {
+            continue;
+        }
+        let mut after_test_attr = false;
+        for line in text.lines() {
+            let t = line.trim();
+            let mut name: Option<String> = None;
+            if t.starts_with("#[test]") {
+                after_test_attr = true;
+                continue;
+            }
+            if after_test_attr {
+                if let Some(rest) = t.strip_prefix("fn ") {
+                    name = rest.split('(').next().map(|n| n.trim().to_string());
+                }
+                if !t.starts_with("#[") {
+                    after_test_attr = false;
+                }
+            }
+            if name.is_none() {
+                if let Some(rest) = t.strip_prefix("def test_") {
+                    name = rest.split('(').next().map(|n| format!("test_{}", n.trim()));
+                } else if t.starts_with("test(") || t.starts_with("it(") {
+                    name = t
+                        .split(['\'', '"', '`'])
+                        .nth(1)
+                        .map(|n| n.trim().to_string());
+                }
+            }
+            if let Some(name) = name.filter(|n| !n.is_empty()) {
+                out.push(ScaffoldTest {
+                    file: file.path.clone(),
+                    name,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What a plan inherits from a scaffold, with the parameters filled in.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlanDefaults {

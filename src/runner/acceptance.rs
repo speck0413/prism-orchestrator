@@ -251,6 +251,7 @@ fn validate(
     findings: &Findings,
     previous_ids: &[String],
     shots_dir: &Path,
+    evidence_dir: &Path,
 ) -> Result<(), String> {
     if findings.areas.is_empty() {
         return Err(msg(root, "invalid_no_areas", &[]));
@@ -280,7 +281,14 @@ fn validate(
         }
         names.push(name);
         if status == "works" && area.screenshot.trim().is_empty() {
-            return Err(msg(root, "invalid_area_evidence", &[("name", name.into())]));
+            return Err(msg(
+                root,
+                "invalid_area_evidence",
+                &[
+                    ("name", name.into()),
+                    ("evidence_dir", evidence_dir.display().to_string()),
+                ],
+            ));
         }
         if !area.screenshot.trim().is_empty()
             && resolve_screenshot(root, shots_dir, area.screenshot.trim()).is_none()
@@ -292,6 +300,7 @@ fn validate(
                     ("name", name.to_string()),
                     ("path", area.screenshot.trim().to_string()),
                     ("shots_dir", shots_dir.display().to_string()),
+                    ("evidence_dir", evidence_dir.display().to_string()),
                 ],
             ));
         }
@@ -395,9 +404,57 @@ fn resolve_screenshot(root: &Path, shots_dir: &Path, named: &str) -> Option<Path
     let candidates = if path.is_absolute() {
         vec![path.to_path_buf()]
     } else {
-        vec![shots_dir.join(path), root.join(path)]
+        // A name given from the checkout (`prism-evidence/round-N/x.png`) is the same file as
+        // `x.png` in the copied folder.
+        let mut parts = path.components();
+        let from_checkout = match (parts.next(), parts.next()) {
+            (Some(a), Some(_)) if a.as_os_str() == EVIDENCE_DIR_NAME => {
+                Some(parts.as_path().to_path_buf())
+            }
+            _ => None,
+        };
+        let mut list = vec![shots_dir.join(path), root.join(path)];
+        if let Some(rest) = from_checkout {
+            list.insert(1, shots_dir.join(rest));
+        }
+        list
     };
     candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Folder inside the reviewer's working directory where it saves its evidence.
+pub(crate) const EVIDENCE_DIR_NAME: &str = "prism-evidence";
+
+/// The evidence folder of a round inside the checkout the reviewer works in.
+pub(crate) fn evidence_dir_in(checkout: &Path, round: u32) -> PathBuf {
+    checkout
+        .join(EVIDENCE_DIR_NAME)
+        .join(format!("round-{round}"))
+}
+
+/// Copy everything the reviewer saved in its working folder into the round's evidence folder
+/// in the workspace (an agent may only write inside its own working directory).
+pub(crate) fn collect_evidence(evidence_dir: &Path, shots_dir: &Path) {
+    fn walk(from: &Path, to: &Path, depth: usize) {
+        let Ok(entries) = std::fs::read_dir(from) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let target = to.join(entry.file_name());
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && depth < 4 {
+                let _ = std::fs::create_dir_all(&target);
+                walk(&path, &target, depth + 1);
+            } else if kind.is_file() {
+                let _ = std::fs::copy(&path, &target);
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(shots_dir);
+    walk(evidence_dir, shots_dir, 0);
 }
 
 /// The wording of the acceptance stage: `acceptance/messages.md`, by key.
@@ -1341,6 +1398,8 @@ where
     let round_dir = workspace_root.join(round_dir_rel(round));
     let shots_dir = round_dir.join("shots");
     let _ = std::fs::create_dir_all(&shots_dir);
+    let evidence_dir = evidence_dir_in(&checkout, round);
+    let _ = std::fs::create_dir_all(&evidence_dir);
     let blocked_by_check = deterministic
         .issues
         .iter()
@@ -1370,6 +1429,7 @@ where
             agent_use: &agent_use,
             checkout: &checkout,
             shots_dir: &shots_dir,
+            evidence_dir: &evidence_dir,
             round,
             max_rounds: acceptance_cfg.max_rounds,
             head_sha: &head_sha,
@@ -1439,9 +1499,21 @@ fn fail(root: &Path, rs: &mut RunState, round: u32, problem: &str) -> Result<(),
             .set("round", round.to_string())
             .set("problem", problem.to_string())
             .set("report", String::new())
+            .set("percent", String::new())
+            .set("fixed", "0")
             .set("critical", "0")
             .set("major", "0")
             .set("minor", "0")
+            .set("max_rounds", String::new())
+            .set("next_round", (round + 1).to_string())
+            .set("release_tag", String::new())
+            .set("auto_fix", String::new())
+            .set("subject", acceptance_subject(round))
+            .set("open_ids", String::new())
+            .flag("is_clean", false)
+            .flag("is_fixing", false)
+            .flag("is_approval", false)
+            .flag("is_open", false)
             .flag("is_failed", true),
     );
     post_board(
@@ -1681,6 +1753,8 @@ fn finish_round(
                 next_phase == AcceptancePhase::AwaitingApproval,
             )
             .flag("is_open", outcome == Some("open_issues"))
+            .flag("is_failed", false)
+            .set("problem", String::new())
             .rows(
                 "issues",
                 issues
@@ -1967,6 +2041,7 @@ struct Walkthrough<'a> {
     agent_use: &'a AgentUse,
     checkout: &'a Path,
     shots_dir: &'a Path,
+    evidence_dir: &'a Path,
     round: u32,
     max_rounds: u32,
     head_sha: &'a str,
@@ -2032,6 +2107,7 @@ impl Walkthrough<'_> {
                 guard.1.summary_for_prompts().to_string(),
             )
         };
+        let is_gui = domain_profile == "ui_ux_app";
         let spec_path = Some(self.config.planning.spec_path.trim())
             .filter(|p| !p.is_empty() && self.checkout.join(p).is_file());
         let app_smoke = self
@@ -2062,13 +2138,19 @@ impl Walkthrough<'_> {
                     .collect::<Vec<_>>(),
             )
             .set("project.summary", project_summary)
-            .set("domain_profile", domain_profile)
+            .set("domain_profile", domain_profile.clone())
             .set("round", self.round.to_string())
             .set("max_rounds", self.max_rounds.to_string())
             .set("commit_sha", self.head_sha.to_string())
             .opt("spec_path", spec_path)
             .set("app_smoke", app_smoke)
             .set("shots_dir", self.shots_dir.display().to_string())
+            .set("evidence_dir", self.evidence_dir.display().to_string())
+            .set(
+                "evidence_rel",
+                format!("{EVIDENCE_DIR_NAME}/round-{}", self.round),
+            )
+            .flag("is_gui", is_gui)
             .list("checks", checks)
             .set("e2e_total", inventory.total.to_string())
             .set("e2e_real", inventory.real.len().to_string())
@@ -2129,6 +2211,7 @@ impl Walkthrough<'_> {
                     "acceptance/correction",
                     &PromptData::new()
                         .set("round", self.round.to_string())
+                        .set("evidence_dir", self.evidence_dir.display().to_string())
                         .set("error", error.clone()),
                 ),
                 _ => self.prompt(previous_error.as_deref()),
@@ -2156,9 +2239,10 @@ impl Walkthrough<'_> {
             if session.is_none() {
                 session = output.session_id.clone().filter(|s| !s.trim().is_empty());
             }
+            collect_evidence(self.evidence_dir, self.shots_dir);
             let checked = extract_findings(root, &output.stdout).and_then(|mut f| {
                 add_missing_areas(&mut f);
-                validate(root, &f, &previous_ids, self.shots_dir).map(|_| f)
+                validate(root, &f, &previous_ids, self.shots_dir, self.evidence_dir).map(|_| f)
             });
             match checked {
                 Ok(findings) => return Ok(WalkthroughResult::Report(findings)),
@@ -2230,7 +2314,7 @@ impl Walkthrough<'_> {
                 ("PRISM_ACCEPTANCE_ROUND".into(), self.round.to_string()),
                 (
                     "PRISM_ACCEPTANCE_SHOTS".into(),
-                    self.shots_dir.display().to_string(),
+                    self.evidence_dir.display().to_string(),
                 ),
                 (
                     "PRISM_SCRATCH".into(),

@@ -68,8 +68,8 @@ invalid_report_shape: the `acceptance` object does not match the output format (
 invalid_no_areas: `areas` is empty. List every capability of the specification as an area.
 invalid_percent: `works_for_user_percent` is {{percent}}; it must be a number from 0 to 100.
 invalid_area: the area `{{name}}` has status `{{status}}`. Every area needs a unique non-empty `name` and a `status` of {{allowed}}.
-invalid_area_evidence: the area `{{name}}` is `works` but has no `screenshot`. Take a screenshot of the result and name it.
-invalid_screenshot_missing: the screenshot `{{path}}` of area `{{name}}` does not exist. Save screenshots in `{{shots_dir}}` and name each file relative to that folder.
+invalid_area_evidence: the area `{{name}}` is `works` but has no `screenshot`. Save the evidence (a screenshot, or a text transcript with command, output and exit code) in `{{evidence_dir}}` and name the file.
+invalid_screenshot_missing: the screenshot `{{path}}` of area `{{name}}` does not exist. Save evidence files (screenshots, or `.txt` transcripts) inside your working directory in `{{evidence_dir}}` and name each file relative to that folder.
 invalid_issue_id: the issue id `{{id}}` is empty or used twice. Every issue needs its own non-empty `id`.
 invalid_issue_field: issue `{{id}}` has no `{{field}}`. Fill it in.
 invalid_issue_area: issue `{{id}}` names the area `{{area}}`, which is not in `areas`. Use the name of an area exactly.

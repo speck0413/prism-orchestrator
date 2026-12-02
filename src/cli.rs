@@ -53,6 +53,7 @@ Usage:
   prism ticket submit <ticket_id> --summary <text> [--workspace <path>]
   prism ticket assign <ticket_id> (--model <[harness:]model_or_alias> | --human) [--workspace <path>]
   prism acceptance approve <issue_id ...|all> [--workspace <path>]
+  prism decision override <decision_id> <option_number|text> [--workspace <path>]
   prism ticket approve <ticket_id> [--note <text>] [--workspace <path>]
   prism ticket reject <ticket_id> --note <text> [--workspace <path>]
   prism ticket resolve <ticket_id> --note <text> [--state <state_id>] [--workspace <path>]
@@ -202,6 +203,11 @@ where
         ["workflow", rest @ ..] => cmd_workflow(rest, cwd),
         ["board", "show", rest @ ..] => cmd_board_show(rest, cwd),
         ["board", "comment", rest @ ..] => cmd_board_comment(rest, cwd),
+        ["decision", "override", rest @ ..] => cmd_decision_override(rest, cwd),
+        ["decision", ..] => Err(CliError::Usage(
+            "unknown `decision` subcommand; expected `prism decision override <decision_id> <option_number|text> [--workspace <path>]`"
+                .into(),
+        )),
         ["acceptance", "approve", rest @ ..] => cmd_acceptance_approve(rest, cwd),
         ["acceptance", ..] => Err(CliError::Usage(
             "unknown `acceptance` subcommand; expected `prism acceptance approve <issue_id ...|all> [--workspace <path>]`"
@@ -1272,8 +1278,15 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
                 i += 2;
             }
             unexpected => {
+                let hint =
+                    if unexpected == "-j" || unexpected == "--jobs" || unexpected.starts_with("-j")
+                    {
+                        " (to run tickets in parallel use `--max-parallel <n>`)"
+                    } else {
+                        ""
+                    };
                 return Err(CliError::Usage(format!(
-                    "unexpected argument '{unexpected}' for `prism run`; expected `prism run [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]`"
+                    "unexpected argument '{unexpected}' for `prism run`{hint}; expected `prism run [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]`"
                 )));
             }
         }
@@ -2791,6 +2804,47 @@ fn cmd_acceptance_approve(args: &[&str], cwd: &Path) -> Result<String, CliError>
     })
 }
 
+/// `prism decision override <id> <option|text>`: replace a decision PRISM took itself.
+fn cmd_decision_override(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let mut words: Vec<&str> = Vec::new();
+    let mut workspace: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--workspace" {
+            let Some(&value) = args.get(i + 1) else {
+                return Err(CliError::Usage(
+                    "missing value for `--workspace` in `prism decision override`".into(),
+                ));
+            };
+            workspace = Some(value);
+            i += 2;
+        } else {
+            words.push(args[i]);
+            i += 1;
+        }
+    }
+    let [id, choice @ ..] = words.as_slice() else {
+        return Err(CliError::Usage(
+            "expected `prism decision override <decision_id> <option_number|text> [--workspace <path>]`"
+                .into(),
+        ));
+    };
+    if choice.is_empty() {
+        return Err(CliError::Usage(
+            "missing the option number or text in `prism decision override <decision_id> <option_number|text>`"
+                .into(),
+        ));
+    }
+    let workspace_root = board_workspace_root(cwd, workspace);
+    let (applied, message) =
+        crate::runner::override_decision(&workspace_root, id, &choice.join(" "))?;
+    Ok(if applied {
+        format!("{}\n", message.replace("\n", " "))
+    } else {
+        format!("Override of {id} queued; the active run applies it (a problem is reported in its events).\n")
+    })
+}
+
 fn cmd_ticket_assign(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     if parse_ticket_args("assign", args).is_ok_and(|p| p.note.is_some()) {
         return Err(CliError::Usage(
@@ -3267,6 +3321,7 @@ fn plan_decisions_for(
                     question: question.question.clone(),
                     choice: choice.clone(),
                     user_decided: true,
+                    ..Default::default()
                 },
             );
         }
@@ -3278,6 +3333,7 @@ fn plan_decisions_for(
                 question: question.clone(),
                 choice: choice.clone(),
                 user_decided: true,
+                ..Default::default()
             });
         }
     }

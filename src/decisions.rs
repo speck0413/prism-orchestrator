@@ -79,13 +79,17 @@ pub struct Proposals {
 }
 
 /// One answered question of the spec section "Decisions and edge cases".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EdgeDecision {
     pub question: String,
     pub choice: String,
     /// True when a person picked or wrote the answer; false when PRISM took the planner's pick
     /// because nobody was asked.
     pub user_decided: bool,
+    /// Who decided when it was not the person at the cards (`prism (recommended)` for a decision
+    /// PRISM applied itself during a run).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub decided_by: String,
 }
 
 /// A vague answer and the sharper words the person chose for it.
@@ -245,11 +249,40 @@ impl Proposals {
                         question: q.question.clone(),
                         choice: q.options.first()?.clone(),
                         user_decided: false,
+                        decided_by: String::new(),
                     })
                 })
                 .collect(),
         }
     }
+}
+
+/// Put one decision made during a run into the spec record and the specification's section
+/// "Decisions and edge cases" (a decision with the same question is replaced).
+pub fn record_runtime_decision(
+    workspace: &Path,
+    spec_path: &str,
+    decision: EdgeDecision,
+) -> std::io::Result<()> {
+    let mut record = SpecRecord::load(workspace);
+    match record
+        .decisions
+        .iter_mut()
+        .find(|d| d.question.eq_ignore_ascii_case(&decision.question))
+    {
+        Some(existing) => *existing = decision,
+        None => record.decisions.push(decision),
+    }
+    record.save(workspace)?;
+    let spec_path = spec_path.trim();
+    if !spec_path.is_empty() {
+        let path = workspace.join(spec_path);
+        if let Ok(spec) = std::fs::read_to_string(&path) {
+            let updated = crate::plan_gen::spec_with_decision_section(workspace, &spec, &record);
+            crate::fs_util::atomic_write(&path, updated.as_bytes())?;
+        }
+    }
+    Ok(())
 }
 
 impl PlanDecisions {
@@ -293,6 +326,7 @@ impl PlanDecisions {
                 question,
                 choice,
                 user_decided: decision.user_decided,
+                decided_by: decision.decided_by.clone(),
             });
         }
         out.decisions.truncate(MAX_QUESTIONS);
@@ -609,6 +643,7 @@ mod tests {
             question: "q".into(),
             choice: " ".into(),
             user_decided: true,
+            ..Default::default()
         });
         let n = d.normalized();
         assert_eq!(n.checks.len(), 5);
@@ -738,6 +773,7 @@ mod tests {
                 question: "q".into(),
                 choice: "a".into(),
                 user_decided: true,
+                ..Default::default()
             }],
             clarifications: vec![Clarification {
                 field: "constraints".into(),

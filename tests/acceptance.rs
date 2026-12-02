@@ -143,6 +143,18 @@ fn save_screens(inv: &HarnessInvocation, value: &serde_json::Value) {
     }
 }
 
+/// Every acceptance template rendered during the run (the walkthrough, the correction, the card
+/// of a failed round) had all its placeholders supplied.
+fn no_unknown_placeholders(state: &RunState) {
+    let bad: Vec<&str> = state
+        .events
+        .iter()
+        .map(|e| e.message.as_str())
+        .filter(|m| m.contains("{{") && m.contains("}}"))
+        .collect();
+    assert!(bad.is_empty(), "unknown placeholders: {bad:#?}");
+}
+
 struct Run {
     state: RunState,
     registry: FakeRegistry,
@@ -378,6 +390,7 @@ fn the_last_milestone_starts_acceptance_instead_of_completing_and_a_clean_round_
     let repo = workspace("acc-clean", "", "max_replans_per_subject = 3");
     let commands = Commands::new(|_, _| false);
     let run = run_with(&repo, vec![clean_report()], &commands, 1);
+    no_unknown_placeholders(&run.state);
     let state = &run.state;
     assert_eq!(state.status, RunStatus::Completed, "{:#?}", state.events);
     // The milestone check came first, then exactly one walkthrough.
@@ -393,10 +406,7 @@ fn the_last_milestone_starts_acceptance_instead_of_completing_and_a_clean_round_
     let prompt = &run.walkthroughs[0];
     assert!(prompt.contains("npm run build"), "{prompt}");
     assert!(prompt.contains("4 passed"), "{prompt}");
-    assert!(
-        prompt.contains(".prism/acceptance/round-1/shots"),
-        "{prompt}"
-    );
+    assert!(prompt.contains("prism-evidence/round-1"), "{prompt}");
     // PRISM ran the build and the test command itself in a clean checkout.
     assert_eq!(commands.acceptance_runs("npm run build"), 1);
     assert_eq!(commands.acceptance_runs("npm test"), 1);
@@ -560,6 +570,7 @@ fn walkthrough_issues_go_to_the_planner_as_one_subject_then_round_two_rechecks_a
         ))
     });
     let run = run_with(&repo, vec![round1, round2], &Commands::new(|_, _| false), 1);
+    no_unknown_placeholders(&run.state);
     let state = &run.state;
     assert_eq!(state.status, RunStatus::Completed, "{:#?}", state.events);
     assert_eq!(acceptance_dispatches(&run), 2);
@@ -836,6 +847,7 @@ fn reaching_max_rounds_with_issues_open_completes_without_a_tag_and_with_a_card(
         ))
     });
     let run = run_with(&repo, vec![always_broken], &Commands::new(|_, _| false), 1);
+    no_unknown_placeholders(&run.state);
     let state = &run.state;
     assert_eq!(state.status, RunStatus::Completed, "{:#?}", state.events);
     assert_eq!(acceptance_dispatches(&run), 2);
@@ -893,6 +905,7 @@ fn approval_mode_waits_for_a_person_and_only_the_approved_ids_are_planned() {
     ];
     let commands = Commands::new(|_, _| false);
     let run = run_with(&repo, reports, &commands, 1);
+    no_unknown_placeholders(&run.state);
     // The run waits (ends blocked: nobody answers within the test) and nothing was planned.
     assert_eq!(
         run.state.status,
@@ -1044,6 +1057,7 @@ fn unusable_reviewer_output_is_asked_for_once_more_then_a_person_is_asked() {
         "{board:#?}"
     );
     assert!(run.state.needs_human.contains_key("acceptance:round-1"));
+    no_unknown_placeholders(&run.state);
     // Running again retries the same round and a good report finishes it.
     let again = run_with(&repo, vec![clean_report()], &commands, 1);
     assert_eq!(

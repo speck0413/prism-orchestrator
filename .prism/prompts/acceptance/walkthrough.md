@@ -17,7 +17,12 @@ intent_and_context:
 task:
 - Read the specification, list EVERY capability it promises, and make each one an `areas` entry.
 - Launch the real built application the way its documentation says: the README, the specification or `.prism/launch.json`{{#if app_smoke}}, and PRISM's own launch check `{{app_smoke}}`{{/if}}. Drive it through its user-facing surface only: the window or page, the command line, or the public interface a caller imports.
-- For each capability act as a user: do the full task from start to finish, with realistic input. Take a screenshot of the result into `{{shots_dir}}` (absolute path; name each file by its area, for example `03-export.png`) and put its path relative to that folder in the area's `screenshot`.
+- For each capability act as a user: do the full task from start to finish, with realistic input. Record the evidence of the result in your evidence folder `{{evidence_dir}}` (it is inside your working directory, the only place you can write; the folder `{{evidence_rel}}/` exists already; name each file by its area, for example {{#if is_gui}}`03-export.png`{{else}}`03-export.txt`{{/if}}) and put the file's name relative to that folder in the area's `screenshot`. PRISM copies the folder after you finish. Never write evidence anywhere else, and never commit it.
+{{#if is_gui}}
+- Evidence is a screenshot of the window or page showing the result (`.png`). A text transcript (`.txt`) is accepted for a part that has no window.
+{{else}}
+- Evidence for a command-line or library project is a text transcript (`.txt`): the exact command (or the short program that calls the public interface), its output and its exit code. A screenshot is not needed; the `screenshot` field names the transcript file.
+{{/if}}
 {{#if plan_checks}}
 - The person confirmed these checks of "how we will know it works". Exercise each one as written and mention it in the area it belongs to:
 {{#each plan_checks}}
@@ -53,7 +58,7 @@ task:
 
 guardrails:
 - Report only what you observed in the running application — a user cannot see source code, so a claim from reading code is not evidence.
-- Never mark a capability `works` without a screenshot and, where the product saves or produces output, an independent check of that output.
+- Never mark a capability `works` without an evidence file and, where the product saves or produces output, an independent check of that output.
 - Never invent or reuse another capability's evidence.
 {{> shared/rules}}
 output_format:

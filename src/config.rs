@@ -648,6 +648,22 @@ pub struct RunnerConfig {
     /// that looks like a timeout is re-checked on the integration branch. Default 900.
     #[serde(default = "default_quiet_wait_secs")]
     pub quiet_wait_secs: u64,
+    /// What happens to a decision that comes with a recommended option. `"recommended"` (default):
+    /// PRISM applies the recommended option itself, records it in the specification and tells
+    /// Agent Chat (a person can override it later). `"ask"`: every decision goes to a person.
+    #[serde(default)]
+    pub auto_decide: AutoDecide,
+}
+
+/// `[runner].auto_decide`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoDecide {
+    /// Apply the recommended option of a decision.
+    #[default]
+    Recommended,
+    /// Ask a person for every decision.
+    Ask,
 }
 
 fn default_max_parallel_heavy() -> usize {
@@ -720,6 +736,7 @@ impl Default for RunnerConfig {
             heavy_commands: Vec::new(),
             dedupe_gate_commands: true,
             quiet_wait_secs: default_quiet_wait_secs(),
+            auto_decide: AutoDecide::default(),
         }
     }
 }

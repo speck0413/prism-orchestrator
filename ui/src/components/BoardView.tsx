@@ -28,6 +28,8 @@ interface BoardViewProps {
   /** True while a run is active: comments are then applied by the run a moment later. */
   runActive: boolean;
   onPostComment: (subject: string, body: string) => Promise<ControlResult>;
+  /** Replace a decision PRISM took itself (option number as text, or the person's own words). */
+  onOverrideDecision?: (decisionId: string, choice: string) => Promise<ControlResult>;
   onSelectTicket: (ticketId: string) => void;
 }
 
@@ -69,6 +71,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   milestones,
   runActive,
   onPostComment,
+  onOverrideDecision,
   onSelectTicket,
 }) => {
   const [subjectFilter, setSubjectFilter] = useState('all');
@@ -347,6 +350,41 @@ className="prism-select"
               >
                 {entry.body}
               </Typography>
+              {outcome === 'decision_auto' && onOverrideDecision && (
+                <Box
+                  data-testid={`board-entry-override-${entry.id}`}
+                  sx={{ mt: 0.75, display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}
+                >
+                  <span style={{ fontSize: 12, color: tokens.textMuted }}>Override with:</span>
+                  {(Array.isArray(entry.metadata?.options) ? (entry.metadata?.options as string[]) : []).map(
+                    (option, index) => (
+                      <Button
+                        key={option}
+                        size="small"
+                        variant="outlined"
+                        data-testid={`board-entry-override-${entry.id}-${index + 1}`}
+                        onClick={async () => {
+                          try {
+                            const result = await onOverrideDecision(
+                              metaString(entry, 'decision_id') ?? '',
+                              String(index + 1),
+                            );
+                            setNotice({ text: result.message, error: false });
+                          } catch (err) {
+                            setNotice({
+                              text: err instanceof Error ? err.message : String(err),
+                              error: true,
+                            });
+                          }
+                        }}
+                        sx={{ textTransform: 'none', fontSize: '12px' }}
+                      >
+                        {index + 1}. {option}
+                      </Button>
+                    ),
+                  )}
+                </Box>
+              )}
               {isOpen && (
                 <Box
                   data-testid={`board-entry-details-${entry.id}`}

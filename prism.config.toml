@@ -133,6 +133,10 @@ tools = true
 # Harness retries, provider back-off retries, merge-conflict requeues and merge-gate regressions
 # do not count against it.
 max_steps_per_ticket = 16
+# A decision that comes with a recommended option: "recommended" (default) applies it, records it in the
+# specification and tells Agent Chat (override with `prism decision override <id> <option|text>`);
+# "ask" sends every decision to a person.
+auto_decide = "recommended"
 # Waits (seconds) between retries when the harness fails because the provider is rate limited,
 # overloaded, out of quota or has an expired login. One retry per entry; after the last one the
 # ticket blocks with escalation kind "harness_unavailable".

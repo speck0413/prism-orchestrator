@@ -2168,6 +2168,37 @@ fn post_board_comment(
     post_workspace_board_comment(&root, &subject, &body)
 }
 
+/// Override a decision PRISM took itself (`prism decision override`).
+pub fn override_workspace_decision(
+    root: &Path,
+    decision_id: &str,
+    choice: &str,
+) -> Result<ControlResult, String> {
+    let (applied, message) =
+        prism_core::override_decision(root, decision_id, choice).map_err(|e| e.to_string())?;
+    Ok(ControlResult {
+        applied,
+        run_active: !applied,
+        message: if applied {
+            message.replace("\\n", " ")
+        } else {
+            "Override sent to the active run; it applies in a moment.".into()
+        },
+        state: load_or_init_workspace_run_state(root)?,
+    })
+}
+
+#[tauri::command]
+fn override_decision(
+    state: State<'_, AppState>,
+    decision_id: String,
+    choice: String,
+    workspace_root: Option<String>,
+) -> Result<ControlResult, String> {
+    let root = state.resolve_root(workspace_root)?;
+    override_workspace_decision(&root, &decision_id, &choice)
+}
+
 /// A board entry with the token usage of the dispatch it reports, when one can be matched.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardEntryView {
@@ -3416,6 +3447,7 @@ pub fn run() {
             get_window_prefs,
             set_window_prefs,
             post_board_comment,
+            override_decision,
             get_workspace_activity,
             get_run_state,
             dispatch_planning_chat,

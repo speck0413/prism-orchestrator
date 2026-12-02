@@ -483,3 +483,11 @@ fn prism_status_rejects_horizontal_only_dag() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn prism_run_says_to_use_max_parallel_when_given_j() {
+    let dir = temp_dir("run-j");
+    let err = prism_core::cli::run_cli(["run", "-j", "4"], &dir).unwrap_err();
+    assert!(err.to_string().contains("--max-parallel"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}

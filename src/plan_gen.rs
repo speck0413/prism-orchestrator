@@ -730,6 +730,10 @@ fn render_epic_prompt(
         scaffold_value(source, outline, rendered_guide),
     )
     .set(
+        "scaffold_tests",
+        scaffold_value(source, outline, rendered_tests),
+    )
+    .set(
         "scaffold_registration",
         scaffold_value(source, outline, |o, _| {
             o.conventions.registration_points.join(", ")
@@ -1298,6 +1302,109 @@ fn scaffold_value(
         .unwrap_or_default()
 }
 
+/// The tests the scaffold ships, one line per file, as the area prompt lists them.
+fn rendered_tests(outline: &Outline, scaffold: &crate::scaffold::Scaffold) -> String {
+    let Some(tests) = scaffold_tests_of(outline, scaffold) else {
+        return String::new();
+    };
+    let mut files: Vec<String> = Vec::new();
+    for t in &tests {
+        if !files.contains(&t.file) {
+            files.push(t.file.clone());
+        }
+    }
+    files
+        .iter()
+        .map(|f| {
+            let names: Vec<&str> = tests
+                .iter()
+                .filter(|t| &t.file == f)
+                .map(|t| t.name.as_str())
+                .collect();
+            format!("  - `{f}`: {}", names.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn scaffold_tests_of(
+    outline: &Outline,
+    scaffold: &crate::scaffold::Scaffold,
+) -> Option<Vec<crate::scaffold::ScaffoldTest>> {
+    let choice = outline.scaffold_choice.as_ref()?;
+    let params = crate::scaffold::resolve_choice(scaffold, choice).ok()?;
+    crate::scaffold::scaffold_tests(scaffold, &params).ok()
+}
+
+/// A slice whose text asks for behaviour a scaffold test asserts as an error (an unknown or
+/// invalid command, argument or flag) must own that test file, so changing it is in scope.
+fn lint_scaffold_tests(
+    root: &Path,
+    outline: &Outline,
+    epic: &OutlineEpic,
+    slices: &[SliceSpec],
+) -> Vec<LintFinding> {
+    let Some(choice) = &outline.scaffold_choice else {
+        return Vec::new();
+    };
+    let Ok(scaffold) = crate::scaffold::load(root, &choice.id) else {
+        return Vec::new();
+    };
+    let Some(tests) = scaffold_tests_of(outline, &scaffold) else {
+        return Vec::new();
+    };
+    const TRIGGERS: [&str; 4] = ["unknown", "invalid", "unsupported", "unrecognized"];
+    const COMMANDISH: [&str; 6] = [
+        "command",
+        "argument",
+        "subcommand",
+        "flag",
+        "option",
+        "verb",
+    ];
+    let mut out = Vec::new();
+    for slice in slices {
+        let text = format!(
+            "{} {} {}",
+            slice.title,
+            slice.description,
+            slice.acceptance_criteria.join(" ")
+        )
+        .to_lowercase();
+        for test in &tests {
+            let name = test.name.to_lowercase();
+            let Some(trigger) = TRIGGERS.iter().find(|t| name.contains(**t)) else {
+                continue;
+            };
+            let needs_command = COMMANDISH.iter().any(|w| name.contains(w));
+            if !text.contains(trigger)
+                || (needs_command && !COMMANDISH.iter().any(|w| text.contains(w)))
+            {
+                continue;
+            }
+            let owned = slice.owned_paths.iter().any(|p| {
+                let p = p.trim().trim_end_matches('/');
+                test.file == p || test.file.starts_with(&format!("{p}/"))
+            });
+            if !owned {
+                out.push(LintFinding::new(
+                    "scaffold_test_conflict",
+                    format!("{}/{}", epic.id, slice.key),
+                    lint_text(
+                        "scaffold_test_conflict",
+                        &[
+                            ("test", test.name.clone()),
+                            ("file", test.file.clone()),
+                            ("word", (*trigger).to_string()),
+                        ],
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// The scaffold's guide with the plan's parameters filled in.
 fn rendered_guide(outline: &Outline, scaffold: &crate::scaffold::Scaffold) -> String {
     let Some(choice) = &outline.scaffold_choice else {
@@ -1851,7 +1958,12 @@ fn slice_waves(slices: &[SliceSpec]) -> Option<Vec<Vec<usize>>> {
     Some(waves)
 }
 
-fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec<LintFinding> {
+fn lint_epic(
+    root: &Path,
+    outline: &Outline,
+    epic: &OutlineEpic,
+    slices: &[SliceSpec],
+) -> Vec<LintFinding> {
     let mut out = Vec::new();
     if slices.is_empty() {
         out.push(LintFinding::new(
@@ -2124,6 +2236,7 @@ fn lint_epic(outline: &Outline, epic: &OutlineEpic, slices: &[SliceSpec]) -> Vec
             ),
         ));
     }
+    out.extend(lint_scaffold_tests(root, outline, epic, slices));
     out
 }
 
@@ -3238,7 +3351,7 @@ where
                         .call_parsed(&label, &prompt, parse_epic_slices)
                         .map(|mut slices| {
                             let (soft, findings): (Vec<LintFinding>, Vec<LintFinding>) =
-                                lint_epic(&outline, epic, &slices)
+                                lint_epic(&source.root, &outline, epic, &slices)
                                     .into_iter()
                                     .partition(|f| f.code == "not_vertical");
                             // Preferences are reported but never cause a repair round.
@@ -3269,7 +3382,7 @@ where
                                 }
                                 // Structural leftovers are fixed deterministically below; they
                                 // are still reported.
-                                remaining = lint_epic(&outline, epic, &slices)
+                                remaining = lint_epic(&source.root, &outline, epic, &slices)
                                     .into_iter()
                                     .filter(|f| {
                                         matches!(
@@ -3280,6 +3393,7 @@ where
                                                 | "unknown_dependency"
                                                 | "dependency_cycle"
                                                 | "no_slices"
+                                                | "scaffold_test_conflict"
                                         )
                                     })
                                     .collect();
@@ -3584,6 +3698,47 @@ fn without_section(spec: &str, heading: &str) -> String {
     out.join("\n")
 }
 
+/// The rendered specification section "Decisions and edge cases" (`plan/spec-decisions.md`).
+fn render_decisions_section(root: &Path, record: &crate::decisions::SpecRecord) -> String {
+    crate::prompts::render(
+        root,
+        "plan/spec-decisions",
+        &PromptData::new().rows(
+            "decisions",
+            record
+                .decisions
+                .iter()
+                .map(|d| {
+                    crate::prompts::row([
+                        ("question", d.question.clone()),
+                        ("choice", d.choice.clone()),
+                        ("user_decided", d.user_decided.to_string()),
+                        ("decided_by", d.decided_by.clone()),
+                    ])
+                })
+                .collect(),
+        ),
+    )
+    .trim_end()
+    .to_string()
+}
+
+/// `spec` with only its section "Decisions and edge cases" replaced by the record's decisions.
+pub(crate) fn spec_with_decision_section(
+    root: &Path,
+    spec: &str,
+    record: &crate::decisions::SpecRecord,
+) -> String {
+    let mut text = without_section(spec, "Decisions and edge cases")
+        .trim_end()
+        .to_string();
+    if !record.decisions.is_empty() {
+        text.push_str(&render_decisions_section(root, record));
+    }
+    text.push('\n');
+    text
+}
+
 /// Put the specification sections "How we'll know it works" and "Decisions and edge cases" (from
 /// `plan/spec-checks.md` and `plan/spec-decisions.md`) into `spec`, replacing earlier ones.
 fn spec_with_decisions(root: &Path, spec: &str, record: &crate::decisions::SpecRecord) -> String {
@@ -3629,27 +3784,7 @@ fn spec_with_decisions(root: &Path, spec: &str, record: &crate::decisions::SpecR
         );
     }
     if !record.decisions.is_empty() {
-        text.push_str(
-            crate::prompts::render(
-                root,
-                "plan/spec-decisions",
-                &PromptData::new().rows(
-                    "decisions",
-                    record
-                        .decisions
-                        .iter()
-                        .map(|d| {
-                            crate::prompts::row([
-                                ("question", d.question.clone()),
-                                ("choice", d.choice.clone()),
-                                ("user_decided", d.user_decided.to_string()),
-                            ])
-                        })
-                        .collect(),
-                ),
-            )
-            .trim_end(),
-        );
+        text.push_str(&render_decisions_section(root, record));
     }
     text.push('\n');
     text
@@ -4513,6 +4648,54 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_slice_that_changes_scaffold_tested_error_behaviour_must_own_that_test_file() {
+        let root = std::env::temp_dir().join("prism-lint-scaffold-tests");
+        let outline = Outline {
+            scaffold_choice: Some(ScaffoldChoice {
+                id: "rust-cli".into(),
+                parameters: [(
+                    "project_name".to_string(),
+                    serde_json::json!("Line Counter"),
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let epic = OutlineEpic {
+            id: "e1".into(),
+            title: "E".into(),
+            scope: String::new(),
+            milestone_id: "m1".into(),
+            depends_on: vec![],
+        };
+        let slice = |key: &str, owned: &str| SliceSpec {
+            key: key.into(),
+            title: "Count lines".into(),
+            description: "An unknown first argument routes to count".into(),
+            acceptance_criteria: vec!["an unknown first argument counts lines".into()],
+            owned_paths: vec![owned.into()],
+            ..Default::default()
+        };
+        let slices = vec![
+            slice("bad", "src/commands/count.rs"),
+            slice("ok", "tests/cli.rs"),
+        ];
+        let findings = lint_scaffold_tests(&root, &outline, &epic, &slices);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].code, "scaffold_test_conflict");
+        assert_eq!(findings[0].subject, "e1/bad");
+        assert!(findings[0].message.contains("tests/cli.rs"), "{findings:?}");
+        let scaffold = crate::scaffold::load(&root, "rust-cli").unwrap();
+        let listing = rendered_tests(&outline, &scaffold);
+        assert!(
+            listing.contains("unknown_command_exits_with_usage_error"),
+            "{listing}"
+        );
+    }
+
+    #[test]
     fn single_layer_slices_are_errors_and_missing_output_layers_are_only_a_preference() {
         let outline = Outline {
             architectural_layers: vec!["Data".into(), "Core".into(), "UI".into()],
@@ -4542,7 +4725,7 @@ mod tests {
             slice("full", "vertical", &["Core", "UI"]),
             slice("skel", "skeleton", &["Core"]),
         ];
-        let findings = lint_epic(&outline, &epic, &slices);
+        let findings = lint_epic(Path::new("/nonexistent"), &outline, &epic, &slices);
         let codes = |code: &str| -> Vec<&str> {
             findings
                 .iter()

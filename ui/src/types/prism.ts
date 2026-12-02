@@ -181,6 +181,7 @@ export interface RunnerConfig {
   heavy_commands?: string[];
   dedupe_gate_commands?: boolean;
   quiet_wait_secs?: number;
+  auto_decide?: "recommended" | "ask";
 }
 
 export interface PlanningConfig {

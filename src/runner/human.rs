@@ -29,6 +29,9 @@ pub struct HumanHint {
     /// 1-based index into `options`.
     #[serde(default)]
     pub recommended: usize,
+    /// True when the planner named the recommended option itself (not defaulted to the first).
+    #[serde(default)]
+    pub explicit: bool,
     #[serde(default)]
     pub tried: Vec<String>,
     /// The refused command of a `permission_denied` escalation.
@@ -445,6 +448,8 @@ pub(super) fn raise_pending(
     dag_path: &Path,
     state_lock: &Mutex<(RunState, TicketDag)>,
     planner_enabled: bool,
+    auto_decide: crate::config::AutoDecide,
+    spec_path: &str,
 ) -> Result<(), RunnerError> {
     let mut guard = lock_state(state_lock);
     let (ref mut rs, ref mut dag) = *guard;
@@ -666,6 +671,34 @@ pub(super) fn raise_pending(
                 changed = true;
             }
             crate::screening::KIND_DECISION => {
+                // A decision with a recommended option is applied by PRISM itself.
+                // At most once per ticket: a ticket that asks again was not helped by the choice.
+                if auto_decide == crate::config::AutoDecide::Recommended
+                    && !rs.auto_decisions.iter().any(|d| d.ticket_id == id)
+                {
+                    let (mut options, mut recommended) = parse_options(&reason);
+                    let mut explicit = options
+                        .iter()
+                        .any(|o| o.label.to_lowercase().contains("recommended"));
+                    if let Some(h) = hint.as_ref().filter(|h| !h.options.is_empty()) {
+                        options = h.options.clone();
+                        recommended = h.recommended;
+                        explicit = h.explicit;
+                    }
+                    if explicit && (1..=options.len()).contains(&recommended) {
+                        super::decide::apply_recommended(
+                            workspace_root,
+                            spec_path,
+                            rs,
+                            dag,
+                            &id,
+                            &reason,
+                            (&options, recommended),
+                        )?;
+                        changed = true;
+                        continue;
+                    }
+                }
                 if !rs.needs_human.contains_key(&id) {
                     mark_needs_human(
                         workspace_root,

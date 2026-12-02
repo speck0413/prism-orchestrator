@@ -468,7 +468,7 @@ fn decision_run(tag: &str, plan: Option<serde_json::Value>, runner: &str) -> Run
     let repo = init_workspace(
         tag,
         &Cfg {
-            runner: &format!("max_human_wait_secs = 0\n{runner}"),
+            runner: &format!("max_human_wait_secs = 0\nauto_decide = \"ask\"\n{runner}"),
             ..Cfg::default()
         },
         "implement",
@@ -597,7 +597,7 @@ fn a_decision_after_an_earlier_planner_intervention_still_gets_its_pass_and_a_ca
     let repo = init_workspace(
         "hr-decision-after-scope",
         &Cfg {
-            runner: "max_human_wait_secs = 0\nmax_replans_per_subject = 3",
+            runner: "max_human_wait_secs = 0\nauto_decide = \"ask\"\nmax_replans_per_subject = 3",
             ..Cfg::default()
         },
         "implement",
@@ -1017,4 +1017,194 @@ fn a_live_run_takes_the_answer_to_a_decision_the_planner_handed_to_a_person() {
             kind: Some("decision".into()),
         },
     );
+}
+
+// ---- decisions with a recommended option are applied by PRISM ----------------------------------
+
+/// Ticket A asks for a decision once (planner off or a planner that hands it over); B carries on.
+fn auto_run(tag: &str, plan: Option<serde_json::Value>, runner: &str, text: &'static str) -> Run {
+    let repo = init_workspace(
+        tag,
+        &Cfg {
+            runner: &format!("max_human_wait_secs = 0\n{runner}"),
+            ..Cfg::default()
+        },
+        "implement",
+        &[("A", &[]), ("B", &[])],
+        Some("m1"),
+    );
+    fs::create_dir_all(repo.join("docs")).unwrap();
+    fs::write(
+        repo.join("docs/PRD.md"),
+        "# Spec\n\nA PDF tool.\n\n## Decisions and edge cases\n- Question: old\n  - Choice: x\n  - user_decided: true\n\n## Other\nkept\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-q", "-m", "spec"]);
+    let asked = Arc::new(AtomicBool::new(false));
+    let passes = Arc::new(AtomicUsize::new(0));
+    let passes_c = Arc::clone(&passes);
+    let mut harness = FakeHarness::new(
+        "opencode",
+        Box::new(move |inv, _| {
+            if env_val(inv, "PRISM_STATE_ID") == "planner" {
+                passes_c.fetch_add(1, Ordering::SeqCst);
+                return advance("planned");
+            }
+            if env_val(inv, "PRISM_TICKET_ID") == "A" && !asked.swap(true, Ordering::SeqCst) {
+                return Ok(AgentSignal::Blocked {
+                    reason: text.into(),
+                    notes: None,
+                    kind: Some("decision".into()),
+                });
+            }
+            advance("ok")
+        }),
+    );
+    if let Some(plan) = plan {
+        harness = harness.with_stdout_prefix(Box::new(move |inv| {
+            if env_val(inv, "PRISM_STATE_ID") == "planner" {
+                fenced(plan.clone())
+            } else {
+                String::new()
+            }
+        }));
+    }
+    let done = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    Run {
+        done,
+        repo,
+        planner_passes: passes.load(Ordering::SeqCst),
+        planner_prompts: Vec::new(),
+    }
+}
+
+const WITH_RECOMMENDATION: &str = "Which PDF library renders pages?\n1. lopdf (pure Rust, no rendering)\n2. pdfium-render (recommended, needs the pdfium binary)\n3. mupdf (AGPL)";
+const WITHOUT_RECOMMENDATION: &str =
+    "Which PDF library renders pages?\n1. lopdf (pure Rust)\n2. pdfium-render\n3. mupdf (AGPL)";
+
+fn planner_hands_over(recommended: Option<usize>) -> serde_json::Value {
+    let mut action = serde_json::json!({"action": "escalate_human",
+        "reason": "Which PDF library renders pages?",
+        "options": [{"label": "lopdf", "detail": "pure Rust"}, {"label": "pdfium-render", "detail": "needs the binary"}]});
+    if let Some(n) = recommended {
+        action["recommended"] = n.into();
+    }
+    serde_json::json!({"rationale": "a choice", "actions": [action]})
+}
+
+fn human_cards(repo: &Path) -> usize {
+    cards(repo).len()
+}
+
+#[test]
+fn a_recommended_decision_is_applied_recorded_announced_and_the_ticket_resumes() {
+    let run = auto_run(
+        "hr-auto-agent",
+        None,
+        "max_replans_per_subject = 0",
+        WITH_RECOMMENDATION,
+    );
+    assert_eq!(human_cards(&run.repo), 0, "{:#?}", cards(&run.repo));
+    assert_eq!(run.done.tickets["A"].status, TicketStatus::Verified);
+    assert!(run.done.human_requests.is_empty());
+    let notice = read_board(&run.repo)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.meta_str("outcome") == Some("decision_auto"))
+        .expect("a notice in Agent Chat");
+    for needle in [
+        "Decided automatically:",
+        "pdfium-render",
+        "prism decision override D1 <option|text>",
+    ] {
+        assert!(notice.body.contains(needle), "{}", notice.body);
+    }
+    let spec = fs::read_to_string(run.repo.join("docs/PRD.md")).unwrap();
+    assert!(spec.contains("decided_by: prism (recommended)"), "{spec}");
+    assert!(spec.contains("Choice: pdfium-render"), "{spec}");
+    assert!(spec.contains("## Other\nkept"), "{spec}");
+    let record = fs::read_to_string(run.repo.join(".prism/spec-record.json")).unwrap();
+    assert!(record.contains("prism (recommended)"), "{record}");
+    let _ = fs::remove_dir_all(&run.repo);
+}
+
+#[test]
+fn a_planner_recommendation_is_applied_too_but_a_missing_one_goes_to_a_person() {
+    let run = auto_run(
+        "hr-auto-planner",
+        Some(planner_hands_over(Some(2))),
+        "max_replans_per_subject = 3",
+        WITHOUT_RECOMMENDATION,
+    );
+    assert_eq!(run.planner_passes, 1);
+    assert_eq!(human_cards(&run.repo), 0);
+    assert_eq!(run.done.tickets["A"].status, TicketStatus::Verified);
+    assert_eq!(
+        run.done.auto_decisions[0].choice,
+        "pdfium-render (needs the binary)"
+    );
+    let _ = fs::remove_dir_all(&run.repo);
+
+    // No `recommended` from the planner and none in the text: a person decides.
+    let run = auto_run(
+        "hr-auto-none",
+        Some(planner_hands_over(None)),
+        "max_replans_per_subject = 3",
+        WITHOUT_RECOMMENDATION,
+    );
+    assert_eq!(human_cards(&run.repo), 1);
+    assert_eq!(run.done.tickets["A"].status, TicketStatus::AwaitingHuman);
+    assert!(run.done.auto_decisions.is_empty());
+    let _ = fs::remove_dir_all(&run.repo);
+}
+
+#[test]
+fn auto_decide_ask_sends_even_a_recommended_decision_to_a_person() {
+    let run = auto_run(
+        "hr-auto-ask",
+        None,
+        "max_replans_per_subject = 0\nauto_decide = \"ask\"",
+        WITH_RECOMMENDATION,
+    );
+    assert_eq!(human_cards(&run.repo), 1);
+    assert_eq!(run.done.tickets["A"].status, TicketStatus::AwaitingHuman);
+    assert!(run.done.auto_decisions.is_empty());
+    let _ = fs::remove_dir_all(&run.repo);
+}
+
+#[test]
+fn overriding_an_automatic_decision_records_the_choice_and_adds_a_follow_up_ticket() {
+    let run = auto_run(
+        "hr-auto-override",
+        None,
+        "max_replans_per_subject = 0",
+        WITH_RECOMMENDATION,
+    );
+    assert_eq!(run.done.tickets["A"].status, TicketStatus::Verified);
+    let (applied, message) = prism_core::override_decision(&run.repo, "D1", "3").unwrap();
+    assert!(applied, "{message}");
+    assert!(message.contains("follow-up ticket"), "{message}");
+    let dag = TicketDag::load_from_file(run.repo.join(".prism/tickets-dag.json")).unwrap();
+    let follow = dag
+        .tickets
+        .iter()
+        .find(|t| t.title.starts_with("Change behaviour"))
+        .expect("a follow-up ticket");
+    assert_eq!(follow.depends_on, vec!["A".to_string()]);
+    assert!(
+        follow.description.contains("mupdf"),
+        "{}",
+        follow.description
+    );
+    let state = prism_core::load_run_state(&run.repo).unwrap().unwrap();
+    assert!(state.auto_decisions[0].overridden);
+    assert_eq!(state.auto_decisions[0].follow_up, vec![follow.id.clone()]);
+    let spec = fs::read_to_string(run.repo.join("docs/PRD.md")).unwrap();
+    assert!(spec.contains("decided_by: person (override)"), "{spec}");
+    assert!(spec.contains("Choice: mupdf (AGPL)"), "{spec}");
+    // An unknown id and the same choice again are refused.
+    assert!(prism_core::override_decision(&run.repo, "D9", "1").is_err());
+    assert!(prism_core::override_decision(&run.repo, "D1", "3").is_err());
+    let _ = fs::remove_dir_all(&run.repo);
 }

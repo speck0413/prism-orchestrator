@@ -146,3 +146,15 @@ setup_fixed_retry: {{ticket}}: `{{command}}` failed in a worktree prepared befor
 quiet_timeout_retry: {{ticket}}: `{{command}}` failed with a timeout, but it passes on the integration branch when nothing else runs: the machine was loaded. It runs once more at a quiet moment, with no failure counted; only a repeat counts.
 host_fault_retry: {{ticket}}: `{{command}}` failed with `{{marker}}`, a fault of this machine that did not show on a clean checkout. It runs once more as it is; only a repeat is acted on.
 plan_approved: Plan approved by {{who}} at {{time}}: {{slices}} slice(s), {{checks}} check(s) and {{decisions}} edge-case decision(s) in the specification, {{by_person}} of them confirmed by a person.
+decision_auto_notice: Decided automatically: {{choice}}\nQuestion ({{ticket}}): {{question}}\nThis is the recommended option and {{ticket}} continues with it. Override with `prism decision override {{id}} <option|text>` or in the app.
+decision_auto_resolution: Decision made by PRISM (the recommended option): {{choice}}. Question: {{question}} Build it that way; a person may override it later.
+decision_spec_not_written: The decision could not be written into the specification: {{err}}
+decision_override_unknown: No automatic decision `{{id}}` exists. Ids look like D1 and D2 (see the notice in Agent Chat).
+decision_override_empty: Give the option number or your own answer: `prism decision override <id> <option|text>`.
+decision_override_same: Decision {{id}} is already `{{choice}}`; nothing changed.
+decision_override_before_work: {{ticket}} has not used the earlier choice yet and gets this one.
+decision_override_follow_up: The ticket already ran with the earlier choice, so a follow-up ticket changes the behaviour: {{tickets}}.
+decision_override_notice: Decision {{id}} overridden for {{ticket}}: {{choice}}\nQuestion: {{question}}\n{{how}}
+decision_follow_up_title: Change behaviour: {{question}}
+decision_follow_up_description: Decision {{question}} was taken automatically for {{ticket}} as `{{old}}`. A person overrode it: the behaviour must now be `{{new}}`. Change the code and its tests to match; the specification already records the new choice.
+decision_follow_up_criterion: {{question}} now behaves as: {{new}} (an end-to-end test shows it).

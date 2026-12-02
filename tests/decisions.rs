@@ -326,6 +326,7 @@ fn decisions() -> PlanDecisions {
             question: "What should happen when a PDF is password-protected?".into(),
             choice: "Ask for the password".into(),
             user_decided: true,
+            ..Default::default()
         }],
     }
 }

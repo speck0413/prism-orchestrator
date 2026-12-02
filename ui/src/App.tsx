@@ -37,6 +37,7 @@ import {
   stopExecutionRun,
   getRunControlStatus,
   postBoardComment,
+  overrideDecision,
   queueTicketFeedback,
   readWorkspaceFile,
   resolveEscalation,
@@ -581,6 +582,12 @@ export const App: React.FC = () => {
     [snapshot?.workspace_root, afterControl],
   );
 
+  const handleOverrideDecision = useCallback(
+    async (decisionId: string, choice: string) =>
+      afterControl(await overrideDecision(decisionId, choice, snapshot?.workspace_root)),
+    [snapshot?.workspace_root, afterControl],
+  );
+
   const handleDispatchPlanningChat = useCallback(
     async (
       prompt: string,
@@ -1023,6 +1030,7 @@ export const App: React.FC = () => {
                       milestones={snapshot.dag.milestones ?? []}
                       runActive={runActive}
                       onPostComment={handlePostBoardComment}
+                      onOverrideDecision={handleOverrideDecision}
                       onSelectTicket={(id) => setSelectedTicketId(id)}
                     />
                   )}
