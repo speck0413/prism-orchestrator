@@ -15,6 +15,8 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript((seed) => {
     (window as unknown as Record<string, unknown>).__PRISM_PREVIEW_SEED_FILES = seed;
     (window as unknown as Record<string, unknown>).__PRISM_FILE_POLL_MS = 200;
+    // Live preview is the default; this spec is about Source mode.
+    window.localStorage.setItem('prism.documentMode.v1', 'source');
   }, SEED);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/?preview=phase4');
@@ -233,10 +235,8 @@ test('in the editor Ctrl+B does not hide the Project panel and Esc does not clos
 test('header, switch and status bar', async ({ page }) => {
   const editor = await openDoc(page, 'docs/find.md');
   await expect(editor.getByTestId('doc-mode-source')).toHaveAttribute('aria-pressed', 'true');
-  await expect(editor.getByTestId('doc-mode-live')).toBeDisabled();
-  await expect(editor.getByTestId('doc-mode-read')).toBeDisabled();
-  await editor.getByTestId('doc-mode-live').locator('xpath=..').hover();
-  await expect(page.getByRole('tooltip')).toHaveText('Coming next');
+  await expect(editor.getByTestId('doc-mode-live')).toBeEnabled();
+  await expect(editor.getByTestId('doc-mode-read')).toBeEnabled();
   await expect(page.getByTestId('status-doc-mode')).toHaveText('Source');
   await expect(page.getByTestId('status-doc-words')).toHaveText('6 words');
   await expect(page.getByTestId('status-doc-line')).toHaveText('Line 1');

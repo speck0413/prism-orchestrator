@@ -1293,6 +1293,50 @@ def run_uat_u09() -> dict[str, Any]:
                 " return document.activeElement === c;"
             )
             assert focused, "The editor text could not be focused"
+
+            # Live preview: off the caret the heading shows without its mark; with the caret on it the mark is there.
+            app.click_testid("doc-mode-live")
+            first_line = (
+                "const l = document.querySelector('[data-testid=\"doc-editor\"] .cm-line');"
+                " return l ? l.textContent : null;"
+            )
+
+            def wait_first_line(want_mark: bool) -> str:
+                got = ""
+                end = time.time() + 10.0
+                while time.time() < end:
+                    got = app.execute_sync(first_line) or ""
+                    if got.startswith("#") == want_mark:
+                        break
+                    time.sleep(0.2)
+                return got
+
+            focused = app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content');"
+                " c.focus(); document.getSelection().selectAllChildren(c); document.getSelection().collapseToEnd();"
+                " return document.activeElement === c;"
+            )
+            assert focused, "The editor text could not be focused"
+            got = wait_first_line(False)
+            assert got == "Folio", f"The heading off the caret should show without its mark: {got!r}"
+            size = app.execute_sync(
+                "return getComputedStyle(document.querySelector('[data-testid=\"doc-editor\"] .cm-line')).fontSize;"
+            )
+            assert size == "24px", size
+            app.execute_sync(
+                "const l = document.querySelector('[data-testid=\"doc-editor\"] .cm-line');"
+                " const t = document.createTreeWalker(l, NodeFilter.SHOW_TEXT).nextNode();"
+                " document.getSelection().collapse(t, 2); return true;"
+            )
+            got = wait_first_line(True)
+            assert got.startswith("# Folio"), f"The mark should show with the caret on the heading: {got!r}"
+            assert spec_file.read_bytes() == before_bytes, "Live preview changed the file"
+            focused = app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content');"
+                " c.focus(); document.getSelection().selectAllChildren(c); document.getSelection().collapseToEnd();"
+                " return document.activeElement === c;"
+            )
+            assert focused, "The editor text could not be focused"
             typed = app.execute_sync("return document.execCommand('insertText', false, ' Typed in the real app.');")
             assert typed, "The webview refused the typed text"
             deadline = time.time() + 10.0

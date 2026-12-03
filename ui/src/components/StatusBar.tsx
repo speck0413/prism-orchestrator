@@ -1,5 +1,10 @@
 import React from 'react';
-import { Box, Typography } from '@mui/material';
+import { Box, ListItemIcon, ListItemText, Menu, MenuItem, Typography } from '@mui/material';
+import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
+import NotesOutlinedIcon from '@mui/icons-material/NotesOutlined';
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
+import { DOC_MODE_EVENT } from '../editor/events';
+import { MODE_HINT, MODE_LABEL, type DocMode } from '../editor/extensions/modes';
 import TerminalOutlinedIcon from '@mui/icons-material/TerminalOutlined';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { LaunchMode, ThemeMode } from '../types/prism';
@@ -27,7 +32,7 @@ interface StatusBarProps {
   needsCount?: number;
   onOpenNeeds?: () => void;
   /** The document editor that is showing: its mode, word count and the caret's line. */
-  doc?: { mode: string; words: number; line: number } | null;
+  doc?: { mode: DocMode; words: number; line: number | null } | null;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -50,6 +55,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   onOpenNeeds,
   doc = null,
 }) => {
+  const [modeAnchor, setModeAnchor] = React.useState<HTMLElement | null>(null);
   const [clock, setClock] = React.useState(() => Date.now());
   React.useEffect(() => {
     if (!planning) return;
@@ -104,10 +110,38 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           </Box>
         )}
         {doc && (
-          <Typography data-testid="status-doc" sx={{ fontSize: '12px', color: 'inherit', display: 'inline-flex', gap: 2.5 }}>
-            <span data-testid="status-doc-mode">{doc.mode}</span>
+          <Typography component="div" data-testid="status-doc" sx={{ fontSize: '12px', color: 'inherit', display: 'inline-flex', alignItems: 'center', gap: 2.5 }}>
+            <Box
+              component="button"
+              type="button"
+              data-testid="status-doc-mode"
+              title="Change how this file is shown"
+              aria-haspopup="menu"
+              onClick={(e: React.MouseEvent<HTMLElement>) => setModeAnchor(e.currentTarget)}
+              sx={{ height: 20, px: 1, border: 'none', borderRadius: '2px', bgcolor: 'transparent', color: 'inherit', fontFamily: 'inherit', fontSize: '12px', cursor: 'pointer', '&:hover': { bgcolor: 'rgba(255,255,255,0.16)' } }}
+            >
+              {MODE_LABEL[doc.mode]}
+            </Box>
+            <Menu anchorEl={modeAnchor} open={Boolean(modeAnchor)} onClose={() => setModeAnchor(null)}>
+              {(['source', 'live', 'read'] as const).map((m) => (
+                <MenuItem
+                  key={m}
+                  data-testid={`status-doc-mode-${m}`}
+                  selected={doc.mode === m}
+                  onClick={() => {
+                    setModeAnchor(null);
+                    window.dispatchEvent(new CustomEvent(DOC_MODE_EVENT, { detail: m }));
+                  }}
+                >
+                  <ListItemIcon>
+                    {m === 'source' ? <CodeOutlinedIcon fontSize="small" /> : m === 'live' ? <NotesOutlinedIcon fontSize="small" /> : <VisibilityOutlinedIcon fontSize="small" />}
+                  </ListItemIcon>
+                  <ListItemText primary={MODE_LABEL[m]} secondary={MODE_HINT[m]} />
+                </MenuItem>
+              ))}
+            </Menu>
             <span data-testid="status-doc-words">{doc.words} {doc.words === 1 ? 'word' : 'words'}</span>
-            <span data-testid="status-doc-line">Line {doc.line}</span>
+            {doc.line !== null && <span data-testid="status-doc-line">Line {doc.line}</span>}
           </Typography>
         )}
         {planning && (

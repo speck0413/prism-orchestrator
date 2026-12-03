@@ -1,15 +1,15 @@
-// The document editor for .md files, Source mode (design spec I1, batch M3): CodeMirror 6, one editor per open
-// file. The editor holds the buffer; the file on disk is only touched by Save, which writes exactly the buffer.
+// The document editor for .md files (design spec I1, batches M3 and M4): CodeMirror 6, one editor per open file,
+// shown as Source, Live preview or Reading. The editor holds the buffer; the file on disk is only touched by Save, which writes exactly the buffer.
 // This module is loaded on demand (React.lazy in App), so CodeMirror is its own chunk.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Box, Tooltip, Typography } from '@mui/material';
+import { Box, Typography } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
 import { useTheme } from '@mui/material/styles';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
 import NotesOutlinedIcon from '@mui/icons-material/NotesOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, type Extension } from '@codemirror/state';
 import {
   EditorView,
   drawSelection,
@@ -22,19 +22,26 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { findNext, findPrevious, search, searchKeymap } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import type { WorkspaceFileContent } from '../types/prism';
+import { MarkdownView } from '../markdown/MarkdownView';
+import { OpenFileContext } from '../markdown/openFileContext';
+import { dirOf } from '../markdown/urlPolicy';
 import { findLanguage } from '../markdown/highlight';
 import { countWords, parseDocText } from './bytes';
 import { DiskNotice } from './DiskNotice';
-import { FILE_SAVE_EVENT } from './events';
+import { DOC_MODE_EVENT, FILE_SAVE_EVENT } from './events';
+import { livePreview } from './extensions/livePreview';
+import { linkOpener } from './extensions/links';
+import { initialMode, MODE_HINT, MODE_LABEL, rememberMode, toggleRead, type DocMode } from './extensions/modes';
 import { registerFileEditor } from './fileEditors';
 import { EDITOR_ATTR } from './scope';
 import { createFindPanel, openReplace } from './findPanel';
 import { editorHighlighting, editorTheme } from './theme';
 
 export interface DocStatus {
-  mode: 'Source';
+  mode: DocMode;
   words: number;
-  line: number;
+  /** The caret's line; null in Reading, which has no caret. */
+  line: number | null;
 }
 
 interface MarkdownFileEditorProps {
@@ -56,6 +63,20 @@ function pollMs(): number {
 }
 
 const themeCompartment = new Compartment();
+const modeCompartment = new Compartment();
+
+/** What each mode adds to the one editor: line numbers for Source; the decorations for Live preview and Reading. */
+function modeExtensions(mode: DocMode): Extension {
+  if (mode === 'source') return [lineNumbers(), highlightActiveLineGutter(), highlightActiveLine()];
+  if (mode === 'live') return [livePreview(), highlightActiveLine()];
+  return [livePreview(), EditorState.readOnly.of(true)];
+}
+
+const MODE_ORDER = [
+  ['source', CodeOutlinedIcon, 'doc-mode-source'],
+  ['live', NotesOutlinedIcon, 'doc-mode-live'],
+  ['read', VisibilityOutlinedIcon, 'doc-mode-read'],
+] as const;
 
 const segment = (on: boolean, disabled: boolean) => (t: Theme) => ({
   display: 'inline-flex',
@@ -81,6 +102,16 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
   onDirtyChange,
   onStatus,
 }) => {
+  const openProjectFile = React.useContext(OpenFileContext);
+  const openFileRef = useRef(openProjectFile);
+  openFileRef.current = openProjectFile;
+  const [mode, setModeState] = useState<DocMode>(() => initialMode(file.relative_path));
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const lastEditing = useRef<DocMode>(mode === 'read' ? 'live' : mode);
+  const [readText, setReadText] = useState('');
+  const readRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef(0);
   const theme = useTheme();
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -115,9 +146,9 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
     const view = viewRef.current;
     if (!view || !activeRef.current) return;
     propsRef.current.onStatus({
-      mode: 'Source',
+      mode: modeRef.current,
       words: countWords(view.state.doc.toString()),
-      line: view.state.doc.lineAt(view.state.selection.main.head).number,
+      line: modeRef.current === 'read' ? null : view.state.doc.lineAt(view.state.selection.main.head).number,
     });
   }, []);
 
@@ -134,14 +165,22 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
       doc: parsed.text,
       extensions: [
         EditorState.lineSeparator.of(parsed.eol),
-        lineNumbers(),
-        highlightActiveLine(),
-        highlightActiveLineGutter(),
+        modeCompartment.of(modeExtensions(modeRef.current)),
+        linkOpener({ path: () => path, openFile: () => openFileRef.current }),
         drawSelection(),
         history(),
         EditorView.lineWrapping,
         markdown({ base: markdownLanguage, codeLanguages: (info) => findLanguage(info) }),
         editorHighlighting(),
+        // Ctrl+E flips Reading and the last editing mode; Ctrl+Shift+E flips Live preview and Source.
+        EditorView.domEventHandlers({
+          keydown(e) {
+            if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 'e') return false;
+            e.preventDefault();
+            switchRef.current(e.shiftKey ? 'swap' : 'toggle');
+            return true;
+          },
+        }),
         search({ top: true, createPanel: createFindPanel }),
         keymap.of([
           {
@@ -188,6 +227,7 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
       if (!view) return;
       baselineRef.current = content;
       view.setState(makeState(content));
+      if (modeRef.current === 'read') setReadText(view.state.doc.toString());
       setConflict(null);
       setDirty(false);
       schedulePublish();
@@ -237,6 +277,35 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
   }, [path, serialize, refreshDirty]);
   const saveRef = useRef(save);
   saveRef.current = save;
+
+  /** Show the file in another mode. It is a reconfiguration of the same editor, so the caret, the undo history and
+   *  the scroll position survive (the editor is only hidden in Reading). */
+  const changeMode = useCallback(
+    (next: DocMode) => {
+      const view = viewRef.current;
+      if (!view || next === modeRef.current) return;
+      if (modeRef.current !== 'read') scrollRef.current = view.scrollDOM.scrollTop;
+      if (next !== 'read') lastEditing.current = next;
+      rememberMode(path, next);
+      modeRef.current = next;
+      setModeState(next);
+      if (next === 'read') setReadText(view.state.doc.toString());
+      view.dispatch({ effects: modeCompartment.reconfigure(modeExtensions(next)) });
+      schedulePublish();
+    },
+    [path, schedulePublish],
+  );
+  /** Ctrl+E ('toggle') flips Reading and the last editing mode; Ctrl+Shift+E ('swap') flips Live preview and Source. */
+  const switchMode = useCallback(
+    (how: 'toggle' | 'swap') => {
+      const cur = modeRef.current;
+      if (how === 'toggle') changeMode(toggleRead(cur, lastEditing.current));
+      else changeMode(cur === 'live' ? 'source' : 'live');
+    },
+    [changeMode],
+  );
+  const switchRef = useRef(switchMode);
+  switchRef.current = switchMode;
 
   // Create the editor once for this file.
   useLayoutEffect(() => {
@@ -288,10 +357,35 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
     if (!active) return undefined;
     const view = viewRef.current;
     view?.requestMeasure();
-    view?.focus();
+    if (modeRef.current === 'read') readRef.current?.focus();
+    else view?.focus();
     publishStatus();
     return () => propsRef.current.onStatus(null);
   }, [active, publishStatus]);
+
+  // After a mode change: put the caret back (or focus the reading view), restore the scroll, refresh the status bar.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    if (mode === 'read') {
+      readRef.current?.focus();
+    } else {
+      view.requestMeasure();
+      view.scrollDOM.scrollTop = scrollRef.current;
+      if (activeRef.current) view.focus();
+    }
+    publishStatus();
+  }, [mode, publishStatus]);
+
+  // The status bar's mode menu.
+  useEffect(() => {
+    const onMode = (e: Event) => {
+      const next = (e as CustomEvent<DocMode>).detail;
+      if (activeRef.current && (next === 'source' || next === 'live' || next === 'read')) changeMode(next);
+    };
+    window.addEventListener(DOC_MODE_EVENT, onMode);
+    return () => window.removeEventListener(DOC_MODE_EVENT, onMode);
+  }, [changeMode]);
 
   // File › Save in the ribbon.
   useEffect(() => {
@@ -324,9 +418,15 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
     <Box
       data-testid="doc-editor"
       data-path={path}
-      data-mode="source"
+      data-mode={mode}
       {...{ [EDITOR_ATTR]: 'true' }}
       onKeyDown={(e: React.KeyboardEvent) => {
+        // Ctrl+E and Ctrl+Shift+E also work from the header and the reading view; inside the text the keymap did it.
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'e' && !e.defaultPrevented) {
+          e.preventDefault();
+          switchRef.current(e.shiftKey ? 'swap' : 'toggle');
+          return;
+        }
         // Ctrl+S anywhere in the editor's own area (header, notice) saves; inside the text the keymap already did.
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !e.defaultPrevented) {
           e.preventDefault();
@@ -404,47 +504,21 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
             overflow: 'hidden',
           })}
         >
-          <Box
-            component="button"
-            type="button"
-            data-testid="doc-mode-source"
-            aria-pressed="true"
-            title="Every character as typed"
-            sx={segment(true, false)}
-          >
-            <CodeOutlinedIcon sx={{ fontSize: 14 }} />
-            Source
-          </Box>
-          <Tooltip title="Coming next">
-            <span style={{ display: 'inline-flex' }}>
-              <Box
-                component="button"
-                type="button"
-                disabled
-                data-testid="doc-mode-live"
-                aria-pressed="false"
-                sx={segment(false, true)}
-              >
-                <NotesOutlinedIcon sx={{ fontSize: 14 }} />
-                Live preview
-              </Box>
-            </span>
-          </Tooltip>
-          <Tooltip title="Coming next">
-            <span style={{ display: 'inline-flex' }}>
-              <Box
-                component="button"
-                type="button"
-                disabled
-                data-testid="doc-mode-read"
-                aria-pressed="false"
-                sx={segment(false, true)}
-              >
-                <VisibilityOutlinedIcon sx={{ fontSize: 14 }} />
-                Reading
-              </Box>
-            </span>
-          </Tooltip>
+          {MODE_ORDER.map(([m, Icon, testId]) => (
+            <Box
+              key={m}
+              component="button"
+              type="button"
+              data-testid={testId}
+              aria-pressed={mode === m}
+              title={MODE_HINT[m]}
+              onClick={() => changeMode(m)}
+              sx={segment(mode === m, false)}
+            >
+              <Icon sx={{ fontSize: 14 }} />
+              {MODE_LABEL[m]}
+            </Box>
+          ))}
         </Box>
       </Box>
       {conflict !== null && (
@@ -465,8 +539,27 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
       <Box
         ref={hostRef}
         data-testid="doc-editor-surface"
-        sx={{ flex: 1, minHeight: 0, position: 'relative', '& .cm-editor': { height: '100%' } }}
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          position: 'relative',
+          display: mode === 'read' ? 'none' : 'block',
+          '& .cm-editor': { height: '100%' },
+        }}
       />
+      {mode === 'read' && (
+        <Box
+          ref={readRef}
+          tabIndex={0}
+          data-testid="doc-reading"
+          aria-label={`Reading ${path}`}
+          sx={{ flex: 1, minHeight: 0, overflow: 'auto', outline: 'none', px: 4, py: 4 }}
+        >
+          <Box sx={{ maxWidth: 760, mx: 'auto' }}>
+            <MarkdownView source={readText} variant="document" baseDir={dirOf(path)} testId="doc-reading-text" />
+          </Box>
+        </Box>
+      )}
     </Box>
   );
 };

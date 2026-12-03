@@ -9,7 +9,7 @@ function claimedByEditor(e: KeyboardEvent): boolean {
   if (e.key === 'Escape') return true;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
-  return mod && !e.altKey && (key === 'b' || key === 'k');
+  return mod && !e.altKey && (key === 'b' || key === 'k' || key === 'e');
 }
 
 /** True when a shell-level shortcut handler must leave this event alone. */

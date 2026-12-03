@@ -5,3 +5,6 @@ export const FILE_SAVE_EVENT = 'prism:file-save';
 export function isDocumentFile(file: { relative_path: string; language: string }): boolean {
   return file.language === 'markdown' || /\.(md|markdown)$/i.test(file.relative_path);
 }
+
+/** The status bar's mode menu asks the open editor to change mode: `detail` is the new `DocMode`. */
+export const DOC_MODE_EVENT = 'prism:doc-mode';
