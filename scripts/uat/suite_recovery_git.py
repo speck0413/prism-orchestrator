@@ -33,6 +33,7 @@ def _custom_config(binary_path: Path, extra_states: str = "") -> str:
     states = extra_states or """[[state_machines.implementation.states]]
 id = "make_it_green"
 label = "Make it green"
+agent_spec = ".prism/agents/implementer.md"
 """
     return f"""[harness]
 active = "custom"
@@ -57,6 +58,10 @@ denied = []
 fast = "custom-model"
 planning = "custom-model"
 e2e_vision = "custom-model"
+
+# These scenarios test the runner, not release acceptance (a walk-through reply they do not script).
+[acceptance]
+enabled = false
 
 [git]
 use_worktrees = true
@@ -122,8 +127,8 @@ print(json.dumps({{"signal": "advance", "summary": f"completed {{ticket}}"}}))
             "project_id": "uat-r01-pause",
             "project_name": "UAT R01 Pause & Resume",
             "domain_profile": "cli_script",
-            "architectural_layers": ["Core"],
-            "output_layers": ["Core"],
+            "architectural_layers": ["Core", "CLI"],
+            "output_layers": ["CLI"],
             "tickets": [
                 {
                     "id": "T01",
@@ -131,7 +136,7 @@ print(json.dumps({{"signal": "advance", "summary": f"completed {{ticket}}"}}))
                     "description": "Slice 1",
                     "status": "queued",
                     "depends_on": [],
-                    "layers_impacted": ["Core"],
+                    "layers_impacted": ["Core", "CLI"],
                     "implementation_state": "make_it_green",
                     "model_assignment": {"model": "custom-model", "rationale": "r01", "user_override": False, "context_tokens": 0},
                     "worktree_branch": None,
@@ -143,7 +148,7 @@ print(json.dumps({{"signal": "advance", "summary": f"completed {{ticket}}"}}))
                     "description": "Slice 2",
                     "status": "queued",
                     "depends_on": ["T01"],
-                    "layers_impacted": ["Core"],
+                    "layers_impacted": ["Core", "CLI"],
                     "implementation_state": "make_it_green",
                     "model_assignment": {"model": "custom-model", "rationale": "r01", "user_override": False, "context_tokens": 0},
                     "worktree_branch": None,
@@ -171,7 +176,7 @@ print(json.dumps({{"signal": "advance", "summary": f"completed {{ticket}}"}}))
         )
 
         with TauriDesktopSession(ws) as app:
-            app.click_testid("exec-run-btn")
+            app.click_button_in("exec-run-btn")
             # Wait until T01 is actively executing inside the worker
             deadline = time.time() + 15.0
             while time.time() < deadline and not t01_started.exists():
@@ -179,7 +184,7 @@ print(json.dumps({{"signal": "advance", "summary": f"completed {{ticket}}"}}))
             assert t01_started.exists(), "T01 never started"
 
             # Pause mid-wave
-            app.click_testid("exec-pause-btn")
+            app.click_button_in("exec-pause-btn")
             # Wait for runner to settle into paused state (T01 finishes, T02 must NOT run yet)
             paused_state = None
             deadline = time.time() + 15.0
@@ -194,7 +199,7 @@ print(json.dumps({{"signal": "advance", "summary": f"completed {{ticket}}"}}))
             shot_paused = app.screenshot_png(write_evidence("UAT-R01", "paused.png", b""))
 
             # Resume cleanly
-            app.click_testid("exec-resume-btn")
+            app.click_button_in("exec-resume-btn")
             completed_state = None
             deadline = time.time() + 20.0
             while time.time() < deadline:
@@ -268,8 +273,8 @@ else:
             "project_id": "uat-r02-sigkill",
             "project_name": "UAT R02 SIGKILL Crash Recovery",
             "domain_profile": "cli_script",
-            "architectural_layers": ["Core"],
-            "output_layers": ["Core"],
+            "architectural_layers": ["Core", "CLI"],
+            "output_layers": ["CLI"],
             "tickets": [
                 {
                     "id": "T01",
@@ -277,7 +282,7 @@ else:
                     "description": "Slice 1",
                     "status": "queued",
                     "depends_on": [],
-                    "layers_impacted": ["Core"],
+                    "layers_impacted": ["Core", "CLI"],
                     "implementation_state": "make_it_green",
                     "model_assignment": {"model": "custom-model", "rationale": "r02", "user_override": False, "context_tokens": 0},
                     "worktree_branch": None,
@@ -289,7 +294,7 @@ else:
                     "description": "Slice 2",
                     "status": "queued",
                     "depends_on": ["T01"],
-                    "layers_impacted": ["Core"],
+                    "layers_impacted": ["Core", "CLI"],
                     "implementation_state": "make_it_green",
                     "model_assignment": {"model": "custom-model", "rationale": "r02", "user_override": False, "context_tokens": 0},
                     "worktree_branch": None,
@@ -375,6 +380,7 @@ def run_uat_r03() -> dict[str, Any]:
     """Trigger real EscalateToPlanning -> Blocked, resolve interactively in live Inspector UI,
     and verify clean resume with user's resolution note injected."""
     ws = make_temp_dir("uat-r03-escalation")
+    run_proc: subprocess.Popen[str] | None = None
     aux = make_temp_dir("uat-r03-aux")
     try:
         captured_prompt = aux / "resumed_prompt.txt"
@@ -382,10 +388,13 @@ def run_uat_r03() -> dict[str, Any]:
         harness_script = _make_executable(
             aux / "escalate_harness.py",
             f"""#!/usr/bin/env python3
-import json, sys, subprocess
+import json, os, sys, subprocess
 from pathlib import Path
 prompt = sys.argv[-1] if len(sys.argv) > 1 else ""
-if {token!r} not in prompt:
+# Only the ticket's own work is ambiguous; the milestone check that follows it just passes.
+if os.environ.get("PRISM_TICKET_ID") != "T01":
+    print(json.dumps({{"signal": "advance", "summary": "not the ticket under test"}}))
+elif {token!r} not in prompt:
     print(json.dumps({{
         "signal": "escalate_to_planning",
         "target_planning_state": "spec_prd",
@@ -406,8 +415,8 @@ else:
             "project_id": "uat-r03-escalation",
             "project_name": "UAT R03 Escalation Resolution",
             "domain_profile": "cli_script",
-            "architectural_layers": ["Core"],
-            "output_layers": ["Core"],
+            "architectural_layers": ["Core", "CLI"],
+            "output_layers": ["CLI"],
             "tickets": [
                 {
                     "id": "T01",
@@ -415,7 +424,7 @@ else:
                     "description": "Decide schema format",
                     "status": "queued",
                     "depends_on": [],
-                    "layers_impacted": ["Core"],
+                    "layers_impacted": ["Core", "CLI"],
                     "implementation_state": "make_it_green",
                     "model_assignment": {"model": "custom-model", "rationale": "r03", "user_override": False, "context_tokens": 0},
                     "worktree_branch": None,
@@ -442,38 +451,68 @@ else:
             },
         )
 
-        # 1. Trigger real EscalateToPlanning via compiled prism run
-        first_run = run_cmd([str(PRISM_BIN), "run", "--max-parallel", "1"], cwd=ws, timeout=60)
-        rs_blocked = json.loads((ws / ".prism" / "state" / "run-state.json").read_text(encoding="utf-8"))
-        assert rs_blocked["status"] == "blocked", f"Expected blocked run_state, got {rs_blocked['status']}"
-        assert rs_blocked["tickets"]["T01"]["status"] == "blocked"
+        # 1. Trigger real EscalateToPlanning via compiled prism run. The planner is asked first; it cannot
+        # decide either, so the ticket needs a person and the run WAITS for the answer (it does not exit).
+        run_proc = subprocess.Popen(
+            [str(PRISM_BIN), "run", "--max-parallel", "1"],
+            cwd=str(ws),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        rs_blocked = None
+        deadline = time.time() + 40.0
+        while time.time() < deadline:
+            rs_file = ws / ".prism" / "state" / "run-state.json"
+            if rs_file.exists():
+                try:
+                    cur = json.loads(rs_file.read_text(encoding="utf-8"))
+                except ValueError:
+                    cur = None
+                if cur and cur["tickets"]["T01"]["status"] == "blocked":
+                    rs_blocked = cur
+                    break
+            time.sleep(0.25)
+        assert rs_blocked is not None, "T01 never became blocked on the escalation"
 
-        # 2. Resolve interactively in live prism-desktop Inspector UI via tauri-driver
         with TauriDesktopSession(ws) as app:
             app.click_testid("outline-ticket-T01")
             banner_txt = app.wait_for_testid("inspector-escalation-banner", timeout=10.0)
-            assert "spec_prd" in banner_txt or "Ambiguous output schema" in banner_txt
+            # The card appears with the ticket; it names the escalation once the run state arrives.
+            deadline = time.time() + 10.0
+            while time.time() < deadline and "Escalated to planning" not in banner_txt:
+                time.sleep(0.3)
+                banner_txt = app.wait_for_testid("inspector-escalation-banner", timeout=5.0)
+            assert "Escalated to planning" in banner_txt, banner_txt
+            # The run itself kept what the agent asked for, in the agent's words.
+            esc = rs_blocked["tickets"]["T01"]["escalation"]
+            assert esc["kind"] == "escalate_to_planning" and esc["target_planning_state"] == "spec_prd", esc
+            assert "Ambiguous output schema" in esc["reason"], esc
             shot_blocked = app.screenshot_png(write_evidence("UAT-R03", "inspector-blocked.png", b""))
 
             app.set_input_value("inspector-escalation-note", f"Use JSON v2 format ({token})")
             app.click_testid("inspector-resolve-escalation-btn")
             time.sleep(0.8)
 
-            # Resume execution from CommandBar (exec-resume-btn or exec-run-btn)
-            try:
-                app.click_testid("exec-resume-btn", timeout=3.0)
-            except Exception:
-                app.click_testid("exec-run-btn", timeout=5.0)
-
+            # The waiting run picks the answer up and carries on. If it already gave up waiting (ended as
+            # blocked), the user presses the run header's primary button (Resume) instead.
             completed = None
-            deadline = time.time() + 20.0
+            deadline = time.time() + 30.0
+            pressed = False
             while time.time() < deadline:
                 rs = app.invoke_tauri("get_run_state", {"workspaceRoot": str(ws)})
                 if rs.get("status") == "completed":
                     completed = rs
                     break
+                if not pressed and run_proc.poll() is not None:
+                    app.click_button_in("exec-run-btn", timeout=5.0)
+                    pressed = True
                 time.sleep(0.25)
-            assert completed is not None, "Run did not complete after resolving escalation"
+            if completed is None:
+                ev_tail = (ws / ".prism" / "state" / "events.jsonl").read_text(encoding="utf-8")[-3000:]
+                shot_fail = app.screenshot_png(write_evidence("UAT-R03", "not-completed.png", b""))
+                raise AssertionError(f"Run did not complete after resolving escalation: {rs.get('status')} proc={run_proc.poll()} {ev_tail} {shot_fail}")
             shot_done = app.screenshot_png(write_evidence("UAT-R03", "inspector-resolved.png", b""))
 
         assert captured_prompt.exists(), "Resumed harness never received the user's resolution note!"
@@ -485,7 +524,7 @@ else:
             "UAT-R03",
             "evidence.json",
             {
-                "initial_run_rc": first_run.returncode,
+                "initial_run_rc": run_proc.returncode,
                 "blocked_banner": banner_txt,
                 "final_status": completed["status"],
                 "resolution_note_injected": True,
@@ -499,6 +538,12 @@ else:
             "summary": "Triggered EscalateToPlanning, resolved interactively in live Inspector UI, and verified resolution note injection on resume",
         }
     finally:
+        if run_proc is not None and run_proc.poll() is None:
+            try:
+                run_proc.terminate()
+                run_proc.wait(timeout=10)
+            except Exception:
+                run_proc.kill()
         shutil.rmtree(ws, ignore_errors=True)
         shutil.rmtree(aux, ignore_errors=True)
 
@@ -549,8 +594,8 @@ else:
             "project_id": "uat-g01-conflict",
             "project_name": "UAT G01 Parallel Worktree Merge Conflict",
             "domain_profile": "cli_script",
-            "architectural_layers": ["Core"],
-            "output_layers": ["Core"],
+            "architectural_layers": ["Core", "CLI"],
+            "output_layers": ["CLI"],
             "tickets": [
                 {
                     "id": "T01",
@@ -558,7 +603,7 @@ else:
                     "description": "Modify shared.txt",
                     "status": "queued",
                     "depends_on": [],
-                    "layers_impacted": ["Core"],
+                    "layers_impacted": ["Core", "CLI"],
                     "implementation_state": "make_it_green",
                     "model_assignment": {"model": "custom-model", "rationale": "g01", "user_override": False, "context_tokens": 0},
                     "worktree_branch": None,
@@ -570,7 +615,7 @@ else:
                     "description": "Modify shared.txt in parallel",
                     "status": "queued",
                     "depends_on": [],
-                    "layers_impacted": ["Core"],
+                    "layers_impacted": ["Core", "CLI"],
                     "implementation_state": "make_it_green",
                     "model_assignment": {"model": "custom-model", "rationale": "g01", "user_override": False, "context_tokens": 0},
                     "worktree_branch": None,
@@ -638,7 +683,7 @@ def run_uat_g02() -> dict[str, Any]:
             "project_id": "uat-g02-launch",
             "project_name": "UAT G02 Launch Dev vs Stable",
             "domain_profile": "cli_script",
-            "architectural_layers": ["CLI"],
+            "architectural_layers": ["Core", "CLI"],
             "output_layers": ["CLI"],
             "tickets": [
                 {
@@ -647,7 +692,7 @@ def run_uat_g02() -> dict[str, Any]:
                     "description": "Release v1",
                     "status": "verified",
                     "depends_on": [],
-                    "layers_impacted": ["CLI"],
+                    "layers_impacted": ["Core", "CLI"],
                     "implementation_state": "vision_e2e",
                     "model_assignment": {"model": "custom-model", "rationale": "g02", "user_override": False, "context_tokens": 0},
                     "worktree_branch": None,

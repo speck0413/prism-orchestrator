@@ -312,6 +312,28 @@ class TauriDesktopSession:
             time.sleep(0.15)
         raise RuntimeError(f"Could not find/click data-testid='{testid}' within {timeout}s")
 
+    def click_button_in(self, testid: str, timeout: float = 15.0) -> None:
+        """Press the enabled button inside (or at) a testid, as a person does. The run header keeps the old
+        exec-* testids on a wrapper around its one button."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            ok = self.execute_sync(
+                """
+                const root = document.querySelector(`[data-testid="${arguments[0]}"]`);
+                if (!root) return false;
+                const btn = root.matches('button') ? root : root.querySelector('button');
+                if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+                btn.scrollIntoView({ block: 'center', inline: 'center' });
+                btn.click();
+                return true;
+                """,
+                [testid],
+            )
+            if ok:
+                return
+            time.sleep(0.15)
+        raise RuntimeError(f"Could not find/press an enabled button in data-testid='{testid}' within {timeout}s")
+
     def wait_for_testid(self, testid: str, timeout: float = 15.0) -> str:
         deadline = time.time() + timeout
         while time.time() < deadline:

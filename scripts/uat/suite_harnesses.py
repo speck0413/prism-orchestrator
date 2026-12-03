@@ -30,7 +30,7 @@ def _smoke_dag(project_id: str, model: str, ticket_desc: str) -> dict[str, Any]:
         "project_id": project_id,
         "project_name": f"PRISM Harness Smoke ({project_id})",
         "domain_profile": "cli_script",
-        "architectural_layers": ["CLI"],
+        "architectural_layers": ["Core", "CLI"],
         "output_layers": ["CLI"],
         "tickets": [
             {
@@ -39,7 +39,7 @@ def _smoke_dag(project_id: str, model: str, ticket_desc: str) -> dict[str, Any]:
                 "description": ticket_desc,
                 "status": "queued",
                 "depends_on": [],
-                "layers_impacted": ["CLI"],
+                "layers_impacted": ["Core", "CLI"],
                 "implementation_state": "make_it_green",
                 "model_assignment": {
                     "model": model,
@@ -87,6 +87,10 @@ e2e_vision = "{model}"
 
 {extra_toml}
 
+# These scenarios test the runner, not release acceptance (a walk-through reply they do not script).
+[acceptance]
+enabled = false
+
 [git]
 use_worktrees = true
 worktree_root = ".prism/worktrees"
@@ -116,6 +120,7 @@ policy = "back_any_forward_one"
 [[state_machines.implementation.states]]
 id = "make_it_green"
 label = "Make it green"
+agent_spec = ".prism/agents/implementer.md"
 """
 
 
@@ -419,7 +424,10 @@ def run_uat_e03() -> dict[str, Any]:
     ws = make_temp_dir("uat-e03")
     try:
         cfg = """[harness]
+# The tool is pointed at a path with nothing there, so the model list is what the config names and
+# does not depend on which AI tools this computer has.
 active = "opencode"
+binary_path = "/nonexistent/prism-uat/opencode"
 skills = ["prism-orchestrator-cli"]
 mcp_servers = []
 
@@ -487,6 +495,7 @@ policy = "back_any_forward_one"
 [[state_machines.implementation.states]]
 id = "make_it_green"
 label = "Make it green"
+agent_spec = ".prism/agents/implementer.md"
 """
         dag = _smoke_dag("uat-e03", "inkling-2-mini", "Policy rejection test")
         git_init_workspace(
