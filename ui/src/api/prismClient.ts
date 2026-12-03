@@ -27,6 +27,9 @@ import type {
   LaunchMode,
   LaunchResult,
   ModelCatalog,
+  ModelEntry,
+  HarnessInfo,
+  RecentProjects,
   ModelCheckReport,
   ModelsConfig,
   PlanDecisions,
@@ -2555,6 +2558,75 @@ export async function scanImportFolder(path: string): Promise<ProjectDossier> {
     skipped_sensitive: 1,
     needs_e2e_harness: real === 0,
   };
+}
+
+/** The model picker's list: one sorted entry per model (no alias and id twice). */
+export async function listModelEntries(
+  refresh = false,
+  workspaceRoot?: string,
+  harnessOverride?: string,
+  cacheOnly = false,
+  /** Ids the person typed by hand. */
+  typed: string[] = [],
+): Promise<ModelEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<ModelEntry[]>('list_model_entries', {
+      refresh,
+      harnessOverride: harnessOverride ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+      cacheOnly,
+      typed,
+    });
+  }
+  const catalog = await listAvailableModels(refresh, workspaceRoot, harnessOverride, cacheOnly);
+  return catalog.effective_models.map((id) => ({
+    id,
+    display_name: id,
+    family: 'other' as const,
+    harness: catalog.harness,
+    source: 'configured' as const,
+    found: false,
+  }));
+}
+
+/** Which agent CLIs are installed (cached briefly on the app side). */
+export async function detectHarnesses(): Promise<HarnessInfo[]> {
+  if (isTauriRuntime()) {
+    return invoke<HarnessInfo[]>('detect_harnesses');
+  }
+  return [
+    {
+      name: STARTER_HARNESS,
+      display_name: 'Claude Code',
+      found: true,
+      version: null,
+      path: null,
+      experimental: false,
+    },
+  ];
+}
+
+/** The recent projects and the last-opened one. */
+export async function getRecentProjects(): Promise<RecentProjects> {
+  if (isTauriRuntime()) {
+    return invoke<RecentProjects>('get_recent_projects');
+  }
+  return { recent: [], last: null };
+}
+
+export async function forgetRecentProject(project: string): Promise<RecentProjects> {
+  if (isTauriRuntime()) {
+    return invoke<RecentProjects>('forget_recent_project', { project });
+  }
+  return { recent: [], last: null };
+}
+
+/** Opens the project that was open last; null when there is none (or its folder is gone). */
+export async function reopenLastProject(): Promise<WorkspaceSnapshot | null> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceSnapshot | null>('reopen_last_project');
+  }
+  return null;
 }
 
 export async function generateProjectPlan(

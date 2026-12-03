@@ -12,10 +12,12 @@ pub mod fingerprint;
 pub mod fs_util;
 pub mod gitread;
 pub mod harness;
+pub mod harness_detect;
 pub mod heavy;
 pub mod http;
 pub mod import;
 pub mod launcher;
+pub mod model_entries;
 pub mod permissions;
 pub mod plan_gen;
 pub mod planner;
@@ -74,10 +76,12 @@ pub use harness::{
     ModelCheckReport, ModelPolicyError, PermissionDenial, SessionSupport, TokenUsage,
     MODELS_CACHE_REL_PATH, PRISM_CLI_SKILL_NAME,
 };
+pub use harness_detect::{detect_harnesses, HarnessInfo};
 pub use launcher::{
     latest_stable_tag, launch_workspace_app, LaunchConfig, LaunchMode, LaunchResult,
     LaunchTargetConfig, LauncherError, LAUNCH_CONFIG_REL_PATH,
 };
+pub use model_entries::{build_model_entries, ModelEntry, ModelSource};
 pub use plan_gen::{
     apply_plan_decisions_with, apply_project_setup, default_starter_config, generate_plan,
     generate_plan_with, lint_plan, lint_plan_with, render_outline_prompt, resolve_plan_models,

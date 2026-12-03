@@ -616,6 +616,8 @@ export interface GenerateProjectPlanRequest {
   target_user: string;
   core_workflows: string;
   constraints: string;
+  /** Harness that plans (e.g. "claude"); with it, planning ignores the open project's settings. */
+  harness?: string;
   planning_model: string;
   execution_model: string;
   discovery_summary?: string | null;
@@ -1164,4 +1166,37 @@ export interface WorkflowApplyReport {
   agents_kept: string[];
   states: string[];
   values: Record<string, string[]>;
+}
+
+export type ModelSource = 'detected' | 'configured' | 'typed';
+
+/** One model in a picker (from `list_model_entries`). */
+export interface ModelEntry {
+  id: string;
+  display_name: string;
+  family: 'haiku' | 'sonnet' | 'opus' | 'fable' | 'other';
+  harness: string;
+  source: ModelSource;
+  found: boolean;
+}
+
+/** One agent CLI as found on this machine (from `detect_harnesses`). */
+export interface HarnessInfo {
+  name: string;
+  display_name: string;
+  found: boolean;
+  version: string | null;
+  path: string | null;
+  experimental: boolean;
+}
+
+export interface RecentProject {
+  path: string;
+  name: string;
+  exists: boolean;
+}
+
+export interface RecentProjects {
+  recent: RecentProject[];
+  last: string | null;
 }

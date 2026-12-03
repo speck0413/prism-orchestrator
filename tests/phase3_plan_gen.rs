@@ -185,6 +185,7 @@ fn request(name: &str, workflows: &str) -> PlanRequest {
         target_user: "Someone with a text file".into(),
         core_workflows: workflows.into(),
         constraints: "Runs offline".into(),
+        harness: String::new(),
         planning_model: String::new(),
         execution_model: String::new(),
         discovery_summary: None,

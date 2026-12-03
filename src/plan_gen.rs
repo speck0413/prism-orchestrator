@@ -68,6 +68,10 @@ pub struct PlanRequest {
     pub core_workflows: String,
     /// Constraints and non-goals.
     pub constraints: String,
+    /// Harness that plans (e.g. `claude`), chosen in the wizard. Empty uses the open project's
+    /// own harness setting.
+    #[serde(default)]
+    pub harness: String,
     /// Model (ID or alias) that plans. Empty uses the `planning` role model.
     #[serde(default)]
     pub planning_model: String,

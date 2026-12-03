@@ -1486,38 +1486,45 @@ async fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<WorkspaceSumm
     .await
 }
 
+/// Opens `root` as the active project (the work of [`open_workspace`]).
+fn open_workspace_at(state: &AppState, root: PathBuf) -> Result<WorkspaceSnapshot, String> {
+    // Opening a PRISM workspace is one of the moments missing prompt and agent files are
+    // written from their factory defaults (existing files are never touched).
+    if root.join("prism.config.toml").is_file() {
+        prism_core::prompts::ensure_files(&root);
+    }
+    let (mode, queue) = state.runtime_snapshot(&root)?;
+    let snapshot = build_workspace_snapshot(&root, None, mode, queue)?;
+    {
+        let mut known = state
+            .known_workspaces
+            .lock()
+            .map_err(|_| "failed to lock known_workspaces".to_string())?;
+        if !known.contains(&root) {
+            known.push(root.clone());
+        }
+    }
+    {
+        let mut active = state
+            .active_workspace_root
+            .lock()
+            .map_err(|_| "failed to lock active_workspace_root".to_string())?;
+        *active = root;
+    }
+    Ok(snapshot)
+}
+
 #[tauri::command]
 async fn open_workspace(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     workspace_root: String,
 ) -> Result<WorkspaceSnapshot, String> {
     let state = state.inner().clone();
     blocking(move || {
-        let state = &state;
         let root = PathBuf::from(workspace_root.trim());
-        // Opening a PRISM workspace is one of the moments missing prompt and agent files are
-        // written from their factory defaults (existing files are never touched).
-        if root.join("prism.config.toml").is_file() {
-            prism_core::prompts::ensure_files(&root);
-        }
-        let (mode, queue) = state.runtime_snapshot(&root)?;
-        let snapshot = build_workspace_snapshot(&root, None, mode, queue)?;
-        {
-            let mut known = state
-                .known_workspaces
-                .lock()
-                .map_err(|_| "failed to lock known_workspaces".to_string())?;
-            if !known.contains(&root) {
-                known.push(root.clone());
-            }
-        }
-        {
-            let mut active = state
-                .active_workspace_root
-                .lock()
-                .map_err(|_| "failed to lock active_workspace_root".to_string())?;
-            *active = root;
-        }
+        let snapshot = open_workspace_at(&state, root.clone())?;
+        remember_project(&app, &root);
         Ok(snapshot)
     })
     .await
@@ -1525,6 +1532,7 @@ async fn open_workspace(
 
 #[tauri::command]
 async fn create_project_workspace(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: CreateProjectRequest,
 ) -> Result<WorkspaceSnapshot, String> {
@@ -1549,8 +1557,9 @@ async fn create_project_workspace(
                 .active_workspace_root
                 .lock()
                 .map_err(|_| "failed to lock active_workspace_root".to_string())?;
-            *active = root;
+            *active = root.clone();
         }
+        remember_project(&app, &root);
         Ok(snapshot)
     })
     .await
@@ -2762,6 +2771,48 @@ pub fn generate_workspace_project_plan_with(
     })
 }
 
+/// Plan generation with the wizard's own choices: `req.harness` and the models in the request,
+/// the built-in prompts and default settings, with prompts and stage files in `plan_home` (an
+/// app data folder) instead of the project that happens to be open.
+pub fn generate_wizard_project_plan(
+    plan_home: &Path,
+    req: &GenerateProjectPlanRequest,
+    resume: bool,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+) -> Result<GeneratedProjectPlan, String> {
+    let mut cfg = default_prism_config();
+    cfg.harness.active = req.harness.trim().to_string();
+    cfg.harness.binary_path = None;
+    let planner = prism_core::planner_agent(&cfg);
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
+        .with_workspace_root(plan_home);
+    let adapter = registry
+        .cli_adapter(&planner.pair.harness)
+        .map_err(|e| e.to_string())?;
+    let scratch = ScratchDir::create()
+        .map_err(|e| format!("failed to create a scratch directory for the planner: {e}"))?;
+    let prompt_root = plan_home.join("prompts-home");
+    std::fs::create_dir_all(&prompt_root).map_err(|e| e.to_string())?;
+    let stage_dir = plan_home.join("plan-gen");
+    prism_core::generate_plan_with(
+        &cfg,
+        adapter.as_ref(),
+        req,
+        scratch.path(),
+        DEFAULT_PLAN_PARALLELISM,
+        progress,
+        &prism_core::PlanOptions {
+            prompt_root: &prompt_root,
+            stage_dir: Some(&stage_dir),
+            resume,
+            registry: Some(&registry),
+        },
+    )
+    .map_err(|e| {
+        format!("{e}. What was finished is kept; choose \"Continue\" to pick up from there.")
+    })
+}
+
 /// What the wizard shows after the plan: the person's checks and answers go into the
 /// specification and the slices' acceptance criteria (see
 /// [`prism_core::plan_gen::apply_plan_decisions_with`]).
@@ -3070,7 +3121,25 @@ async fn generate_project_plan(
 ) -> Result<GeneratedProjectPlan, String> {
     let root = state.resolve_root(workspace_root)?;
     let resume = resume.unwrap_or(false);
+    let plan_home = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("wizard-plan");
     tauri::async_runtime::spawn_blocking(move || {
+        let emit = |progress: PlanProgress| {
+            let _ = app.emit(
+                PLAN_PROGRESS_EVENT,
+                PlanProgressEvent {
+                    message: progress.describe(),
+                    progress,
+                },
+            );
+        };
+        // The wizard names its harness: plan with its choices, not the open project's settings.
+        if !request.harness.trim().is_empty() {
+            return generate_wizard_project_plan(&plan_home, &request, resume, &emit);
+        }
         // Fresh prices for the cost estimate (best effort, bounded; planning itself reads the
         // cache, and with cost tracking off nothing is fetched).
         if let Ok(cfg) = load_full_prism_config(&root) {
@@ -3083,15 +3152,7 @@ async fn generate_project_plan(
                 );
             }
         }
-        generate_workspace_project_plan_with(&root, &request, resume, &|progress: PlanProgress| {
-            let _ = app.emit(
-                PLAN_PROGRESS_EVENT,
-                PlanProgressEvent {
-                    message: progress.describe(),
-                    progress,
-                },
-            );
-        })
+        generate_workspace_project_plan_with(&root, &request, resume, &emit)
     })
     .await
     .map_err(|e| format!("plan generation task failed: {e}"))?
@@ -3756,6 +3817,189 @@ async fn set_window_prefs(
     .await
 }
 
+// ---------------------------------------------------------------------------------------------
+// App settings: recent projects and the last-opened project
+// ---------------------------------------------------------------------------------------------
+
+/// How many recent projects are kept.
+const MAX_RECENT_PROJECTS: usize = 20;
+
+/// What the app remembers between launches, in `app-settings.json` in its configuration folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSettings {
+    /// Project folders, most recent first.
+    #[serde(default)]
+    pub recent_projects: Vec<String>,
+    /// The project that was open last.
+    #[serde(default)]
+    pub last_project: Option<String>,
+}
+
+/// One recent project as the UI shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentProject {
+    pub path: String,
+    /// The folder's name.
+    pub name: String,
+    /// Whether the folder still exists.
+    pub exists: bool,
+}
+
+/// The recent projects and the last-opened one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentProjects {
+    pub recent: Vec<RecentProject>,
+    pub last: Option<String>,
+}
+
+pub fn load_app_settings(path: &Path) -> AppSettings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_app_settings(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    prism_core::fs_util::atomic_write(path, format!("{body}\n").as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+/// Puts `project` first in the recent list (once) and makes it the last-opened project.
+pub fn note_project_opened(settings: &mut AppSettings, project: &str) {
+    settings.recent_projects.retain(|p| p != project);
+    settings.recent_projects.insert(0, project.to_string());
+    settings.recent_projects.truncate(MAX_RECENT_PROJECTS);
+    settings.last_project = Some(project.to_string());
+}
+
+/// Drops `project` from the list; it is no longer the last-opened project either.
+pub fn note_project_forgotten(settings: &mut AppSettings, project: &str) {
+    settings.recent_projects.retain(|p| p != project);
+    if settings.last_project.as_deref() == Some(project) {
+        settings.last_project = None;
+    }
+}
+
+pub fn recent_projects_view(settings: &AppSettings) -> RecentProjects {
+    RecentProjects {
+        recent: settings
+            .recent_projects
+            .iter()
+            .map(|p| RecentProject {
+                path: p.clone(),
+                name: Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.clone()),
+                exists: Path::new(p).is_dir(),
+            })
+            .collect(),
+        last: settings.last_project.clone(),
+    }
+}
+
+fn app_settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("app-settings.json"))
+        .map_err(|e| e.to_string())
+}
+
+/// Best effort: a settings file that cannot be written never fails opening a project.
+fn remember_project(app: &tauri::AppHandle, root: &Path) {
+    let Ok(path) = app_settings_path(app) else {
+        return;
+    };
+    let mut settings = load_app_settings(&path);
+    note_project_opened(&mut settings, &root.to_string_lossy());
+    let _ = save_app_settings(&path, &settings);
+}
+
+#[tauri::command]
+async fn get_recent_projects(app: tauri::AppHandle) -> Result<RecentProjects, String> {
+    blocking(move || {
+        Ok(recent_projects_view(&load_app_settings(
+            &app_settings_path(&app)?,
+        )))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn forget_recent_project(
+    app: tauri::AppHandle,
+    project: String,
+) -> Result<RecentProjects, String> {
+    blocking(move || {
+        let path = app_settings_path(&app)?;
+        let mut settings = load_app_settings(&path);
+        note_project_forgotten(&mut settings, &project);
+        save_app_settings(&path, &settings)?;
+        Ok(recent_projects_view(&settings))
+    })
+    .await
+}
+
+/// Opens the project that was open last, when its folder still exists; `None` otherwise.
+#[tauri::command]
+async fn reopen_last_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<WorkspaceSnapshot>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let settings = load_app_settings(&app_settings_path(&app)?);
+        let Some(last) = settings.last_project.filter(|p| Path::new(p).is_dir()) else {
+            return Ok(None);
+        };
+        open_workspace_at(&state, PathBuf::from(last)).map(Some)
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Harness detection and the structured model list
+// ---------------------------------------------------------------------------------------------
+
+/// Which agent CLIs are installed, with versions (cached for a short while; off the window's
+/// thread because it may start each program once).
+#[tauri::command]
+async fn detect_harnesses() -> Result<Vec<prism_core::HarnessInfo>, String> {
+    blocking(|| Ok(prism_core::detect_harnesses())).await
+}
+
+/// The model picker's list: one entry per model, sorted. `typed` are ids the person entered by
+/// hand. The arguments are those of `list_available_models`.
+#[tauri::command]
+async fn list_model_entries(
+    state: State<'_, AppState>,
+    refresh: bool,
+    harness_override: Option<String>,
+    workspace_root: Option<String>,
+    cache_only: Option<bool>,
+    typed: Option<Vec<String>>,
+) -> Result<Vec<prism_core::ModelEntry>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let root = state.resolve_root(workspace_root)?;
+        let catalog = if cache_only.unwrap_or(false) {
+            cached_workspace_models(&root, harness_override.as_deref())?
+        } else {
+            list_workspace_models_for_harness(&root, refresh, harness_override.as_deref())?
+        };
+        Ok(prism_core::build_model_entries(
+            &catalog.harness,
+            &catalog,
+            &typed.unwrap_or_default(),
+        ))
+    })
+    .await
+}
+
 /// Size, place and show the main window when the app starts.
 fn place_main_window(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
@@ -3843,6 +4087,11 @@ pub fn run() {
             load_dag_workspace,
             list_workspaces,
             open_workspace,
+            get_recent_projects,
+            forget_recent_project,
+            reopen_last_project,
+            detect_harnesses,
+            list_model_entries,
             create_project_workspace,
             generate_project_plan,
             apply_plan_decisions,
@@ -5491,5 +5740,59 @@ mod phase3_tests {
         assert!(prism_core::describe_missing_prerequisites(&statuses)
             .contains("unobtainium is not installed. Get it from the vendor."));
         let _ = std::fs::remove_dir_all(&ws);
+    }
+}
+
+#[cfg(test)]
+mod app_settings_tests {
+    use super::*;
+
+    #[test]
+    fn recent_projects_are_deduplicated_ordered_and_capped() {
+        let mut s = AppSettings::default();
+        note_project_opened(&mut s, "/a");
+        note_project_opened(&mut s, "/b");
+        note_project_opened(&mut s, "/a");
+        assert_eq!(s.recent_projects, vec!["/a", "/b"]);
+        assert_eq!(s.last_project.as_deref(), Some("/a"));
+        for i in 0..30 {
+            note_project_opened(&mut s, &format!("/p{i}"));
+        }
+        assert_eq!(s.recent_projects.len(), MAX_RECENT_PROJECTS);
+        assert_eq!(s.recent_projects[0], "/p29");
+        note_project_forgotten(&mut s, "/p29");
+        assert_eq!(s.last_project, None);
+        assert!(!s.recent_projects.contains(&"/p29".to_string()));
+    }
+
+    #[test]
+    fn settings_round_trip_and_missing_file_is_default() {
+        let dir = std::env::temp_dir().join(format!("prism-app-settings-{}", std::process::id()));
+        let file = dir.join("nested").join("app-settings.json");
+        assert_eq!(load_app_settings(&file), AppSettings::default());
+        let mut s = AppSettings::default();
+        note_project_opened(&mut s, dir.to_str().unwrap());
+        save_app_settings(&file, &s).unwrap();
+        assert_eq!(load_app_settings(&file), s);
+        let view = recent_projects_view(&s);
+        assert!(view.recent[0].exists);
+        assert_eq!(view.last.as_deref(), dir.to_str());
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(load_app_settings(&file), AppSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_request_carries_the_harness_with_a_default() {
+        let req: GenerateProjectPlanRequest = serde_json::from_str(
+            r#"{"project_name":"x","target_user":"","core_workflows":"","constraints":""}"#,
+        )
+        .unwrap();
+        assert_eq!(req.harness, "");
+        let req: GenerateProjectPlanRequest = serde_json::from_str(
+            r#"{"project_name":"x","target_user":"","core_workflows":"","constraints":"","harness":"codex"}"#,
+        )
+        .unwrap();
+        assert_eq!(req.harness, "codex");
     }
 }
