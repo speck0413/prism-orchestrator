@@ -743,6 +743,23 @@ where
         },
     );
     let mut plan = result?;
+    // Area calls run in parallel and finish in any order; list them in a fixed order
+    // (outline, areas, spec) so the same plan always reads and serialises the same.
+    let mut calls = calls;
+    calls.sort_by_key(|c| call_rank(&c.label));
     plan.planning_calls = calls;
     Ok(plan)
+}
+
+fn call_rank(label: &str) -> (u8, String) {
+    let stage = if label.starts_with("outline") {
+        0
+    } else if label.starts_with("epic:") {
+        1
+    } else if label.starts_with("spec") {
+        3
+    } else {
+        2
+    };
+    (stage, label.to_string())
 }
