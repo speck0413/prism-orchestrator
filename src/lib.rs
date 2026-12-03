@@ -2,6 +2,7 @@ pub mod agents;
 pub mod board;
 pub mod budget;
 pub mod cli;
+pub mod clone;
 pub mod cmdspec;
 pub mod config;
 pub mod dag;

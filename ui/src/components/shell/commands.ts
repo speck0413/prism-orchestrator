@@ -5,6 +5,7 @@ import type { SvgIconComponent } from '@mui/icons-material';
 import AddCircleOutlineIcon from '@mui/icons-material/AddCircleOutline';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
 import FolderCopyOutlinedIcon from '@mui/icons-material/FolderCopyOutlined';
+import GitHubIcon from '@mui/icons-material/GitHub';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ViewKanbanOutlinedIcon from '@mui/icons-material/ViewKanbanOutlined';
 import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
@@ -130,6 +131,8 @@ export interface CommandActions {
   /** Open the folder dialog and open or import what is chosen (the Projects page without a dialog). */
   pickFolder: () => void;
   openWizard: (importMode: boolean) => void;
+  /** Open the wizard on "Start from a GitHub repository". */
+  openGithub: () => void;
   openSettings: (section?: SettingsSection) => void;
   openFile: (relativePath: string) => void;
   closeFile: (relativePath: string) => void;
@@ -310,6 +313,15 @@ export function buildCommands(ctx: CommandContext): Command[] {
     category: 'Project',
     places: [at('home', 'Project', 'low')],
     run: () => a.openWizard(true),
+  });
+  add({
+    id: 'start-from-github',
+    label: 'Start from a GitHub repository…',
+    icon: GitHubIcon,
+    help: 'Copy a GitHub repository to this computer and carry on from it',
+    category: 'Project',
+    places: [at('home', 'Project', 'low')],
+    run: () => a.openGithub(),
   });
 
   const viewCmd = (

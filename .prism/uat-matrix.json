@@ -246,6 +246,17 @@
         "Open folder > Another folder (dialog stood in for) opens the project with no wizard and shows the found-project toast",
         "Verified tickets show as Done on the board and the queued one does not"
       ]
+    },
+    {
+      "id": "UAT-U07",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: starting from a GitHub repository (a local bare repository as the address) opens a PRISM project directly, or lands in the import flow",
+      "target": "prism-desktop",
+      "assertions": [
+        "Start from a GitHub repository with the parent folder chosen through the folder dialog stand-in clones the repository for real",
+        "A cloned PRISM project opens with no import or planning, shows the found-project toast, verified tickets as Done and the queued one not",
+        "A cloned plain repository opens the import flow with the folder filled in"
+      ]
     }
   ]
 }

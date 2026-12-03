@@ -1419,6 +1419,123 @@ async fn inspect_folder(path: String) -> Result<FolderInspection, String> {
     blocking(move || Ok(inspect_folder_at(Path::new(path.trim())))).await
 }
 
+/// Progress of a running repository clone, emitted as [`CLONE_PROGRESS_EVENT`].
+const CLONE_PROGRESS_EVENT: &str = "clone-progress";
+
+/// The cancel flag of the clone in progress, if any (one clone at a time).
+static ACTIVE_CLONE: std::sync::Mutex<Option<prism_core::clone::CancelFlag>> =
+    std::sync::Mutex::new(None);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CloneResult {
+    pub path: String,
+}
+
+/// Check a repository address (see `prism_core::clone::validate_repo_url`).
+#[tauri::command]
+async fn validate_repo_url(
+    url: String,
+) -> Result<prism_core::clone::RepoUrl, prism_core::clone::CloneError> {
+    prism_core::clone::validate_repo_url(&url)
+}
+
+/// Copy a repository into `parent_dir/folder_name` (the repository's own name when none is
+/// given). Progress arrives as `clone-progress` events; the result is the new folder, which the
+/// window then inspects like any chosen folder.
+#[tauri::command]
+async fn clone_repository(
+    app: tauri::AppHandle,
+    url: String,
+    parent_dir: String,
+    folder_name: Option<String>,
+) -> Result<CloneResult, prism_core::clone::CloneError> {
+    use prism_core::clone::{
+        clone_repo, safe_folder_name, validate_repo_url, CancelFlag, CloneError, CloneErrorKind,
+    };
+    let repo = validate_repo_url(&url)?;
+    let name = match folder_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(n) if safe_folder_name(n) == n => n.to_string(),
+        Some(_) => {
+            return Err(CloneError::new(
+                CloneErrorKind::Other,
+                "The folder name can only use letters, numbers, dashes, dots and underscores.",
+            ))
+        }
+        None => repo.folder_name.clone(),
+    };
+    let parent = parent_dir.trim().to_string();
+    if parent.is_empty() {
+        return Err(CloneError::new(
+            CloneErrorKind::Other,
+            "Choose the folder to put the repository in.",
+        ));
+    }
+    let cancel = CancelFlag::new();
+    {
+        let mut slot = ACTIVE_CLONE.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(CloneError::new(
+                CloneErrorKind::Other,
+                "Another copy is already running.",
+            ));
+        }
+        *slot = Some(cancel.clone());
+    }
+    let url = repo.url.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let dest = Path::new(&parent).join(&name);
+        clone_repo(
+            &url,
+            &dest,
+            &mut |p| {
+                let _ = app.emit(CLONE_PROGRESS_EVENT, p);
+            },
+            &cancel,
+        )
+    })
+    .await;
+    *ACTIVE_CLONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    match result {
+        Ok(Ok(path)) => Ok(CloneResult {
+            path: path.to_string_lossy().into_owned(),
+        }),
+        Ok(Err(e)) => Err(e),
+        Err(e) => Err(CloneError::new(
+            CloneErrorKind::Other,
+            format!("the background task failed: {e}"),
+        )),
+    }
+}
+
+/// Stop the clone in progress (no effect when none is running).
+#[tauri::command]
+async fn cancel_clone() -> Result<(), String> {
+    if let Some(flag) = ACTIVE_CLONE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        flag.cancel();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn gh_status() -> Result<prism_core::clone::GhStatus, String> {
+    blocking(|| Ok(prism_core::clone::gh_status())).await
+}
+
+#[tauri::command]
+async fn list_github_repos(
+    query: Option<String>,
+) -> Result<Vec<prism_core::clone::GhRepo>, String> {
+    blocking(move || prism_core::clone::list_github_repos(query.as_deref())).await
+}
+
 /// Where the folder picker opens: the person's Documents folder, else their home folder.
 fn default_folder_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")
@@ -4379,6 +4496,11 @@ pub fn run() {
             load_dag_workspace,
             inspect_folder,
             default_projects_folder,
+            validate_repo_url,
+            clone_repository,
+            cancel_clone,
+            gh_status,
+            list_github_repos,
             list_workspaces,
             open_workspace,
             get_recent_projects,

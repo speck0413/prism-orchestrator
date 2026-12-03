@@ -160,6 +160,8 @@ class TauriDesktopSession:
         env["TAURI_WEBVIEW_AUTOMATION"] = "true"
         env["TAURI_AUTOMATION"] = "true"
         env["PRISM_WORKSPACE"] = str(self.workspace_root)
+        # Off in the real app; the UAT clones from local bare repositories (no network).
+        env["PRISM_ALLOW_LOCAL_CLONE"] = "1"
 
         cmd = [
             "xvfb-run",

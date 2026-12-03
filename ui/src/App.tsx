@@ -220,6 +220,7 @@ export const App: React.FC = () => {
   const [wizardOpen, setWizardOpen] = useState<boolean>(false);
   /** The wizard brings an existing folder into PRISM instead of starting a new project. */
   const [wizardImport, setWizardImport] = useState<boolean>(false);
+  const [wizardSource, setWizardSource] = useState<'github' | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [reviewMilestone, setReviewMilestone] = useState<ReleaseMilestone | null>(
@@ -1055,6 +1056,13 @@ export const App: React.FC = () => {
   }, []);
   const openWizard = useCallback((importMode: boolean) => {
     setWizardImport(importMode);
+    setWizardSource(undefined);
+    setWizardOpen(true);
+  }, []);
+  const openGithubWizard = useCallback(() => {
+    setWizardImport(false);
+    setWizardSource('github');
+    setWizardRoot(null);
     setWizardOpen(true);
   }, []);
   const openSettings = useCallback(
@@ -1077,6 +1085,7 @@ export const App: React.FC = () => {
     openProjects,
     pickFolder: () => void pickAndOpenFolder(openProjects),
     openWizard,
+    openGithub: openGithubWizard,
     openSettings,
     openFile: (path) => void handleOpenFileInEditor(path),
     closeFile: handleCloseFileTab,
@@ -1787,6 +1796,7 @@ export const App: React.FC = () => {
         <SetupWizardModal
           open={wizardOpen}
           importMode={wizardImport}
+          initialSource={wizardSource}
           tokens={tokens}
           initialConfig={fullConfig}
           effectiveModels={
@@ -1799,6 +1809,7 @@ export const App: React.FC = () => {
           onClose={() => {
             setWizardOpen(false);
             setWizardRoot(null);
+            setWizardSource(undefined);
           }}
           onOpenExistingProject={(root) => {
             setWizardOpen(false);
@@ -1807,6 +1818,7 @@ export const App: React.FC = () => {
           }}
           onImportInstead={(root) => {
             setWizardImport(true);
+            setWizardSource(undefined);
             setWizardRoot(root);
           }}
           onCreateProject={handleCreateProject}

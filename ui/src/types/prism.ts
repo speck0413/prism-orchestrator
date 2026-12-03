@@ -1277,3 +1277,41 @@ export interface FolderInspection {
   };
   problem?: string;
 }
+
+/** A repository address the backend accepted (`validate_repo_url`). */
+export interface RepoUrlInfo {
+  /** `owner/repo`, or the repository name alone. */
+  display_name: string;
+  /** The repository name: the default name of the folder it is copied into. */
+  folder_name: string;
+  url: string;
+}
+
+export type CloneErrorKind =
+  | 'invalid_url'
+  | 'auth_failed'
+  | 'not_found'
+  | 'network'
+  | 'destination_not_empty'
+  | 'cancelled'
+  | 'other';
+
+export interface CloneProgressEvent {
+  phase: string;
+  percent: number | null;
+}
+
+export interface GhStatus {
+  installed: boolean;
+  signed_in: boolean;
+}
+
+/** One repository from `gh repo list`. */
+export interface GhRepo {
+  name: string;
+  nameWithOwner: string;
+  description?: string | null;
+  isPrivate: boolean;
+  updatedAt?: string | null;
+  url: string;
+}

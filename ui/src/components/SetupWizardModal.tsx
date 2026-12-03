@@ -60,6 +60,7 @@ import {
 } from '../api/prismClient';
 import { canPickFolder, pickFolder } from '../api/folderPicker';
 import { BusyButton } from './BusyButton';
+import { GithubStartPanel } from './GithubStartPanel';
 import { WorkflowDiagram } from './WorkflowSettingsSection';
 import {
   ChecksCard,
@@ -95,6 +96,8 @@ interface SetupWizardModalProps {
   onOpenExistingProject?: (workspaceRoot: string) => void;
   /** The folder chosen for a new project already has files: switch to importing it. */
   onImportInstead?: (workspaceRoot: string) => void;
+  /** Open the wizard on the "Start from a GitHub repository" choice. */
+  initialSource?: 'github';
   onCreateProject: (
     request: CreateProjectRequest,
     options: { startBuilding: boolean },
@@ -168,6 +171,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   onClose,
   onOpenExistingProject,
   onImportInstead,
+  initialSource,
   onCreateProject,
   onDispatchPlanningChat,
   onGenerateProjectPlan,
@@ -178,6 +182,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     parentFolder(requireGeneratedPlan ? currentWorkspaceRoot : undefined),
   );
   const [step, setStep] = useState(0);
+  /** Where a new project comes from: written from scratch, or copied from a GitHub repository. */
+  const [source, setSource] = useState<'new' | 'github'>(initialSource ?? 'new');
   const [planningDispatching, setPlanningDispatching] = useState(false);
   const [planningError, setPlanningError] = useState<string | null>(null);
   const [wizardPlanningResponse, setWizardPlanningResponse] =
@@ -483,6 +489,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setScanError(null);
       setRunHow('');
       setGateText('');
+      setSource(initialSource ?? 'new');
       if (importMode) {
         setWorkspaceRoot(initialWorkspaceRoot ?? '');
         setWorkspaceRootTouched(true);
@@ -519,7 +526,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           : ['filesystem', 'git-audit'],
       );
     }
-  }, [open, importMode, initialConfig, initialWorkspaceRoot]);
+  }, [open, importMode, initialConfig, initialWorkspaceRoot, initialSource]);
 
   const availableModels = useMemo(() => {
     if (effectiveModels.length > 0) {
@@ -999,7 +1006,11 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       } as object}
     >
       <DialogTitle>
-        {importMode ? 'Import an existing project' : 'Start a new project'}
+        {importMode
+          ? 'Import an existing project'
+          : source === 'github'
+            ? 'Start from a GitHub repository'
+            : 'Start a new project'}
       </DialogTitle>
 
       <Box
@@ -1046,7 +1057,62 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         )}
         {step === 0 && !rewriteActive && (
           <Box data-testid="wizard-step-1" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            {importMode ? (
+            {!importMode && (
+              <Box
+                role="radiogroup"
+                aria-label="Where the project comes from"
+                data-testid="wizard-source-cards"
+                sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, 1fr)' }, gap: 1 }}
+              >
+                {(
+                  [
+                    ['new', 'Start something new', 'Describe an app and PRISM plans and builds it.'],
+                    ['folder', 'Bring in a folder on this computer', 'Import a project you already have.'],
+                    ['github', 'Start from a GitHub repository', 'Copy a repository here and carry on from it.'],
+                  ] as const
+                ).map(([id, title, hint]) => {
+                  const selected = id === source;
+                  return (
+                    <Box
+                      key={id}
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={0}
+                      data-testid={`wizard-source-${id}`}
+                      onClick={() => {
+                        if (id === 'folder') onImportInstead?.('');
+                        else setSource(id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          (e.currentTarget as HTMLElement).click();
+                        }
+                      }}
+                      sx={{
+                        p: 1.5,
+                        cursor: 'pointer',
+                        border: `1px solid ${selected ? tokens.accent : tokens.border}`,
+                        bgcolor: selected ? tokens.selectionBg : 'transparent',
+                        borderRadius: '3px',
+                        '&:hover': { bgcolor: tokens.hoverBg },
+                        '&:focus-visible': { outline: `2px solid ${tokens.focusRing}`, outlineOffset: 1 },
+                      }}
+                    >
+                      <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>{title}</Typography>
+                      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>{hint}</Typography>
+                    </Box>
+                  );
+                })}
+              </Box>
+            )}
+            {!importMode && source === 'github' ? (
+              <GithubStartPanel
+                tokens={tokens}
+                onOpenExisting={(path) => onOpenExistingProject?.(path)}
+                onImport={(path) => onImportInstead?.(path)}
+              />
+            ) : importMode ? (
               <>
                 <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
                   Point PRISM at a project you already have. It reads the folder first (the
@@ -2102,7 +2168,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               Back
             </Button>
           )}
-          {step < stepLabels.length - 1 ? (
+          {step === 0 && !importMode && source === 'github' ? null : step < stepLabels.length - 1 ? (
             <Button
               size="small"
               variant="contained"

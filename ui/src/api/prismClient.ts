@@ -59,6 +59,11 @@ import type {
   WorkspaceSnapshot,
   WorkspaceSummary,
   FolderInspection,
+  RepoUrlInfo,
+  CloneErrorKind,
+  CloneProgressEvent,
+  GhStatus,
+  GhRepo,
   PromptFileStatus,
   PromptFileContent,
   Prerequisite,
@@ -1265,6 +1270,154 @@ export async function inspectFolder(path: string): Promise<FolderInspection> {
   if (/git-repo/.test(path)) return { ...base, is_git_repo: true };
   if (/non-empty/.test(path)) return { ...base };
   return { ...base, empty: true };
+}
+
+// ---- Start from a GitHub repository ----
+
+/** A clone that did not finish, with the reason as a kind the window words for the person. */
+export class CloneFailure extends Error {
+  kind: CloneErrorKind;
+  constructor(kind: CloneErrorKind, message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+function asCloneFailure(err: unknown): CloneFailure {
+  if (err instanceof CloneFailure) return err;
+  if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
+    const e = err as { kind: CloneErrorKind; message: string };
+    return new CloneFailure(e.kind, e.message);
+  }
+  return new CloneFailure('other', err instanceof Error ? err.message : String(err));
+}
+
+/**
+ * Browser preview, for tests: `window.__PRISM_PREVIEW_GITHUB = { gh, repos, clone }` stands in for
+ * the backend. `clone` is `{ path?, error?: { kind, message }, hold?: boolean }`; `hold` keeps the
+ * clone running (with progress) until it is cancelled.
+ */
+interface PreviewGithub {
+  gh?: GhStatus;
+  repos?: GhRepo[];
+  reposError?: string;
+  clone?: { path?: string; error?: { kind: CloneErrorKind; message: string }; hold?: boolean };
+}
+function previewGithub(): PreviewGithub {
+  if (typeof window === 'undefined') return {};
+  return (window as unknown as { __PRISM_PREVIEW_GITHUB?: PreviewGithub }).__PRISM_PREVIEW_GITHUB ?? {};
+}
+
+/** The same rules as the backend's `validate_repo_url`, for the browser preview. */
+function previewValidateRepoUrl(url: string): RepoUrlInfo {
+  const bad = (m: string) => new CloneFailure('invalid_url', m);
+  if (!url) throw bad('Enter the repository address.');
+  if (url.startsWith('-')) throw bad('That does not look like a repository address.');
+  if (/[\s\u0000-\u001f]/.test(url)) throw bad('The address has spaces or line breaks in it. Paste just the address.');
+  if (url.includes('::')) throw bad('That kind of address is not allowed. Use an https:// or git@ address.');
+  let rest = '';
+  const https = /^https:\/\/([^/@]+)\/(.+)$/i.exec(url);
+  const ssh = /^ssh:\/\/(?:[^/@]+@)?([^/]+)\/(.+)$/i.exec(url);
+  const scp = /^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):(.+)$/.exec(url);
+  if (/^https:\/\/[^/]*@/i.test(url)) {
+    throw bad('Do not put a user name or password in the address. PRISM uses the sign-in your git or GitHub setup already has.');
+  }
+  const m = https ?? ssh ?? scp;
+  if (!m) throw bad('That does not look like a repository address. Try https://github.com/owner/repository.');
+  rest = m[2];
+  const segs = rest.replace(/^\/+|\/+$/g, '').split('/');
+  if (segs.some((s) => !s || s === '.' || s === '..')) {
+    throw bad('That address does not name a repository. It should end in owner/repository.');
+  }
+  const repo = segs[segs.length - 1].replace(/\.git$/, '');
+  if (!repo) throw bad('That address does not name a repository. It should end in owner/repository.');
+  const display = segs.length >= 2 ? `${segs[segs.length - 2]}/${repo}` : repo;
+  return { display_name: display, folder_name: repo.replace(/[^A-Za-z0-9._-]/g, '-'), url };
+}
+
+/** Check a repository address (the backend decides on the desktop). Throws `CloneFailure`. */
+export async function validateRepoUrl(url: string): Promise<RepoUrlInfo> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<RepoUrlInfo>('validate_repo_url', { url });
+    } catch (err) {
+      throw asCloneFailure(err);
+    }
+  }
+  return previewValidateRepoUrl(url);
+}
+
+let previewCloneCancelled = false;
+
+/**
+ * Copy a repository into `parentDir/folderName`. `onProgress` hears each step. Resolves to the
+ * new folder; throws `CloneFailure` otherwise (kind `cancelled` after `cancelClone`).
+ */
+export async function cloneRepository(
+  url: string,
+  parentDir: string,
+  folderName: string | undefined,
+  onProgress: (event: CloneProgressEvent) => void,
+): Promise<{ path: string }> {
+  if (isTauriRuntime()) {
+    const unlisten = await listen<CloneProgressEvent>('clone-progress', (e) => onProgress(e.payload));
+    try {
+      return await invoke<{ path: string }>('clone_repository', {
+        url,
+        parentDir,
+        folderName: folderName || null,
+      });
+    } catch (err) {
+      throw asCloneFailure(err);
+    } finally {
+      unlisten();
+    }
+  }
+  const cfg = previewGithub().clone ?? {};
+  previewCloneCancelled = false;
+  onProgress({ phase: 'Starting', percent: null });
+  onProgress({ phase: 'Receiving objects', percent: 40 });
+  if (cfg.hold) {
+    while (!previewCloneCancelled) await new Promise((r) => setTimeout(r, 30));
+    throw new CloneFailure('cancelled', 'The copy was cancelled.');
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  if (cfg.error) throw new CloneFailure(cfg.error.kind, cfg.error.message);
+  onProgress({ phase: 'Done', percent: 100 });
+  return { path: cfg.path ?? `${parentDir.replace(/[\\/]+$/, '')}/${folderName || validateRepoUrlName(url)}` };
+}
+
+function validateRepoUrlName(url: string): string {
+  try {
+    return previewValidateRepoUrl(url).folder_name;
+  } catch {
+    return 'repo';
+  }
+}
+
+export async function cancelClone(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('cancel_clone');
+    return;
+  }
+  previewCloneCancelled = true;
+}
+
+/** Is the `gh` tool installed and signed in? */
+export async function ghStatus(): Promise<GhStatus> {
+  if (isTauriRuntime()) return invoke<GhStatus>('gh_status');
+  return previewGithub().gh ?? { installed: false, signed_in: false };
+}
+
+/** The signed-in person's repositories, narrowed by `query` when given. */
+export async function listGithubRepos(query?: string): Promise<GhRepo[]> {
+  if (isTauriRuntime()) return invoke<GhRepo[]>('list_github_repos', { query: query ?? null });
+  const cfg = previewGithub();
+  if (cfg.reposError) throw new Error(cfg.reposError);
+  const q = (query ?? '').trim().toLowerCase();
+  return (cfg.repos ?? []).filter(
+    (r) => !q || r.nameWithOwner.toLowerCase().includes(q) || (r.description ?? '').toLowerCase().includes(q),
+  );
 }
 
 export async function openWorkspace(workspaceRoot: string): Promise<WorkspaceSnapshot> {

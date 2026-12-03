@@ -15,6 +15,7 @@ from .common import (
     TauriDesktopSession,
     git_init_workspace,
     make_temp_dir,
+    run_cmd,
     write_evidence,
 )
 
@@ -704,6 +705,129 @@ def run_uat_u06() -> dict[str, Any]:
         shutil.rmtree(ws_proj, ignore_errors=True)
 
 
+def _open_github_wizard(app: TauriDesktopSession) -> None:
+    app.execute_sync(
+        "const b = document.querySelector('[data-cmd=\"start-from-github\"]');"
+        " if (!b) throw new Error('start-from-github command not found'); b.click(); return true;"
+    )
+    app.wait_for_testid("github-start-panel", timeout=10.0)
+
+
+def _clone_through_wizard(app: TauriDesktopSession, source: Path, parent: Path, name: str) -> None:
+    """Drive "Start from a GitHub repository" with a local path as the address, the parent folder
+    chosen through the folder-dialog stand-in."""
+    app.execute_sync("window.__PRISM_PICK_FOLDER = () => arguments[0]; return true;", [str(parent)])
+    _open_github_wizard(app)
+    app.set_input_value("github-url", str(source))
+    shown = app.wait_for_testid("github-repo-name", timeout=10.0)
+    assert source.stem in shown, shown
+    app.click_testid("github-choose-parent")
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        if app.execute_sync(
+            "return document.querySelector('[data-testid=\"github-parent\"]').value;"
+        ) == str(parent):
+            break
+        time.sleep(0.15)
+    else:
+        raise AssertionError("The parent folder was not filled from the folder dialog")
+    folder = app.execute_sync("return document.querySelector('[data-testid=\"github-folder-name\"]').value;")
+    assert folder == name, f"Folder name defaulted to {folder!r}, expected {name!r}"
+    app.click_testid("github-clone-btn")
+
+
+def run_uat_u07() -> dict[str, Any]:
+    """Start from a GitHub repository, using a local bare repository as the address: a PRISM
+    project opens directly with its statuses; a plain repository lands in the import flow."""
+    ws_home = make_temp_dir("uat-u07-home")
+    ws_proj = make_temp_dir("uat-u07-folio")
+    ws_plain = make_temp_dir("uat-u07-plain")
+    bares = make_temp_dir("uat-u07-bare")
+    parent = make_temp_dir("uat-u07-parent")
+    try:
+        git_init_workspace(
+            ws_home,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-home", "Home UAT", "H01", "Home ticket"), indent=2
+                ),
+            },
+        )
+        git_init_workspace(
+            ws_proj,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(_folder_project_dag(), indent=2),
+            },
+        )
+        git_init_workspace(ws_plain, {"README.md": "# Plain notes\n", "notes.txt": "hello\n"})
+        bare_prism = bares / "folio-fixture.git"
+        bare_plain = bares / "plain-notes.git"
+        for src, bare in ((ws_proj, bare_prism), (ws_plain, bare_plain)):
+            res = run_cmd(["git", "clone", "--bare", str(src), str(bare)], cwd=bares)
+            assert res.returncode == 0, res.stderr
+
+        with TauriDesktopSession(ws_home, width=1280, height=800) as app:
+            app.wait_for_testid("outline-ticket-H01", timeout=10.0)
+
+            # a) a PRISM project: opens directly, nothing planned or imported.
+            _clone_through_wizard(app, bare_prism, parent, "folio-fixture")
+            app.wait_for_testid("kanban-card-F01", timeout=30.0)
+            app.wait_for_testid("folder-found-toast", timeout=10.0)
+            assert (parent / "folio-fixture" / ".git").is_dir(), "the clone is not on disk"
+
+            def card_state(tid: str) -> list[Any] | None:
+                return app.execute_sync(
+                    "const c = document.querySelector('[data-testid=\"kanban-card-' + arguments[0] + '\"]');"
+                    " return c ? [c.getAttribute('data-state'), c.innerText] : null;",
+                    [tid],
+                )
+
+            f01, f02, f03 = card_state("F01"), card_state("F02"), card_state("F03")
+            assert f01 and f01[0] == "done" and "Done" in f01[1], f"F01: {f01}"
+            assert f02 and f02[0] == "done" and "Done" in f02[1], f"F02: {f02}"
+            assert f03 and f03[0] != "done", f"F03: {f03}"
+            body = app.execute_sync("return document.body.innerText;")
+            assert "Found an existing PRISM project: Folio Fixture, 2 of 3 tickets done" in body, body[:400]
+            assert not app.execute_sync(
+                "return !!document.querySelector('[data-testid=\"setup-wizard-modal\"]');"
+            ), "The setup wizard stayed open for a PRISM project"
+            shot = app.screenshot_png(write_evidence("UAT-U07", "cloned-prism-project.png", b""))
+
+            # b) a plain repository: the import flow, folder filled in.
+            _clone_through_wizard(app, bare_plain, parent, "plain-notes")
+            app.wait_for_testid("wizard-workspace-root", timeout=30.0)
+            root_value = app.execute_sync(
+                "return document.querySelector('[data-testid=\"wizard-workspace-root\"]').value;"
+            )
+            assert root_value == str(parent / "plain-notes"), root_value
+            modal = app.execute_sync(
+                "return document.querySelector('[data-testid=\"setup-wizard-modal\"]').innerText;"
+            )
+            assert "Import an existing project" in modal, modal[:300]
+            assert (parent / "plain-notes" / "notes.txt").is_file(), "the plain clone is not on disk"
+            shot_import = app.screenshot_png(write_evidence("UAT-U07", "cloned-plain-import.png", b""))
+
+        ev_path = write_evidence(
+            "UAT-U07",
+            "evidence.json",
+            {
+                "cards": {"F01": f01, "F02": f02, "F03": f03},
+                "import_root": root_value,
+                "screenshots": [str(shot), str(shot_import)],
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Start from a GitHub repository (local bare repo): PRISM clone opened directly with 2 verified tickets Done and the toast; plain clone landed in the import flow with the folder filled in",
+        }
+    finally:
+        for d in (ws_home, ws_proj, ws_plain, bares, parent):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 SCENARIOS = {
     "UAT-U01": run_uat_u01,
     "UAT-U02": run_uat_u02,
@@ -711,4 +835,5 @@ SCENARIOS = {
     "UAT-U04": run_uat_u04,
     "UAT-U05": run_uat_u05,
     "UAT-U06": run_uat_u06,
+    "UAT-U07": run_uat_u07,
 }
