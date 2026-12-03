@@ -5762,6 +5762,26 @@ mod phase3_tests {
 
     #[cfg(unix)]
     #[test]
+    fn workspace_file_write_keeps_every_byte_of_the_text() {
+        let base = temp_workspace("bytes");
+        let ws = base.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let samples = [
+            "# Title\r\n\r\nLine two\r\n",
+            "\u{feff}# With a byte-order mark\n",
+            "no final newline",
+            "mixed\r\nendings\nand a lone\rreturn\n\n\n",
+            "",
+        ];
+        for (i, text) in samples.iter().enumerate() {
+            let path = format!("docs/sample-{i}.md");
+            write_workspace_file_safe(&ws, &path, text).unwrap();
+            assert_eq!(std::fs::read(ws.join(&path)).unwrap(), text.as_bytes());
+            assert_eq!(read_workspace_file_safe(&ws, &path).unwrap().content, *text);
+        }
+    }
+
+    #[test]
     fn file_commands_refuse_symlink_escapes_and_protected_directories() {
         let base = temp_workspace("paths");
         let ws = base.join("ws");

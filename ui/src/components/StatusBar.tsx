@@ -26,6 +26,8 @@ interface StatusBarProps {
   /** Requests that wait for a person: "n need you" opens the Needs-you panel. */
   needsCount?: number;
   onOpenNeeds?: () => void;
+  /** The document editor that is showing: its mode, word count and the caret's line. */
+  doc?: { mode: string; words: number; line: number } | null;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -46,6 +48,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   waitingToJoin = 0,
   needsCount = 0,
   onOpenNeeds,
+  doc = null,
 }) => {
   const [clock, setClock] = React.useState(() => Date.now());
   React.useEffect(() => {
@@ -99,6 +102,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           >
             {needsCount} {needsCount === 1 ? 'needs' : 'need'} you
           </Box>
+        )}
+        {doc && (
+          <Typography data-testid="status-doc" sx={{ fontSize: '12px', color: 'inherit', display: 'inline-flex', gap: 2.5 }}>
+            <span data-testid="status-doc-mode">{doc.mode}</span>
+            <span data-testid="status-doc-words">{doc.words} {doc.words === 1 ? 'word' : 'words'}</span>
+            <span data-testid="status-doc-line">Line {doc.line}</span>
+          </Typography>
         )}
         {planning && (
           <Box

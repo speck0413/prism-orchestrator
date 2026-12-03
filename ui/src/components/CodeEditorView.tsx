@@ -5,6 +5,8 @@ import Editor, { loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { ThemeMode, WorkspaceFileContent } from '../types/prism';
+import { FILE_SAVE_EVENT } from '../editor/events';
+import { DiskNotice } from '../editor/DiskNotice';
 
 // Configure Monaco locally so zero external CDN requests are ever made.
 if (typeof window !== 'undefined') {
@@ -28,14 +30,12 @@ if (typeof window !== 'undefined') {
   }
 }
 
-/** The ribbon's File › Save reaches the editor (which owns its text) through this window event. */
-export const FILE_SAVE_EVENT = 'prism:file-save';
 
 interface CodeEditorViewProps {
   tokens: FacetTokens;
   themeMode: ThemeMode;
   file: WorkspaceFileContent;
-  onSaveFile?: (relativePath: string, content: string) => Promise<void>;
+  onSaveFile?: (relativePath: string, content: string) => Promise<unknown>;
 }
 
 export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
@@ -45,19 +45,44 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
   onSaveFile,
 }) => {
   const [draft, setDraft] = useState(file.content);
+  // What the file held when this text was loaded or saved. Unsaved edits are the difference from it.
+  const [baseline, setBaseline] = useState(file.content);
+  // New text that arrived from disk while the draft had unsaved edits: the person decides.
+  const [incoming, setIncoming] = useState<string | null>(null);
+  const lastPath = useRef(file.relative_path);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
 
   useEffect(() => {
-    setDraft(file.content);
+    if (lastPath.current !== file.relative_path) {
+      // A different file: start from its text.
+      lastPath.current = file.relative_path;
+      setDraft(file.content);
+      setBaseline(file.content);
+      setIncoming(null);
+      return;
+    }
+    if (file.content === baseline) return;
+    if (file.content === draft) {
+      // Our own save came back.
+      setBaseline(file.content);
+      setIncoming(null);
+    } else if (draft === baseline) {
+      // No unsaved edits: the new text is simply loaded.
+      setDraft(file.content);
+      setBaseline(file.content);
+    } else {
+      setIncoming(file.content);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.relative_path, file.content]);
 
   useEffect(() => {
     setSavedNotice(false);
   }, [file.relative_path]);
 
-  const isDirty = draft !== file.content;
+  const isDirty = draft !== baseline;
 
   const handleSave = async () => {
     if (!onSaveFile || saving) return;
@@ -159,6 +184,21 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
           />
         </Box>
       </Box>
+
+      {incoming !== null && (
+        <DiskNotice
+          testIdPrefix="monaco-disk"
+          onReload={() => {
+            setDraft(incoming);
+            setBaseline(incoming);
+            setIncoming(null);
+          }}
+          onKeep={() => {
+            setBaseline(incoming);
+            setIncoming(null);
+          }}
+        />
+      )}
 
       <Box sx={{ flex: 1, minHeight: 0 }}>
         <Editor

@@ -43,9 +43,13 @@ export default defineConfig({
     chunkSizeWarningLimit: 5000,
     rollupOptions: {
       output: {
-        manualChunks: {
-          monaco: ['monaco-editor', '@monaco-editor/react'],
-          mui: ['@mui/material', '@mui/icons-material'],
+        // A function, not a list: with a list, Vite's preload helper is pulled into the Monaco chunk and the
+        // 4 MB editor is fetched at start-up even though it only opens for non-markdown files.
+        manualChunks(id: string) {
+          if (id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) return 'helpers';
+          if (/node_modules[\\/](monaco-editor|@monaco-editor)[\\/]/.test(id)) return 'monaco';
+          if (/node_modules[\\/]@mui[\\/](material|icons-material)[\\/]/.test(id)) return 'mui';
+          return undefined;
         },
       },
     },

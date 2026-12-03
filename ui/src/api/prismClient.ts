@@ -614,8 +614,29 @@ const SECONDARY_DAG: TicketDag = {
   ],
 };
 
+/**
+ * Browser preview only, for tests: files added to every preview project before the app starts
+ * (`window.__PRISM_PREVIEW_SEED_FILES = { 'docs/crlf.md': 'a\r\nb\r\n' }`), and `window.__prismPreviewDisk`
+ * to read or change a file behind the app's back, as an agent writing to the project folder would.
+ */
+function previewSeedFiles(): Record<string, WorkspaceFileContent> {
+  if (typeof window === 'undefined' || isTauriRuntime()) return {};
+  const seed = (window as unknown as { __PRISM_PREVIEW_SEED_FILES?: Record<string, string> })
+    .__PRISM_PREVIEW_SEED_FILES;
+  const out: Record<string, WorkspaceFileContent> = {};
+  for (const [path, content] of Object.entries(seed ?? {})) {
+    out[path] = {
+      relative_path: path,
+      language: /\.md$/i.test(path) ? 'markdown' : 'plaintext',
+      content,
+    };
+  }
+  return out;
+}
+
 function makeDefaultFiles(projectName: string, dag: TicketDag): Record<string, WorkspaceFileContent> {
   return {
+    ...previewSeedFiles(),
     'src/lib.rs': {
       relative_path: 'src/lib.rs',
       language: 'rust',
@@ -1064,6 +1085,16 @@ function addPreviewPermissionRequest() {
       title: 'An agent was refused `cargo test --quiet`',
       command: 'cargo test --quiet',
       tickets: ['T05'],
+    },
+  };
+}
+
+if (!isTauriRuntime() && typeof window !== 'undefined') {
+  (window as unknown as { __prismPreviewDisk?: unknown }).__prismPreviewDisk = {
+    read: (path: string) => getBrowserWorkspace().files[path]?.content ?? null,
+    write: (path: string, content: string) => {
+      const files = getBrowserWorkspace().files;
+      files[path] = { relative_path: path, language: files[path]?.language ?? 'markdown', content };
     },
   };
 }

@@ -1,6 +1,6 @@
 import { OpenFileContext } from './markdown/openFileContext';
 import { plainText } from './markdown/plainText';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -121,7 +121,16 @@ import {
 import { STARTER_HARNESS } from './api/starterDefaults';
 import { SettingsView, SETTINGS_COMMAND_EVENT, SETTINGS_STATE_EVENT } from './components/SettingsView';
 import { EngineeringDrawer } from './components/EngineeringDrawer';
-import { CodeEditorView, FILE_SAVE_EVENT } from './components/CodeEditorView';
+import { FILE_SAVE_EVENT, isDocumentFile } from './editor/events';
+import { shellShouldIgnore } from './editor/scope';
+import { saveFileEditor } from './editor/fileEditors';
+import type { DocStatus } from './editor/MarkdownFileEditor';
+
+// Each editor is its own chunk, fetched only when a file of its kind is opened.
+const CodeEditorView = lazy(() =>
+  import('./components/CodeEditorView').then((m) => ({ default: m.CodeEditorView })),
+);
+const MarkdownFileEditor = lazy(() => import('./editor/MarkdownFileEditor'));
 import { BoardView } from './components/BoardView';
 import { RunHeader, type RunHeaderCost } from './components/shell/RunHeader';
 import { AddWizard, type AddedInfo } from './components/increment/AddWizard';
@@ -188,6 +197,27 @@ export const App: React.FC = () => {
   const [openFileContents, setOpenFileContents] = useState<
     Record<string, WorkspaceFileContent>
   >({});
+  // Open documents with unsaved edits, the status-bar facts of the document showing, and the "Save your changes?" ask.
+  const [dirtyPaths, setDirtyPaths] = useState<string[]>([]);
+  const dirtyPathsRef = useRef<string[]>([]);
+  dirtyPathsRef.current = dirtyPaths;
+  const [docStatus, setDocStatus] = useState<DocStatus | null>(null);
+  const stayResolvers = useRef<Array<() => void>>([]);
+  const [leaveRequest, setLeaveRequest] = useState<{
+    paths: string[];
+    proceed: () => void;
+  } | null>(null);
+  const handleDirtyChange = useCallback((path: string, dirty: boolean) => {
+    setDirtyPaths((prev) =>
+      dirty ? (prev.includes(path) ? prev : [...prev, path]) : prev.filter((p) => p !== path),
+    );
+  }, []);
+  /** Run `proceed` now, or after the person has dealt with unsaved edits in any of `paths`. */
+  const requestLeave = useCallback((paths: string[], proceed: () => void) => {
+    const dirty = paths.filter((p) => dirtyPathsRef.current.includes(p));
+    if (dirty.length === 0) proceed();
+    else setLeaveRequest({ paths: dirty, proceed });
+  }, []);
   const [gitReport, setGitReport] = useState<GitDiffReport | null>(null);
   const [runState, setRunState] = useState<RunState | null>(null);
   const [activity, setActivity] = useState<WorkspaceActivity | null>(null);
@@ -461,6 +491,7 @@ export const App: React.FC = () => {
   // from the command registry (see the effect after `commands` below).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shellShouldIgnore(e)) return;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
@@ -532,7 +563,7 @@ export const App: React.FC = () => {
     setThemeSetting(themeMode === 'dark' ? 'light' : 'dark');
   }, [themeMode]);
 
-  const handleSwitchWorkspace = useCallback(
+  const switchWorkspaceNow = useCallback(
     async (workspaceRoot: string) => {
       setAttemptedRoot(workspaceRoot);
       try {
@@ -558,6 +589,19 @@ export const App: React.FC = () => {
       }
     },
     [hydrateWorkspaceExtras],
+  );
+  /** Switching project drops the open files, so unsaved edits are asked about first. */
+  const handleSwitchWorkspace = useCallback(
+    (workspaceRoot: string) =>
+      new Promise<void>((resolve) => {
+        requestLeave(
+          openFileTabs,
+          () => void switchWorkspaceNow(workspaceRoot).finally(resolve),
+        );
+        // A "Stay" answer ends the request without switching.
+        if (openFileTabs.some((p) => dirtyPathsRef.current.includes(p))) stayResolvers.current.push(resolve);
+      }),
+    [openFileTabs, requestLeave, switchWorkspaceNow],
   );
 
   /** A folder was chosen to open: a PRISM project opens as it is, anything else gets a decision. */
@@ -715,8 +759,10 @@ export const App: React.FC = () => {
         setOpenFileContents((prev) => ({ ...prev, [relativePath]: updated }));
         const diff = await getGitStatusAndDiff(snapshot?.workspace_root);
         setGitReport(diff);
+        return true;
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
+        return false;
       }
     },
     [snapshot?.workspace_root],
@@ -736,12 +782,49 @@ export const App: React.FC = () => {
     [snapshot?.workspace_root],
   );
 
+  const closeFileTabNow = useCallback((relativePath: string) => {
+    setOpenFileTabs((prev) => prev.filter((p) => p !== relativePath));
+    setActiveTab((prev) => (prev === `file:${relativePath}` ? lastViewRef.current : prev));
+  }, []);
+  /** Closing a tab with unsaved edits asks first. */
   const handleCloseFileTab = useCallback(
-    (relativePath: string) => {
-      setOpenFileTabs((prev) => prev.filter((p) => p !== relativePath));
-      setActiveTab((prev) => (prev === `file:${relativePath}` ? lastViewRef.current : prev));
-    },
-    [],
+    (relativePath: string) => requestLeave([relativePath], () => closeFileTabNow(relativePath)),
+    [requestLeave, closeFileTabNow],
+  );
+  // Leaving the window with unsaved edits asks too.
+  useEffect(() => {
+    if (dirtyPaths.length === 0) return undefined;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirtyPaths.length]);
+  const stayOnUnsaved = useCallback(() => {
+    setLeaveRequest(null);
+    stayResolvers.current.splice(0).forEach((resolve) => resolve());
+  }, []);
+  const leaveWithoutSaving = useCallback(() => {
+    const request = leaveRequest;
+    setLeaveRequest(null);
+    stayResolvers.current = [];
+    request?.proceed();
+  }, [leaveRequest]);
+  const saveThenLeave = useCallback(async () => {
+    const request = leaveRequest;
+    if (!request) return;
+    for (const path of request.paths) {
+      if (!(await saveFileEditor(path))) return; // a conflict or a failed write: stay, the editor explains
+    }
+    setLeaveRequest(null);
+    stayResolvers.current = [];
+    request.proceed();
+  }, [leaveRequest]);
+  const handleReadDisk = useCallback(
+    (relativePath: string) =>
+      readWorkspaceFile(relativePath, snapshot?.workspace_root).catch(() => null),
+    [snapshot?.workspace_root],
   );
 
   const handleChangeLaunchMode = useCallback(
@@ -1514,6 +1597,7 @@ export const App: React.FC = () => {
     // to the editor itself.
     const skip = new Set(['open-palette', 'clear-selection', 'file-save']);
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shellShouldIgnore(e)) return;
       for (const c of commandsRef.current) {
         if (!c.shortcut || skip.has(c.id) || !c.enabled) continue;
         if (matchesShortcut(e, c.shortcut)) {
@@ -1848,16 +1932,36 @@ export const App: React.FC = () => {
                     />
                   )}
 
-                  {activeFileContent && (
-                    <CodeEditorView
-                      tokens={tokens}
-                      themeMode={themeMode}
-                      file={activeFileContent}
-                      onSaveFile={handleSaveWorkspaceFile}
-                    />
+                  {activeFileContent && !isDocumentFile(activeFileContent) && (
+                    <Suspense fallback={null}>
+                      <CodeEditorView
+                        tokens={tokens}
+                        themeMode={themeMode}
+                        file={activeFileContent}
+                        onSaveFile={handleSaveWorkspaceFile}
+                      />
+                    </Suspense>
                   )}
                 </>
               )}
+
+              {/* Documents stay mounted while another tab or Settings shows, so their unsaved edits survive. */}
+              {openFileTabs.map((relPath) => {
+                const file = openFileContents[relPath];
+                if (!file || !isDocumentFile(file)) return null;
+                return (
+                  <Suspense key={relPath} fallback={null}>
+                    <MarkdownFileEditor
+                      file={file}
+                      active={activeTab === `file:${relPath}` && !settingsOpen && !homeHubOpen}
+                      onSave={handleSaveWorkspaceFile}
+                      readDisk={handleReadDisk}
+                      onDirtyChange={handleDirtyChange}
+                      onStatus={setDocStatus}
+                    />
+                  </Suspense>
+                );
+              })}
             </Box>
 
             {/* Discoverable Engineering Drawer: hidden by default, toggled from Status Bar or Ctrl+P/Ctrl+K */}
@@ -1971,6 +2075,7 @@ export const App: React.FC = () => {
           waitingToJoin={queuedWork?.root === snapshot?.workspace_root ? (queuedWork?.tickets.length ?? 0) : 0}
           needsCount={snapshot ? needsCount : 0}
           onOpenNeeds={() => openNeedsYou()}
+          doc={docStatus}
         />
 
         <UsagePanel
@@ -2047,6 +2152,40 @@ export const App: React.FC = () => {
           onGenerateProjectPlan={handleGenerateProjectPlan}
           onCheckPrerequisites={(items) => checkPrerequisites(items, snapshot?.workspace_root)}
         />
+
+        <Dialog
+          open={leaveRequest !== null}
+          onClose={() => stayOnUnsaved()}
+          maxWidth="xs"
+          fullWidth
+          PaperProps={{ 'data-testid': 'unsaved-dialog' } as object}
+        >
+          <DialogTitle>
+            Save your changes to{' '}
+            {leaveRequest
+              ? leaveRequest.paths.length === 1
+                ? (leaveRequest.paths[0].split('/').pop() ?? leaveRequest.paths[0])
+                : `${leaveRequest.paths.length} files`
+              : ''}
+            ?
+          </DialogTitle>
+          <DialogContent>
+            <Typography sx={{ fontSize: '13px' }}>
+              The changes are not saved yet. Discarding them cannot be undone.
+            </Typography>
+          </DialogContent>
+          <DialogActions>
+            <Button size="small" data-testid="unsaved-stay" onClick={() => stayOnUnsaved()}>
+              Stay
+            </Button>
+            <Button size="small" color="error" data-testid="unsaved-discard" onClick={() => leaveWithoutSaving()}>
+              Discard
+            </Button>
+            <Button size="small" variant="contained" data-testid="unsaved-save" onClick={() => void saveThenLeave()}>
+              Save
+            </Button>
+          </DialogActions>
+        </Dialog>
 
         <Dialog
           open={folderOffer !== null}

@@ -1116,6 +1116,10 @@ def run_uat_u08() -> dict[str, Any]:
             shutil.rmtree(d, ignore_errors=True)
 
 
+# A specification with Windows line endings and no final newline, so a save that changed either shows up.
+SPEC_TEXT = "# Folio\r\n\r\nA small PDF reader.\r\n\r\n## Goals\r\n\r\n- Open a file\r\n- Annotate a page"
+
+
 def run_uat_u09() -> dict[str, Any]:
     """Answer a request in the Needs-you panel, in the real app. A project whose last ticket is
     held by a refused command (a pending permission request in the run state, as a build would
@@ -1129,6 +1133,7 @@ def run_uat_u09() -> dict[str, Any]:
             {
                 "prism.config.toml": _base_config(),
                 ".prism/tickets-dag.json": json.dumps(_folder_project_dag(), indent=2),
+                "docs/PRD.md": SPEC_TEXT,
             },
         )
         key = "permission:cargo test --quiet"
@@ -1268,6 +1273,66 @@ def run_uat_u09() -> dict[str, Any]:
             assert toggle == "false", toggle
             shot_details = app.screenshot_png(write_evidence("UAT-U09", "details.png", b""))
 
+            # The specification file in the document editor: type, save with Ctrl+S, and the file on disk is
+            # exactly the old bytes plus what was typed (Windows line endings and the missing final newline kept).
+            spec_file = ws_proj / "docs" / "PRD.md"
+            before_bytes = spec_file.read_bytes()
+            assert before_bytes == SPEC_TEXT.encode("utf-8"), before_bytes
+            app.click_testid("side-tab-files")
+            app.execute_sync(
+                "const e = document.querySelector('[data-testid=\"explorer-file-prd\"]');"
+                " e.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;"
+            )
+            app.wait_for_testid("doc-editor", timeout=20.0)
+            assert not present(app, "monaco-code-editor-view"), "A .md file opened in the code editor"
+            assert text_of(app, "doc-editor-filepath") == "docs/PRD.md", text_of(app, "doc-editor-filepath")
+            assert text_of(app, "doc-state") == "Saved", text_of(app, "doc-state")
+            focused = app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content');"
+                " c.focus(); document.getSelection().selectAllChildren(c); document.getSelection().collapseToEnd();"
+                " return document.activeElement === c;"
+            )
+            assert focused, "The editor text could not be focused"
+            typed = app.execute_sync("return document.execCommand('insertText', false, ' Typed in the real app.');")
+            assert typed, "The webview refused the typed text"
+            deadline = time.time() + 10.0
+            while time.time() < deadline and not text_of(app, "doc-state").startswith("Edited"):
+                time.sleep(0.2)
+            assert text_of(app, "doc-state").startswith("Edited"), text_of(app, "doc-state")
+            assert spec_file.read_bytes() == before_bytes, "Typing wrote to the file before Save"
+            shot_editing = app.screenshot_png(write_evidence("UAT-U09", "editor.png", b""))
+            app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content');"
+                " c.dispatchEvent(new KeyboardEvent('keydown', {key: 's', code: 'KeyS', ctrlKey: true,"
+                " bubbles: true, cancelable: true})); return true;"
+            )
+            deadline = time.time() + 10.0
+            while time.time() < deadline and text_of(app, "doc-state") != "Saved":
+                time.sleep(0.2)
+            assert text_of(app, "doc-state") == "Saved", text_of(app, "doc-state")
+            expected_bytes = before_bytes + b" Typed in the real app."
+            assert spec_file.read_bytes() == expected_bytes, spec_file.read_bytes()
+
+            # A new line typed in a CRLF file is written with CRLF, and File > Save saves from the ribbon.
+            app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content'); c.focus();"
+                " document.getSelection().selectAllChildren(c); document.getSelection().collapseToEnd();"
+                " return document.execCommand('insertParagraph', false);"
+            )
+            app.execute_sync("return document.execCommand('insertText', false, 'Last line');")
+            deadline = time.time() + 10.0
+            while time.time() < deadline and not text_of(app, "doc-state").startswith("Edited"):
+                time.sleep(0.2)
+            app.click_testid("ribbon-tab-file")
+            app.execute_sync("document.querySelector('[data-cmd=\"file-save\"]').click(); return true;")
+            deadline = time.time() + 10.0
+            while time.time() < deadline and text_of(app, "doc-state") != "Saved":
+                time.sleep(0.2)
+            assert text_of(app, "doc-state") == "Saved", text_of(app, "doc-state")
+            expected_bytes += b"\r\nLast line"
+            assert spec_file.read_bytes() == expected_bytes, spec_file.read_bytes()
+            shot_saved = app.screenshot_png(write_evidence("UAT-U09", "saved.png", b""))
+
         after = json.loads(state_file.read_text(encoding="utf-8"))
         assert not after.get("human_requests"), after.get("human_requests")
         assert after["tickets"]["F03"]["status"] == "queued", after["tickets"]["F03"]["status"]
@@ -1287,13 +1352,21 @@ def run_uat_u09() -> dict[str, Any]:
                 "allow_list_files": allowed_files,
                 "details_headings": headings,
                 "details_now": now_words,
-                "screenshots": [str(shot_waiting), str(shot_panel), str(shot_after), str(shot_details)],
+                "spec_bytes_after": expected_bytes.decode("utf-8"),
+                "screenshots": [
+                    str(shot_waiting),
+                    str(shot_panel),
+                    str(shot_after),
+                    str(shot_details),
+                    str(shot_editing),
+                    str(shot_saved),
+                ],
             },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed",
+            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed; then docs/PRD.md opened in the document editor, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept",
         }
     finally:
         shutil.rmtree(ws_proj, ignore_errors=True)
