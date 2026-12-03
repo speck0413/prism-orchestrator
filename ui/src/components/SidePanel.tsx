@@ -32,13 +32,13 @@ interface SidePanelProps {
 }
 
 const STATUS_DOT: Record<Ticket['status'], string> = {
-  verified: '#4ec9b0',
-  in_qa: '#dcdcaa',
-  in_progress: '#3794ff',
-  queued: '#858585',
-  blocked: '#f14c4c',
-  awaiting_human: '#c586c0',
-  superseded: '#5a5a5a',
+  verified: 'var(--prism-status-ok-fg)',
+  in_qa: 'var(--prism-status-needs-you-fg)',
+  in_progress: 'var(--prism-status-running-fg)',
+  queued: 'var(--prism-status-waiting-fg)',
+  blocked: 'var(--prism-status-error-fg)',
+  awaiting_human: 'var(--prism-status-needs-you-fg)',
+  superseded: 'var(--prism-status-waiting-border)',
 };
 
 export const SidePanel: React.FC<SidePanelProps> = ({
@@ -319,7 +319,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                           '&:hover': { bgcolor: tokens.hoverBg },
                         }}
                       >
-                        <CodeOutlinedIcon sx={{ fontSize: 13, color: '#4ec9b0', flexShrink: 0 }} />
+                        <CodeOutlinedIcon sx={{ fontSize: 13, color: 'var(--prism-status-ok-fg)', flexShrink: 0 }} />
                         <span
                           style={{
                             overflow: 'hidden',
@@ -425,7 +425,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                     }}
                   >
                     <FiberManualRecordIcon
-                      sx={{ fontSize: 8, color: STATUS_DOT[ticket.status], flexShrink: 0 }}
+                      sx={{ width: 8, height: 8, color: STATUS_DOT[ticket.status], flexShrink: 0 }}
                     />
                     <span style={{ fontWeight: 600, flexShrink: 0 }}>
                       {ticket.id}
@@ -475,7 +475,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                 sx={{
                   fontSize: 13,
                   flexShrink: 0,
-                  color: m.vision_e2e_passed ? '#4ec9b0' : tokens.textMuted,
+                  color: m.vision_e2e_passed ? 'var(--prism-status-ok-fg)' : tokens.textMuted,
                 }}
               />
               <span

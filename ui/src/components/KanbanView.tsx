@@ -52,13 +52,13 @@ interface KanbanViewProps {
 }
 
 const COLUMNS: { status: TicketStatus; label: string; accent: string }[] = [
-  { status: 'queued', label: 'Queued', accent: '#858585' },
-  { status: 'in_progress', label: 'In progress', accent: '#3794ff' },
+  { status: 'queued', label: 'Queued', accent: 'var(--prism-status-waiting-fg)' },
+  { status: 'in_progress', label: 'In progress', accent: 'var(--prism-status-running-fg)' },
   // A slice a person builds: its own column, never mixed up with a problem.
-  { status: 'awaiting_human', label: 'Waiting for you', accent: '#c586c0' },
-  { status: 'in_qa', label: 'In QA', accent: '#dcdcaa' },
-  { status: 'verified', label: 'Verified', accent: '#4ec9b0' },
-  { status: 'blocked', label: 'Blocked', accent: '#f14c4c' },
+  { status: 'awaiting_human', label: 'Waiting for you', accent: 'var(--prism-status-needs-you-fg)' },
+  { status: 'in_qa', label: 'In QA', accent: 'var(--prism-status-needs-you-fg)' },
+  { status: 'verified', label: 'Verified', accent: 'var(--prism-status-ok-fg)' },
+  { status: 'blocked', label: 'Blocked', accent: 'var(--prism-status-error-fg)' },
 ];
 
 export const KanbanView: React.FC<KanbanViewProps> = ({
@@ -213,7 +213,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
               title={lastPlanningResponse.summary}
               sx={{
                 fontSize: '12px',
-                color: '#4ec9b0',
+                color: 'var(--prism-status-ok-fg)',
                 maxWidth: 380,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -454,8 +454,8 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                                 lineHeight: '18px',
                                 fontSize: '12px',
                                 borderRadius: '2px',
-                                bgcolor: '#2e7d32',
-                                color: '#ffffff',
+                                bgcolor: 'var(--prism-status-ok-solid)',
+                                color: 'var(--prism-status-ok-on-solid)',
                               }}
                             >
                               Ready
@@ -544,11 +544,11 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                               title={`${ts.waiting_for_usage.harness} / ${ts.waiting_for_usage.model} is out of usage`}
                               style={{
                                 alignSelf: 'flex-start',
-                                fontSize: 11,
+                                fontSize: 12,
                                 padding: '1px 6px',
                                 borderRadius: 2,
-                                border: '1px solid #4fc1ff',
-                                color: '#4fc1ff',
+                                border: '1px solid var(--prism-status-usage-fg)',
+                                color: 'var(--prism-status-usage-fg)',
                               }}
                             >
                               Waiting for usage — resumes at{' '}
@@ -562,11 +562,11 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                               data-testid={`kanban-awaiting-approval-${ticket.id}`}
                               style={{
                                 alignSelf: 'flex-start',
-                                fontSize: 11,
+                                fontSize: 12,
                                 padding: '1px 6px',
                                 borderRadius: 2,
-                                border: '1px solid #c586c0',
-                                color: '#c586c0',
+                                border: '1px solid var(--prism-status-needs-you-fg)',
+                                color: 'var(--prism-status-needs-you-fg)',
                               }}
                             >
                               Waiting for your approval
@@ -589,7 +589,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                             onKeyDown={(e) => e.stopPropagation()}
                             sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}
                           >
-                            <label style={{ fontSize: 11, color: 'inherit', opacity: 0.85 }}>
+                            <label style={{ fontSize: 12, color: 'inherit', opacity: 0.85 }}>
                               Who builds it{' '}
                               <select
 className="prism-select"
@@ -601,7 +601,7 @@ className="prism-select"
                                 style={{
                                   maxWidth: '100%',
                                   height: 22,
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   backgroundColor: tokens.panelBg,
                                   color: tokens.textPrimary,
                                   border: `1px solid ${tokens.border}`,
@@ -619,7 +619,7 @@ className="prism-select"
                             {notice && notice.text && (
                               <span
                                 data-testid={`kanban-assign-notice-${ticket.id}`}
-                                style={{ fontSize: 11, color: notice.error ? '#f48771' : '#4ec9b0' }}
+                                style={{ fontSize: 12, color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
                               >
                                 {notice.text}
                               </span>
@@ -629,9 +629,9 @@ className="prism-select"
                                 data-testid={`kanban-card-error-${ticket.id}`}
                                 role="alert"
                                 style={{
-                                  fontSize: 11,
-                                  color: '#f48771',
-                                  border: '1px solid #f14c4c',
+                                  fontSize: 12,
+                                  color: 'var(--prism-status-error-fg)',
+                                  border: '1px solid var(--prism-status-error-fg)',
                                   borderRadius: 2,
                                   padding: '2px 4px',
                                 }}
@@ -652,7 +652,7 @@ className="prism-select"
                                     color: 'inherit',
                                     textDecoration: 'underline',
                                     cursor: 'pointer',
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     padding: 0,
                                   }}
                                 >
@@ -683,12 +683,7 @@ className="prism-select"
             : undefined
         }
         PaperProps={{
-          sx: {
-            bgcolor: tokens.panelBg,
-            color: tokens.textPrimary,
-            border: `1px solid ${tokens.border}`,
-            minWidth: 200,
-          },
+          sx: { minWidth: 200 },
         }}
       >
         <MenuItem

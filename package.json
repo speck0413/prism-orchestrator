@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 1420 --strictPort",
-    "build": "tsc -b && vite build",
+    "lint:style": "node scripts/check-ui-style.mjs",
+    "build": "node scripts/check-ui-style.mjs && tsc -b && vite build",
     "preview": "vite preview --port 1420 --strictPort",
     "desktop:dev": "sh -c 'npm run dev & VITE_PID=$!; trap \"kill $VITE_PID 2>/dev/null\" EXIT; sleep 1; WEBKIT_DISABLE_DMABUF_RENDERER=1 cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --bin prism-desktop'",
     "desktop:build": "npm run build && cargo build --release --bin prism-desktop",

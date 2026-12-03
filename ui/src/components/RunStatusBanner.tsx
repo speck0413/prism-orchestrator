@@ -13,7 +13,7 @@ import { formatResumeTime } from '../utils/format';
 import { SpendCapCard } from './BudgetControls';
 
 /** Colour of "waiting for usage": distinct from blocked (red) and waiting on you (purple). */
-export const USAGE_WAIT_COLOR = '#4fc1ff';
+export const USAGE_WAIT_COLOR = 'var(--prism-status-usage-fg)';
 
 interface RunStatusBannerProps {
   tokens: FacetTokens;
@@ -192,12 +192,12 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
             : 'Request sent';
   const color =
     needsYou.length > 0
-      ? '#f14c4c'
+      ? 'var(--prism-status-error-fg)'
       : waiting.length > 0
-        ? '#c586c0'
+        ? 'var(--prism-status-needs-you-fg)'
         : usageWaiting
           ? USAGE_WAIT_COLOR
-          : '#dcdcaa';
+          : 'var(--prism-status-needs-you-fg)';
 
   const resolve = async (item: AttentionItem) => {
     setBusy(item.subject);
@@ -277,13 +277,13 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
         <Typography data-testid="run-status-headline" sx={{ fontSize: '12px', fontWeight: 700, color }}>
           {headline}
         </Typography>
-        {chip('Needs you', needsYou.length, '#f14c4c', 'run-status-count-needs')}
-        {chip('Waiting on you', waiting.length, '#c586c0', 'run-status-count-waiting')}
-        {chip('Planner is handling', planner.length, '#dcdcaa', 'run-status-count-planner')}
+        {chip('Needs you', needsYou.length, 'var(--prism-status-error-fg)', 'run-status-count-needs')}
+        {chip('Waiting on you', waiting.length, 'var(--prism-status-needs-you-fg)', 'run-status-count-waiting')}
+        {chip('Planner is handling', planner.length, 'var(--prism-status-needs-you-fg)', 'run-status-count-planner')}
         {usageWaiting &&
           chip('Waiting for usage', usageWaitCount, USAGE_WAIT_COLOR, 'run-status-count-usage')}
         {requestNotice && (
-          <Typography data-testid="run-request-notice" sx={{ fontSize: '12px', color: '#4ec9b0' }}>
+          <Typography data-testid="run-request-notice" sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)' }}>
             {requestNotice}
             {pendingRequests > 0 ? ` (${pendingRequests} waiting to be applied)` : ''}{' '}
             <Box
@@ -311,7 +311,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
             data-testid="run-status-toggle"
             aria-expanded={open}
             onClick={() => setOpen((prev) => !prev)}
-            sx={{ ml: 'auto', height: 22, fontSize: '11px', minWidth: 0 }}
+            sx={{ ml: 'auto', height: 22, fontSize: '12px', minWidth: 0 }}
           >
             {open ? 'Hide details' : 'Show details'}
           </Button>
@@ -337,7 +337,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
           sx={{ px: 2, pb: 1, display: 'flex', flexDirection: 'column', gap: 1 }}
         >
           {error && (
-            <Typography data-testid="run-status-error" sx={{ fontSize: '12px', color: '#f48771' }}>
+            <Typography data-testid="run-status-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
               {error}
             </Typography>
           )}
@@ -348,7 +348,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
               sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}
             >
               <Typography sx={{ fontSize: '12px' }}>
-                <strong style={{ color: '#f14c4c' }}>Needs you</strong> · {item.label}
+                <strong style={{ color: 'var(--prism-status-error-fg)' }}>Needs you</strong> · {item.label}
               </Typography>
               <Typography sx={{ fontSize: '12px', color: tokens.textMuted, whiteSpace: 'pre-wrap' }}>
                 {item.reason}
@@ -374,7 +374,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
                   >
                     Allow everything instead
                   </Button>
-                  <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+                  <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                     Allow everything lets agents run any command without asking; only for a
                     sandbox, container or VM.
                   </Typography>
@@ -450,7 +450,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
               data-testid={`run-status-waiting-${ticket.id}`}
               sx={{ fontSize: '12px' }}
             >
-              <strong style={{ color: '#c586c0' }}>Waiting on you</strong> · {ticket.id} —{' '}
+              <strong style={{ color: 'var(--prism-status-needs-you-fg)' }}>Waiting on you</strong> · {ticket.id} —{' '}
               {ticket.title}.{' '}
               <Box
                 component="button"
@@ -477,7 +477,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
               data-testid={`run-status-planner-${item.subject}`}
               sx={{ fontSize: '12px' }}
             >
-              <strong style={{ color: '#dcdcaa' }}>
+              <strong style={{ color: 'var(--prism-status-needs-you-fg)' }}>
                 {runActive ? 'Planner is working on it' : 'Planner will handle it'}
               </strong>{' '}
               · {item.label}

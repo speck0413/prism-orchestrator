@@ -34,12 +34,12 @@ interface BoardViewProps {
 }
 
 const GROUP_COLORS: Record<string, string> = {
-  planner: '#c586c0',
-  implementer: '#3794ff',
-  qa: '#dcdcaa',
-  e2e: '#4ec9b0',
-  orchestrator: '#9d9d9d',
-  human: '#f48771',
+  planner: 'var(--prism-status-needs-you-fg)',
+  implementer: 'var(--prism-status-running-fg)',
+  qa: 'var(--prism-status-needs-you-fg)',
+  e2e: 'var(--prism-status-ok-fg)',
+  orchestrator: 'var(--prism-status-waiting-fg)',
+  human: 'var(--prism-status-error-fg)',
 };
 
 const selectSx = (tokens: FacetTokens) => ({
@@ -279,7 +279,7 @@ className="prism-select"
               sx={{
                 borderLeft: `3px solid ${GROUP_COLORS[group]}`,
                 bgcolor: group === 'human' ? tokens.hoverBg : tokens.panelBg,
-                border: `1px solid ${failed ? '#f14c4c' : tokens.border}`,
+                border: `1px solid ${failed ? 'var(--prism-status-error-fg)' : tokens.border}`,
                 borderLeftWidth: 3,
                 borderLeftColor: GROUP_COLORS[group],
                 borderRadius: '3px',
@@ -440,7 +440,7 @@ className="prism-select"
                           overflow: 'auto',
                           bgcolor: tokens.contentBg,
                           border: `1px solid ${tokens.border}`,
-                          fontSize: '11px',
+                          fontSize: '12px',
                           whiteSpace: 'pre-wrap',
                         }}
                       >
@@ -495,7 +495,7 @@ className="prism-select"
         {notice && (
           <Typography
             data-testid="board-notice"
-            sx={{ fontSize: '12px', color: notice.error ? '#f48771' : '#4ec9b0' }}
+            sx={{ fontSize: '12px', color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
           >
             {notice.text}
           </Typography>

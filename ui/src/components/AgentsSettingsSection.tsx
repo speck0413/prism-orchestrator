@@ -95,7 +95,7 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
   const setFallbacks = (update: (rows: FallbackRule[]) => FallbackRule[]) =>
     setDraft((prev) => ({ ...prev, fallbacks: update(prev.fallbacks ?? []) }));
 
-  const helpSx = { fontSize: '11px', color: tokens.textMuted };
+  const helpSx = { fontSize: '12px', color: tokens.textMuted };
   const selectStyle: React.CSSProperties = {
     height: 28,
     fontSize: 12,
@@ -167,7 +167,7 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
 
       <Box sx={{ display: 'grid', gridTemplateColumns: columns, gap: 1, alignItems: 'center' }}>
         {['Kind of work', 'Tool', 'Model', 'If this runs out, use…', ''].map((h) => (
-          <Typography key={h} sx={{ fontSize: '11px', color: tokens.textMuted }}>
+          <Typography key={h} sx={{ fontSize: '12px', color: tokens.textMuted }}>
             {h}
           </Typography>
         ))}
@@ -293,7 +293,7 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
                 size="small"
                 data-testid={`settings-fallback-remove-${index}`}
                 onClick={() => setFallbacks((rows) => rows.filter((_, i) => i !== index))}
-                sx={{ height: 28, fontSize: '11px' }}
+                sx={{ height: 28, fontSize: '12px' }}
               >
                 Remove
               </Button>
@@ -315,7 +315,7 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
                 },
               ])
             }
-            sx={{ height: 28, fontSize: '11px' }}
+            sx={{ height: 28, fontSize: '12px' }}
           >
             Add a fallback
           </Button>

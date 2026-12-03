@@ -132,7 +132,7 @@ export const ViewTabsBar: React.FC<ViewTabsBarProps> = ({
               },
             }}
           >
-            <CodeOutlinedIcon sx={{ fontSize: 13, color: '#4ec9b0' }} />
+            <CodeOutlinedIcon sx={{ fontSize: 13, color: 'var(--prism-status-ok-fg)' }} />
             <span>{fileName}</span>
             <IconButton
               size="small"

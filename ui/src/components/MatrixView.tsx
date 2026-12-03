@@ -78,14 +78,14 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                   gap: 0.75,
                   borderRadius: '3px',
                   border: `1px solid ${
-                    m.vision_e2e_passed ? '#4ec9b0' : tokens.border
+                    m.vision_e2e_passed ? 'var(--prism-status-ok-fg)' : tokens.border
                   }`,
                   bgcolor: tokens.panelBg,
                   fontSize: '12px',
                 }}
               >
                 {m.vision_e2e_passed ? (
-                  <CheckCircleOutlineIcon sx={{ fontSize: 13, color: '#4ec9b0' }} />
+                  <CheckCircleOutlineIcon sx={{ fontSize: 13, color: 'var(--prism-status-ok-fg)' }} />
                 ) : (
                   <FlagOutlinedIcon sx={{ fontSize: 13, color: tokens.accent }} />
                 )}
@@ -109,7 +109,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                       bgcolor: 'transparent',
                       color: tokens.accent,
                       cursor: 'pointer',
-                      fontSize: '11px',
+                      fontSize: '12px',
                       fontWeight: 600,
                       lineHeight: 1,
                       '&:hover': {
@@ -194,7 +194,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                     {isOutput && (
                       <div
                         style={{
-                          fontSize: '11px',
+                          fontSize: '12px',
                           color: tokens.accent,
                           fontWeight: 500,
                         }}

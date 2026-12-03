@@ -79,7 +79,7 @@ export const SkipSuggestionsToggle: React.FC<ToggleProps> = ({ tokens, value, on
       }
       label={<Typography sx={{ fontSize: '12px' }}>Skip suggestions</Typography>}
     />
-    <Typography sx={{ fontSize: '11px', color: tokens.textMuted, ml: 4 }}>
+    <Typography sx={{ fontSize: '12px', color: tokens.textMuted, ml: 4 }}>
       Turns the questions and checks off for good. You can switch them back on in Settings.
     </Typography>
   </Box>

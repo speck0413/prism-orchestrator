@@ -1366,7 +1366,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             )}
 
             <Box
-              sx={{ ...cardSx, borderColor: runWithoutAsking ? '#dcdcaa' : tokens.border }}
+              sx={{ ...cardSx, borderColor: runWithoutAsking ? 'var(--prism-status-needs-you-fg)' : tokens.border }}
               data-testid="wizard-permission-card"
             >
               <FormControlLabel

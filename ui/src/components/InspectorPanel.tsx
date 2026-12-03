@@ -279,7 +279,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               p: 1.5,
               borderRadius: '3px',
               bgcolor: 'rgba(197, 134, 192, 0.12)',
-              border: '1px solid #c586c0',
+              border: '1px solid var(--prism-status-needs-you-fg)',
               display: 'flex',
               flexDirection: 'column',
               gap: 1,
@@ -287,7 +287,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           >
             {awaitingApproval && (
               <>
-                <Typography sx={{ fontSize: '12px', fontWeight: 700, color: '#c586c0' }}>
+                <Typography sx={{ fontSize: '12px', fontWeight: 700, color: 'var(--prism-status-needs-you-fg)' }}>
                   Waiting for your approval
                 </Typography>
                 <Typography data-testid="inspector-gate-step" sx={{ fontSize: '12px' }}>
@@ -330,7 +330,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {gateNotice && (
               <Typography
                 data-testid="inspector-gate-notice"
-                sx={{ fontSize: '12px', color: gateNotice.error ? '#f48771' : '#4ec9b0' }}
+                sx={{ fontSize: '12px', color: gateNotice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
               >
                 {gateNotice.text}
               </Typography>
@@ -345,10 +345,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               p: 1.5,
               borderRadius: '3px',
               bgcolor: 'rgba(79, 193, 255, 0.10)',
-              border: '1px solid #4fc1ff',
+              border: '1px solid var(--prism-status-usage-fg)',
             }}
           >
-            <Typography sx={{ fontSize: '12px', fontWeight: 700, color: '#4fc1ff' }}>
+            <Typography sx={{ fontSize: '12px', fontWeight: 700, color: 'var(--prism-status-usage-fg)' }}>
               Waiting for usage — resumes at {formatResumeTime(usageWait.resume_at_epoch_secs)}
             </Typography>
             <Typography sx={{ fontSize: '12px' }}>
@@ -366,15 +366,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               p: 1.5,
               borderRadius: '3px',
               bgcolor: 'rgba(241, 76, 76, 0.12)',
-              border: '1px solid #f14c4c',
+              border: '1px solid var(--prism-status-error-fg)',
               display: 'flex',
               flexDirection: 'column',
               gap: 1,
             }}
           >
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-              <WarningAmberOutlinedIcon sx={{ fontSize: 15, color: '#f48771' }} />
-              <Typography sx={{ fontSize: '12px', fontWeight: 700, color: '#f48771' }}>
+              <WarningAmberOutlinedIcon sx={{ fontSize: 15, color: 'var(--prism-status-error-fg)' }} />
+              <Typography sx={{ fontSize: '12px', fontWeight: 700, color: 'var(--prism-status-error-fg)' }}>
                 {escalation?.kind === 'escalate_to_planning'
                   ? `Escalated to planning (${escalation.target_planning_state ?? 'spec_prd'})`
                   : 'Paused — resolution required'}
@@ -412,7 +412,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {resolveNotice && (
               <Typography
                 data-testid="inspector-escalation-requested"
-                sx={{ fontSize: '12px', color: '#4ec9b0' }}
+                sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)' }}
               >
                 {resolveNotice}
               </Typography>
@@ -546,8 +546,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <Typography
                 data-testid="inspector-models-status"
                 sx={{
-                  fontSize: '11px',
-                  color: modelsVerified ? '#4ec9b0' : tokens.textMuted,
+                  fontSize: '12px',
+                  color: modelsVerified ? 'var(--prism-status-ok-fg)' : tokens.textMuted,
                 }}
               >
                 {modelsVerified ? 'verified' : 'unverified'}
@@ -587,7 +587,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {overrideError && (
               <Typography
                 data-testid="inspector-model-error"
-                sx={{ fontSize: '11px', color: '#f48771', mt: 0.75 }}
+                sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)', mt: 0.75 }}
               >
                 {overrideError}
               </Typography>
@@ -632,7 +632,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <Typography sx={{ fontSize: '12px', lineHeight: 1.35 }}>
                     {item.message}
                   </Typography>
-                  <Typography sx={{ fontSize: '11px', color: tokens.textMuted, mt: 0.5 }}>
+                  <Typography sx={{ fontSize: '12px', color: tokens.textMuted, mt: 0.5 }}>
                     {item.status} · {item.source}
                   </Typography>
                 </Box>
@@ -692,7 +692,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </Box>
 
           {planningError && (
-            <Typography sx={{ fontSize: '11px', color: '#f48771' }}>
+            <Typography sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
               {planningError}
             </Typography>
           )}
@@ -707,7 +707,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 border: `1px solid ${tokens.accent}`,
               }}
             >
-              <Typography sx={{ fontSize: '11px', fontWeight: 700, color: tokens.accent }}>
+              <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.accent }}>
                 Planning ({lastPlanningResponse.model})
               </Typography>
               <Typography sx={{ fontSize: '12px', lineHeight: 1.35, mt: 0.5 }}>

@@ -111,7 +111,7 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
           {savedNotice && (
             <Typography
               data-testid="monaco-saved-badge"
-              sx={{ fontSize: '11px', color: '#4ec9b0', fontWeight: 600 }}
+              sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
             >
               Saved
             </Typography>
@@ -127,7 +127,7 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
               sx={{
                 height: 20,
                 px: 1,
-                fontSize: '11px',
+                fontSize: '12px',
                 textTransform: 'none',
                 minWidth: 0,
               }}
@@ -140,7 +140,7 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
             label={file.language}
             sx={{
               height: 18,
-              fontSize: '11px',
+              fontSize: '12px',
               bgcolor: tokens.contentBg,
               color: tokens.textMuted,
               border: `1px solid ${tokens.border}`,
@@ -158,7 +158,7 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
             editorRef.current = editor;
           }}
           onChange={(val) => setDraft(val ?? '')}
-          theme={themeMode === 'dark+' ? 'vs-dark' : 'vs'}
+          theme={themeMode === 'dark' ? 'vs-dark' : 'vs'}
           options={{
             readOnly: false,
             minimap: { enabled: false },

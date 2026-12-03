@@ -42,13 +42,13 @@ const TOP_PADDING = 44;
 const LEFT_PADDING = 20;
 
 const STATUS_COLOR: Record<Ticket['status'], string> = {
-  verified: '#4ec9b0',
-  in_qa: '#dcdcaa',
-  in_progress: '#3794ff',
-  queued: '#858585',
-  blocked: '#f14c4c',
-  awaiting_human: '#c586c0',
-  superseded: '#5a5a5a',
+  verified: 'var(--prism-status-ok-fg)',
+  in_qa: 'var(--prism-status-needs-you-fg)',
+  in_progress: 'var(--prism-status-running-fg)',
+  queued: 'var(--prism-status-waiting-fg)',
+  blocked: 'var(--prism-status-error-fg)',
+  awaiting_human: 'var(--prism-status-needs-you-fg)',
+  superseded: 'var(--prism-status-waiting-border)',
 };
 
 export const GanttView: React.FC<GanttViewProps> = ({
@@ -178,14 +178,14 @@ export const GanttView: React.FC<GanttViewProps> = ({
                 gap: 1,
                 borderRadius: '3px',
                 border: `1px solid ${
-                  m.vision_e2e_passed ? '#4ec9b0' : tokens.border
+                  m.vision_e2e_passed ? 'var(--prism-status-ok-fg)' : tokens.border
                 }`,
                 bgcolor: tokens.panelBg,
                 fontSize: '12px',
               }}
             >
               {m.vision_e2e_passed ? (
-                <CheckCircleOutlineIcon sx={{ fontSize: 13, color: '#4ec9b0' }} />
+                <CheckCircleOutlineIcon sx={{ fontSize: 13, color: 'var(--prism-status-ok-fg)' }} />
               ) : (
                 <FlagOutlinedIcon sx={{ fontSize: 13, color: tokens.accent }} />
               )}
@@ -214,7 +214,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
                     bgcolor: 'transparent',
                     color: tokens.accent,
                     cursor: 'pointer',
-                    fontSize: '11px',
+                    fontSize: '12px',
                     fontWeight: 600,
                     lineHeight: 1,
                     '&:hover': {

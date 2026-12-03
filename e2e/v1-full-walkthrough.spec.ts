@@ -564,7 +564,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       const titleBar = page.getByTestId('facet-title-bar');
       const statusBar = page.getByTestId('facet-status-bar');
 
-      await expect(shell).toHaveAttribute('data-theme-mode', 'dark+');
+      await expect(shell).toHaveAttribute('data-theme-mode', 'dark');
       await expect(main).toHaveCSS('background-color', 'rgb(30, 30, 30)');
       await expect(statusBar).toHaveCSS('background-color', 'rgb(0, 122, 204)');
       await assertChromeBudget(page);
@@ -586,7 +586,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
 
       // Toggle back to VS Code Dark+ and finalize on Kanban
       await page.getByTestId('theme-toggle-btn').click();
-      await expect(shell).toHaveAttribute('data-theme-mode', 'dark+');
+      await expect(shell).toHaveAttribute('data-theme-mode', 'dark');
       await expect(main).toHaveCSS('background-color', 'rgb(30, 30, 30)');
       await page.getByTestId('view-tab-kanban').click();
       await expect(page.getByTestId('view-kanban')).toBeVisible();

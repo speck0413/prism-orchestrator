@@ -250,8 +250,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                       : 'transparent',
                     color: lastLaunchResult
                       ? lastLaunchResult.ok
-                        ? '#4ec9b0'
-                        : '#f48771'
+                        ? 'var(--prism-status-ok-fg)'
+                        : 'var(--prism-status-error-fg)'
                       : tokens.textPrimary,
                     '&:hover': { bgcolor: tokens.hoverBg },
                   }}
@@ -266,7 +266,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         <Tooltip
           title={
-            themeMode === 'dark+'
+            themeMode === 'dark'
               ? 'Switch to Light theme'
               : 'Switch to VS Code Dark+ theme'
           }
@@ -292,12 +292,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               '&:hover': { bgcolor: tokens.hoverBg },
             }}
           >
-            {themeMode === 'dark+' ? (
+            {themeMode === 'dark' ? (
               <LightModeOutlinedIcon sx={{ fontSize: 13 }} />
             ) : (
               <DarkModeOutlinedIcon sx={{ fontSize: 13 }} />
             )}
-            <span>{themeMode === 'dark+' ? 'Dark+' : 'Light'}</span>
+            <span>{themeMode === 'dark' ? 'Dark+' : 'Light'}</span>
           </Box>
         </Tooltip>
       </Box>

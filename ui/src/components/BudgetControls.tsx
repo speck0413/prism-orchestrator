@@ -98,7 +98,7 @@ export const PlanBudgetProposal: React.FC<WizardProps> = ({
           Approve cap
         </Button>
         {approved !== null && (
-          <Typography data-testid="plan-budget-approved" sx={{ fontSize: '12px', color: '#4ec9b0' }}>
+          <Typography data-testid="plan-budget-approved" sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)' }}>
             {approved === -1 ? 'No spending cap (unlimited) will be set.' : `Cap of ${formatUsd(approved)} will be set for the build.`}
           </Typography>
         )}
@@ -163,7 +163,7 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEna
 
   const parsed = parseAmount(amount);
   const canSave = unlimited || parsed !== null;
-  const muted = { fontSize: '11px', color: tokens.textMuted };
+  const muted = { fontSize: '12px', color: tokens.textMuted };
   const enabled = view?.enabled !== false;
   const toggle = async (next: boolean) => {
     setError(null);
@@ -202,7 +202,7 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEna
           : 'Off: no spending cap, no cost estimates or budget questions, no price look-ups. What agents report is still recorded, and turning this on shows it again.'}
       </Typography>
       {error && !enabled && (
-        <Typography data-testid="settings-cost-tracking-error" sx={{ fontSize: '12px', color: '#f48771' }}>
+        <Typography data-testid="settings-cost-tracking-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
           {error}
         </Typography>
       )}
@@ -255,17 +255,17 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEna
           never pauses.
         </Typography>
         {view?.problem && (
-          <Typography data-testid="settings-run-cap-problem" sx={{ fontSize: '12px', color: '#f48771' }}>
+          <Typography data-testid="settings-run-cap-problem" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
             {view.problem}
           </Typography>
         )}
         {message && (
-          <Typography data-testid="settings-run-cap-saved" sx={{ fontSize: '12px', color: '#4ec9b0' }}>
+          <Typography data-testid="settings-run-cap-saved" sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)' }}>
             {message}
           </Typography>
         )}
         {error && (
-          <Typography data-testid="settings-run-cap-error" sx={{ fontSize: '12px', color: '#f48771' }}>
+          <Typography data-testid="settings-run-cap-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
             {error}
           </Typography>
         )}
@@ -386,7 +386,7 @@ export const SpendCapCard: React.FC<RaiseProps> = ({ tokens, refreshKey }) => {
       sx={{ px: 2, py: 0.5, display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}
     >
       <Typography data-testid="run-spend-cap-text" sx={{ fontSize: '12px' }}>
-        <strong style={{ color: '#dcdcaa' }}>Spending cap reached</strong> · spent ${view.spent_usd.toFixed(2)}
+        <strong style={{ color: 'var(--prism-status-needs-you-fg)' }}>Spending cap reached</strong> · spent ${view.spent_usd.toFixed(2)}
         {view.cap_usd !== null ? ` of ${formatUsd(view.cap_usd)}` : ''}. Nothing new starts until the cap is raised.
       </Typography>
       {raised === null ? (
@@ -396,21 +396,21 @@ export const SpendCapCard: React.FC<RaiseProps> = ({ tokens, refreshKey }) => {
           data-testid="run-spend-cap-raise"
           disabled={busy || !view.paused_at_cap}
           onClick={() => void raise()}
-          sx={{ height: 24, fontSize: '11px' }}
+          sx={{ height: 24, fontSize: '12px' }}
         >
           Raise cap to {formatUsd(view.raise_to_usd)}
         </Button>
       ) : (
-        <Typography data-testid="run-spend-cap-raised" sx={{ fontSize: '12px', color: '#4ec9b0' }}>
+        <Typography data-testid="run-spend-cap-raised" sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)' }}>
           Cap raised to {formatUsd(raised)}. Resume the build to continue.
         </Typography>
       )}
       {error && (
-        <Typography data-testid="run-spend-cap-error" sx={{ fontSize: '12px', color: '#f48771' }}>
+        <Typography data-testid="run-spend-cap-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
           {error}
         </Typography>
       )}
-      <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
         Or set another amount in Settings.
       </Typography>
     </Box>

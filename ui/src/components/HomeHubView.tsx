@@ -239,7 +239,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                       data-testid={`home-workspace-phase-${ws.project_id}`}
                       sx={{
                         height: 20,
-                        fontSize: '11px',
+                        fontSize: '12px',
                         fontWeight: 600,
                         bgcolor: tokens.chipBg,
                         color: tokens.textPrimary,
@@ -275,7 +275,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                         borderRadius: '2px',
                         bgcolor: tokens.contentBg,
                         '& .MuiLinearProgress-bar': {
-                          bgcolor: progressPct === 100 ? '#4ec9b0' : tokens.accent,
+                          bgcolor: progressPct === 100 ? 'var(--prism-status-ok-fg)' : tokens.accent,
                         },
                       }}
                     />
@@ -308,7 +308,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                         label={ws.active_harness}
                         sx={{
                           height: 18,
-                          fontSize: '11px',
+                          fontSize: '12px',
                           bgcolor: tokens.contentBg,
                           color: tokens.textMuted,
                           border: `1px solid ${tokens.border}`,

@@ -85,7 +85,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
     }
   };
 
-  const muted = { fontSize: '11px', color: tokens.textMuted };
+  const muted = { fontSize: '12px', color: tokens.textMuted };
   const status = view?.status;
   const online = source === 'models.dev' || source === 'aws' || source === 'url';
   const cell = { fontSize: '12px', py: 0.25, pr: 2 };
@@ -165,23 +165,23 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
         {status && status.models > 0 ? ` · ${status.models} models` : ''}
       </Typography>
       {saved && (
-        <Typography data-testid="settings-pricing-saved" sx={{ fontSize: '12px', color: '#4ec9b0' }}>
+        <Typography data-testid="settings-pricing-saved" sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)' }}>
           Price source saved.
         </Typography>
       )}
       {status?.note && (
-        <Typography data-testid="settings-pricing-note" sx={{ fontSize: '12px', color: '#dcdcaa' }}>
+        <Typography data-testid="settings-pricing-note" sx={{ fontSize: '12px', color: 'var(--prism-status-needs-you-fg)' }}>
           {status.note}
         </Typography>
       )}
       {error && (
-        <Typography data-testid="settings-pricing-error" sx={{ fontSize: '12px', color: '#f48771' }}>
+        <Typography data-testid="settings-pricing-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
           {error}
         </Typography>
       )}
       <Box component="table" data-testid="settings-pricing-table" sx={{ borderCollapse: 'collapse', width: '100%' }}>
         <thead>
-          <tr style={{ textAlign: 'left', color: tokens.textMuted, fontSize: 11 }}>
+          <tr style={{ textAlign: 'left', color: tokens.textMuted, fontSize: 12 }}>
             <th>Role</th>
             <th>Model</th>
             <th>Input / M</th>

@@ -101,7 +101,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
     setNewCommand('');
   };
 
-  const helpSx = { fontSize: '11px', color: tokens.textMuted };
+  const helpSx = { fontSize: '12px', color: tokens.textMuted };
   const rowSx = {
     display: 'grid',
     gridTemplateColumns: 'minmax(160px, 1fr) 90px 2fr auto',
@@ -139,7 +139,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
               <br />
               <span
                 data-testid={`settings-permission-mode-${option.value}-description`}
-                style={{ fontSize: 11, color: tokens.textMuted }}
+                style={{ fontSize: 12, color: tokens.textMuted }}
               >
                 {option.description}
               </span>
@@ -151,7 +151,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
       {mode === 'allow_everything' ? (
         <Typography
           data-testid="settings-permission-warning"
-          sx={{ fontSize: '12px', color: '#d7ba7d', fontWeight: 600 }}
+          sx={{ fontSize: '12px', color: 'var(--prism-status-needs-you-fg)', fontWeight: 600 }}
         >
           {ALLOW_EVERYTHING_WARNING}
         </Typography>
@@ -182,7 +182,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
                     allowed_commands: userCommands.filter((c) => c !== command),
                   })
                 }
-                sx={{ fontSize: '11px', height: 22 }}
+                sx={{ fontSize: '12px', height: 22 }}
               >
                 Remove
               </Button>
@@ -214,7 +214,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
               data-testid="settings-permission-add-btn"
               disabled={!newCommand.trim()}
               onClick={addCommand}
-              sx={{ fontSize: '11px', height: 26 }}
+              sx={{ fontSize: '12px', height: 26 }}
             >
               Add
             </Button>
@@ -252,7 +252,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
               <br />
               <span
                 data-testid={`settings-reviewers-${option.value}-description`}
-                style={{ fontSize: 11, color: tokens.textMuted }}
+                style={{ fontSize: 12, color: tokens.textMuted }}
               >
                 {option.description}
               </span>
@@ -263,7 +263,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
       {reviewers === 'allow_everything' && mode !== 'allow_everything' && (
         <Typography
           data-testid="settings-reviewers-warning"
-          sx={{ fontSize: '12px', color: '#d7ba7d', fontWeight: 600 }}
+          sx={{ fontSize: '12px', color: 'var(--prism-status-needs-you-fg)', fontWeight: 600 }}
         >
           {ALLOW_EVERYTHING_WARNING}
         </Typography>

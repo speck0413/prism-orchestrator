@@ -444,7 +444,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {savedBanner && (
               <Typography
                 data-testid="settings-saved-badge"
-                sx={{ fontSize: '12px', color: '#4ec9b0', fontWeight: 600 }}
+                sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
               >
                 Config saved
               </Typography>
@@ -460,7 +460,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Save configuration
             </BusyButton>
             <Button variant="outlined" size="small" onClick={onToggleTheme}>
-              {themeMode === 'dark+' ? 'Light theme' : 'Dark+ theme'}
+              {themeMode === 'dark' ? 'Light theme' : 'Dark theme'}
             </Button>
             <Button variant="outlined" size="small" onClick={onClose}>
               Close
@@ -612,10 +612,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }
                 sx={{
                   height: 22,
-                  fontSize: '11px',
+                  fontSize: '12px',
                   fontWeight: 600,
                   bgcolor: tokens.contentBg,
-                  color: modelCatalog?.verified ? '#4ec9b0' : tokens.textMuted,
+                  color: modelCatalog?.verified ? 'var(--prism-status-ok-fg)' : tokens.textMuted,
                   border: `1px solid ${tokens.border}`,
                 }}
               />
@@ -651,7 +651,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Typography>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
               {effectivePoolPreview.length === 0 ? (
-                <Typography sx={{ fontSize: '12px', color: '#f48771' }}>
+                <Typography sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
                   No models pass the current allowlist/denylist rules.
                 </Typography>
               ) : (
@@ -663,7 +663,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     data-testid={`settings-effective-model-${model}`}
                     sx={{
                       height: 20,
-                      fontSize: '11px',
+                      fontSize: '12px',
                       bgcolor: tokens.panelBg,
                       color: tokens.textPrimary,
                       border: `1px solid ${tokens.border}`,
@@ -898,7 +898,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
                         {key} {ep.display_name ? `— ${ep.display_name}` : ''}
                       </Typography>
-                      <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+                      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                         {ep.base_url} · model: <code>{ep.model}</code>
                       </Typography>
                     </Box>
@@ -919,7 +919,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   data-testid="settings-endpoint-check-result"
                   sx={{
                     fontSize: '12px',
-                    color: endpointCheckResult.ok ? '#4ec9b0' : '#f48771',
+                    color: endpointCheckResult.ok ? 'var(--prism-status-ok-fg)' : 'var(--prism-status-error-fg)',
                   }}
                 >
                   [{endpointCheckResult.resolved_model}] {endpointCheckResult.message}
@@ -1189,14 +1189,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     label="State ID"
                     value={st.id}
                     onChange={(e) => updateStateRow(idx, { id: e.target.value })}
-                    InputLabelProps={{ sx: { fontSize: '11px' } }}
+                    InputLabelProps={{ sx: { fontSize: '12px' } }}
                   />
                   <TextField
                     size="small"
                     label="Label"
                     value={st.label}
                     onChange={(e) => updateStateRow(idx, { label: e.target.value })}
-                    InputLabelProps={{ sx: { fontSize: '11px' } }}
+                    InputLabelProps={{ sx: { fontSize: '12px' } }}
                   />
                   <TextField
                     size="small"
@@ -1207,7 +1207,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         agent_spec: e.target.value.trim() ? e.target.value : null,
                       })
                     }
-                    InputLabelProps={{ sx: { fontSize: '11px' } }}
+                    InputLabelProps={{ sx: { fontSize: '12px' } }}
                   />
                   <IconButton
                     size="small"
@@ -1358,7 +1358,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             startX + (count - 1) * (nodeW + gapX) + nodeW / 2
                           } V ${startY - 4}`}
                           fill="none"
-                          stroke="#4ec9b0"
+                          stroke="var(--prism-status-ok-fg)"
                           strokeDasharray="4 3"
                           strokeWidth={1.5}
                           markerEnd="url(#sm-arrow)"
@@ -1433,7 +1433,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Chip
                     size="small"
                     label={`Policy: ${currentMachine.policy}`}
-                    sx={{ height: 20, fontSize: '11px' }}
+                    sx={{ height: 20, fontSize: '12px' }}
                   />
                 </Box>
               )}
@@ -1536,7 +1536,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {specSaved && (
                   <Typography
                     data-testid="settings-agent-spec-saved-badge"
-                    sx={{ fontSize: '12px', color: '#4ec9b0', fontWeight: 600 }}
+                    sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
                   >
                     Spec saved
                   </Typography>
@@ -1693,7 +1693,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {standupSaved && (
               <Typography
                 data-testid="settings-standup-saved-badge"
-                sx={{ fontSize: '12px', color: '#4ec9b0', fontWeight: 600 }}
+                sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
               >
                 Synced
               </Typography>
@@ -1702,7 +1702,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {reviewGenResult && (
             <Typography
               data-testid="settings-standup-generate-result"
-              sx={{ mt: 1, fontSize: '12px', color: '#4ec9b0', fontFamily: 'monospace' }}
+              sx={{ mt: 1, fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontFamily: 'monospace' }}
             >
               {reviewGenResult}
             </Typography>
@@ -1710,7 +1710,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {reviewGenError && (
             <Typography
               data-testid="settings-standup-generate-error"
-              sx={{ mt: 1, fontSize: '12px', color: '#f48771', fontFamily: 'monospace' }}
+              sx={{ mt: 1, fontSize: '12px', color: 'var(--prism-status-error-fg)', fontFamily: 'monospace' }}
             >
               {reviewGenError}
             </Typography>

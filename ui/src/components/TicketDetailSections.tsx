@@ -123,10 +123,10 @@ export const TicketDetailSections: React.FC<TicketDetailSectionsProps> = ({
 
       {isHuman && (
         <Box
-          sx={{ ...cardSx, border: '1px solid #c586c0' }}
+          sx={{ ...cardSx, border: '1px solid var(--prism-status-needs-you-fg)' }}
           data-testid="inspector-human-work"
         >
-          <Typography sx={{ ...titleSx, color: '#c586c0' }}>This slice is yours</Typography>
+          <Typography sx={{ ...titleSx, color: 'var(--prism-status-needs-you-fg)' }}>This slice is yours</Typography>
           <Typography sx={mutedSx}>
             {worktreePath
               ? 'Make your changes in this folder. When you are done, describe what you did and submit: review, checks and merging happen automatically.'
@@ -168,14 +168,14 @@ export const TicketDetailSections: React.FC<TicketDetailSectionsProps> = ({
             {submitting ? 'Submitting…' : 'Submit for QA'}
           </Button>
           {ticket.status !== 'awaiting_human' && (
-            <Typography sx={{ ...mutedSx, fontSize: '11px' }}>
+            <Typography sx={{ ...mutedSx, fontSize: '12px' }}>
               You can submit once this slice shows &ldquo;Waiting for you&rdquo;.
             </Typography>
           )}
           {submitNotice && (
             <Typography
               data-testid="inspector-submit-notice"
-              sx={{ fontSize: '12px', color: submitNotice.error ? '#f48771' : '#4ec9b0' }}
+              sx={{ fontSize: '12px', color: submitNotice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
             >
               {submitNotice.text}
             </Typography>
@@ -201,7 +201,7 @@ export const TicketDetailSections: React.FC<TicketDetailSectionsProps> = ({
             : ''}
         </Typography>
         {sessions.map(([role, session]) => (
-          <Typography key={role} sx={{ ...mutedSx, fontSize: '11px' }}>
+          <Typography key={role} sx={{ ...mutedSx, fontSize: '12px' }}>
             {authorLabel(role)} session on {session.model || 'unknown model'}: {session.dispatches}{' '}
             run{session.dispatches === 1 ? '' : 's'}, last used{' '}
             {formatClock(session.last_used_epoch_secs)}
@@ -236,7 +236,7 @@ export const TicketDetailSections: React.FC<TicketDetailSectionsProps> = ({
               data-testid={`inspector-thread-entry-${entry.id}`}
               sx={{ borderTop: `1px solid ${tokens.border}`, pt: 0.5 }}
             >
-              <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+              <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                 <strong style={{ color: tokens.textPrimary }}>{authorLabel(entry.author_role)}</strong>{' '}
                 · {kindLabel(entry.kind)} · {formatClock(entry.timestamp_epoch_secs)}
               </Typography>

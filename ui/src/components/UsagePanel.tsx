@@ -92,7 +92,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
             ? ['', 'Cost', 'Share of cost', 'Tokens', 'Runs', 'Avg per run']
             : ['', 'Tokens', 'Runs', 'Avg per run']
           ).map((h) => (
-            <span key={h} style={{ color: tokens.textMuted, fontSize: 11, paddingLeft: h === 'Tokens' ? 12 : 0 }}>
+            <span key={h} style={{ color: tokens.textMuted, fontSize: 12, paddingLeft: h === 'Tokens' ? 12 : 0 }}>
               {h}
             </span>
           ))}
@@ -218,7 +218,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
               </Typography>
             </Box>
             {Object.values(byModel).some((u) => u.estimated) && (
-              <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+              <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                 * includes estimates where the agent tool did not report exact numbers.
               </Typography>
             )}

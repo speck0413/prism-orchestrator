@@ -33,7 +33,7 @@ export const WindowSettingsSection: React.FC<WindowSettingsSectionProps> = ({ to
   };
 
   const labelSx = { fontSize: '12px', fontWeight: 600 };
-  const helpSx = { fontSize: '11px', color: tokens.textMuted };
+  const helpSx = { fontSize: '12px', color: tokens.textMuted };
   const sizeField = (testId: string, label: string, key: 'default_width' | 'default_height', min: number) => (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
       <Typography sx={labelSx}>{label}</Typography>
@@ -74,7 +74,7 @@ export const WindowSettingsSection: React.FC<WindowSettingsSectionProps> = ({ to
         1920×1080 or smaller it opens at about 85% of it. You can always maximise it yourself.
       </Typography>
       {error && (
-        <Typography data-testid="window-settings-error" sx={{ fontSize: '12px', color: '#f48771' }}>
+        <Typography data-testid="window-settings-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
           {error}
         </Typography>
       )}

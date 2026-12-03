@@ -303,7 +303,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
               }}
             >
               <Box>
-                <Typography sx={{ fontSize: '11px', fontWeight: 700, color: tokens.textMuted, mb: 0.5 }}>
+                <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted, mb: 0.5 }}>
                   GIT STATUS ({gitReport?.branch ?? 'master'})
                 </Typography>
                 {gitReport && gitReport.status_entries.length > 0 ? (
@@ -335,7 +335,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                         textAlign: 'left',
                       }}
                     >
-                      <span style={{ fontWeight: 700, color: '#dcdcaa', width: 16 }}>
+                      <span style={{ fontWeight: 700, color: 'var(--prism-status-needs-you-fg)', width: 16 }}>
                         {entry.code}
                       </span>
                       <span
@@ -357,7 +357,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
               </Box>
 
               <Box>
-                <Typography sx={{ fontSize: '11px', fontWeight: 700, color: tokens.textMuted, mb: 0.5 }}>
+                <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted, mb: 0.5 }}>
                   STABLE RELEASE TAGS
                 </Typography>
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
@@ -371,9 +371,9 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                         data-testid={`git-stable-tag-${tag}`}
                         sx={{
                           height: 20,
-                          fontSize: '11px',
+                          fontSize: '12px',
                           bgcolor: tokens.contentBg,
-                          color: '#4ec9b0',
+                          color: 'var(--prism-status-ok-fg)',
                           border: `1px solid ${tokens.border}`,
                         }}
                       />
@@ -491,7 +491,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                 gap: 1,
               }}
             >
-              <Typography sx={{ fontSize: '11px', fontWeight: 700, color: tokens.textMuted }}>
+              <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted }}>
                 PER-TICKET CONTEXT TOKEN USAGE VS [context_limits]
               </Typography>
               {tickets.map((t) => {
@@ -506,7 +506,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                   liveTicket?.context_tokens ?? t.model_assignment.context_tokens;
                 const pct = Math.min(100, Math.round((used / ceiling) * 100));
                 const barColor =
-                  pct >= 85 ? '#f14c4c' : pct >= 65 ? '#dcdcaa' : '#4ec9b0';
+                  pct >= 85 ? 'var(--prism-status-error-fg)' : pct >= 65 ? 'var(--prism-status-needs-you-fg)' : 'var(--prism-status-ok-fg)';
                 return (
                   <Box
                     key={t.id}
@@ -550,7 +550,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                 gap: 0.75,
               }}
             >
-              <Typography sx={{ fontSize: '11px', fontWeight: 700, color: tokens.textMuted, fontFamily: 'inherit' }}>
+              <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted, fontFamily: 'inherit' }}>
                 RUN EVENTS
               </Typography>
               {executionLogs.length === 0 && (
@@ -564,13 +564,13 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                     style={{
                       color:
                         log.level === 'PASS'
-                          ? '#4ec9b0'
+                          ? 'var(--prism-status-ok-fg)'
                           : log.level === 'WARN'
-                            ? '#f48771'
+                            ? 'var(--prism-status-error-fg)'
                             : log.level === 'COST'
-                              ? '#dcdcaa'
+                              ? 'var(--prism-status-needs-you-fg)'
                               : log.level === 'PLAN'
-                                ? '#c586c0'
+                                ? 'var(--prism-status-needs-you-fg)'
                                 : tokens.accent,
                       fontWeight: 700,
                       flexShrink: 0,

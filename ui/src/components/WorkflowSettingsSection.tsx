@@ -65,7 +65,7 @@ export const WorkflowDiagram: React.FC<{
               {step.label}
               {step.milestone ? ' (once per milestone)' : ''}
             </Typography>
-            <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+            <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
               {step.failure}
             </Typography>
           </Box>
@@ -144,13 +144,13 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
       {notice && (
         <Typography
           data-testid="workflow-notice"
-          sx={{ fontSize: '12px', color: notice.error ? '#f48771' : '#4ec9b0' }}
+          sx={{ fontSize: '12px', color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
         >
           {notice.text}
         </Typography>
       )}
       {runActive && (
-        <Typography data-testid="workflow-run-active" sx={{ fontSize: '12px', color: '#dcdcaa' }}>
+        <Typography data-testid="workflow-run-active" sx={{ fontSize: '12px', color: 'var(--prism-status-needs-you-fg)' }}>
           A run is active. Stop it to change the workflow.
         </Typography>
       )}
@@ -165,7 +165,7 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
                 data-testid={`workflow-item-${w.id}`}
                 onClick={() => setSelectedId(w.id)}
                 sx={{
-                  border: `1px solid ${selectedId === w.id ? tokens.accent ?? '#4ec9b0' : tokens.border}`,
+                  border: `1px solid ${selectedId === w.id ? tokens.accent ?? 'var(--prism-status-ok-fg)' : tokens.border}`,
                   borderRadius: '3px',
                   p: 1,
                   cursor: 'pointer',
@@ -179,13 +179,13 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
                   {isCurrent && (
                     <Typography
                       data-testid={`workflow-current-${w.id}`}
-                      sx={{ fontSize: '10px', color: '#4ec9b0', border: '1px solid #4ec9b0', borderRadius: '8px', px: 0.75 }}
+                      sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', border: '1px solid var(--prism-status-ok-fg)', borderRadius: '8px', px: 0.75 }}
                     >
                       in use
                     </Typography>
                   )}
                   {w.origin !== 'factory' && (
-                    <Typography sx={{ fontSize: '10px', color: tokens.textMuted }}>
+                    <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                       {w.origin === 'user' ? 'yours' : 'this project'}
                     </Typography>
                   )}
@@ -202,7 +202,7 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
                           return `Applied "${w.name}". The previous flow is saved to ${report.backup}.`;
                         });
                       }}
-                      sx={{ height: 24, fontSize: '11px' }}
+                      sx={{ height: 24, fontSize: '12px' }}
                     >
                       {isCurrent ? 'Applied' : 'Apply'}
                     </Button>
@@ -220,17 +220,17 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
                           return `Exported to ${written}`;
                         });
                       }}
-                      sx={{ height: 24, fontSize: '11px' }}
+                      sx={{ height: 24, fontSize: '12px' }}
                     >
                       Export
                     </Button>
                   </Box>
                 </Box>
                 <Typography sx={{ fontSize: '12px' }}>{w.description}</Typography>
-                <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+                <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                   Best for: {w.best_for}
                 </Typography>
-                <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+                <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                   Source:{' '}
                   {w.source_url ? (
                     <a
@@ -270,12 +270,12 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
               <WorkflowDiagram workflow={selected} tokens={tokens} testIdPrefix="workflow-diagram" />
               <Typography
                 data-testid="workflow-attribution"
-                sx={{ fontSize: '11px', color: tokens.textMuted }}
+                sx={{ fontSize: '12px', color: tokens.textMuted }}
               >
                 {selected.attribution_note}
               </Typography>
               {selected.parameters.length > 0 && (
-                <Typography sx={{ fontSize: '11px', color: tokens.textMuted }}>
+                <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                   Uses your project&apos;s gate commands for:{' '}
                   {selected.parameters.map((p) => p.name).join(', ')}.
                 </Typography>
@@ -320,7 +320,7 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
               return `Saved the current flow as "${id}".`;
             })
           }
-          sx={{ height: 28, fontSize: '11px' }}
+          sx={{ height: 28, fontSize: '12px' }}
         >
           Save current as template
         </Button>
@@ -346,7 +346,7 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
               return `Imported "${id}".`;
             })
           }
-          sx={{ height: 28, fontSize: '11px' }}
+          sx={{ height: 28, fontSize: '12px' }}
         >
           Import
         </Button>

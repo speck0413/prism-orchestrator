@@ -116,7 +116,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             : 'Experimental (HEAD)'}
         </Typography>
         <Typography sx={{ fontSize: '12px', color: 'inherit' }}>
-          Theme: {themeMode === 'dark+' ? 'VS Code Dark+' : 'Light'}
+          Theme: {themeMode === 'dark' ? 'Dark' : 'Light'}
         </Typography>
       </Box>
     </Box>

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 // Dialogs follow the theme: no MUI elevation overlay, the panel colour, the border colour.
-const PANEL = { 'dark+': 'rgb(37, 37, 38)', light: 'rgb(243, 243, 243)' } as const;
+const PANEL = { dark: 'rgb(28, 31, 37)', light: 'rgb(255, 255, 255)' } as const;
 
 async function openWizard(page: Page) {
   await page.keyboard.press('Control+k');
@@ -11,7 +11,7 @@ async function openWizard(page: Page) {
 }
 
 test.describe('Dialogs match the theme', () => {
-  for (const mode of ['dark+', 'light'] as const) {
+  for (const mode of ['dark', 'light'] as const) {
     test(`wizard and usage panel use the panel colour with no background image (${mode})`, async ({
       page,
     }) => {
@@ -47,7 +47,7 @@ test.describe('Dialogs match the theme', () => {
 
     for (const kind of ['model', 'role', 'harness']) {
       const table = page.getByTestId(`usage-table-${kind}`);
-      const headers = (await table.locator('span[style*="font-size: 11px"]').allTextContents()).map(
+      const headers = (await table.locator('span[style*="font-size: 12px"]').allTextContents()).map(
         (h) => h.trim(),
       );
       expect(headers.slice(0, 3), kind).toEqual(['', 'Cost', 'Share of cost']);
@@ -75,7 +75,7 @@ test.describe('Dialogs match the theme', () => {
 test.describe('Screenshots for the visual check', () => {
   test.skip(!process.env.UI_THEME_SHOTS, 'set UI_THEME_SHOTS=1 to write screenshots');
   test.use({ viewport: { width: 1920, height: 1080 } });
-  for (const mode of ['dark+', 'light'] as const) {
+  for (const mode of ['dark', 'light'] as const) {
     test(`screenshots ${mode}`, async ({ page }) => {
       const dir = '.prism/uat-results/ui-theme';
       const tag = mode === 'light' ? 'light' : 'dark';

@@ -40,7 +40,7 @@ export const StateStepOptions: React.FC<StateStepOptionsProps> = ({
     padding: '0 4px',
     width: '100%',
   };
-  const labelSx = { fontSize: '11px', color: tokens.textMuted };
+  const labelSx = { fontSize: '12px', color: tokens.textMuted };
   const inputSx = { '& .MuiInputBase-root': { fontSize: '12px', height: 26 } };
   const kind = state.kind ?? '';
   const effectiveKind = state.kind ?? (state.agent_spec ? 'agent' : 'human_gate');

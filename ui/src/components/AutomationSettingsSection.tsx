@@ -48,7 +48,7 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
 
   const tools = draft.harness.claude_tools ?? DEFAULT_TOOLS;
 
-  const helpSx = { fontSize: '11px', color: tokens.textMuted };
+  const helpSx = { fontSize: '12px', color: tokens.textMuted };
   const labelSx = { fontSize: '12px', fontWeight: 600 };
   const selectStyle: React.CSSProperties = {
     height: 28,

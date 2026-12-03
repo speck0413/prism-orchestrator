@@ -317,7 +317,7 @@ function createDefaultConfig(overrides?: Partial<PrismConfig>): PrismConfig {
       stable_tag_prefix: 'prism-stable-',
     },
     ui: {
-      theme: 'dark+',
+      theme: 'dark',
       chrome_budget_px: 120,
       command_palette_shortcuts: ['Ctrl+P', 'Ctrl+K'],
       orthogonal_gantt_connectors: true,

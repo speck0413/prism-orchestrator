@@ -25,7 +25,7 @@ textarea {
 }
 
 :focus-visible {
-  outline: 2px solid var(--facet-focus-ring, #3794ff);
+  outline: 2px solid var(--facet-focus-ring);
   outline-offset: -1px;
 }
 

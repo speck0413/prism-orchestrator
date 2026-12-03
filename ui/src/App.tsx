@@ -53,7 +53,7 @@ import {
   updateStandupReviewConfig,
   writeWorkspaceFile,
 } from './api/prismClient';
-import { createFacetTheme, FACET_TOKENS } from './theme/facetTheme';
+import { createFacetTheme, FACET_TOKENS, resolveThemeMode } from './theme/facetTheme';
 import type {
   AgentSpecFile,
   ControlResult,
@@ -156,7 +156,12 @@ export const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   // The folder the user last tried to open, so an empty folder can be named and pre-filled.
   const [attemptedRoot, setAttemptedRoot] = useState<string | null>(null);
-  const [themeMode, setThemeMode] = useState<ThemeMode>('dark+');
+  const [themeSetting, setThemeSetting] = useState<ThemeMode>('dark');
+  const [prefersDark, setPrefersDark] = useState<boolean>(
+    () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true,
+  );
+  // `system` follows the operating system live; light and dark are what the shell and children see.
+  const themeMode = resolveThemeMode(themeSetting, prefersDark);
   const [activeTab, setActiveTab] = useState<ViewTabId>('kanban');
   const [sidePanelOpen, setSidePanelOpen] = useState<boolean>(true);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
@@ -326,6 +331,14 @@ export const App: React.FC = () => {
     };
   }, [runEventMark, runActive, snapshot?.workspace_root]);
 
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!query) return undefined;
+    const onChange = (e: MediaQueryListEvent) => setPrefersDark(e.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+
   // Sync CSS focus ring variable for non-MUI native elements
   useEffect(() => {
     document.documentElement.style.setProperty(
@@ -380,8 +393,8 @@ export const App: React.FC = () => {
   }, []);
 
   const handleToggleTheme = useCallback(() => {
-    setThemeMode((prev) => (prev === 'dark+' ? 'light' : 'dark+'));
-  }, []);
+    setThemeSetting(themeMode === 'dark' ? 'light' : 'dark');
+  }, [themeMode]);
 
   const handleSwitchWorkspace = useCallback(
     async (workspaceRoot: string) => {
@@ -989,7 +1002,7 @@ export const App: React.FC = () => {
                   <Button
                     size="small"
                     onClick={() => setLastLaunchResult(null)}
-                    sx={{ height: 22, minWidth: 48, fontSize: '11px' }}
+                    sx={{ height: 22, minWidth: 48, fontSize: '12px' }}
                   >
                     Dismiss
                   </Button>
@@ -1330,7 +1343,7 @@ export const App: React.FC = () => {
                   size="small"
                   sx={{
                     height: 20,
-                    fontSize: '11px',
+                    fontSize: '12px',
                     fontWeight: 600,
                     bgcolor: tokens.contentBg,
                     color: tokens.textPrimary,
@@ -1354,7 +1367,7 @@ export const App: React.FC = () => {
               </Typography>
               <Typography
                 component="code"
-                sx={{ fontSize: '11px', color: tokens.focusRing, display: 'block' }}
+                sx={{ fontSize: '12px', color: tokens.focusRing, display: 'block' }}
               >
                 prism review generate {reviewMilestone?.id}
               </Typography>

@@ -58,7 +58,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     expect(tabsText).toContain('PRD');
   });
 
-  test('supports Light and VS Code Dark+ theme parity switching', async ({
+  test('supports Light and Dark theme parity switching', async ({
     page,
   }) => {
     const shell = page.getByTestId('facet-shell');
@@ -67,23 +67,23 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     const activityBar = page.getByTestId('facet-activity-bar');
     const statusBar = page.getByTestId('facet-status-bar');
 
-    // Verify exact VS Code Dark+ palette
-    await expect(shell).toHaveAttribute('data-theme-mode', 'dark+');
-    await expect(main).toHaveCSS('background-color', 'rgb(30, 30, 30)'); // #1e1e1e
-    await expect(titleBar).toHaveCSS('background-color', 'rgb(37, 37, 38)'); // #252526
-    await expect(activityBar).toHaveCSS('background-color', 'rgb(51, 51, 51)'); // #333333
-    await expect(statusBar).toHaveCSS('background-color', 'rgb(0, 122, 204)'); // #007acc
+    // Verify the dark token palette
+    await expect(shell).toHaveAttribute('data-theme-mode', 'dark');
+    await expect(main).toHaveCSS('background-color', 'rgb(20, 22, 26)'); // #14161A
+    await expect(titleBar).toHaveCSS('background-color', 'rgb(28, 31, 37)'); // #1C1F25
+    await expect(activityBar).toHaveCSS('background-color', 'rgb(28, 31, 37)'); // #1C1F25
+    await expect(statusBar).toHaveCSS('background-color', 'rgb(53, 100, 219)'); // #3564DB
 
     // Switch to Light theme
     await page.getByTestId('theme-toggle-btn').click();
     await expect(shell).toHaveAttribute('data-theme-mode', 'light');
-    await expect(main).toHaveCSS('background-color', 'rgb(255, 255, 255)'); // #ffffff
-    await expect(titleBar).toHaveCSS('background-color', 'rgb(243, 243, 243)'); // #f3f3f3
-    await expect(statusBar).toHaveCSS('background-color', 'rgb(0, 122, 204)'); // #007acc
+    await expect(main).toHaveCSS('background-color', 'rgb(243, 244, 247)'); // #F3F4F7
+    await expect(titleBar).toHaveCSS('background-color', 'rgb(255, 255, 255)'); // #FFFFFF
+    await expect(statusBar).toHaveCSS('background-color', 'rgb(36, 88, 211)'); // #2458D3
 
-    // Switch back to Dark+
+    // Switch back to Dark
     await page.getByTestId('theme-toggle-btn').click();
-    await expect(shell).toHaveAttribute('data-theme-mode', 'dark+');
+    await expect(shell).toHaveAttribute('data-theme-mode', 'dark');
   });
 
   test('opens Command Palette via Ctrl+P (primary) and Ctrl+K (mirrored backup)', async ({

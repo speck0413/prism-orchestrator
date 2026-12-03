@@ -33,10 +33,10 @@ const GROUP_LABELS: Record<string, string> = {
 };
 
 const STATUS_COLORS: Record<string, string> = {
-  default: '#4ec9b0',
-  modified: '#dcdcaa',
-  missing: '#f48771',
-  custom: '#9cdcfe',
+  default: 'var(--prism-status-ok-fg)',
+  modified: 'var(--prism-status-needs-you-fg)',
+  missing: 'var(--prism-status-error-fg)',
+  custom: 'var(--prism-status-running-fg)',
 };
 
 /**
@@ -111,7 +111,7 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
               return `${restored.length} file(s) restored to the factory default.`;
             })
           }
-          sx={{ ml: 'auto', height: 24, fontSize: '11px' }}
+          sx={{ ml: 'auto', height: 24, fontSize: '12px' }}
         >
           Restore all to factory default
         </Button>
@@ -123,7 +123,7 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
       {notice && (
         <Typography
           data-testid="prompt-notice"
-          sx={{ fontSize: '12px', color: notice.error ? '#f48771' : '#4ec9b0' }}
+          sx={{ fontSize: '12px', color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
         >
           {notice.text}
         </Typography>
@@ -135,7 +135,7 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
         >
           {Object.entries(groups).map(([group, entries]) => (
             <Box key={group} data-testid={`prompt-group-${group}`}>
-              <Typography sx={{ fontSize: '11px', color: tokens.textMuted, fontWeight: 700 }}>
+              <Typography sx={{ fontSize: '12px', color: tokens.textMuted, fontWeight: 700 }}>
                 {GROUP_LABELS[group] ?? group}
               </Typography>
               {entries.map((file) => (
@@ -168,7 +168,7 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
                   <span
                     data-testid={`prompt-status-${shortName(file.path)}`}
                     style={{
-                      fontSize: 10,
+                      fontSize: 12,
                       padding: '0 5px',
                       borderRadius: 2,
                       border: `1px solid ${STATUS_COLORS[file.status] ?? tokens.border}`,
@@ -213,7 +213,7 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
                       return 'Saved. The next agent that starts reads it.';
                     })
                   }
-                  sx={{ height: 26, fontSize: '11px' }}
+                  sx={{ height: 26, fontSize: '12px' }}
                 >
                   Save
                 </Button>
@@ -222,7 +222,7 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
                   data-testid="prompt-diff-toggle"
                   disabled={selected.default_content === null}
                   onClick={() => setShowDiff((prev) => !prev)}
-                  sx={{ height: 26, fontSize: '11px' }}
+                  sx={{ height: 26, fontSize: '12px' }}
                 >
                   {showDiff ? 'Hide changes' : 'Show changes from factory default'}
                 </Button>
@@ -238,7 +238,7 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
                       return 'Restored to the factory default.';
                     })
                   }
-                  sx={{ height: 26, fontSize: '11px' }}
+                  sx={{ height: 26, fontSize: '12px' }}
                 >
                   Restore factory default
                 </Button>
@@ -250,7 +250,7 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
                   sx={{
                     m: 0,
                     p: 1,
-                    fontSize: '11px',
+                    fontSize: '12px',
                     maxHeight: 200,
                     overflow: 'auto',
                     bgcolor: tokens.contentBg,

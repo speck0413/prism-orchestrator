@@ -13,7 +13,8 @@ export type TestStrategy = 'e2e_only' | 'tdd';
 
 export type LaunchMode = 'stable' | 'experimental';
 
-export type ThemeMode = 'dark+' | 'light';
+/** Stored value; an old stored 'dark+' is read as 'dark' (see resolveThemeMode). */
+export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type CoreViewTabId = 'kanban' | 'board' | 'gantt' | 'matrix' | 'prd';
 export type ViewTabId = CoreViewTabId | `file:${string}`;
