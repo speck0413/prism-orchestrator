@@ -488,6 +488,10 @@ pub fn clone_repo_with(
             CloneError::new(CloneErrorKind::Other, format!("Could not start git: {e}"))
         }
     })?;
+    // On Windows the clone and the helpers it starts (git-remote-https) share a job object that
+    // ends them all when it closes; it lives until this function returns.
+    #[cfg(windows)]
+    let job = win_job::KillOnClose::containing(&child);
     let mut stderr = child.stderr.take();
     let (tx, rx) = mpsc::channel::<String>();
     let reader = std::thread::spawn(move || {
@@ -542,6 +546,8 @@ pub fn clone_repo_with(
         if cancel.is_cancelled() || crate::process_util::shutdown_requested() {
             cancelled = true;
             kill_clone(&mut child);
+            #[cfg(windows)]
+            job.kill_all();
             break child.wait().ok();
         }
         match child.try_wait() {
@@ -594,6 +600,70 @@ fn kill_clone(child: &mut std::process::Child) {
         }
     }
     let _ = child.kill();
+}
+
+/// A Windows job object that kills every process in it when closed.
+#[cfg(windows)]
+mod win_job {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    pub struct KillOnClose(HANDLE);
+
+    impl KillOnClose {
+        /// A job holding `child`. When the job cannot be made the result still works: closing it
+        /// does nothing and the caller's own `child.kill()` is what stops the clone.
+        pub fn containing(child: &std::process::Child) -> Self {
+            // SAFETY: plain Win32 calls on handles created here and the child's own handle,
+            // which `child` keeps open for as long as it lives.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return Self(std::ptr::null_mut());
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::addr_of!(info).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if set == 0 || AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) == 0 {
+                    CloseHandle(job);
+                    return Self(std::ptr::null_mut());
+                }
+                Self(job)
+            }
+        }
+
+        /// End every process in the job now.
+        pub fn kill_all(&self) {
+            if !self.0.is_null() {
+                // SAFETY: the handle is the job this value owns.
+                unsafe {
+                    TerminateJobObject(self.0, 1);
+                }
+            }
+        }
+    }
+
+    impl Drop for KillOnClose {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: closes the handle this value owns, once; the kill-on-close limit then
+                // ends anything still in the job.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
 }
 
 // ---- GitHub repository listing through the `gh` command line tool ----

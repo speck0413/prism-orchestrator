@@ -484,6 +484,18 @@ pub fn run_control_status(workspace_root: &Path) -> Result<RunControlStatus, Run
         acceptance: None,
     };
     let Some(state) = state else {
+        // A fresh copy of a project has no run state on this computer: the committed plan says
+        // where it stands (the same rule `init_run_state_from_workspace` starts a state with).
+        if pid.is_none() {
+            let dag_path = crate::runner::default_dag_path(workspace_root);
+            if let Ok(dag) = crate::dag::TicketDag::load_from_file(dag_path) {
+                status.phase = match dag.initial_run_status() {
+                    RunStatus::Completed => RunPhase::Completed,
+                    RunStatus::Paused => RunPhase::Paused,
+                    _ => RunPhase::NotStarted,
+                };
+            }
+        }
         return Ok(status);
     };
     status.acceptance = state.acceptance.as_ref().map(|a| a.summary());

@@ -191,6 +191,10 @@ export const App: React.FC = () => {
   } | null>(null);
   const [folderToast, setFolderToast] = useState<string | null>(null);
   const [wizardRoot, setWizardRoot] = useState<string | null>(null);
+  // The wizard opened on a folder that was just copied: it reads the folder without being asked.
+  const [wizardScan, setWizardScan] = useState(false);
+  // Tools the open project needs that this computer lacks (a notice, never a blocker).
+  const [missingTools, setMissingTools] = useState<string | null>(null);
   // A change the active run was asked to make but has not applied yet.
   const [requestNotice, setRequestNotice] = useState<string | null>(null);
   // True while the Engineering Drawer shows its git view: the only place the git report is read.
@@ -520,6 +524,10 @@ export const App: React.FC = () => {
         setError(err instanceof Error ? err.message : String(err));
         return;
       }
+      if (info.format_problem) {
+        setFolderOffer({ path, kind: 'problem', message: info.format_problem });
+        return;
+      }
       if (info.is_prism_project) {
         await handleSwitchWorkspace(path);
         if (info.prism_summary) {
@@ -528,6 +536,13 @@ export const App: React.FC = () => {
             `Found an existing PRISM project: ${name}, ${tickets_done} of ${tickets_total} tickets done`,
           );
         }
+        // What this computer lacks for the project: checked in the background, shown as a notice.
+        void checkPrerequisites(null, path)
+          .then((items) => {
+            const missing = items.filter((i) => !i.present).map((i) => i.name);
+            setMissingTools(missing.length > 0 ? missing.join(', ') : null);
+          })
+          .catch(() => undefined);
         return;
       }
       if (!info.exists) {
@@ -1492,6 +1507,8 @@ export const App: React.FC = () => {
                   onPrimary={handleHeaderPrimary}
                   onSecondary={(id) => {
                     if (id === 'pause') void handlePauseRun();
+                    else if (id === 'add-features')
+                      setRequestNotice('Adding features to a finished project is coming in the next update.');
                     else actions.openSettings('ai');
                   }}
                   onMenu={(id) => {
@@ -1806,9 +1823,11 @@ export const App: React.FC = () => {
           initialWorkspaceRoot={wizardRoot ?? (missingProject ? (missingFolder ?? undefined) : undefined)}
           requireGeneratedPlan={isDesktopRuntime()}
           onSubscribePlanProgress={onPlanProgress}
+          scanInitialFolder={wizardScan}
           onClose={() => {
             setWizardOpen(false);
             setWizardRoot(null);
+            setWizardScan(false);
             setWizardSource(undefined);
           }}
           onOpenExistingProject={(root) => {
@@ -1816,9 +1835,10 @@ export const App: React.FC = () => {
             setWizardRoot(null);
             void openChosenFolder(root);
           }}
-          onImportInstead={(root) => {
+          onImportInstead={(root, options) => {
             setWizardImport(true);
             setWizardSource(undefined);
+            setWizardScan(Boolean(options?.scan));
             setWizardRoot(root);
           }}
           onCreateProject={handleCreateProject}
@@ -1859,6 +1879,7 @@ export const App: React.FC = () => {
                   const offer = folderOffer;
                   setFolderOffer(null);
                   setWizardImport(offer.kind === 'import');
+                  setWizardScan(false);
                   setWizardRoot(offer.path);
                   setWizardOpen(true);
                 }}
@@ -1882,6 +1903,25 @@ export const App: React.FC = () => {
             sx={{ fontSize: '13px', bgcolor: tokens.panelBg }}
           >
             {folderToast}
+          </Alert>
+        </Snackbar>
+
+        <Snackbar
+          open={missingTools !== null}
+          onClose={(_, reason) => {
+            if (reason !== 'clickaway') setMissingTools(null);
+          }}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        >
+          <Alert
+            severity="warning"
+            variant="outlined"
+            onClose={() => setMissingTools(null)}
+            data-testid="missing-tools-notice"
+            sx={{ fontSize: '13px', bgcolor: tokens.panelBg }}
+          >
+            This computer does not have everything the project needs yet: {missingTools}. You can
+            still look around; install them before you build.
           </Alert>
         </Snackbar>
 

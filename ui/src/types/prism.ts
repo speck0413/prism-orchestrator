@@ -1276,6 +1276,8 @@ export interface FolderInspection {
     milestones: number;
   };
   problem?: string;
+  /** The project was made by a newer PRISM and must not be opened. */
+  format_problem?: string;
 }
 
 /** A repository address the backend accepted (`validate_repo_url`). */

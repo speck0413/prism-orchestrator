@@ -19,7 +19,7 @@ export type RunHeaderState =
 export type RunHeaderTone = 'error' | 'needsYou' | 'usage' | 'running' | 'waiting' | 'ok';
 
 export type PrimaryId = 'retry' | 'review' | 'pause' | 'busy' | 'resume' | 'open-app' | 'start';
-export type SecondaryId = 'pause' | 'models';
+export type SecondaryId = 'pause' | 'models' | 'add-features';
 export type MenuId = 'pause' | 'stop' | 'usage' | 'cap';
 
 /** A piece of a Now line; `strong` is the ticket id, `muted` the supporting text. */
@@ -297,6 +297,7 @@ export function runHeadline(input: HeadlineInput): RunHeadline {
         ],
       ],
       primary: { id: 'open-app', label: 'Open the app' },
+      secondary: { id: 'add-features', label: 'Add features' },
       menu: menu(false),
     };
   }

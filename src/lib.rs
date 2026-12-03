@@ -61,8 +61,9 @@ pub use config::{
     DEFAULT_SPEC_PATH, DEFAULT_THREAD_BUDGET_CHARS, DEFAULT_USAGE_PROBE_SECS,
 };
 pub use dag::{
-    Assignee, Conventions, DagError, DagLoadError, ModelAssignment, PlanStats, Prerequisite,
-    ReleaseMilestone, Ticket, TicketDag, TicketKind, TicketStatus,
+    check_project_format, newer_format_message, plan_format_at, Assignee, Conventions, DagError,
+    DagLoadError, FormatVersion, ModelAssignment, PlanStats, Prerequisite, ReleaseMilestone,
+    Ticket, TicketDag, TicketKind, TicketStatus, PRISM_FORMAT,
 };
 pub use harness::{
     check_model_endpoint, discover_endpoint_models, find_executable_in_path_env,

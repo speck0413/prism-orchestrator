@@ -145,6 +145,19 @@ test.describe('Start from a GitHub repository', () => {
     await page.getByTestId('github-clone-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toContainText('Import an existing project');
     await expect(page.getByTestId('wizard-workspace-root')).toHaveValue('/home/me/Documents/git-repo-notes');
+    // The scan starts by itself: no "Look at the project" press.
+    await expect(page.getByTestId('wizard-import-found')).toBeVisible();
+  });
+
+  test('copying a project made by a newer PRISM is refused with the update message', async ({ page }) => {
+    await mock(page, { clone: { path: '/home/me/Documents/newer-format-folio' } });
+    await openGithub(page);
+    await page.getByTestId('github-url').fill('https://github.com/me/folio');
+    await page.getByTestId('github-clone-btn').click();
+    await expect(page.getByTestId('github-error')).toContainText(
+      'This project was made by a newer PRISM (format 99). Update PRISM to open it.',
+    );
+    await expect(page.getByTestId('folder-found-toast')).toHaveCount(0);
   });
 
   test('progress shows, and Cancel stops the copy', async ({ page }) => {

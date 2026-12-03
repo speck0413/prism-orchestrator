@@ -133,6 +133,7 @@ test.describe('runHeadline', () => {
     );
     expect(finished).toMatchObject({ state: 'finished', word: 'Finished', tone: 'ok' });
     expect(finished.primary).toMatchObject({ id: 'open-app', label: 'Open the app' });
+    expect(finished.secondary).toMatchObject({ id: 'add-features', label: 'Add features' });
     expect(text(finished)).toBe('All 12 tickets are done. Checked version v0.3.0 is ready to try.');
   });
 

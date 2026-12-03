@@ -171,7 +171,9 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
       });
       const found = await inspectFolder(done.path);
       if (!alive.current) return;
-      if (found.is_prism_project) onOpenExisting(done.path);
+      if (found.format_problem) {
+        setFailure({ kind: 'other', text: found.format_problem });
+      } else if (found.is_prism_project) onOpenExisting(done.path);
       else onImport(done.path);
     } catch (err) {
       if (!alive.current) return;

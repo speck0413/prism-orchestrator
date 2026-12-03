@@ -95,7 +95,9 @@ interface SetupWizardModalProps {
   /** The folder chosen is already a PRISM project: close the wizard and open it as it is. */
   onOpenExistingProject?: (workspaceRoot: string) => void;
   /** The folder chosen for a new project already has files: switch to importing it. */
-  onImportInstead?: (workspaceRoot: string) => void;
+  onImportInstead?: (workspaceRoot: string, options?: { scan?: boolean }) => void;
+  /** Read the folder as soon as the wizard opens on it (a repository that was just copied). */
+  scanInitialFolder?: boolean;
   /** Open the wizard on the "Start from a GitHub repository" choice. */
   initialSource?: 'github';
   onCreateProject: (
@@ -171,6 +173,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   onClose,
   onOpenExistingProject,
   onImportInstead,
+  scanInitialFolder,
   initialSource,
   onCreateProject,
   onDispatchPlanningChat,
@@ -275,6 +278,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       });
       if (!picked) return;
       const found = await inspectFolder(picked);
+      if (found.format_problem) {
+        setFolderNote({ kind: 'problem', path: picked, message: found.format_problem });
+        return;
+      }
       if (found.is_prism_project) {
         const sum = found.prism_summary;
         setFolderNote({
@@ -493,6 +500,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       if (importMode) {
         setWorkspaceRoot(initialWorkspaceRoot ?? '');
         setWorkspaceRootTouched(true);
+        if (scanInitialFolder && initialWorkspaceRoot) void scanFolder(initialWorkspaceRoot);
       } else if (initialWorkspaceRoot) {
         setWorkspaceRoot(initialWorkspaceRoot);
         setWorkspaceRootTouched(true);
@@ -1110,7 +1118,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               <GithubStartPanel
                 tokens={tokens}
                 onOpenExisting={(path) => onOpenExistingProject?.(path)}
-                onImport={(path) => onImportInstead?.(path)}
+                onImport={(path) => onImportInstead?.(path, { scan: true })}
               />
             ) : importMode ? (
               <>

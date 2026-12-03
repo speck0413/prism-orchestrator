@@ -280,6 +280,61 @@ impl PlanStats {
     }
 }
 
+/// The layout number of the committed project files this build writes (`"prism_format"` at the
+/// top of `.prism/tickets-dag.json`). A file without one is read as this number.
+pub const PRISM_FORMAT: u32 = 1;
+
+/// The project's format number against this build's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatVersion {
+    /// No number in the file: treated as the current format.
+    Missing,
+    /// Written by this version.
+    Current,
+    /// Written by an older version; opened as it is, the number is replaced on the next save.
+    Older(u32),
+    /// Written by a newer PRISM than this one: must not be opened for writing.
+    Newer(u32),
+}
+
+/// What the plan file at `path` says about its format. An unreadable or unparseable file is
+/// `Missing` here; loading it reports that problem itself.
+pub fn plan_format_at(path: &Path) -> FormatVersion {
+    let n = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.get("prism_format").and_then(|n| n.as_u64()));
+    match n {
+        None => FormatVersion::Missing,
+        Some(n) => {
+            let n = u32::try_from(n).unwrap_or(u32::MAX);
+            match n.cmp(&PRISM_FORMAT) {
+                std::cmp::Ordering::Equal => FormatVersion::Current,
+                std::cmp::Ordering::Less => FormatVersion::Older(n),
+                std::cmp::Ordering::Greater => FormatVersion::Newer(n),
+            }
+        }
+    }
+}
+
+/// The refusal shown for a project made by a newer PRISM.
+pub fn newer_format_message(n: u32) -> String {
+    format!("This project was made by a newer PRISM (format {n}). Update PRISM to open it.")
+}
+
+/// Err with the refusal when the project at `root` was made by a newer PRISM. Reads only.
+pub fn check_project_format(root: &Path) -> Result<(), String> {
+    for p in [
+        root.join(".prism").join("tickets-dag.json"),
+        root.join("tickets-dag.json"),
+    ] {
+        if let FormatVersion::Newer(n) = plan_format_at(&p) {
+            return Err(newer_format_message(n));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TicketDag {
     pub project_id: String,
@@ -386,7 +441,8 @@ impl TicketDag {
             .unwrap_or("ui_ux_app")
     }
 
-    /// Atomically save a TicketDag JSON file to disk with pretty formatting.
+    /// Atomically save a TicketDag JSON file to disk with pretty formatting. The file always
+    /// starts with `"prism_format"`, the number of the layout this build writes.
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> Result<(), DagLoadError> {
         let path_ref = path.as_ref();
         let display = path_ref.display().to_string();
@@ -395,6 +451,10 @@ impl TicketDag {
                 path: display.clone(),
                 source,
             })?;
+        let serialized = match serialized.strip_prefix("{\n") {
+            Some(rest) => format!("{{\n  \"prism_format\": {PRISM_FORMAT},\n{rest}"),
+            None => serialized,
+        };
         // Temp file + rename: a concurrent reader never sees a truncated or half-written DAG.
         crate::fs_util::atomic_write(path_ref, format!("{serialized}\n").as_bytes()).map_err(
             |source| DagLoadError::Io {
@@ -604,6 +664,23 @@ impl TicketDag {
     /// True when every ticket is `verified` or `superseded`.
     pub fn all_tickets_done(&self) -> bool {
         self.tickets.iter().all(|t| t.status.is_done())
+    }
+
+    /// The run status a project has before any run state exists on this computer (a fresh copy
+    /// of a project). Everything it needs is in the committed plan: ticket statuses and each
+    /// milestone's `vision_e2e_passed`. Every ticket done and every milestone passed is
+    /// `Completed`; some ticket done is `Paused` (Resume carries on); otherwise `Idle`.
+    pub fn initial_run_status(&self) -> crate::runner::RunStatus {
+        use crate::runner::RunStatus;
+        if self.tickets.is_empty() {
+            RunStatus::Idle
+        } else if self.all_tickets_done() && self.all_milestones_passed() {
+            RunStatus::Completed
+        } else if self.tickets.iter().any(|t| t.status.is_done()) {
+            RunStatus::Paused
+        } else {
+            RunStatus::Idle
+        }
     }
 
     /// True when every milestone that has required tickets has passed its end-to-end check.

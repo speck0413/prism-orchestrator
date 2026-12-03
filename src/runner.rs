@@ -1634,7 +1634,7 @@ pub fn init_run_state_from_workspace(
         last_config_fingerprint: None,
         seen_config_fingerprints: Vec::new(),
         run_id: format!("run-{now}"),
-        status: RunStatus::Idle,
+        status: dag.initial_run_status(),
         dag_path: dag_path.display().to_string(),
         domain_profile: dag.resolved_domain_profile().to_string(),
         max_parallel: max_parallel.max(1),

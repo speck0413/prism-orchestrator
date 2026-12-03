@@ -146,4 +146,37 @@ test.describe('Folder picker', () => {
     await expect(page.getByTestId('wizard-import-found')).toBeVisible();
     await expect(page.getByTestId('wizard-workspace-root')).toHaveValue('/home/me/Documents/git-repo-notes');
   });
+
+  test('a project made by a newer PRISM is refused and not opened', async ({ page }) => {
+    await pickNext(page, '/home/me/Documents/newer-format-folio');
+    await openAnotherFolder(page);
+    await expect(page.getByTestId('folder-offer-message')).toContainText(
+      'This project was made by a newer PRISM (format 99). Update PRISM to open it.',
+    );
+    await expect(page.getByTestId('folder-offer-accept')).toHaveCount(0);
+    await expect(page.getByTestId('folder-found-toast')).toHaveCount(0);
+  });
+
+  test('new project: a newer-format PRISM project is refused in the wizard note', async ({ page }) => {
+    await openWizard(page, false);
+    await pickNext(page, '/home/me/Documents/newer-format-folio');
+    await page.getByTestId('wizard-choose-folder-btn').click();
+    await expect(page.getByTestId('wizard-folder-note')).toContainText('newer PRISM (format 99)');
+    await expect(page.getByTestId('wizard-folder-open-existing')).toHaveCount(0);
+  });
+
+  test('opening a project lists the tools this computer lacks as a notice, without blocking', async ({ page }) => {
+    await pickNext(page, '/home/me/Documents/prism-project-lacking-tools');
+    await openAnotherFolder(page);
+    await expect(page.getByTestId('folder-found-toast')).toBeVisible();
+    await expect(page.getByTestId('missing-tools-notice')).toContainText('ffmpeg');
+    await expect(page.getByTestId('view-kanban')).toBeVisible();
+  });
+
+  test('a project with every tool shows no notice', async ({ page }) => {
+    await pickNext(page, '/home/me/Documents/prism-project-folio');
+    await openAnotherFolder(page);
+    await expect(page.getByTestId('folder-found-toast')).toBeVisible();
+    await expect(page.getByTestId('missing-tools-notice')).toHaveCount(0);
+  });
 });

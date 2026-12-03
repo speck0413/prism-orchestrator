@@ -1250,7 +1250,7 @@ export async function defaultProjectsFolder(): Promise<string> {
 /**
  * Look at a folder before doing anything with it (what is in it, whether it is a PRISM project).
  * In the browser preview the answer comes from words in the path: `prism-project`, `git-repo`,
- * `non-empty`, `readonly`, `missing`; any other path is an empty folder.
+ * `non-empty`, `readonly`, `missing`, `newer-format`; any other path is an empty folder.
  */
 export async function inspectFolder(path: string): Promise<FolderInspection> {
   if (isTauriRuntime()) return invoke<FolderInspection>('inspect_folder', { path });
@@ -1258,6 +1258,14 @@ export async function inspectFolder(path: string): Promise<FolderInspection> {
   if (/missing/.test(path)) return { ...base, exists: false, empty: false };
   if (/readonly/.test(path)) {
     return { ...base, writable: false, problem: `PRISM cannot write to ${path}.` };
+  }
+  if (/newer-format/.test(path)) {
+    return {
+      ...base,
+      is_prism_project: true,
+      is_git_repo: true,
+      format_problem: 'This project was made by a newer PRISM (format 99). Update PRISM to open it.',
+    };
   }
   if (/prism-project/.test(path)) {
     return {
@@ -2827,7 +2835,22 @@ export async function checkPrerequisites(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
-  // Browser preview: nothing can be checked; the second tool is shown as missing.
+  // Browser preview: nothing can be checked; the second tool is shown as missing. The open
+  // project's own list (null) names one missing tool when the folder name says so.
+  if (prerequisites === null) {
+    return /lacking-tools/.test(workspaceRoot ?? '')
+      ? [
+          { name: 'git', check: 'git --version', install_hint: '', present: true, detail: '' },
+          {
+            name: 'ffmpeg',
+            check: 'ffmpeg -version',
+            install_hint: 'Install ffmpeg from ffmpeg.org.',
+            present: false,
+            detail: '',
+          },
+        ]
+      : [];
+  }
   return (prerequisites ?? []).map((p, idx) => ({ ...p, present: idx !== 1, detail: '' }));
 }
 

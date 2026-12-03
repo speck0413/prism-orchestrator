@@ -1086,6 +1086,7 @@ pub fn list_workspace_models_for_harness(
 }
 
 pub fn load_or_init_workspace_run_state(workspace_root: &Path) -> Result<RunState, String> {
+    prism_core::check_project_format(workspace_root)?;
     if let Some(existing) = load_run_state(workspace_root).map_err(|e| e.to_string())? {
         return Ok(existing);
     }
@@ -1341,6 +1342,9 @@ pub struct FolderInspection {
     pub prism_summary: Option<PrismFolderSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Set when the project was made by a newer PRISM: it must not be opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format_problem: Option<String>,
 }
 
 fn path_is_writable(path: &Path) -> bool {
@@ -1360,6 +1364,7 @@ pub fn inspect_folder_at(root: &Path) -> FolderInspection {
         is_prism_project: false,
         prism_summary: None,
         problem: None,
+        format_problem: None,
     };
     if !root.exists() {
         // A folder that does not exist yet can be created if the nearest folder above it can be written.
@@ -1387,6 +1392,10 @@ pub fn inspect_folder_at(root: &Path) -> FolderInspection {
     out.is_git_repo = root.join(".git").exists();
     out.is_prism_project = prism_core::import::is_prism_project(root);
     if out.is_prism_project {
+        if let Err(m) = prism_core::check_project_format(root) {
+            out.format_problem = Some(m);
+            return out;
+        }
         let dag_path = [
             root.join(".prism").join("tickets-dag.json"),
             root.join("tickets-dag.json"),
@@ -1722,6 +1731,8 @@ async fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<WorkspaceSumm
 
 /// Opens `root` as the active project (the work of [`open_workspace`]).
 fn open_workspace_at(state: &AppState, root: PathBuf) -> Result<WorkspaceSnapshot, String> {
+    // A project made by a newer PRISM is refused before anything is written to it.
+    prism_core::check_project_format(&root)?;
     // Opening a PRISM workspace is one of the moments missing prompt and agent files are
     // written from their factory defaults (existing files are never touched).
     if root.join("prism.config.toml").is_file() {
@@ -4637,6 +4648,27 @@ mod tests {
         let sum = r.prism_summary.expect("summary");
         assert_eq!(sum.name, "Folio");
         assert_eq!((sum.tickets_total, sum.tickets_done), (0, 0));
+    }
+
+    #[test]
+    fn inspect_folder_refuses_a_newer_format_and_opening_writes_nothing() {
+        let ws = inspect_dir("inspect-newer");
+        std::fs::create_dir_all(ws.join(".prism")).unwrap();
+        std::fs::write(ws.join("prism.config.toml"), "").unwrap();
+        std::fs::write(
+            ws.join(".prism").join("tickets-dag.json"),
+            r#"{"prism_format":99,"project_id":"f","project_name":"F","architectural_layers":["Core"],"output_layers":["Core"],"tickets":[]}"#,
+        )
+        .unwrap();
+        let r = inspect_folder_at(&ws);
+        assert!(r.is_prism_project && r.prism_summary.is_none());
+        assert_eq!(
+            r.format_problem.as_deref(),
+            Some("This project was made by a newer PRISM (format 99). Update PRISM to open it.")
+        );
+        assert!(load_or_init_workspace_run_state(&ws).is_err());
+        assert!(!ws.join(".prism").join("prompts").exists());
+        assert!(!ws.join(".prism").join("state").exists());
     }
 
     #[cfg(unix)]

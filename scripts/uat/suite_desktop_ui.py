@@ -597,8 +597,9 @@ def run_uat_u05() -> dict[str, Any]:
         shutil.rmtree(ws, ignore_errors=True)
 
 
-def _folder_project_dag() -> dict[str, Any]:
-    """Three tickets over two layers: two verified, one still queued behind them."""
+def _folder_project_dag(finished: bool = False, prism_format: int | None = None) -> dict[str, Any]:
+    """Three tickets over two layers: two verified, one still queued behind them. `finished` makes
+    every ticket verified and the milestone passed; `prism_format` stamps a format number."""
     dag = _simple_dag("folio-fixture", "Folio Fixture", "F01", "Parse a PDF")
     base = dag["tickets"][0]
 
@@ -620,7 +621,37 @@ def _folder_project_dag() -> dict[str, Any]:
     ]
     dag["milestones"][0]["required_tickets"] = ["F01", "F02", "F03"]
     dag["milestones"][0]["vision_e2e_passed"] = False
+    if finished:
+        for t in dag["tickets"]:
+            t["status"] = "verified"
+            t["implementation_state"] = "perform_qa"
+        dag["milestones"][0]["vision_e2e_passed"] = True
+    if prism_format is not None:
+        dag["prism_format"] = prism_format
     return dag
+
+
+def _run_word(app: TauriDesktopSession, expected: str, timeout: float = 15.0) -> str:
+    """The run header's state word, once it shows `expected`."""
+    deadline = time.time() + timeout
+    word = ""
+    while time.time() < deadline:
+        word = app.execute_sync(
+            "const e = document.querySelector('[data-testid=\"run-state-word\"]');"
+            " return e ? e.innerText.trim() : '';"
+        )
+        if word == expected:
+            return word
+        time.sleep(0.25)
+    raise AssertionError(f"Run header shows {word!r}, expected {expected!r}")
+
+
+def _open_folder_with_pick(app: TauriDesktopSession, path: Path) -> None:
+    """Open a folder through the folder-dialog code path (the native dialog is stood in for)."""
+    app.execute_sync("window.__PRISM_PICK_FOLDER = () => arguments[0]; return true;", [str(path)])
+    app.execute_sync("document.querySelector('[data-cmd=\"open-folder\"]').click(); return true;")
+    time.sleep(0.4)
+    app.execute_sync("document.querySelector('[data-cmd=\"open-other-folder\"]').click(); return true;")
 
 
 def run_uat_u06() -> dict[str, Any]:
@@ -628,6 +659,8 @@ def run_uat_u06() -> dict[str, Any]:
     loads its plan and statuses directly: no wizard, verified tickets shown as Done."""
     ws_home = make_temp_dir("uat-u06-home")
     ws_proj = make_temp_dir("uat-u06-folio")
+    ws_done = make_temp_dir("uat-u06-finished")
+    ws_newer = make_temp_dir("uat-u06-newer")
     try:
         git_init_workspace(
             ws_home,
@@ -643,6 +676,20 @@ def run_uat_u06() -> dict[str, Any]:
             {
                 "prism.config.toml": _base_config(),
                 ".prism/tickets-dag.json": json.dumps(_folder_project_dag(), indent=2),
+            },
+        )
+        git_init_workspace(
+            ws_done,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(_folder_project_dag(finished=True), indent=2),
+            },
+        )
+        git_init_workspace(
+            ws_newer,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(_folder_project_dag(prism_format=99), indent=2),
             },
         )
         with TauriDesktopSession(ws_home, width=1280, height=800) as app:
@@ -688,21 +735,51 @@ def run_uat_u06() -> dict[str, Any]:
             assert not app.execute_sync(
                 "return !!document.querySelector('[data-testid=\"setup-wizard-modal\"]');"
             ), "The setup wizard opened for an existing project"
+            # Some tickets done and no run state here: Paused, with Resume.
+            _run_word(app, "Paused")
             shot = app.screenshot_png(write_evidence("UAT-U06", "opened-existing-project.png", b""))
+
+            # Second sub-case: every ticket done and the milestone passed -> Finished, Add features.
+            done_info = app.invoke_tauri("inspect_folder", {"path": str(ws_done)})
+            assert done_info["prism_summary"]["tickets_done"] == 3, done_info
+            _open_folder_with_pick(app, ws_done)
+            _run_word(app, "Finished")
+            add_features = app.wait_for_testid("run-secondary", timeout=10.0)
+            assert "Add features" in add_features, add_features
+            shot_done = app.screenshot_png(write_evidence("UAT-U06", "opened-finished-project.png", b""))
+
+            # Third: a project made by a newer PRISM is refused and nothing is written to it.
+            before = {p: p.read_bytes() for p in ws_newer.rglob("*") if p.is_file() and ".git" not in p.parts}
+            newer_info = app.invoke_tauri("inspect_folder", {"path": str(ws_newer)})
+            assert newer_info.get("format_problem") == (
+                "This project was made by a newer PRISM (format 99). Update PRISM to open it."
+            ), newer_info
+            _open_folder_with_pick(app, ws_newer)
+            message = app.wait_for_testid("folder-offer-message", timeout=10.0)
+            assert "newer PRISM (format 99)" in message, message
+            refused = app.execute_sync("return !document.querySelector('[data-testid=\"folder-offer-accept\"]');")
+            assert refused, "A newer-format project offered a way to continue"
+            after = {p: p.read_bytes() for p in ws_newer.rglob("*") if p.is_file() and ".git" not in p.parts}
+            assert before == after, "Refusing a newer-format project changed files in it"
 
         ev_path = write_evidence(
             "UAT-U06",
             "evidence.json",
-            {"inspect": info, "cards": {"F01": f01, "F02": f02, "F03": f03}, "screenshot": str(shot)},
+            {
+                "inspect": info,
+                "cards": {"F01": f01, "F02": f02, "F03": f03},
+                "screenshots": [str(shot), str(shot_done)],
+                "newer_format": newer_info,
+            },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Folder pick of an existing PRISM project opened it directly: 2 verified tickets Done, no wizard, found-project toast shown",
+            "summary": "Folder pick of an existing PRISM project opened it directly: 2 verified tickets Done, header Paused, no wizard, toast shown; a fully finished copy shows Finished with Add features; a newer-format project is refused and untouched",
         }
     finally:
-        shutil.rmtree(ws_home, ignore_errors=True)
-        shutil.rmtree(ws_proj, ignore_errors=True)
+        for d in (ws_home, ws_proj, ws_done, ws_newer):
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def _open_github_wizard(app: TauriDesktopSession) -> None:
@@ -793,6 +870,7 @@ def run_uat_u07() -> dict[str, Any]:
             assert not app.execute_sync(
                 "return !!document.querySelector('[data-testid=\"setup-wizard-modal\"]');"
             ), "The setup wizard stayed open for a PRISM project"
+            _run_word(app, "Paused")
             shot = app.screenshot_png(write_evidence("UAT-U07", "cloned-prism-project.png", b""))
 
             # b) a plain repository: the import flow, folder filled in.
@@ -807,6 +885,8 @@ def run_uat_u07() -> dict[str, Any]:
             )
             assert "Import an existing project" in modal, modal[:300]
             assert (parent / "plain-notes" / "notes.txt").is_file(), "the plain clone is not on disk"
+            # The scan starts by itself: the findings show without pressing "Look at the project".
+            app.wait_for_testid("wizard-import-found", timeout=30.0)
             shot_import = app.screenshot_png(write_evidence("UAT-U07", "cloned-plain-import.png", b""))
 
         ev_path = write_evidence(
