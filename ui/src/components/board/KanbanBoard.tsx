@@ -55,6 +55,8 @@ interface KanbanBoardProps {
   feedbackQueue?: QueuedFeedbackItem[];
   lastPlanningResponse?: PlanningChatResponse | null;
   workspaceRoot?: string;
+  /** The AI tool this project runs on: a slice runs there, so only its models can be chosen. */
+  projectHarness?: string;
   onSelectTicket: (ticketId: string) => void;
   onQueueFeedback: (ticketId: string, message: string, source: string) => void;
   onSendAllFeedback?: () => Promise<void> | void;
@@ -85,6 +87,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   feedbackQueue = [],
   lastPlanningResponse = null,
   workspaceRoot,
+  projectHarness,
   onSelectTicket,
   onQueueFeedback,
   onSendAllFeedback,
@@ -481,6 +484,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             <AssignPicker
               ticket={assignTicket}
               workspaceRoot={workspaceRoot}
+              projectHarness={projectHarness}
               notice={assignNotice[assignTicket.id]}
               onChange={(value) => void handleAssign(assignTicket, value)}
             />
@@ -497,9 +501,10 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 const AssignPicker: React.FC<{
   ticket: Ticket;
   workspaceRoot?: string;
+  projectHarness?: string;
   notice?: { text: string; error: boolean };
   onChange: (value: string) => void;
-}> = ({ ticket, workspaceRoot, notice, onChange }) => {
+}> = ({ ticket, workspaceRoot, projectHarness, notice, onChange }) => {
   const isHuman = ticket.assignee === 'human';
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -521,6 +526,7 @@ const AssignPicker: React.FC<{
             label={`Who builds ${ticket.id}`}
             value={ticket.model_assignment.model}
             workspaceRoot={workspaceRoot}
+            lockHarness={projectHarness}
             disabled={ticket.status === 'verified'}
             onChange={(choice) => onChange(choice.model)}
           />

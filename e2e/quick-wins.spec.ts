@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
+import { gotoSection } from './settings-nav';
 
 // Create starts the build by default, the checkbox skips it, long actions show a busy button, the
 // first paint shows a loader, and the preview's model list is Claude only.
@@ -100,6 +101,7 @@ test.describe('Quick wins', () => {
     await page.goto('/');
     await page.getByTestId('activity-settings-btn').click();
     await page.getByTestId('settings-refresh-models-btn').click();
+    await gotoSection(page, 'advanced');
     const section = page.getByTestId('settings-section-models');
     await expect(section).toBeVisible();
     await expect(section).toContainText('claude-haiku-5-5');

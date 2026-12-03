@@ -473,6 +473,7 @@ def main() -> int:
 
         # 9. Settings: the new unattended-run options.
         app.click_testid("activity-settings-btn")
+        app.click_testid("settings-nav-spending")
         text("settings-section-automation")
         app.execute_sync(
             "document.querySelector('[data-testid=\"settings-section-automation\"]').scrollIntoView({block:'start'});")

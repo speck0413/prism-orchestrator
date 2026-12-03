@@ -1,3 +1,4 @@
+import { gotoSection } from './settings-nav';
 import { expect, test, type Page } from '@playwright/test';
 import { openTab, openView, openProjects, launchApp, assertChromeBudget } from './ribbon-nav';
 
@@ -56,7 +57,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
 
       await expect(page.getByTestId('kanban-card-P01')).toBeVisible();
       await expect(page.getByTestId('facet-status-bar')).toContainText(
-        'Harness: claude',
+        'AI tool: OpenCode',
       );
       await pause(page, 700);
 
@@ -67,7 +68,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
         .click();
       await expect(page.getByTestId('kanban-card-T01')).toBeVisible();
       await expect(page.getByTestId('facet-status-bar')).toContainText(
-        'Harness: opencode',
+        'AI tool: Claude Code',
       );
       await assertChromeBudget(page);
       await pause(page, 600);
@@ -299,29 +300,28 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await assertChromeBudget(page);
       await pause(page, 550);
 
-      // Harness selector switching/checking opencode -> claude -> antigravity
+      // The project's AI tool: Claude Code -> OpenCode -> Claude Code (tools that were not found cannot be chosen)
       await expect(page.getByTestId('settings-harness-select')).toContainText(
-        'opencode',
+        'Claude Code',
       );
       await page.getByTestId('settings-harness-select').click();
       await pause(page, 400);
-      await page.getByRole('option', { name: 'claude' }).click();
+      await expect(page.getByRole('option', { name: /Codex/ })).toHaveAttribute('aria-disabled', 'true');
+      await page.getByRole('option', { name: 'OpenCode' }).click();
       await expect(page.getByTestId('settings-harness-select')).toContainText(
-        'claude',
+        'OpenCode',
       );
       await pause(page, 450);
 
       await page.getByTestId('settings-harness-select').click();
       await pause(page, 400);
-      await page.getByRole('option', { name: 'antigravity' }).click();
+      await page.getByRole('option', { name: 'Claude Code' }).click();
       await expect(page.getByTestId('settings-harness-select')).toContainText(
-        'antigravity',
+        'Claude Code',
       );
       await pause(page, 550);
 
       // [models] policy & tier aliases + Refresh models + inkling-2-mini endpoint check
-      const modelsSection = page.getByTestId('settings-section-models');
-      await modelsSection.scrollIntoViewIfNeeded();
       await expect(
         page.getByTestId('settings-endpoint-row-inkling-2-mini'),
       ).toContainText('https://local-llm.example:18753/v1');
@@ -339,6 +339,9 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       ).toContainText('Verified');
       await pause(page, 500);
 
+      await gotoSection(page, 'advanced');
+      const modelsSection = page.getByTestId('settings-section-models');
+      await modelsSection.scrollIntoViewIfNeeded();
       await page
         .getByTestId('settings-models-allowed')
         .fill('claude-sonnet-5-5, inkling-2-mini, claude-haiku-5-5');
@@ -406,7 +409,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await page.getByRole('button', { name: 'Close' }).click();
       await expect(page.getByTestId('settings-dialog')).toHaveCount(0);
       await expect(page.getByTestId('facet-status-bar')).toContainText(
-        'Harness: antigravity',
+        'AI tool: Claude Code',
       );
       await pause(page, 500);
 

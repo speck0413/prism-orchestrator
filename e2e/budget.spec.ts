@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
+import { gotoSection } from './settings-nav';
 
 // The run's spending cap in the browser preview: Settings field and Unlimited switch, the
 // planner's proposal on the wizard's review step (approve, edit, unlimited) and the one-click raise
@@ -13,6 +14,7 @@ test.describe('PRISM spending cap', () => {
     await page.keyboard.press('Control+k');
     await page.getByTestId('command-palette-input').fill('Open Settings');
     await page.keyboard.press('Enter');
+    await gotoSection(page, 'spending');
     await expect(page.getByTestId('settings-section-automation')).toBeVisible();
   }
 

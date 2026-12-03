@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { gotoSection } from './settings-nav';
 
 // The wizard must never swap the intended model for another one, and must say which models will
 // plan/review and which will build before the project is created.
@@ -12,6 +13,7 @@ test.describe('Wizard model pickers keep the intended model', () => {
 
     // Discovery (the allowed list) does not contain the starter faster model.
     await page.getByTestId('activity-settings-btn').click();
+    await gotoSection(page, 'advanced');
     await page.getByTestId('settings-models-allowed').fill('claude-sonnet-5-5, inkling-2-mini');
     await page.getByTestId('settings-alias-fast').fill('claude-haiku-5-5');
     await page.getByTestId('settings-save-all-btn').click();

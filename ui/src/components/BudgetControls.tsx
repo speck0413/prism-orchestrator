@@ -208,8 +208,8 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEna
         </Typography>
       )}
       {enabled && (<>
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-        What the build may spend ([runner] max_run_usd)
+      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }} title="runner.max_run_usd">
+        What the build may spend
       </Typography>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, maxWidth: 420 }}>
         <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>Spending cap for the whole run (USD)</Typography>

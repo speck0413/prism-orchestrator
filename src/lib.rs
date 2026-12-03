@@ -79,7 +79,7 @@ pub use harness::{
     ModelCheckReport, ModelPolicyError, PermissionDenial, SessionSupport, TokenUsage,
     MODELS_CACHE_REL_PATH, PRISM_CLI_SKILL_NAME,
 };
-pub use harness_detect::{detect_harnesses, HarnessInfo};
+pub use harness_detect::{detect_harnesses, detect_harnesses_for, HarnessInfo};
 pub use launcher::{
     latest_stable_tag, launch_workspace_app, LaunchConfig, LaunchMode, LaunchResult,
     LaunchTargetConfig, LauncherError, LAUNCH_CONFIG_REL_PATH,

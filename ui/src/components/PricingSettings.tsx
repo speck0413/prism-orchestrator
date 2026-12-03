@@ -102,8 +102,8 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
 
   return (
     <Box data-testid="settings-pricing" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, maxWidth: 760 }}>
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-        Model prices for estimates and projections ([pricing]). What you actually spend is always what the agents report.
+      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }} title="pricing">
+        Model prices for estimates and projections. What you actually spend is always what the agents report.
       </Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
         <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>Price source</Typography>

@@ -114,8 +114,8 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
 
   return (
     <Box sx={sectionSx} data-testid="settings-section-permissions">
-      <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-        What agents may run ([permissions])
+      <Typography variant="subtitle1" component="h3" title="permissions">
+        What agents may run
       </Typography>
       <Typography sx={helpSx}>
         File edits are always allowed. This decides which commands agents may run without asking.

@@ -127,32 +127,33 @@ test.describe('Model picker', () => {
 
   test('"Same as ..." shows what it resolves to, is greyed on the button and can be chosen again', async ({ page }) => {
     await openSettings(page);
-    const picker = page.getByTestId('settings-role-model-implement');
+    const picker = page.getByTestId('settings-role-model-qa');
     await picker.scrollIntoViewIfNeeded();
-    await refreshList(page, 'settings-role-model-implement');
-    await expect(picker).toContainText('Same as the project default');
-    await openPicker(page, 'settings-role-model-implement');
-    const inherit = page.getByTestId('settings-role-model-implement-inherit');
-    await expect(inherit).toContainText('Same as the project default');
+    await refreshList(page, 'settings-role-model-qa');
+    await expect(picker).toContainText('Same as Planning');
+    await openPicker(page, 'settings-role-model-qa');
+    const inherit = page.getByTestId('settings-role-model-qa-inherit');
+    await expect(inherit).toContainText('Same as Planning');
     await expect(inherit).toContainText('via Claude Code');
     await expect(inherit).toHaveAttribute('aria-selected', 'true');
     await page.getByTestId('model-picker-option-claude-opus-5-5').click();
     await expect(picker).toHaveAttribute('data-model', 'claude-opus-5-5');
     await expect(picker).not.toContainText('Same as');
-    await openPicker(page, 'settings-role-model-implement');
-    await page.getByTestId('settings-role-model-implement-inherit').click();
+    await openPicker(page, 'settings-role-model-qa');
+    await page.getByTestId('settings-role-model-qa-inherit').click();
     await expect(picker).toHaveAttribute('data-model', '');
-    await expect(picker).toContainText('Same as the project default');
+    await expect(picker).toContainText('Same as Planning');
   });
 
   test('picking a model of another tool in a role row sets that role\'s tool', async ({ page }) => {
     await openSettings(page);
-    const picker = page.getByTestId('settings-role-model-implement');
+    const picker = page.getByTestId('settings-execution-model-select');
     await picker.scrollIntoViewIfNeeded();
-    await expect(page.getByTestId('settings-role-harness-implement')).toHaveValue('');
-    await refreshList(page, 'settings-role-model-implement');
-    await chooseModel(page, 'settings-role-model-implement', 'claude-opus-5-5');
-    await expect(page.getByTestId('settings-role-harness-implement')).toHaveValue('claude');
+    await expect(picker).toHaveAttribute('data-harness', 'claude');
+    await refreshList(page, 'settings-execution-model-select');
+    await chooseModel(page, 'settings-execution-model-select', 'qwen3-coder');
+    await expect(picker).toHaveAttribute('data-harness', 'opencode');
+    await expect(picker).toContainText('via OpenCode');
   });
 
   test('every place offers the same list for the same project', async ({ page }) => {
@@ -169,8 +170,9 @@ test.describe('Model picker', () => {
     for (const id of [
       'settings-planning-model-select',
       'settings-execution-model-select',
-      'settings-role-model-planner',
-      'settings-role-model-implement',
+      'settings-role-model-qa',
+      'settings-role-model-milestone_e2e',
+      'settings-role-model-high_stakes_review',
     ]) {
       await page.getByTestId(id).scrollIntoViewIfNeeded();
       await openPicker(page, id);
@@ -178,6 +180,7 @@ test.describe('Model picker', () => {
       await page.keyboard.press('Escape');
     }
     // The fallbacks table asks for a model through the same control.
+    await page.getByTestId('settings-more-fallbacks-toggle').click();
     await page.getByTestId('settings-fallback-add').scrollIntoViewIfNeeded();
     await page.getByTestId('settings-fallback-add').click();
     await openPicker(page, 'settings-fallback-from-0-model');

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { assertChromeBudget } from './ribbon-nav';
+import { gotoSection } from './settings-nav';
 
 test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases & Endpoint Probes', () => {
   test.beforeEach(async ({ page }) => {
@@ -37,10 +38,15 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
 
     // 2. Open Settings -> [models] policy & tier aliases section
     await page.getByTestId('activity-settings-btn').click();
-    await expect(page.getByTestId('settings-section-models')).toBeVisible();
+    await expect(page.getByTestId('settings-section-roles')).toBeVisible();
     await assertChromeBudget(page);
 
-    // Verify default tier aliases & Tailnet endpoint pre-populated
+    // Verify default tier aliases (Advanced) & Tailnet endpoint pre-populated (AI tools and models)
+    await expect(
+      page.getByTestId('settings-endpoint-row-inkling-2-mini'),
+    ).toContainText('https://local-llm.example:18753/v1');
+    await gotoSection(page, 'advanced');
+    await expect(page.getByTestId('settings-section-models')).toBeVisible();
     await expect(page.getByTestId('settings-alias-planning')).toHaveValue(
       'claude-agent/claude-sonnet-5',
     );
@@ -50,9 +56,7 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     await expect(page.getByTestId('settings-alias-e2e_vision')).toHaveValue(
       'claude-agent/claude-sonnet-5',
     );
-    await expect(
-      page.getByTestId('settings-endpoint-row-inkling-2-mini'),
-    ).toContainText('https://local-llm.example:18753/v1');
+    await gotoSection(page, 'ai');
 
     // Run pre-flight Check endpoint probe for inkling-2-mini
     await page.getByTestId('settings-check-endpoint-inkling-2-mini').click();
@@ -70,6 +74,7 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     ).toContainText('Verified');
 
     // 3. Configure deterministic policy: (discovered ∩ allowed) − denied
+    await gotoSection(page, 'advanced');
     await page
       .getByTestId('settings-models-allowed')
       .fill('claude-sonnet-5-5, inkling-2-mini, claude-haiku-5-5');
@@ -100,6 +105,7 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     await expect(page.getByTestId('settings-dialog')).toHaveCount(0);
 
     await page.getByTestId('activity-settings-btn').click();
+    await gotoSection(page, 'advanced');
     await expect(page.getByTestId('settings-models-allowed')).toHaveValue(
       'claude-sonnet-5-5, inkling-2-mini, claude-haiku-5-5',
     );
@@ -113,7 +119,8 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
       'claude-sonnet-5-5',
     );
 
-    // Settings Planning Mode default model dropdown reflects filtered effective pool
+    // The Planning row's model picker reflects the filtered effective pool
+    await gotoSection(page, 'ai');
     await page.getByTestId('settings-planning-model-select').click();
     await expect(
       page.getByTestId('model-picker-option-claude-sonnet-5-5'),

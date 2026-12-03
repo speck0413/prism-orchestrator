@@ -46,7 +46,7 @@ async function load(root: string | undefined, refresh: boolean): Promise<void> {
   const s = storeFor(root);
   if (s.inflight) return s.inflight;
   const run = async () => {
-    const harnesses = await detectHarnesses().catch(() => [] as HarnessInfo[]);
+    const harnesses = await detectHarnesses(refresh, root).catch(() => [] as HarnessInfo[]);
     const found = harnesses.filter((h) => h.found).map((h) => h.name);
     const typed = [...s.typed];
     const fetchAll = (cacheOnly: boolean, force: boolean) =>

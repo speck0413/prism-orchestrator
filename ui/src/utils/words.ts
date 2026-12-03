@@ -102,11 +102,25 @@ const HARNESS_WORDS: Record<string, string> = {
   opencode: 'OpenCode',
   pi: 'Pi',
   codex: 'Codex',
+  antigravity: 'Antigravity',
+  custom: 'Custom tool',
 };
 
-/** "claude" -> "Claude Code"; unknown tools keep their own name. */
+/** "claude" -> "Claude Code"; unknown tools keep their own name. The one name for an AI coding tool everywhere. */
 export function harnessWords(harness: string): string {
   return HARNESS_WORDS[harness] ?? harness;
+}
+
+/** A tool's version as a person reads it: "2.1.4 (Claude Code)" and "opencode 0.3.1" are "2.1.4" and "0.3.1" (the tool's own name is not repeated). */
+export function toolVersionWords(version: string | null | undefined, tool: { name: string; display_name?: string }): string {
+  if (!version) return '';
+  const names = [tool.display_name, harnessWords(tool.name), tool.name].filter(Boolean) as string[];
+  let text = version;
+  for (const n of names) {
+    const escaped = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    text = text.replace(new RegExp(`\\(\\s*${escaped}\\s*\\)|\\b${escaped}\\b`, 'gi'), ' ');
+  }
+  return text.replace(/\s+/g, ' ').trim() || version.trim();
 }
 
 /** "claude-haiku-5-5" -> "Haiku 5.5", "claude-sonnet" or "sonnet" -> "Sonnet"; null when the id is not a Claude name. */

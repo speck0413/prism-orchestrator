@@ -319,7 +319,7 @@ max_output = 4096
         # 2. Live prism-desktop Settings UI check via tauri-driver
         with TauriDesktopSession(ws) as app:
             app.click_testid("activity-settings-btn")
-            app.wait_for_testid("settings-section-models")
+            app.wait_for_testid("settings-section-roles")
             app.click_testid("settings-check-endpoint-dead-ep")
             ui_result = app.wait_for_testid("settings-endpoint-check-result", timeout=20.0)
             shot = app.screenshot_png(
@@ -385,7 +385,7 @@ max_output = 4096
         # 2. Live prism-desktop Settings UI check
         with TauriDesktopSession(ws) as app:
             app.click_testid("activity-settings-btn")
-            app.wait_for_testid("settings-section-models")
+            app.wait_for_testid("settings-section-roles")
             app.click_testid("settings-check-endpoint-auth-ep")
             ui_result = app.wait_for_testid("settings-endpoint-check-result", timeout=20.0)
             shot = app.screenshot_png(write_evidence("UAT-E02", "settings-401.png", b""))
@@ -507,8 +507,12 @@ label = "Make it green"
         # 2. Live prism-desktop Settings UI check
         with TauriDesktopSession(ws) as app:
             app.click_testid("activity-settings-btn")
+            # The model list rules are under Advanced, the endpoint checks under AI tools and models.
+            app.click_testid("settings-nav-advanced")
             app.wait_for_testid("settings-section-models")
             pool_text = app.wait_for_testid("settings-effective-models-pool")
+            app.click_testid("settings-nav-ai")
+            app.wait_for_testid("settings-section-roles")
             app.click_testid("settings-check-endpoint-blocked-model")
             denied_ui = app.wait_for_testid("settings-endpoint-check-result", timeout=15.0)
             app.click_testid("settings-check-endpoint-unlisted-model")

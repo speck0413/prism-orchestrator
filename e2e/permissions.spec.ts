@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
+import { gotoSection } from './settings-nav';
 
 // What agents may run (browser preview: the effective list and the commands behind the buttons
 // are stood in for; the real allowlist, the argv each mode gives Claude Code, the one-card stop
@@ -13,6 +14,7 @@ test.describe('What agents may run', () => {
     await page.goto('/');
     await expect(page.getByTestId('facet-shell')).toBeVisible();
     await page.getByTestId('activity-settings-btn').click();
+    await gotoSection(page, 'permissions');
     await expect(page.getByTestId('settings-section-permissions')).toBeVisible();
   }
 

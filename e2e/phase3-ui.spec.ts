@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { openTab, openView, openProjects } from './ribbon-nav';
+import { gotoSection } from './settings-nav';
 
 // Phase 3 UI in the browser preview. The preview has no workspace behind it, so the board is
 // empty and write actions report that they need the desktop app; the real flows are exercised
@@ -138,18 +139,21 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
     await page.keyboard.press('Control+k');
     await page.getByTestId('command-palette-input').fill('Open Settings');
     await page.keyboard.press('Enter');
-    const section = page.getByTestId('settings-section-automation');
-    await expect(section).toBeVisible();
+    // The cap per agent run is under Spending, the tools the agents get under What agents may run,
+    // and the rest under How work flows.
+    await gotoSection(page, 'spending');
+    await expect(page.getByTestId('settings-runner-budget')).toBeVisible();
+    await gotoSection(page, 'permissions');
+    await expect(page.getByTestId('settings-harness-tools')).toBeVisible();
+    await gotoSection(page, 'flow');
     for (const id of [
       'settings-runner-session-reuse',
       'settings-runner-resume-idle',
       'settings-runner-resume-context',
       'settings-runner-max-qa-rounds',
       'settings-runner-max-replans',
-      'settings-runner-budget',
       'settings-runner-thread-budget',
       'settings-harness-lean',
-      'settings-harness-tools',
       'settings-planning-test-strategy',
       'settings-planning-spec-path',
     ]) {

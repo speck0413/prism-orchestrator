@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { gotoSection } from './settings-nav';
 
 // Workflow templates: the Settings section (browser preview, minimal stubs) and the wizard picker.
 test.describe('Workflow templates', () => {
@@ -12,6 +13,7 @@ test.describe('Workflow templates', () => {
     page,
   }) => {
     await page.getByTestId('activity-settings-btn').click();
+    await gotoSection(page, 'flow');
     const list = page.getByTestId('workflow-list');
     await expect(list).toBeVisible();
     await expect(page.getByTestId('workflow-item-prism-e2e')).toContainText('PRISM end-to-end');
@@ -63,6 +65,7 @@ test.describe('Workflow templates', () => {
     await page.getByTestId('run-control-resume').click();
     await expect(page.getByTestId('run-state-word')).toHaveText('Building');
     await page.getByTestId('activity-settings-btn').click();
+    await gotoSection(page, 'flow');
     await expect(page.getByTestId('workflow-run-active')).toBeVisible();
     await expect(page.getByTestId('workflow-apply-spec-driven')).toBeDisabled();
     await expect(page.getByTestId('workflow-apply-stripe-minions')).toBeDisabled();

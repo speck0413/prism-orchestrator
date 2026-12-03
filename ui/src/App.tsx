@@ -28,6 +28,7 @@ import {
   getWorkspaceActivity,
   inspectFolder,
   isDesktopRuntime,
+  previewCanAssign,
   launchWorkspaceApp,
   listAgentSpecs,
   listAvailableModels,
@@ -97,7 +98,6 @@ import { NoteDialog, type NoteDialogRequest } from './components/shell/NoteDialo
 import {
   buildCommands,
   matchesShortcut,
-  SETTINGS_SECTIONS,
   type CommandActions,
   type CommandContext,
   type RibbonTabId,
@@ -122,6 +122,7 @@ import {
 } from './components/WorkspaceProblem';
 import { STARTER_HARNESS } from './api/starterDefaults';
 import { SettingsView, SETTINGS_COMMAND_EVENT, SETTINGS_STATE_EVENT } from './components/SettingsView';
+import { OPEN_SETTINGS_EVENT, requestSettingsSection } from './components/settings/settingsNav';
 import { EngineeringDrawer } from './components/EngineeringDrawer';
 import { FILE_SAVE_EVENT, isDocumentFile } from './editor/events';
 import { shellShouldIgnore } from './editor/scope';
@@ -1376,17 +1377,17 @@ export const App: React.FC = () => {
       setQueuedWork(null);
     }
   }, [queuedWork, snapshot]);
-  const openSettings = useCallback(
-    (section?: SettingsSection) => {
-      setHomeHubOpen(false);
-      setSettingsOpen(true);
-      if (section) {
-        const target = SETTINGS_SECTIONS.find((s) => s.id === section);
-        if (target) scrollToTestId(target.testid);
-      }
-    },
-    [scrollToTestId],
-  );
+  const openSettings = useCallback((section?: SettingsSection) => {
+    setHomeHubOpen(false);
+    setSettingsOpen(true);
+    if (section) requestSettingsSection(section);
+  }, []);
+  // A link elsewhere in the app ("Change it in Settings") asks for Settings at a section.
+  useEffect(() => {
+    const onOpen = (e: Event) => openSettings((e as CustomEvent<SettingsSection>).detail);
+    window.addEventListener(OPEN_SETTINGS_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, onOpen);
+  }, [openSettings]);
   const reportError = useCallback((err: unknown) => {
     setError(err instanceof Error ? err.message : String(err));
   }, []);
@@ -1990,7 +1991,8 @@ export const App: React.FC = () => {
                       working={controlStatus?.working ?? []}
                       phase={controlStatus?.phase ?? null}
                       nowSecs={clockSecs}
-                      onAssignTicket={isDesktopRuntime() ? handleAssignTicket : undefined}
+                      onAssignTicket={isDesktopRuntime() || previewCanAssign() ? handleAssignTicket : undefined}
+                      projectHarness={snapshot.config.active_harness}
                       showSuperseded={showReplaced}
                       onToggleSuperseded={() => setShowReplaced((prev) => !prev)}
                       onSelectTicket={selectTicket}
@@ -2198,6 +2200,7 @@ export const App: React.FC = () => {
               ticketUsage={activity?.by_ticket[selectedTicket.id] ?? null}
               ticketRunState={runState?.tickets[selectedTicket.id] ?? null}
               workspaceRoot={snapshot.workspace_root}
+              projectHarness={snapshot.config.active_harness}
               onSubmitTicket={handleSubmitTicket}
               onDecideGate={handleDecideGate}
             />

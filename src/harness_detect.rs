@@ -97,10 +97,16 @@ static CACHE: Mutex<Option<(Instant, Vec<HarnessInfo>)>> = Mutex::new(None);
 /// Detection on the process `PATH`; the result is reused for a short while so repeated calls do
 /// not start the programs again.
 pub fn detect_harnesses() -> Vec<HarnessInfo> {
-    if let Ok(guard) = CACHE.lock() {
-        if let Some((at, list)) = guard.as_ref() {
-            if at.elapsed() < CACHE_TTL {
-                return list.clone();
+    detect_harnesses_cached(false)
+}
+
+fn detect_harnesses_cached(fresh: bool) -> Vec<HarnessInfo> {
+    if !fresh {
+        if let Ok(guard) = CACHE.lock() {
+            if let Some((at, list)) = guard.as_ref() {
+                if at.elapsed() < CACHE_TTL {
+                    return list.clone();
+                }
             }
         }
     }
@@ -109,6 +115,39 @@ pub fn detect_harnesses() -> Vec<HarnessInfo> {
         *guard = Some((Instant::now(), list.clone()));
     }
     list
+}
+
+/// Tools that were not found on `PATH` but have a binary path in the settings (`[harnesses.<tool>]`
+/// or `[harness].binary_path`) are found there when that file exists.
+pub fn apply_configured_paths(
+    list: Vec<HarnessInfo>,
+    path_for: &dyn Fn(&str) -> Option<String>,
+    version_of: &dyn Fn(&Path) -> Option<String>,
+) -> Vec<HarnessInfo> {
+    list.into_iter()
+        .map(|mut info| {
+            if !info.found {
+                if let Some(path) = path_for(&info.name)
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_file())
+                {
+                    info.found = true;
+                    info.version = version_of(&path);
+                    info.path = Some(path.to_string_lossy().into_owned());
+                }
+            }
+            info
+        })
+        .collect()
+}
+
+/// Detection for a project: `PATH` first (looked at again when `fresh`), then the binary paths its
+/// settings name for tools `PATH` does not have.
+pub fn detect_harnesses_for(
+    fresh: bool,
+    path_for: &dyn Fn(&str) -> Option<String>,
+) -> Vec<HarnessInfo> {
+    apply_configured_paths(detect_harnesses_cached(fresh), path_for, &probe_version)
 }
 
 #[cfg(test)]
@@ -132,6 +171,30 @@ mod tests {
         let pi = list.iter().find(|h| h.name == "pi").unwrap();
         assert!(!pi.found && pi.experimental && pi.path.is_none() && pi.version.is_none());
         assert_eq!(list.len(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_off_path_is_found_at_the_path_the_settings_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("prism-detect-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("my-pi");
+        std::fs::write(&bin, "#!/bin/sh\necho 'pi 9.9'\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let none = detect_harnesses_with(Some(std::ffi::OsStr::new("")), &|_| None);
+        let bin_text = bin.to_string_lossy().into_owned();
+        let list = apply_configured_paths(
+            none,
+            &|name| (name == "pi").then(|| bin_text.clone()),
+            &probe_version,
+        );
+        let pi = list.iter().find(|h| h.name == "pi").unwrap();
+        assert!(pi.found);
+        assert_eq!(pi.path.as_deref(), Some(bin_text.as_str()));
+        assert_eq!(pi.version.as_deref(), Some("pi 9.9"));
+        assert!(!list.iter().find(|h| h.name == "codex").unwrap().found);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

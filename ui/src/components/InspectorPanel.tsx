@@ -72,6 +72,8 @@ interface InspectorPanelProps {
   ticketUsage?: TicketUsage | null;
   ticketRunState?: TicketRunState | null;
   workspaceRoot?: string;
+  /** The AI tool this project runs on: a ticket runs there, so only its models can be chosen. */
+  projectHarness?: string;
   onSubmitTicket?: (ticketId: string, summary: string) => Promise<ControlResult>;
   /** Approve or reject a ticket parked at a human gate. */
   onDecideGate?: (ticketId: string, approved: boolean, note: string) => Promise<ControlResult>;
@@ -133,6 +135,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   ticketUsage = null,
   ticketRunState = null,
   workspaceRoot = '',
+  projectHarness,
   onSubmitTicket,
   onDecideGate,
 }) => {
@@ -450,6 +453,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               label={`Who builds ${ticket.id}`}
               value={ticket.model_assignment.model}
               workspaceRoot={workspaceRoot || undefined}
+              lockHarness={projectHarness}
               onChange={(choice) => void handleModelChange(choice.model)}
             />
             {overrideError && (

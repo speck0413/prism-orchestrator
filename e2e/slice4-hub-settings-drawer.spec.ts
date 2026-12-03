@@ -1,3 +1,4 @@
+import { gotoSection } from './settings-nav';
 import { expect, test } from '@playwright/test';
 import { openProjects, assertChromeBudget } from './ribbon-nav';
 
@@ -47,13 +48,13 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     // Verify isolated DAG & config for PRISM Telemetry CLI
     await expect(page.getByTestId('kanban-card-P01')).toBeVisible();
     await expect(page.getByTestId('kanban-card-T01')).toHaveCount(0);
-    await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: claude');
+    await expect(page.getByTestId('facet-status-bar')).toContainText('AI tool: OpenCode');
 
     // Switch back to Acrobat Reader Clone in Explorer
     await page.getByTestId('explorer-workspace-acrobat-reader-clone').click();
     await expect(page.getByTestId('kanban-card-T01')).toBeVisible();
     await expect(page.getByTestId('kanban-card-P01')).toHaveCount(0);
-    await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: opencode');
+    await expect(page.getByTestId('facet-status-bar')).toContainText('AI tool: Claude Code');
     await assertChromeBudget(page);
   });
 
@@ -100,7 +101,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await page.getByTestId('side-tab-files').click();
     await expect(page.getByTestId('side-panel-explorer')).toContainText('Vector Notes');
     await expect(page.getByTestId('kanban-card-S01')).toBeVisible();
-    await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: claude');
+    await expect(page.getByTestId('facet-status-bar')).toContainText('AI tool: Claude Code');
     await assertChromeBudget(page);
   });
 
@@ -111,9 +112,11 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await expect(page.getByTestId('settings-view')).toBeVisible();
     await assertChromeBudget(page);
 
-    // 1. Change pluggable harness to codex
+    // 1. Change the project's AI tool to OpenCode (a tool that was found)
     await page.getByTestId('settings-harness-select').click();
-    await page.getByRole('option', { name: 'codex' }).click();
+    await page.getByRole('option', { name: 'OpenCode' }).click();
+
+    await gotoSection(page, 'advanced');
 
     // 2. Adjust model-aware [context_limits]
     await page.getByTestId('settings-limit-claude-opus').fill('185000');
@@ -148,9 +151,10 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
 
     await page.getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('settings-dialog')).toHaveCount(0);
-    await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: codex');
+    await expect(page.getByTestId('facet-status-bar')).toContainText('AI tool: OpenCode');
 
     await page.getByTestId('activity-settings-btn').click();
+    await gotoSection(page, 'advanced');
     await expect(page.getByTestId('settings-limit-claude-opus')).toHaveValue('185000');
     await expect(page.getByTestId('settings-standup-enabled-toggle')).toBeChecked();
     await page.getByTestId('sm-machine-implementation').click();

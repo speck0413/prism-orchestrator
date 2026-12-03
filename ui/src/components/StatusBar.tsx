@@ -8,6 +8,7 @@ import { MODE_HINT, MODE_LABEL, type DocMode } from '../editor/extensions/modes'
 import TerminalOutlinedIcon from '@mui/icons-material/TerminalOutlined';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { LaunchMode, ThemeMode } from '../types/prism';
+import { harnessWords } from '../utils/words';
 
 interface StatusBarProps {
   tokens: FacetTokens;
@@ -84,7 +85,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     >
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 3 }}>
         <Typography sx={{ fontSize: '12px', color: 'inherit', fontWeight: 600 }}>
-          Harness: {activeHarness}
+          AI tool: {harnessWords(activeHarness)}
         </Typography>
         <Typography sx={{ fontSize: '12px', color: 'inherit' }}>
           {ticketCount} slices · {waveCount} waves · {readyCount} ready

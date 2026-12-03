@@ -9,7 +9,8 @@ import SearchIcon from '@mui/icons-material/Search';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import { STATUS_VAR } from '../../theme/tokens';
 import type { HarnessInfo, ModelEntry } from '../../types/prism';
-import { harnessWords, modelDisplayName } from '../../utils/words';
+import { harnessWords, modelDisplayName, toolVersionWords } from '../../utils/words';
+import { openSettingsAt } from '../settings/settingsNav';
 import { isTypedModel, rememberTypedModel, useModelCatalog } from './useModelCatalog';
 
 export interface ModelChoice {
@@ -34,6 +35,9 @@ export interface ModelPickerProps {
   /** Adds a "Same as <what>" row; `model`/`harness` are what it resolves to. */
   inherit?: { what: string; model: string; harness?: string };
   disabled?: boolean;
+  /** Only this tool's models can be chosen (a ticket runs on the project's tool): the other tools
+   *  that were found are greyed, with a link to where the project's tool is changed. */
+  lockHarness?: string;
   compact?: boolean;
   fullWidth?: boolean;
   minWidth?: number;
@@ -73,6 +77,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   defaultHarness,
   inherit,
   disabled,
+  lockHarness,
   compact,
   fullWidth = true,
   minWidth = 200,
@@ -88,13 +93,15 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   const open = Boolean(anchor);
 
   const foundTools = catalog.harnesses.filter((h) => h.found);
-  const fallbackHarness = defaultHarness || foundTools[0]?.name || 'claude';
+  const fallbackHarness = lockHarness || defaultHarness || foundTools[0]?.name || 'claude';
+  const lockedOut = (tool: string) => Boolean(lockHarness) && tool !== lockHarness;
+  // A locked picker's value runs on the locked tool, whichever other tool lists the same id.
   const valueEntry =
-    catalog.entries.find((e) => e.id === value && e.harness === harnessProp) ??
+    catalog.entries.find((e) => e.id === value && e.harness === (harnessProp ?? lockHarness)) ??
     catalog.entries.find((e) => e.id === value);
-  const valueHarness = valueEntry?.harness || harnessProp || fallbackHarness;
+  const valueHarness = lockHarness || valueEntry?.harness || harnessProp || fallbackHarness;
   const inheritHarness = inherit
-    ? (catalog.entries.find((e) => e.id === inherit.model)?.harness ?? inherit.harness ?? fallbackHarness)
+    ? (inherit.harness ?? catalog.entries.find((e) => e.id === inherit.model)?.harness ?? fallbackHarness)
     : fallbackHarness;
 
   // Every row, with the chosen model added when no tool reported it.
@@ -155,7 +162,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   if (inheritVisible) options.push({ id: `${testId}-inherit`, choice: { model: '', harness: '' } });
   for (const g of foundGroups) {
     for (const r of g.rows) {
-      if (r.entry.found || r.current) {
+      if ((r.entry.found || r.current) && (!lockedOut(r.entry.harness) || r.current)) {
         options.push({
           id: rowDomId(r.entry.harness, r.entry.id),
           choice: { model: r.entry.id, harness: r.entry.harness },
@@ -174,7 +181,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
     const id = typedText.trim();
     if (!id) return;
     rememberTypedModel(workspaceRoot, id);
-    pick({ model: id, harness: valueHarness });
+    pick({ model: id, harness: lockHarness || valueHarness });
   };
 
   const onOpen = (e: React.MouseEvent<HTMLElement>) => {
@@ -208,8 +215,10 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   const inherited = !value && inherit;
   const shownModel = inherited ? inherit.model : value;
   const shownHarness = inherited ? inheritHarness : valueHarness;
-  const shownEntry = catalog.entries.find((e) => e.id === shownModel);
-  const toolName = harnessWords(shownEntry?.harness ?? shownHarness);
+  const shownEntry =
+    catalog.entries.find((e) => e.id === shownModel && e.harness === shownHarness) ??
+    catalog.entries.find((e) => e.id === shownModel);
+  const toolName = harnessWords(shownHarness);
   const name = shownModel ? modelDisplayName(shownModel, catalog.entries) : 'Choose a model';
   const typedNow = Boolean(shownModel) && (shownEntry?.source === 'typed' || isTypedModel(workspaceRoot, shownModel));
 
@@ -379,13 +388,30 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
           {foundGroups.map((g) => (
             <Box key={g.tool.name} role="group" aria-label={g.tool.display_name} data-testid={`model-picker-group-${g.tool.name}`}>
               <GroupHeader tool={g.tool} />
+              {lockedOut(g.tool.name) && (
+                <Typography sx={{ fontSize: '12px', px: 1, pb: 0.5, color: 'text.secondary' }} data-testid={`${testId}-locked-${g.tool.name}`}>
+                  This project uses {harnessWords(lockHarness ?? '')}.{' '}
+                  <Box
+                    component="button"
+                    type="button"
+                    data-testid={`${testId}-locked-link-${g.tool.name}`}
+                    onClick={() => {
+                      close();
+                      openSettingsAt('ai');
+                    }}
+                    sx={{ all: 'unset', cursor: 'pointer', textDecoration: 'underline', color: 'primary.main' }}
+                  >
+                    Change it in Settings › AI tools and models
+                  </Box>
+                </Typography>
+              )}
               {g.rows.map((r) =>
                 optionRow(
                   rowDomId(r.entry.harness, r.entry.id),
                   `model-picker-option-${r.entry.id}`,
                   r.current,
                   options[activeIdx]?.id === rowDomId(r.entry.harness, r.entry.id),
-                  !r.entry.found && !r.current,
+                  (!r.entry.found && !r.current) || (lockedOut(r.entry.harness) && !r.current),
                   () => pick({ model: r.entry.id, harness: r.entry.harness }),
                   <RowBody row={r} entries={entries} />,
                   { 'data-harness': r.entry.harness },
@@ -482,7 +508,7 @@ const GroupHeader: React.FC<{ tool: HarnessInfo }> = ({ tool }) => (
   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1, pt: 1, pb: 0.5 }}>
     <Typography sx={{ fontSize: '12px', fontWeight: 600, color: 'text.secondary' }}>{tool.display_name}</Typography>
     <Box component="span" data-testid={`model-picker-tool-chip-${tool.name}`} sx={chipSx(tool.found ? 'ok' : 'neutral')}>
-      {tool.found ? (tool.version ? `Found · ${tool.version}` : 'Found') : 'Not found'}
+      {tool.found ? (tool.version ? `Found · ${toolVersionWords(tool.version, tool)}` : 'Found') : 'Not found'}
     </Box>
     {tool.experimental && (
       <Box component="span" sx={chipSx('usage')}>

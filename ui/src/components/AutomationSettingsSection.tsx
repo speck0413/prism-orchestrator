@@ -10,6 +10,8 @@ interface AutomationSettingsSectionProps {
   draft: PrismConfig;
   setDraft: React.Dispatch<React.SetStateAction<PrismConfig>>;
   sectionSx: object;
+  /** Which of the page's sections this renders: Spending, How work flows, or the tools the agents get. */
+  part: 'spending' | 'flow' | 'tools';
 }
 
 /** Mirrors `RunnerConfig::default()` in the Rust core. */
@@ -34,6 +36,7 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
   draft,
   setDraft,
   sectionSx,
+  part,
 }) => {
   const runner: RunnerConfig = { ...DEFAULT_RUNNER, ...(draft.runner ?? {}) };
   const setRunner = (patch: Partial<RunnerConfig>) =>
@@ -49,6 +52,15 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
   const tools = draft.harness.claude_tools ?? DEFAULT_TOOLS;
 
   const helpSx = { fontSize: '12px', color: tokens.textMuted };
+  /** A help line whose first word is the config key: the key goes to the tooltip. */
+  const keyHelp = (text: string) => {
+    const m = /^([a-z_]+)(?:[.,]\s*)?(.*)$/s.exec(text);
+    return (
+      <Typography sx={helpSx} title={m?.[1]}>
+        {m && m[2] ? m[2] : m ? '' : text}
+      </Typography>
+    );
+  };
   const labelSx = { fontSize: '12px', fontWeight: 600 };
   const selectStyle: React.CSSProperties = {
     height: 28,
@@ -81,18 +93,51 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
         inputProps={{ 'data-testid': testId, min: 0 }}
         sx={{ '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
       />
-      <Typography sx={helpSx}>{help}</Typography>
+      {keyHelp(help)}
     </Box>
   );
 
   const gridSx = { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 2 };
 
-  return (
-    <Box sx={sectionSx} data-testid="settings-section-automation">
-      <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-        Unattended runs: sessions, limits, agent permissions and testing
-      </Typography>
+  if (part === 'tools') {
+    return (
+      <Box sx={sectionSx} data-testid="settings-section-automation-tools">
+        <Typography variant="subtitle1" component="h3">
+          Tools the agents get
+        </Typography>
+        <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
+          Applies to Claude Code. What the agents may run is set above.
+        </Typography>
+        <Box sx={gridSx}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+          <Typography sx={labelSx}>Tools the agents get</Typography>
+          <TextField
+            size="small"
+            value={tools.join(', ')}
+            onChange={(e) =>
+              setHarness({
+                claude_tools: e.target.value
+                  .split(',')
+                  .map((t) => t.trim())
+                  .filter(Boolean),
+              })
+            }
+            inputProps={{ 'data-testid': 'settings-harness-tools' }}
+            sx={{ '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
+          />
+          {keyHelp('claude_tools, comma-separated. Empty = all tools.')}
+        </Box>
+        </Box>
+      </Box>
+    );
+  }
 
+  if (part === 'spending') {
+    return (
+      <Box sx={sectionSx} data-testid="settings-section-automation">
+        <Typography variant="subtitle1" component="h3">
+          What a build may cost
+        </Typography>
       {/* [runner] max_run_usd: saved at once to the workspace config, the rest of the file kept */}
       <RunCapSettings
         tokens={tokens}
@@ -108,10 +153,40 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
         />
       )}
 
-      {/* [runner] */}
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-        How agents are kept going without you ([runner])
+        <Box sx={gridSx}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+          <Typography sx={labelSx}>Spending cap per agent run (USD)</Typography>
+          <TextField
+            size="small"
+            placeholder="no cap"
+            value={runner.max_budget_usd_per_dispatch ?? ''}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              if (raw === '') {
+                setRunner({ max_budget_usd_per_dispatch: null });
+                return;
+              }
+              const parsed = Number(raw);
+              if (Number.isFinite(parsed) && parsed > 0) {
+                setRunner({ max_budget_usd_per_dispatch: parsed });
+              }
+            }}
+            inputProps={{ 'data-testid': 'settings-runner-budget', inputMode: 'decimal' }}
+            sx={{ '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
+          />
+          {keyHelp('max_budget_usd_per_dispatch. Empty = no cap.')}
+        </Box>
+        </Box>
+      </Box>
+    );
+  }
+
+  return (
+    <Box sx={sectionSx} data-testid="settings-section-automation-flow">
+      <Typography variant="subtitle1" component="h3">
+        Keeping agents going without you
       </Typography>
+      {/* [runner] */}
       <Box sx={gridSx}>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
           <Typography sx={labelSx}>When an agent is called again</Typography>
@@ -125,7 +200,7 @@ className="prism-select"
             <option value="resume">Continue its earlier session (cheaper)</option>
             <option value="fresh">Always start a new agent</option>
           </select>
-          <Typography sx={helpSx}>session_reuse</Typography>
+          {keyHelp('session_reuse')}
         </Box>
         {numberField(
           'settings-runner-resume-idle',
@@ -155,28 +230,6 @@ className="prism-select"
           runner.max_replans_per_subject,
           (v) => setRunner({ max_replans_per_subject: v }),
         )}
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-          <Typography sx={labelSx}>Spending cap per agent run (USD)</Typography>
-          <TextField
-            size="small"
-            placeholder="no cap"
-            value={runner.max_budget_usd_per_dispatch ?? ''}
-            onChange={(e) => {
-              const raw = e.target.value.trim();
-              if (raw === '') {
-                setRunner({ max_budget_usd_per_dispatch: null });
-                return;
-              }
-              const parsed = Number(raw);
-              if (Number.isFinite(parsed) && parsed > 0) {
-                setRunner({ max_budget_usd_per_dispatch: parsed });
-              }
-            }}
-            inputProps={{ 'data-testid': 'settings-runner-budget', inputMode: 'decimal' }}
-            sx={{ '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
-          />
-          <Typography sx={helpSx}>max_budget_usd_per_dispatch. Empty = no cap.</Typography>
-        </Box>
         {numberField(
           'settings-runner-thread-budget',
           'Agent Chat notes shown to each agent (characters)',
@@ -193,10 +246,7 @@ className="prism-select"
         )}
       </Box>
 
-      {/* [harness] Claude Code options */}
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted, mt: 1 }}>
-        Claude Code launch ([harness]); what agents may run is set in “What agents may run” above
-      </Typography>
+
       <Box sx={gridSx}>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
           <Typography sx={labelSx}>Lean launch</Typography>
@@ -211,34 +261,12 @@ className="prism-select"
               {(draft.harness.claude_lean ?? true) ? 'On' : 'Off'}
             </Typography>
           </Box>
-          <Typography sx={helpSx}>
-            claude_lean. Leaves out your personal add-ons so every message costs fewer tokens.
-          </Typography>
-        </Box>
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-          <Typography sx={labelSx}>Tools the agents get</Typography>
-          <TextField
-            size="small"
-            value={tools.join(', ')}
-            onChange={(e) =>
-              setHarness({
-                claude_tools: e.target.value
-                  .split(',')
-                  .map((t) => t.trim())
-                  .filter(Boolean),
-              })
-            }
-            inputProps={{ 'data-testid': 'settings-harness-tools' }}
-            sx={{ '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
-          />
-          <Typography sx={helpSx}>claude_tools, comma-separated. Empty = all tools.</Typography>
+          {keyHelp('claude_lean. Leaves out your personal add-ons so every message costs fewer tokens.')}
         </Box>
       </Box>
 
       {/* [planning] */}
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted, mt: 1 }}>
-        Testing and the specification ([planning])
-      </Typography>
+      <Typography sx={{ fontSize: '13px', fontWeight: 600, mt: 1 }}>Testing and the specification</Typography>
       <Box sx={gridSx}>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
           <Typography sx={labelSx}>How work is checked</Typography>
@@ -252,10 +280,7 @@ className="prism-select"
             <option value="e2e_only">End-to-end tests only</option>
             <option value="tdd">Tests first (TDD)</option>
           </select>
-          <Typography sx={helpSx}>
-            test_strategy. Used for new projects; the steps listed under State machines below are
-            what this project actually runs.
-          </Typography>
+          {keyHelp('test_strategy. Used for new projects; the steps in Advanced, Step editor, are what this project actually runs.')}
         </Box>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
           <Typography sx={labelSx}>Specification file</Typography>
@@ -266,7 +291,7 @@ className="prism-select"
             inputProps={{ 'data-testid': 'settings-planning-spec-path' }}
             sx={{ '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
           />
-          <Typography sx={helpSx}>spec_path. Agents are pointed at it when it exists.</Typography>
+          {keyHelp('spec_path. Agents are pointed at it when it exists.')}
         </Box>
       </Box>
     </Box>

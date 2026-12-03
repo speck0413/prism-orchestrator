@@ -4610,8 +4610,22 @@ async fn reopen_last_project(
 /// Which agent CLIs are installed, with versions (cached for a short while; off the window's
 /// thread because it may start each program once).
 #[tauri::command]
-async fn detect_harnesses() -> Result<Vec<prism_core::HarnessInfo>, String> {
-    blocking(|| Ok(prism_core::detect_harnesses())).await
+async fn detect_harnesses(
+    state: State<'_, AppState>,
+    fresh: Option<bool>,
+    workspace_root: Option<String>,
+) -> Result<Vec<prism_core::HarnessInfo>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let config = state
+            .resolve_root(workspace_root)
+            .ok()
+            .and_then(|root| PrismConfig::load_from_file(root.join("prism.config.toml")).ok());
+        Ok(prism_core::detect_harnesses_for(fresh.unwrap_or(false), &|name| {
+            config.as_ref().and_then(|c| c.harness_binary_path(name))
+        }))
+    })
+    .await
 }
 
 /// The model picker's list: one entry per model, sorted. `typed` are ids the person entered by

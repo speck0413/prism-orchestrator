@@ -15,28 +15,28 @@ test.describe('PRISM Phase 4 — agents, fallbacks, usage waits and human gates'
     await page.goto('/');
     await expect(page.getByTestId('facet-shell')).toBeVisible();
     await page.getByTestId('activity-settings-btn').click();
-    const section = page.getByTestId('settings-section-agents');
-    await section.scrollIntoViewIfNeeded();
-    await expect(section).toContainText('Agents and fallbacks');
+    const section = page.getByTestId('settings-section-roles');
+    await expect(section).toContainText('Who does what');
 
-    // One row per kind of work in the flow, plus planning.
-    for (const role of ['planner', 'implement', 'qa', 'test_author', 'milestone_e2e', 'high_stakes_review']) {
+    // One row per kind of work: planning, building, reviewing, the milestone check, high-stakes review.
+    for (const role of ['planner', 'implement', 'qa', 'milestone_e2e', 'high_stakes_review']) {
       await expect(page.getByTestId(`settings-role-${role}`)).toBeVisible();
     }
-    // Nothing configured yet: every role uses the default tool and the table.
-    await expect(page.getByTestId('settings-role-harness-implement')).toHaveValue('');
+    // Nothing configured yet: every role waits or follows the fallback rules.
     await expect(page.getByTestId('settings-role-fallback-implement')).toHaveValue('table');
-    await expect(page.getByTestId('settings-fallbacks-empty')).toBeVisible();
 
-    // A role gets a tool, a model and its own fallback pair.
-    await page.getByTestId('settings-role-harness-implement').selectOption('claude');
-    await chooseModel(page, 'settings-role-model-implement', 'claude-haiku-5-5');
+    // A role gets a model (and so a tool) and its own fallback pair.
+    await chooseModel(page, 'settings-execution-model-select', 'claude-haiku-5-5');
     await page.getByTestId('settings-role-fallback-implement').selectOption('pair');
-    await page.getByTestId('settings-role-fallback-pair-implement-harness').selectOption('opencode');
     await chooseModel(page, 'settings-role-fallback-pair-implement-model', 'claude-agent/claude-haiku-5-5');
     // "Wait" at the role level.
     await page.getByTestId('settings-role-fallback-qa').selectOption('wait');
-    await expect(page.getByTestId('settings-role-fallback-pair-qa-harness')).toHaveCount(0);
+    await expect(page.getByTestId('settings-role-fallback-pair-qa-model')).toHaveCount(0);
+
+    // Other kinds of work and the by-model table sit under "More fallback rules".
+    await page.getByTestId('settings-more-fallbacks-toggle').click();
+    await expect(page.getByTestId('settings-section-agents')).toContainText('More fallback rules');
+    await expect(page.getByTestId('settings-fallbacks-empty')).toBeVisible();
 
     // The by-model table: add a row, then set it to wait.
     await page.getByTestId('settings-fallback-add').click();

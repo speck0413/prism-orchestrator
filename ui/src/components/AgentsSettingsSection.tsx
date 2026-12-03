@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Button, Typography } from '@mui/material';
 import { ModelPicker } from './models/ModelPicker';
+import { TABLE_ROLES } from './settings/rolesModel';
 import type { FacetTokens } from '../theme/facetTheme';
 import type {
   AgentPair,
@@ -74,7 +75,9 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
   setDraft,
   sectionSx,
 }) => {
-  const roles = listRoles(draft);
+  const [open, setOpen] = React.useState(false);
+  // The five kinds of work in "Who does what" have their own rows there; any other role is listed here.
+  const roles = listRoles(draft).filter((role) => !TABLE_ROLES.has(role));
   const fallbacks: FallbackRule[] = draft.fallbacks ?? [];
   const active = draft.harness.active;
 
@@ -150,13 +153,31 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
 
   return (
     <Box sx={sectionSx} data-testid="settings-section-agents">
-      <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>Agents and fallbacks</Typography>
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-        Which tool and model does each kind of work, and what takes over when its usage runs out
-        ([roles], [[fallbacks]]). Work with nothing to fall back on waits until usage is back; it
-        does not fail.
-      </Typography>
-
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+        <Box>
+          <Typography variant="subtitle1" component="h3">
+            More fallback rules
+          </Typography>
+          <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
+            When one tool and model run out, switch to another, for anything that is not one of the
+            rows above.
+          </Typography>
+        </Box>
+        <Button
+          size="small"
+          variant="outlined"
+          data-testid="settings-more-fallbacks-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? 'Hide' : 'Show'}
+        </Button>
+      </Box>
+      {open && (
+        <>
+      {roles.length > 0 && (
+        <>
+          <Typography sx={helpSx} title="roles">Other kinds of work</Typography>
       <Box sx={{ display: 'grid', gridTemplateColumns: columns, gap: 1, alignItems: 'center' }}>
         {['Kind of work', 'Tool', 'Model', 'If this runs out, use…', ''].map((h) => (
           <Typography key={h} sx={{ fontSize: '12px', color: tokens.textMuted }}>
@@ -172,10 +193,7 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
                 data-testid={`settings-role-${role}`}
                 sx={{ fontSize: '12px', fontWeight: 600 }}
               >
-                {ROLE_LABELS[role] ?? role}
-                {ROLE_LABELS[role] && (
-                  <span style={{ color: tokens.textMuted, fontWeight: 400 }}> ({role})</span>
-                )}
+                <span title={`roles.${role}`}>{ROLE_LABELS[role] ?? role}</span>
               </Typography>
               {harnessSelect(
                 `settings-role-harness-${role}`,
@@ -246,9 +264,11 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
         A slice you assign to a model yourself keeps that model for the building step. A choice
         made here for a kind of work wins over the table below.
       </Typography>
+        </>
+      )}
 
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted, mt: 1 }}>
-        When a tool and model run out, switch to ([[fallbacks]])
+      <Typography sx={{ fontSize: '12px', color: tokens.textMuted, mt: 1 }} title="fallbacks">
+        When a tool and model run out, switch to
       </Typography>
       <Box data-testid="settings-fallbacks-table" sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         {fallbacks.length === 0 && (
@@ -332,6 +352,8 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
         One row per tool and model. A fallback may have its own fallback; a loop is refused when
         the settings are checked.
       </Typography>
+        </>
+      )}
     </Box>
   );
 };

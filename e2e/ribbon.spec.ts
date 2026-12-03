@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { expectNoClip, openTab, visibleCommandIds } from './ribbon-nav';
+import { gotoSection } from './settings-nav';
 
 // Batch 1b: the ribbon shell. One command registry feeds the ribbon, its overflow menu, the
 // command palette and the shortcuts (ui/src/components/shell/commands.ts).
@@ -58,6 +59,7 @@ test.describe('Ribbon shell (batch 1b)', () => {
     await expect(save).not.toHaveAttribute('data-primary', 'true');
     await expect(discard).toHaveAttribute('aria-disabled', 'true');
 
+    await gotoSection(page, 'advanced');
     await page.getByTestId('settings-models-allowed').fill('claude-sonnet-5.5');
     await expect(save).toHaveAttribute('data-primary', 'true');
     await expect(discard).not.toHaveAttribute('aria-disabled', 'true');
@@ -69,8 +71,14 @@ test.describe('Ribbon shell (batch 1b)', () => {
     await save.click();
     await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
 
+    // Go to opens the section in the left list.
     await page.locator('[data-cmd="settings-permissions"]').click();
-    await expect(page.getByTestId('settings-section-permissions')).toBeInViewport();
+    await expect(page.getByTestId('settings-page-permissions')).toBeVisible();
+    await expect(page.getByTestId('settings-nav-permissions')).toHaveAttribute('aria-current', 'page');
+    await page.locator('[data-cmd="settings-ai"]').click();
+    await expect(page.getByTestId('settings-section-roles')).toBeVisible();
+    await page.locator('[data-cmd="settings-spending"]').click();
+    await expect(page.getByTestId('settings-section-automation')).toBeVisible();
   });
 
   test('the Ticket tab appears with a selection, never steals focus, and enables Approve only at a gate', async ({

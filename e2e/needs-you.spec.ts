@@ -1,3 +1,4 @@
+import { gotoSection } from './settings-nav';
 import { expect, test, type Page } from '@playwright/test';
 import { openTab } from './ribbon-nav';
 
@@ -268,6 +269,7 @@ test.describe('Attention while the window is in the background', () => {
   test('the Settings switch turns the alerts off', async ({ page }) => {
     await arm(page, false);
     await openTab(page, 'settings');
+    await gotoSection(page, 'window');
     const toggle = page.getByTestId('settings-attention-alerts');
     await expect(toggle).toBeChecked();
     await toggle.uncheck();

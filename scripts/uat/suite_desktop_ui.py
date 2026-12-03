@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import time
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -341,7 +342,6 @@ def run_uat_u03() -> dict[str, Any]:
         with TauriDesktopSession(ws) as app:
             app.click_testid("activity-settings-btn")
             app.wait_for_testid("settings-section-harness")
-            app.wait_for_testid("settings-section-state-machines")
 
             # Use MUI Select interaction helper to pick harness = "claude", planning policy = "next_previous_only",
             # and implementation policy = "to_any"
@@ -370,7 +370,11 @@ def run_uat_u03() -> dict[str, Any]:
                     raise AssertionError(f"Failed selecting '{option_text_substr}' in {select_testid}: {picked}")
                 time.sleep(0.2)
 
-            select_mui_option("settings-harness-select", "claude")
+            select_mui_option("settings-harness-select", "Claude Code")
+
+            # The step editor is under Advanced.
+            app.click_testid("settings-nav-advanced")
+            app.wait_for_testid("settings-section-state-machines")
 
             # Planning state machine -> next_previous_only
             app.click_testid("sm-machine-planning")
@@ -464,6 +468,7 @@ export default defineConfig({
 
         with TauriDesktopSession(ws) as app:
             app.click_testid("activity-settings-btn")
+            app.click_testid("settings-nav-advanced")
             app.wait_for_testid("settings-section-standup-review")
             app.click_testid("settings-standup-generate-btn")
             gen_result = app.wait_for_testid("settings-standup-generate-result", timeout=45.0)
@@ -1136,6 +1141,12 @@ def run_uat_u09() -> dict[str, Any]:
         lister = models_dir / "list-models.sh"
         lister.write_text("#!/bin/sh\necho inkling-2-mini\necho uat-second-model\n", encoding="utf-8")
         lister.chmod(0o755)
+        # The project's AI tool, as a stub on PATH: Settings' AI tools card finds it and its version.
+        stub_tool = models_dir / "opencode"
+        stub_tool.write_text('#!/bin/sh\necho "opencode 0.9.9"\n', encoding="utf-8")
+        stub_tool.chmod(0o755)
+        saved_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{models_dir}{os.pathsep}{saved_path}"
         config_u09 = _base_config().replace(
             "[models]\nallowed = []\ndenied = []\n",
             f'[models]\nallowed = []\ndenied = []\nlist_models_command = ["{lister}"]\n',
@@ -1311,7 +1322,8 @@ def run_uat_u09() -> dict[str, Any]:
             assert chosen in row_text and "via" in row_text, row_text
             shot_picker = app.screenshot_png(write_evidence("UAT-U09", "model-picker.png", b""))
             app.execute_sync(
-                "document.querySelector('[data-testid=\"' + arguments[0] + '\"]').click(); return true;",
+                "const g = document.querySelector('[data-testid=\"model-picker-group-opencode\"]');"
+                " g.querySelector('[data-testid=\"' + arguments[0] + '\"]').click(); return true;",
                 [row_testid],
             )
             wait_gone(app, f"{picker_id}-popover")
@@ -1338,6 +1350,79 @@ def run_uat_u09() -> dict[str, Any]:
             assert app.execute_sync(
                 "return document.querySelector('[data-testid=\"inspector-model-override\"]').getAttribute('data-model');"
             ) == chosen
+
+            # Settings > AI tools and models. The tools card lists the stub tool as found, with its version (the
+            # tool's own name is not repeated) and where it is; the "Who does what" table sets Building to the
+            # second model, and Save writes every key that row owns, together, to prism.config.toml.
+            app.click_testid("activity-settings-btn")
+            app.wait_for_testid("settings-section-roles", timeout=20.0)
+            tool_status = ""
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                tool_status = text_of(app, "ai-tool-status-opencode")
+                if tool_status == "Found":
+                    break
+                time.sleep(0.3)
+            assert tool_status == "Found", f"The stub tool is not listed as found: {tool_status!r}"
+            assert text_of(app, "ai-tool-version-opencode") == "0.9.9", text_of(app, "ai-tool-version-opencode")
+            assert text_of(app, "ai-tool-path-opencode") == str(stub_tool), text_of(app, "ai-tool-path-opencode")
+            assert text_of(app, "ai-tool-default-opencode") == "Default", "The project's tool is not marked Default"
+            assert text_of(app, "ai-tool-experimental-opencode") == "Experimental"
+            app.click_testid("ai-tools-check-again")
+            time.sleep(1.0)
+            deadline = time.time() + 20.0
+            while time.time() < deadline and text_of(app, "ai-tool-status-opencode") != "Found":
+                time.sleep(0.3)
+            assert text_of(app, "ai-tool-status-opencode") == "Found", "Check again lost the stub tool"
+            row_status = app.execute_sync(
+                "return Array.from(document.querySelectorAll('[data-testid^=\"ai-tool-row-\"]'))"
+                ".map(e => e.getAttribute('data-testid') + ':' + e.getAttribute('data-found'));"
+            )
+            assert "ai-tool-row-claude:false" in row_status or "ai-tool-row-claude:true" in row_status, row_status
+            shot_tools = app.screenshot_png(write_evidence("UAT-U09", "ai-tools.png", b""))
+
+            building = "settings-execution-model-select"
+            assert app.execute_sync(
+                "return document.querySelector('[data-testid=\"settings-execution-model-select\"]').getAttribute('data-model');"
+            ) == "inkling-2-mini"
+            app.click_testid(building)
+            app.wait_for_testid(f"{building}-popover", timeout=20.0)
+            deadline = time.time() + 20.0
+            while time.time() < deadline and not present(app, row_testid):
+                time.sleep(0.3)
+            assert present(app, row_testid), "Who does what does not list the second model the tool reports"
+            app.execute_sync(
+                "const g = document.querySelector('[data-testid=\"model-picker-group-opencode\"]');"
+                " g.querySelector('[data-testid=\"' + arguments[0] + '\"]').click(); return true;",
+                [row_testid],
+            )
+            wait_gone(app, f"{building}-popover")
+            assert app.execute_sync(
+                "return document.querySelector('[data-testid=\"settings-execution-model-select\"]').getAttribute('data-model');"
+            ) == chosen
+            app.click_testid("settings-save-all-btn")
+            app.wait_for_testid("settings-saved-badge", timeout=20.0)
+            saved_cfg: dict = {}
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                saved_cfg = tomllib.loads((ws_proj / "prism.config.toml").read_text(encoding="utf-8"))
+                if saved_cfg.get("planning", {}).get("default_execution_model") == chosen:
+                    break
+                time.sleep(0.3)
+            assert saved_cfg["planning"]["default_execution_model"] == chosen, saved_cfg["planning"]
+            assert saved_cfg["models"]["aliases"]["fast"] == chosen, saved_cfg["models"]["aliases"]
+            assert saved_cfg["roles"]["implement"]["model"] == chosen, saved_cfg.get("roles")
+            # Planning is a different row: its keys are untouched.
+            assert saved_cfg["planning"]["default_model"] == "inkling-2-mini", saved_cfg["planning"]
+            assert saved_cfg["models"]["aliases"]["planning"] == "inkling-2-mini", saved_cfg["models"]["aliases"]
+            assert "planner" not in saved_cfg.get("roles", {}) or saved_cfg["roles"]["planner"].get("model") in (
+                None, "inkling-2-mini"
+            ), saved_cfg.get("roles")
+            assert saved_cfg["harness"]["active"] == "opencode", saved_cfg["harness"]
+            shot_roles = app.screenshot_png(write_evidence("UAT-U09", "who-does-what.png", b""))
+            # Leave Settings the way a person does: any other ribbon tab returns to the board.
+            app.execute_sync("document.querySelector('[data-tab=\"home\"]').click(); return true;")
+            wait_gone(app, "settings-dialog")
 
             # The specification file in the document editor: type, save with Ctrl+S, and the file on disk is
             # exactly the old bytes plus what was typed (Windows line endings and the missing final newline kept).
@@ -1573,6 +1658,12 @@ def run_uat_u09() -> dict[str, Any]:
                 "model_before": before_model,
                 "model_chosen": chosen,
                 "model_on_disk": on_disk,
+                "building_keys_on_disk": {
+                    "planning.default_execution_model": saved_cfg["planning"]["default_execution_model"],
+                    "models.aliases.fast": saved_cfg["models"]["aliases"]["fast"],
+                    "roles.implement": saved_cfg["roles"]["implement"],
+                },
+                "ai_tool_rows": row_status,
                 "picker_groups": groups,
                 "spec_bytes_after": expected_bytes.decode("utf-8"),
                 "screenshots": [
@@ -1581,6 +1672,8 @@ def run_uat_u09() -> dict[str, Any]:
                     str(shot_after),
                     str(shot_details),
                     str(shot_picker),
+                    str(shot_tools),
+                    str(shot_roles),
                     str(shot_editing),
                     str(shot_saved),
                 ],
@@ -1589,9 +1682,10 @@ def run_uat_u09() -> dict[str, Any]:
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed, and its model changed through the model picker (a user override in the plan file); then docs/PRD.md opened in the document editor (the Specification view), its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept; then Plan > Edit... selected Format, typed text saved to the file on disk, and a plan ticket clicked in the rail opened its Details",
+            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed, and its model changed through the model picker (a user override in the plan file); then Settings > AI tools and models listed the stub tool as found with its version and path, and Building set to the second model through the \"Who does what\" table was saved with its default, alias and role keys together in prism.config.toml; then docs/PRD.md opened in the document editor (the Specification view), its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept; then Plan > Edit... selected Format, typed text saved to the file on disk, and a plan ticket clicked in the rail opened its Details",
         }
     finally:
+        os.environ["PATH"] = saved_path
         shutil.rmtree(ws_proj, ignore_errors=True)
         shutil.rmtree(models_dir, ignore_errors=True)
 

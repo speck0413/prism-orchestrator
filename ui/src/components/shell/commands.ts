@@ -208,15 +208,15 @@ export type SettingsSection =
   | 'window'
   | 'advanced';
 
-/** The existing Settings page sections each "Go to" command scrolls to (until batch 6 and 7). */
-export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; testid: string; help: string }[] = [
-  { id: 'ai', label: 'AI tools and models', testid: 'settings-section-harness', help: 'Which AI tool builds, and which models it uses' },
-  { id: 'spending', label: 'Spending', testid: 'settings-section-automation', help: 'Spending cap and cost tracking' },
-  { id: 'permissions', label: 'Permissions', testid: 'settings-section-permissions', help: 'What the agents may run' },
-  { id: 'flow', label: 'How work flows', testid: 'settings-section-workflow', help: 'The steps each ticket goes through' },
-  { id: 'prompts', label: 'Prompts', testid: 'settings-section-prompts', help: 'The instructions each agent gets' },
-  { id: 'window', label: 'Window', testid: 'settings-section-window', help: 'Notifications and window behaviour' },
-  { id: 'advanced', label: 'Advanced', testid: 'settings-section-state-machines', help: 'State machines, agent files and stand-up reviews' },
+/** The sections of the Settings page, as the ribbon's Go to commands name them. */
+export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; help: string }[] = [
+  { id: 'ai', label: 'AI tools and models', help: 'Which AI tool builds, and which models it uses' },
+  { id: 'spending', label: 'Spending', help: 'Spending cap and cost tracking' },
+  { id: 'permissions', label: 'What agents may run', help: 'The commands the agents may run' },
+  { id: 'flow', label: 'How work flows', help: 'The steps each ticket goes through' },
+  { id: 'prompts', label: 'Prompts', help: 'The instructions each agent gets' },
+  { id: 'window', label: 'Window', help: 'Notifications and window behaviour' },
+  { id: 'advanced', label: 'Advanced', help: 'Model list rules, step editor, agent files and stand-up reviews' },
 ];
 
 export interface CommandContext {

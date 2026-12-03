@@ -1,3 +1,4 @@
+import { gotoSection } from './settings-nav';
 import { expect, test } from '@playwright/test';
 import { openView, assertChromeBudget } from './ribbon-nav';
 
@@ -15,6 +16,7 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     // 1. Open Settings dialog and configure opt-in Stand-Up Review Reels
     await page.getByTestId('activity-settings-btn').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
+    await gotoSection(page, 'advanced');
 
     const enabledToggle = page.getByTestId('settings-standup-enabled-toggle');
     await expect(enabledToggle).not.toBeChecked();
@@ -39,6 +41,7 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     await expect(page.getByTestId('settings-dialog')).toHaveCount(0);
 
     await page.getByTestId('activity-settings-btn').click();
+    await gotoSection(page, 'advanced');
     await expect(page.getByTestId('settings-standup-enabled-toggle')).toBeChecked();
     await expect(page.getByTestId('settings-standup-tts-voice')).toHaveValue('af_bella');
     await expect(page.getByTestId('settings-standup-output-dir')).toHaveValue(

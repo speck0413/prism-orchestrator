@@ -1,3 +1,4 @@
+import { gotoSection } from './settings-nav';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { plainText } from '../ui/src/markdown/plainText';
 import { openProjects, openView } from './ribbon-nav';
@@ -125,6 +126,7 @@ test.describe('formatted text in every read-only place', () => {
     await page.goto('/?md=1');
     await expect(page.getByTestId('facet-shell')).toBeVisible();
     await page.getByTestId('activity-settings-btn').click();
+    await gotoSection(page, 'flow');
     await expect(page.getByTestId('workflow-list')).toBeVisible();
     await expectFullFormatted(page, page.getByTestId('workflow-description-prism-e2e'));
   });
@@ -135,6 +137,7 @@ test.describe('formatted text in every read-only place', () => {
     await page.keyboard.press('Control+k');
     await page.getByTestId('command-palette-input').fill('Open Settings');
     await page.keyboard.press('Enter');
+    await gotoSection(page, 'spending');
     const box = page.getByTestId('settings-budget-proposal');
     await expect(box).toBeVisible();
     await expectOneLine(page, box);

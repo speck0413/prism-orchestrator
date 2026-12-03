@@ -94,6 +94,15 @@ export function previewPollMs(): number | null {
   return typeof ms === 'number' && ms > 0 ? ms : null;
 }
 
+/** Browser preview, for tests: `window.__PRISM_PREVIEW_CAN_ASSIGN = true` lets the board assign a ticket. */
+export function previewCanAssign(): boolean {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      !isTauriRuntime() &&
+      (window as unknown as { __PRISM_PREVIEW_CAN_ASSIGN?: boolean }).__PRISM_PREVIEW_CAN_ASSIGN,
+  );
+}
+
 function previewReadsFail(): boolean {
   return Boolean(
     typeof window !== 'undefined' &&
@@ -316,7 +325,8 @@ export function configuredFallbackModels(config: PrismConfig): string[] {
 function createDefaultConfig(overrides?: Partial<PrismConfig>): PrismConfig {
   const base: PrismConfig = {
     harness: {
-      active: 'opencode',
+      // A Claude Code project: the preview's models are Claude's, and a ticket runs on the project's tool.
+      active: 'claude',
       binary_path: null,
       skills: [
         'prism-orchestrator-cli',
@@ -669,7 +679,7 @@ const secondaryWorkspaceRoot = '/workspace/prism-telemetry-cli';
 const primaryDefaultConfig = createDefaultConfig();
 const secondaryDefaultConfig = createDefaultConfig({
   harness: {
-    active: 'claude',
+    active: 'opencode',
     binary_path: null,
     skills: ['prism-orchestrator-cli', 'to-tickets'],
     mcp_servers: ['filesystem', 'git-audit'],
@@ -2589,6 +2599,17 @@ export async function assignTicket(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  if (previewCanAssign()) {
+    const record = getBrowserWorkspace(workspaceRoot);
+    const ticket = record.dag.tickets.find((t) => t.id === ticketId);
+    if (!ticket) throw new Error(`No ticket ${ticketId}`);
+    if (model === null) ticket.assignee = 'human';
+    else {
+      ticket.assignee = 'model';
+      ticket.model_assignment = { ...ticket.model_assignment, model, user_override: true };
+    }
+    return browserControlResult(record, 'Assigned.');
+  }
   throw new Error(DESKTOP_ONLY);
 }
 
@@ -3236,19 +3257,29 @@ export async function listModelEntries(
   );
 }
 
-/** Which agent CLIs are installed (cached briefly on the app side). */
-export async function detectHarnesses(): Promise<HarnessInfo[]> {
+/** Which agent CLIs are installed (cached briefly on the app side; `fresh` looks again). Tools the project's settings give a path for are found there. */
+export async function detectHarnesses(fresh = false, workspaceRoot?: string): Promise<HarnessInfo[]> {
   if (isTauriRuntime()) {
-    return invoke<HarnessInfo[]>('detect_harnesses');
+    return invoke<HarnessInfo[]>('detect_harnesses', { fresh, workspaceRoot: workspaceRoot ?? null });
   }
-  const tool = (name: string, display_name: string, found: boolean, version: string | null, experimental: boolean) => ({
-    name,
-    display_name,
-    found,
-    version,
-    path: found ? `/usr/local/bin/${name}` : null,
-    experimental,
-  });
+  // The browser preview: a tool whose binary path the settings name counts as found there.
+  const configured = (name: string): string | null => {
+    const cfg = getBrowserWorkspace(workspaceRoot).config;
+    const own = cfg.harnesses?.[name]?.binary_path?.trim();
+    if (own) return own;
+    return cfg.harness.active === name ? cfg.harness.binary_path?.trim() || null : null;
+  };
+  const tool = (name: string, display_name: string, found: boolean, version: string | null, experimental: boolean) => {
+    const path = configured(name);
+    return {
+      name,
+      display_name,
+      found: found || Boolean(path),
+      version: found ? version : path ? '1.0.0' : null,
+      path: found ? `/usr/local/bin/${name}` : path,
+      experimental,
+    };
+  };
   return [
     tool(STARTER_HARNESS, 'Claude Code', true, '2.1.4', false),
     tool('opencode', 'OpenCode', true, '0.3.1', true),

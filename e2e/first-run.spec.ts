@@ -22,7 +22,7 @@ test.describe('First run: empty folder, damaged project, wizard size', () => {
     await expect(page.getByTestId('facet-ribbon')).not.toContainText('Loading workspace');
     await expect(page.locator('body')).not.toContainText('Failed to load ticket DAG');
     await expect(page.locator('body')).not.toContainText('os error 2');
-    await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: claude');
+    await expect(page.getByTestId('facet-status-bar')).toContainText('AI tool: Claude Code');
 
     // Start here: the wizard opens with this folder and the Claude-first defaults.
     await page.getByTestId('empty-workspace-new-project-btn').click();

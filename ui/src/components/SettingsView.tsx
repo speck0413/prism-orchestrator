@@ -19,7 +19,6 @@ import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import { ModelPicker } from './models/ModelPicker';
 import { useModelCatalog } from './models/useModelCatalog';
 import { computeEffectiveModelPool, configuredFallbackModels } from '../api/prismClient';
 import { BusyButton } from './BusyButton';
@@ -30,6 +29,14 @@ import { PromptFilesSection } from './PromptFilesSection';
 import { WorkflowSettingsSection } from './WorkflowSettingsSection';
 import { StateStepOptions } from './StateStepOptions';
 import { WindowSettingsSection } from './WindowSettingsSection';
+import { AiToolsCard } from './settings/AiToolsCard';
+import { RolesTable } from './settings/RolesTable';
+import { SETTINGS_NAV, SettingsNav } from './settings/SettingsNav';
+import {
+  SETTINGS_SECTION_EVENT,
+  takePendingSettingsSection,
+  type SettingsSectionId,
+} from './settings/settingsNav';
 import type { FacetTokens } from '../theme/facetTheme';
 import type {
   AgentSpecFile,
@@ -62,15 +69,6 @@ interface SettingsViewProps {
   onToggleTheme: () => void;
   onClose: () => void;
 }
-
-const HARNESS_OPTIONS = [
-  'opencode',
-  'pi',
-  'claude',
-  'antigravity',
-  'codex',
-  'custom',
-];
 
 const KNOWN_SKILLS = [
   'prism-orchestrator-cli',
@@ -154,6 +152,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClose,
 }) => {
   const [draft, setDraft] = useState<PrismConfig>(() => structuredClone(config));
+  const [section, setSection] = useState<SettingsSectionId>(() => takePendingSettingsSection() ?? 'ai');
   const [savedBanner, setSavedBanner] = useState(false);
   const [standupSaved, setStandupSaved] = useState(false);
   const [selectedReviewMilestone, setSelectedReviewMilestone] = useState<string>(
@@ -219,6 +218,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setSpecDraftContent(agentSpecs[0].content);
     }
   }, [agentSpecs, selectedSpecPath]);
+
+  // The ribbon's Go to commands and the model picker's links move between sections while this page is open.
+  useEffect(() => {
+    takePendingSettingsSection();
+    const onSection = (e: Event) => {
+      takePendingSettingsSection();
+      setSection((e as CustomEvent<SettingsSectionId>).detail);
+    };
+    window.addEventListener(SETTINGS_SECTION_EVENT, onSection);
+    return () => window.removeEventListener(SETTINGS_SECTION_EVENT, onSection);
+  }, []);
+  const sectionInfo = SETTINGS_NAV.find((n) => n.id === section) ?? SETTINGS_NAV[0];
+
+  /** Every section edits the one draft; an edit clears the "saved" mark. */
+  const setDraftSaved: React.Dispatch<React.SetStateAction<PrismConfig>> = (update) => {
+    setSavedBanner(false);
+    setDraft(update);
+  };
 
   const standupDraft: StandupReviewConfig = draft.standup_review ?? DEFAULT_STANDUP;
   const modelsDraft: ModelsConfig = draft.models ?? DEFAULT_MODELS;
@@ -446,120 +463,381 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       aria-label="PRISM Settings"
       sx={{
         height: '100%',
-        overflowY: 'auto',
-        p: 3,
+        display: 'flex',
+        flexDirection: 'column',
         bgcolor: tokens.contentBg,
         color: tokens.textPrimary,
       }}
     >
+      {/* Top bar: the page's own Save (the ribbon's Save does the same), theme and Close */}
       <Box
-        data-testid="settings-view"
         sx={{
-          maxWidth: 1020,
-          mx: 'auto',
           display: 'flex',
-          flexDirection: 'column',
-          gap: 2.5,
-          pb: 4,
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 1.5,
+          px: 3,
+          py: 1.25,
+          borderBottom: `1px solid ${tokens.border}`,
         }}
       >
-        {/* Top Header */}
-        <Box
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 1.5,
-            pb: 1.5,
-            borderBottom: `1px solid ${tokens.border}`,
-          }}
-        >
-          <Box>
-            <Typography sx={{ fontSize: '15px', fontWeight: 700 }}>
-              PRISM Settings (prism.config.toml)
-            </Typography>
-            <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-              Configure pluggable harness, model context ceilings, dual state machines, agent specs, and stand-up review reels.
-            </Typography>
-          </Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            {savedBanner && (
-              <Typography
-                data-testid="settings-saved-badge"
-                sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
-              >
-                Config saved
-              </Typography>
-            )}
-            <BusyButton
-              variant="contained"
-              size="small"
-              data-testid="settings-save-all-btn"
-              busy={savingConfig}
-              busyLabel="Saving…"
-              onClick={() => void handleSaveAll()}
+        <Typography variant="h2" component="h1" title="prism.config.toml">
+          Settings
+        </Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          {savedBanner && (
+            <Typography
+              data-testid="settings-saved-badge"
+              sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
             >
-              Save configuration
-            </BusyButton>
-            <Button variant="outlined" size="small" onClick={onToggleTheme}>
-              {themeMode === 'dark' ? 'Light theme' : 'Dark theme'}
-            </Button>
-            <Button variant="outlined" size="small" onClick={onClose}>
-              Close
-            </Button>
-          </Box>
+              Config saved
+            </Typography>
+          )}
+          <BusyButton
+            variant="contained"
+            size="small"
+            data-testid="settings-save-all-btn"
+            busy={savingConfig}
+            busyLabel="Saving…"
+            onClick={() => void handleSaveAll()}
+          >
+            Save configuration
+          </BusyButton>
+          <Button variant="outlined" size="small" onClick={onToggleTheme}>
+            {themeMode === 'dark' ? 'Light theme' : 'Dark theme'}
+          </Button>
+          <Button variant="outlined" size="small" onClick={onClose}>
+            Close
+          </Button>
         </Box>
+      </Box>
 
-        {/* 1. Harness, Skills & MCP Servers */}
-        <Box sx={sectionCardSx} data-testid="settings-section-harness">
-          <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-            Pluggable harness, project-scoped Skills &amp; MCP servers
-          </Typography>
-
-          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-              <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                Active harness
+      <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
+        <SettingsNav section={section} onSelect={setSection} />
+        <Box data-testid="settings-view" data-section={section} sx={{ flex: 1, minWidth: 0, overflowY: 'auto', p: 3 }}>
+          <Box
+            data-testid={`settings-page-${section}`}
+            sx={{ maxWidth: 860, mx: 'auto', display: 'flex', flexDirection: 'column', gap: 2.5, pb: 4 }}
+          >
+            <Box>
+              <Typography variant="h2" component="h2" data-testid="settings-section-title">
+                {sectionInfo.label}
               </Typography>
-              <Select
-                size="small"
-                value={draft.harness.active}
-                data-testid="settings-harness-select"
-                onChange={(e) => {
-                  setSavedBanner(false);
-                  setDraft((prev) => ({
-                    ...prev,
-                    harness: { ...prev.harness, active: String(e.target.value) },
-                  }));
-                }}
-                sx={{ height: 30, fontSize: '12px' }}
-              >
-                {HARNESS_OPTIONS.map((h) => (
-                  <MenuItem key={h} value={h} sx={{ fontSize: '12px' }}>
-                    {h}
-                  </MenuItem>
-                ))}
-              </Select>
+              <Typography sx={{ fontSize: '14px', color: tokens.textMuted }}>{sectionInfo.lead}</Typography>
             </Box>
 
+            {section === 'ai' && (
+              <>
+                <AiToolsCard workspaceRoot={workspaceRoot || undefined} draft={draft} setDraft={setDraftSaved} />
+                <Box data-testid="settings-models-status" sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
+                  <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
+                    The model lists the pickers show come from the tools above.
+                  </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <Chip
+                size="small"
+                data-testid="settings-models-verification-badge"
+                label={
+                  modelCatalog?.verified
+                    ? 'Verified'
+                    : modelCatalog?.from_cache
+                      ? 'Cached (unverified)'
+                      : 'Unverified (fallback)'
+                }
+                sx={{
+                  height: 22,
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  bgcolor: tokens.contentBg,
+                  color: modelCatalog?.verified ? 'var(--prism-status-ok-fg)' : tokens.textMuted,
+                  border: `1px solid ${tokens.border}`,
+                }}
+              />
+              <BusyButton
+                size="small"
+                variant="outlined"
+                data-testid="settings-refresh-models-btn"
+                busy={refreshingModels}
+                busyLabel="Refreshing…"
+                startIcon={<RefreshOutlinedIcon sx={{ fontSize: 15 }} />}
+                onClick={() => void handleRefreshModelsClick()}
+              >
+                Refresh models
+              </BusyButton>
+            </Box>
+                </Box>
+                <RolesTable workspaceRoot={workspaceRoot || undefined} draft={draft} setDraft={setDraftSaved} />
+          {/* Configured Endpoints & Pre-flight Check */}
+          {Object.keys(modelsDraft.endpoints).length > 0 && (
+            <Box
+              sx={{
+                p: 1.5,
+                bgcolor: tokens.contentBg,
+                border: `1px solid ${tokens.border}`,
+                borderRadius: '3px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 1,
+              }}
+            >
+              <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
+                Local model addresses
+              </Typography>
+              {Object.entries(modelsDraft.endpoints)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([key, ep]) => (
+                  <Box
+                    key={key}
+                    data-testid={`settings-endpoint-row-${key}`}
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 1,
+                      p: 1,
+                      bgcolor: tokens.panelBg,
+                      border: `1px solid ${tokens.border}`,
+                      borderRadius: '3px',
+                    }}
+                  >
+                    <Box>
+                      <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
+                        {key} {ep.display_name ? `— ${ep.display_name}` : ''}
+                      </Typography>
+                      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
+                        {ep.base_url} · model: <code>{ep.model}</code>
+                      </Typography>
+                    </Box>
+                    <BusyButton
+                      size="small"
+                      variant="outlined"
+                      data-testid={`settings-check-endpoint-${key}`}
+                      busy={checkingEndpoint === key}
+                      busyLabel="Checking…"
+                      onClick={() => void handleCheckEndpointClick(key)}
+                    >
+                      Check endpoint
+                    </BusyButton>
+                  </Box>
+                ))}
+              {endpointCheckResult && (
+                <Typography
+                  data-testid="settings-endpoint-check-result"
+                  sx={{
+                    fontSize: '12px',
+                    color: endpointCheckResult.ok ? 'var(--prism-status-ok-fg)' : 'var(--prism-status-error-fg)',
+                  }}
+                >
+                  [{endpointCheckResult.resolved_model}] {endpointCheckResult.message}
+                </Typography>
+              )}
+            </Box>
+          )}
+                <AgentsSettingsSection
+                  tokens={tokens}
+                  workspaceRoot={workspaceRoot}
+                  draft={draft}
+                  setDraft={setDraftSaved}
+                  sectionSx={sectionCardSx}
+                />
+              </>
+            )}
+
+            {section === 'spending' && (
+              <AutomationSettingsSection tokens={tokens} draft={draft} setDraft={setDraftSaved} sectionSx={sectionCardSx} part="spending" />
+            )}
+
+            {section === 'permissions' && (
+              <>
+                <PermissionsSettingsSection
+                  tokens={tokens}
+                  workspaceRoot={workspaceRoot}
+                  draft={draft}
+                  setDraft={setDraftSaved}
+                  sectionSx={sectionCardSx}
+                />
+                <AutomationSettingsSection tokens={tokens} draft={draft} setDraft={setDraftSaved} sectionSx={sectionCardSx} part="tools" />
+              </>
+            )}
+
+            {section === 'flow' && (
+              <>
+                <WorkflowSettingsSection tokens={tokens} workspaceRoot={workspaceRoot} sectionSx={sectionCardSx} />
+                <AutomationSettingsSection tokens={tokens} draft={draft} setDraft={setDraftSaved} sectionSx={sectionCardSx} part="flow" />
+              </>
+            )}
+
+            {section === 'prompts' && (
+              <PromptFilesSection tokens={tokens} workspaceRoot={workspaceRoot} sectionSx={sectionCardSx} />
+            )}
+
+            {section === 'window' && <WindowSettingsSection tokens={tokens} sectionSx={sectionCardSx} />}
+
+            {section === 'advanced' && (
+              <>
+                <Box sx={sectionCardSx} data-testid="settings-section-models">
+                  <Box>
+                    <Typography variant="subtitle1" component="h3" title="[models]">
+                      Model list rules
+                    </Typography>
+                    <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
+                      The models that can be chosen are the ones the tools found that are allowed, minus the blocked ones. An empty allowed list permits every model that was found.
+                    </Typography>
+                  </Box>
+          {/* Effective selectable pool preview */}
+          <Box
+            data-testid="settings-effective-models-pool"
+            sx={{
+              p: 1.5,
+              bgcolor: tokens.contentBg,
+              border: `1px solid ${tokens.border}`,
+              borderRadius: '3px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 1,
+            }}
+          >
+            <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
+              Effective selectable pool ({effectivePoolPreview.length})
+            </Typography>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+              {effectivePoolPreview.length === 0 ? (
+                <Typography sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
+                  No models pass the current allowlist/denylist rules.
+                </Typography>
+              ) : (
+                effectivePoolPreview.map((model) => (
+                  <Chip
+                    key={model}
+                    size="small"
+                    label={model}
+                    data-testid={`settings-effective-model-${model}`}
+                    sx={{
+                      height: 20,
+                      fontSize: '12px',
+                      bgcolor: tokens.panelBg,
+                      color: tokens.textPrimary,
+                      border: `1px solid ${tokens.border}`,
+                    }}
+                  />
+                ))
+              )}
+            </Box>
+          </Box>
+
+          {/* Allowlist & Denylist policy inputs */}
+          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
             <TextField
-              label="Optional explicit binary path"
+              label="Allowed models (comma-separated; blank = all)"
               size="small"
-              value={draft.harness.binary_path ?? ''}
-              placeholder="/usr/local/bin/opencode"
+              value={allowedInput}
+              placeholder="claude-sonnet-5.5, inkling-2-mini"
               onChange={(e) => {
-                setSavedBanner(false);
-                const val = e.target.value.trim();
-                setDraft((prev) => ({
+                const raw = e.target.value;
+                setAllowedInput(raw);
+                updateModelsDraft((prev) => ({
                   ...prev,
-                  harness: { ...prev.harness, binary_path: val ? val : null },
+                  allowed: parseCommaList(raw),
                 }));
               }}
+              inputProps={{ 'data-testid': 'settings-models-allowed' }}
+              InputLabelProps={{ sx: { fontSize: '12px' } }}
+            />
+            <TextField
+              label="Denied models (comma-separated)"
+              size="small"
+              value={deniedInput}
+              placeholder="local-qwen"
+              onChange={(e) => {
+                const raw = e.target.value;
+                setDeniedInput(raw);
+                updateModelsDraft((prev) => ({
+                  ...prev,
+                  denied: parseCommaList(raw),
+                }));
+              }}
+              inputProps={{ 'data-testid': 'settings-models-denied' }}
               InputLabelProps={{ sx: { fontSize: '12px' } }}
             />
           </Box>
 
+          {/* Logical tier aliases */}
+          <Box
+            sx={{
+              p: 1.5,
+              bgcolor: tokens.contentBg,
+              border: `1px solid ${tokens.border}`,
+              borderRadius: '3px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 1.25,
+            }}
+          >
+            <Typography sx={{ fontSize: '12px', fontWeight: 600 }} title="models.aliases">
+              Model nicknames
+            </Typography>
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
+                gap: 1.25,
+              }}
+            >
+              {TIER_ALIAS_KEYS.map((tier) => (
+                <TextField
+                  key={tier}
+                  label={tier}
+                  size="small"
+                  value={modelsDraft.aliases[tier] ?? ''}
+                  placeholder="target model ID"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    updateModelsDraft((prev) => {
+                      const nextAliases = { ...prev.aliases };
+                      if (val.trim()) {
+                        nextAliases[tier] = val.trim();
+                      } else {
+                        delete nextAliases[tier];
+                      }
+                      return { ...prev, aliases: nextAliases };
+                    });
+                  }}
+                  inputProps={{ 'data-testid': `settings-alias-${tier}` }}
+                  InputLabelProps={{ sx: { fontSize: '12px' } }}
+                />
+              ))}
+            </Box>
+          </Box>
+
+          {/* Optional custom list_models_command */}
+          <TextField
+            label="Custom harness list_models_command (space-separated tokens, optional)"
+            size="small"
+            fullWidth
+            value={listCmdInput}
+            placeholder="my-harness models --json"
+            onChange={(e) => {
+              const raw = e.target.value;
+              setListCmdInput(raw);
+              const tokensList = raw
+                .split(/\s+/)
+                .map((t) => t.trim())
+                .filter(Boolean);
+              updateModelsDraft((prev) => ({
+                ...prev,
+                list_models_command: tokensList.length > 0 ? tokensList : null,
+              }));
+            }}
+            inputProps={{ 'data-testid': 'settings-models-list-cmd' }}
+            InputLabelProps={{ sx: { fontSize: '12px' } }}
+          />
+                </Box>
+                <Box sx={sectionCardSx} data-testid="settings-section-skills">
+                  <Typography variant="subtitle1" component="h3" title="harness.skills, harness.mcp_servers">
+                    Extra instructions and tools
+                  </Typography>
           <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
             <Box
               sx={{
@@ -621,373 +899,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </Box>
             </Box>
           </Box>
-        </Box>
-
-        {/* 2. Model Discovery, Policy, Tier Aliases & Endpoints ([models]) */}
-        <Box sx={sectionCardSx} data-testid="settings-section-models">
-          <Box
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: 1,
-            }}
-          >
-            <Box>
-              <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-                Model discovery, policy &amp; tier aliases ([models])
-              </Typography>
-              <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                Deterministic pool: <code>(discovered ∩ allowed) − denied</code>. Empty allowlist permits all discovered models.
-              </Typography>
-            </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Chip
-                size="small"
-                data-testid="settings-models-verification-badge"
-                label={
-                  modelCatalog?.verified
-                    ? 'Verified'
-                    : modelCatalog?.from_cache
-                      ? 'Cached (unverified)'
-                      : 'Unverified (fallback)'
-                }
-                sx={{
-                  height: 22,
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  bgcolor: tokens.contentBg,
-                  color: modelCatalog?.verified ? 'var(--prism-status-ok-fg)' : tokens.textMuted,
-                  border: `1px solid ${tokens.border}`,
-                }}
-              />
-              <BusyButton
-                size="small"
-                variant="outlined"
-                data-testid="settings-refresh-models-btn"
-                busy={refreshingModels}
-                busyLabel="Refreshing…"
-                startIcon={<RefreshOutlinedIcon sx={{ fontSize: 15 }} />}
-                onClick={() => void handleRefreshModelsClick()}
-              >
-                Refresh models
-              </BusyButton>
-            </Box>
-          </Box>
-
-          {/* Effective selectable pool preview */}
-          <Box
-            data-testid="settings-effective-models-pool"
-            sx={{
-              p: 1.5,
-              bgcolor: tokens.contentBg,
-              border: `1px solid ${tokens.border}`,
-              borderRadius: '3px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 1,
-            }}
-          >
-            <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
-              Effective selectable pool ({effectivePoolPreview.length})
-            </Typography>
-            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
-              {effectivePoolPreview.length === 0 ? (
-                <Typography sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
-                  No models pass the current allowlist/denylist rules.
-                </Typography>
-              ) : (
-                effectivePoolPreview.map((model) => (
-                  <Chip
-                    key={model}
-                    size="small"
-                    label={model}
-                    data-testid={`settings-effective-model-${model}`}
-                    sx={{
-                      height: 20,
-                      fontSize: '12px',
-                      bgcolor: tokens.panelBg,
-                      color: tokens.textPrimary,
-                      border: `1px solid ${tokens.border}`,
-                    }}
-                  />
-                ))
-              )}
-            </Box>
-          </Box>
-
-          {/* Planning Mode & Execution model selectors (populated from effective pool) */}
-          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-              <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                Planning mode default model
-              </Typography>
-              <ModelPicker
-                testId="settings-planning-model-select"
-                label="Planning mode default model"
-                value={draft.planning.default_model}
-                harness={draft.harness.active}
-                workspaceRoot={workspaceRoot || undefined}
-                compact
-                onChange={(choice) => {
-                  setSavedBanner(false);
-                  setDraft((prev) => ({
-                    ...prev,
-                    planning: { ...prev.planning, default_model: choice.model },
-                  }));
-                }}
-              />
-            </Box>
-
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-              <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                Default execution model
-              </Typography>
-              <ModelPicker
-                testId="settings-execution-model-select"
-                label="Default execution model"
-                value={draft.planning.default_execution_model}
-                harness={draft.harness.active}
-                workspaceRoot={workspaceRoot || undefined}
-                compact
-                onChange={(choice) => {
-                  setSavedBanner(false);
-                  setDraft((prev) => ({
-                    ...prev,
-                    planning: { ...prev.planning, default_execution_model: choice.model },
-                  }));
-                }}
-              />
-            </Box>
-          </Box>
-
-          {/* Allowlist & Denylist policy inputs */}
-          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
-            <TextField
-              label="Allowed models (comma-separated; blank = all)"
-              size="small"
-              value={allowedInput}
-              placeholder="claude-sonnet-5.5, inkling-2-mini"
-              onChange={(e) => {
-                const raw = e.target.value;
-                setAllowedInput(raw);
-                updateModelsDraft((prev) => ({
-                  ...prev,
-                  allowed: parseCommaList(raw),
-                }));
-              }}
-              inputProps={{ 'data-testid': 'settings-models-allowed' }}
-              InputLabelProps={{ sx: { fontSize: '12px' } }}
-            />
-            <TextField
-              label="Denied models (comma-separated)"
-              size="small"
-              value={deniedInput}
-              placeholder="local-qwen"
-              onChange={(e) => {
-                const raw = e.target.value;
-                setDeniedInput(raw);
-                updateModelsDraft((prev) => ({
-                  ...prev,
-                  denied: parseCommaList(raw),
-                }));
-              }}
-              inputProps={{ 'data-testid': 'settings-models-denied' }}
-              InputLabelProps={{ sx: { fontSize: '12px' } }}
-            />
-          </Box>
-
-          {/* Logical tier aliases */}
-          <Box
-            sx={{
-              p: 1.5,
-              bgcolor: tokens.contentBg,
-              border: `1px solid ${tokens.border}`,
-              borderRadius: '3px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 1.25,
-            }}
-          >
-            <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
-              Logical tier aliases ([models.aliases])
-            </Typography>
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
-                gap: 1.25,
-              }}
-            >
-              {TIER_ALIAS_KEYS.map((tier) => (
-                <TextField
-                  key={tier}
-                  label={tier}
-                  size="small"
-                  value={modelsDraft.aliases[tier] ?? ''}
-                  placeholder="target model ID"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    updateModelsDraft((prev) => {
-                      const nextAliases = { ...prev.aliases };
-                      if (val.trim()) {
-                        nextAliases[tier] = val.trim();
-                      } else {
-                        delete nextAliases[tier];
-                      }
-                      return { ...prev, aliases: nextAliases };
-                    });
-                  }}
-                  inputProps={{ 'data-testid': `settings-alias-${tier}` }}
-                  InputLabelProps={{ sx: { fontSize: '12px' } }}
-                />
-              ))}
-            </Box>
-          </Box>
-
-          {/* Optional custom list_models_command */}
-          <TextField
-            label="Custom harness list_models_command (space-separated tokens, optional)"
-            size="small"
-            fullWidth
-            value={listCmdInput}
-            placeholder="my-harness models --json"
-            onChange={(e) => {
-              const raw = e.target.value;
-              setListCmdInput(raw);
-              const tokensList = raw
-                .split(/\s+/)
-                .map((t) => t.trim())
-                .filter(Boolean);
-              updateModelsDraft((prev) => ({
-                ...prev,
-                list_models_command: tokensList.length > 0 ? tokensList : null,
-              }));
-            }}
-            inputProps={{ 'data-testid': 'settings-models-list-cmd' }}
-            InputLabelProps={{ sx: { fontSize: '12px' } }}
-          />
-
-          {/* Configured Endpoints & Pre-flight Check */}
-          {Object.keys(modelsDraft.endpoints).length > 0 && (
-            <Box
-              sx={{
-                p: 1.5,
-                bgcolor: tokens.contentBg,
-                border: `1px solid ${tokens.border}`,
-                borderRadius: '3px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 1,
-              }}
-            >
-              <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
-                Configured model endpoints ([models.endpoints.*])
-              </Typography>
-              {Object.entries(modelsDraft.endpoints)
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([key, ep]) => (
-                  <Box
-                    key={key}
-                    data-testid={`settings-endpoint-row-${key}`}
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      flexWrap: 'wrap',
-                      gap: 1,
-                      p: 1,
-                      bgcolor: tokens.panelBg,
-                      border: `1px solid ${tokens.border}`,
-                      borderRadius: '3px',
-                    }}
-                  >
-                    <Box>
-                      <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
-                        {key} {ep.display_name ? `— ${ep.display_name}` : ''}
-                      </Typography>
-                      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                        {ep.base_url} · model: <code>{ep.model}</code>
-                      </Typography>
-                    </Box>
-                    <BusyButton
-                      size="small"
-                      variant="outlined"
-                      data-testid={`settings-check-endpoint-${key}`}
-                      busy={checkingEndpoint === key}
-                      busyLabel="Checking…"
-                      onClick={() => void handleCheckEndpointClick(key)}
-                    >
-                      Check endpoint
-                    </BusyButton>
-                  </Box>
-                ))}
-              {endpointCheckResult && (
-                <Typography
-                  data-testid="settings-endpoint-check-result"
-                  sx={{
-                    fontSize: '12px',
-                    color: endpointCheckResult.ok ? 'var(--prism-status-ok-fg)' : 'var(--prism-status-error-fg)',
-                  }}
-                >
-                  [{endpointCheckResult.resolved_model}] {endpointCheckResult.message}
-                </Typography>
-              )}
-            </Box>
-          )}
-        </Box>
-
-        <WindowSettingsSection tokens={tokens} sectionSx={sectionCardSx} />
-
-        <WorkflowSettingsSection
-          tokens={tokens}
-          workspaceRoot={workspaceRoot}
-          sectionSx={sectionCardSx}
-        />
-
-        <PromptFilesSection
-          tokens={tokens}
-          workspaceRoot={workspaceRoot}
-          sectionSx={sectionCardSx}
-        />
-
-        <AgentsSettingsSection
-          tokens={tokens}
-          workspaceRoot={workspaceRoot}
-          draft={draft}
-          setDraft={(update) => {
-            setSavedBanner(false);
-            setDraft(update);
-          }}
-          sectionSx={sectionCardSx}
-        />
-
-        <PermissionsSettingsSection
-          tokens={tokens}
-          workspaceRoot={workspaceRoot}
-          draft={draft}
-          setDraft={(update) => {
-            setSavedBanner(false);
-            setDraft(update);
-          }}
-          sectionSx={sectionCardSx}
-        />
-
-        <AutomationSettingsSection
-          tokens={tokens}
-          draft={draft}
-          setDraft={(update) => {
-            setSavedBanner(false);
-            setDraft(update);
-          }}
-          sectionSx={sectionCardSx}
-        />
-
+                </Box>
         {/* 3. Model-Aware Context Limits ([context_limits]) */}
         <Box sx={sectionCardSx} data-testid="settings-section-context-limits">
-          <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-            Model-aware context limits ([context_limits])
+          <Typography sx={{ fontSize: '13px', fontWeight: 700 }} title="context_limits">
+            Context limits
           </Typography>
           <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
             Token ceilings used by the Inspector and Engineering Audit panel to flag context pressure before pricing cliffs.
@@ -1072,7 +988,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }}
           >
             <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-              Dual state machine editor (Planning + Implementation)
+              Step editor (planning and building)
             </Typography>
 
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -1453,7 +1369,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* 4. Inline Agent Spec Viewer / Editor (.prism/agents/*.md) */}
         <Box sx={sectionCardSx} data-testid="settings-section-agent-specs">
           <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-            Agent specifications (.prism/agents/*.md)
+            Agent role files
           </Typography>
           <Box sx={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 2 }}>
             <Box
@@ -1555,10 +1471,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </Box>
         </Box>
 
-        {/* 5. Preserved Slice 5 Automated Stand-Up Review Reels ([standup_review]) */}
+        {/* 5. Preserved Slice 5 Stand-up review videos */}
         <Box sx={sectionCardSx} data-testid="settings-section-standup-review">
-          <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-            Automated Stand-Up Review Reels ([standup_review])
+          <Typography sx={{ fontSize: '13px', fontWeight: 700 }} title="standup_review">
+            Stand-up review videos
           </Typography>
 
           <FormControlLabel
@@ -1724,6 +1640,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {reviewGenError}
             </Typography>
           )}
+        </Box>
+              </>
+            )}
+          </Box>
         </Box>
       </Box>
     </Box>

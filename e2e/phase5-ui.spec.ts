@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { chooseModel, openPicker, optionIds } from './model-picker';
 import { openView, openProjects } from './ribbon-nav';
+import { gotoSection } from './settings-nav';
 
 // Phase 5 UI in the browser preview: prompt files, the Window group, the step editor, model
 // pickers, the wizard's stack change and prerequisites, and layout at large window sizes.
@@ -15,8 +16,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
   test('Settings: prompt and role files with status, editor, diff and restore', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openSettings(page);
-    const section = page.getByTestId('settings-section-prompts');
-    await section.scrollIntoViewIfNeeded();
+    await gotoSection(page, 'prompts');
     // Grouped by purpose, each with a status chip.
     await expect(page.getByTestId('prompt-group-agents')).toContainText('Role instructions');
     await expect(page.getByTestId('prompt-group-slice')).toContainText('Agent prompts');
@@ -57,7 +57,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
   test('Settings: Window group and model pickers', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openSettings(page);
-    await page.getByTestId('settings-section-window').scrollIntoViewIfNeeded();
+    await gotoSection(page, 'window');
     await expect(page.getByTestId('window-default-width')).toHaveValue('1920');
     await expect(page.getByTestId('window-default-height')).toHaveValue('1080');
     await expect(page.getByTestId('window-remember-geometry')).toBeChecked();
@@ -68,19 +68,20 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     await expect(page.getByTestId('window-default-width')).toHaveValue('1600');
 
     // Model fields are pickers over the project's model list, and still take any id.
-    const model = page.getByTestId('settings-role-model-implement');
+    await gotoSection(page, 'ai');
+    const model = page.getByTestId('settings-execution-model-select');
     await expect(model).toHaveAttribute('aria-haspopup', 'listbox');
-    await openPicker(page, 'settings-role-model-implement');
+    await openPicker(page, 'settings-execution-model-select');
     expect((await optionIds(page)).length).toBeGreaterThan(2);
     await page.keyboard.press('Escape');
-    await chooseModel(page, 'settings-role-model-implement', 'a-model-nobody-listed');
+    await chooseModel(page, 'settings-execution-model-select', 'a-model-nobody-listed');
     await expect(model).toHaveAttribute('data-model', 'a-model-nobody-listed');
   });
 
   test('Settings: the step editor exposes the new keys and saving preserves them', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openSettings(page);
-    await page.getByTestId('settings-section-state-machines').scrollIntoViewIfNeeded();
+    await gotoSection(page, 'advanced');
     await page.getByTestId('sm-machine-implementation').click();
     await expect(page.getByTestId('sm-step-options-perform_qa')).toBeVisible();
 
@@ -100,7 +101,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     // Leave and come back: everything is still there.
     await page.getByTestId('activity-settings-btn').click();
     await page.getByTestId('activity-settings-btn').click();
-    await page.getByTestId('settings-section-state-machines').scrollIntoViewIfNeeded();
+    await gotoSection(page, 'advanced');
     await page.getByTestId('sm-machine-implementation').click();
     await expect(page.getByTestId('sm-step-kind-perform_qa')).toHaveValue('commands');
     await expect(page.getByTestId('sm-step-role-perform_qa')).toHaveValue('evaluator');
