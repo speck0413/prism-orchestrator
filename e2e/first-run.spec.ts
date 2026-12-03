@@ -41,11 +41,12 @@ test.describe('First run: empty folder, damaged project, wizard size', () => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await openFolder(page, '/home/demo/no-project');
     await page.getByTestId('empty-workspace-new-project-btn').click();
-    await expect(page.getByTestId('wizard-planning-model-select')).toContainText('claude-sonnet-5-5');
+    await expect(page.getByTestId('wizard-planning-model-select')).toHaveAttribute('data-model', 'claude-sonnet-5-5');
+    await expect(page.getByTestId('wizard-planning-model-select')).toContainText('Sonnet 5.5 · via Claude Code');
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-next-btn').click();
     await expect(page.getByTestId('wizard-harness-select')).toContainText('claude');
-    await expect(page.getByTestId('wizard-execution-model-select')).toContainText('claude-haiku-5-5');
+    await expect(page.getByTestId('wizard-execution-model-select')).toHaveAttribute('data-model', 'claude-haiku-5-5');
   });
 
   test('"Open another folder" leads to the folder picker', async ({ page }) => {

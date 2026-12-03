@@ -1128,6 +1128,26 @@ fn config_for_harness(
     Ok(cfg)
 }
 
+/// Where a model list is cached. The project keeps one cache for the tool it is set to use;
+/// the lists of the other installed tools (shown by the model picker) live beside it, so asking
+/// for them never replaces the project's own list.
+fn model_cache_root(workspace_root: &Path, harness_override: Option<&str>) -> PathBuf {
+    let Some(h) = harness_override.map(str::trim).filter(|s| !s.is_empty()) else {
+        return workspace_root.to_path_buf();
+    };
+    let own = load_full_prism_config(workspace_root)
+        .map(|c| c.harness.active)
+        .unwrap_or_default();
+    if own == h {
+        return workspace_root.to_path_buf();
+    }
+    let safe: String = h
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .collect();
+    workspace_root.join(".prism").join("cache").join("harness").join(safe)
+}
+
 /// The models PRISM already knows (the cache when there is one, the configured ones otherwise);
 /// never runs the harness or touches the network.
 pub fn cached_workspace_models(
@@ -1136,7 +1156,7 @@ pub fn cached_workspace_models(
 ) -> Result<ModelCatalog, String> {
     let cfg = config_for_harness(workspace_root, harness_override)?;
     Ok(resolve_model_catalog_cached_or_configured(
-        workspace_root,
+        &model_cache_root(workspace_root, harness_override),
         &cfg,
     ))
 }
@@ -1147,8 +1167,9 @@ pub fn list_workspace_models_for_harness(
     harness_override: Option<&str>,
 ) -> Result<ModelCatalog, String> {
     let cfg = config_for_harness(workspace_root, harness_override)?;
+    let cache_root = model_cache_root(workspace_root, harness_override);
     if !refresh {
-        let cached = resolve_model_catalog_cached_or_configured(workspace_root, &cfg);
+        let cached = resolve_model_catalog_cached_or_configured(&cache_root, &cfg);
         if cached.from_cache {
             return Ok(cached);
         }
@@ -1163,7 +1184,7 @@ pub fn list_workspace_models_for_harness(
         .map_err(|e| e.to_string())?;
     let http_client = CurlHttpProbeClient::default();
     Ok(resolve_model_catalog(
-        workspace_root,
+        &cache_root,
         &cfg,
         &adapter,
         &http_client,

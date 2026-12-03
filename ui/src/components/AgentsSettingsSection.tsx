@@ -1,5 +1,6 @@
 import React from 'react';
-import { Box, Button, TextField, Typography } from '@mui/material';
+import { Box, Button, Typography } from '@mui/material';
+import { ModelPicker } from './models/ModelPicker';
 import type { FacetTokens } from '../theme/facetTheme';
 import type {
   AgentPair,
@@ -12,8 +13,7 @@ import type {
 
 interface AgentsSettingsSectionProps {
   tokens: FacetTokens;
-  /** Models the pickers offer (the effective model list); any other text is still accepted. */
-  availableModels?: string[];
+  workspaceRoot?: string;
   draft: PrismConfig;
   setDraft: React.Dispatch<React.SetStateAction<PrismConfig>>;
   sectionSx: object;
@@ -69,17 +69,12 @@ function modeOf(target: FallbackTarget | null | undefined): FallbackMode {
  */
 export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
   tokens,
-  availableModels = [],
+  workspaceRoot,
   draft,
   setDraft,
   sectionSx,
 }) => {
   const roles = listRoles(draft);
-  // Aliases are valid model names for a role too.
-  const modelOptions = [
-    ...new Set([...Object.keys(draft.models?.aliases ?? {}), ...availableModels]),
-  ];
-  const MODEL_LIST_ID = 'settings-agent-models';
   const fallbacks: FallbackRule[] = draft.fallbacks ?? [];
   const active = draft.harness.active;
 
@@ -106,7 +101,6 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
     padding: '0 6px',
     width: '100%',
   };
-  const inputSx = { '& .MuiInputBase-root': { fontSize: '12px', height: 28 } };
 
   const harnessSelect = (
     testId: string,
@@ -138,13 +132,16 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
   ) => (
     <Box sx={{ display: 'grid', gridTemplateColumns: '130px 1fr', gap: 1 }}>
       {harnessSelect(`${testId}-harness`, pair.harness, (harness) => onChange({ ...pair, harness }))}
-      <TextField
-        size="small"
-        placeholder="model"
+      <ModelPicker
+        testId={`${testId}-model`}
+        label="Model"
         value={pair.model}
-        onChange={(e) => onChange({ ...pair, model: e.target.value })}
-        inputProps={{ 'data-testid': `${testId}-model`, list: MODEL_LIST_ID }}
-        sx={inputSx}
+        harness={pair.harness}
+        defaultHarness={pair.harness || active}
+        workspaceRoot={workspaceRoot}
+        compact
+        minWidth={120}
+        onChange={(choice) => onChange({ harness: choice.harness || pair.harness, model: choice.model })}
       />
     </Box>
   );
@@ -153,11 +150,6 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
 
   return (
     <Box sx={sectionSx} data-testid="settings-section-agents">
-      <datalist id={MODEL_LIST_ID} data-testid="settings-agent-model-options">
-        {modelOptions.map((model) => (
-          <option key={model} value={model} />
-        ))}
-      </datalist>
       <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>Agents and fallbacks</Typography>
       <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
         Which tool and model does each kind of work, and what takes over when its usage runs out
@@ -191,17 +183,32 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
                 (harness) => setRole(role, { harness: harness || null }),
                 `default (${active})`,
               )}
-              <TextField
-                size="small"
-                placeholder={role === 'planner'
-                  ? 'planning model'
-                  : role === 'high_stakes_review'
-                    ? "the QA agent's model"
-                    : "the step's or slice's model"}
+              <ModelPicker
+                testId={`settings-role-model-${role}`}
+                label={`Model for ${ROLE_LABELS[role] ?? role}`}
                 value={cfg.model ?? ''}
-                onChange={(e) => setRole(role, { model: e.target.value || null })}
-                inputProps={{ 'data-testid': `settings-role-model-${role}`, list: MODEL_LIST_ID }}
-                sx={inputSx}
+                harness={cfg.harness ?? active}
+                defaultHarness={active}
+                workspaceRoot={workspaceRoot}
+                compact
+                inherit={{
+                  what: 'the project default',
+                  model:
+                    role === 'planner'
+                      ? draft.planning.default_model
+                      : draft.planning.default_execution_model,
+                  harness: active,
+                }}
+                onChange={(choice) => {
+                  const current = cfg.harness || active;
+                  const harness =
+                    choice.model && choice.harness && choice.harness !== current
+                      ? choice.harness === active
+                        ? null
+                        : choice.harness
+                      : (cfg.harness ?? null);
+                  setRole(role, { model: choice.model || null, harness });
+                }}
               />
               <select
                 className="prism-select"

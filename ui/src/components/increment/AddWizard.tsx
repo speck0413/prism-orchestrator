@@ -387,7 +387,7 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
               error={descError}
               notes={waiting}
               included={included}
-              models={props.models}
+              root={root}
               planningModel={planningModel}
               executionModel={executionModel}
               defaultPlanning={props.defaultPlanning}

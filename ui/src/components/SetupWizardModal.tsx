@@ -49,7 +49,6 @@ import type {
 } from '../types/prism';
 import {
   applyPlanDecisions,
-  configuredFallbackModels,
   defaultProjectsFolder,
   getWindowPrefs,
   inspectFolder,
@@ -61,6 +60,7 @@ import {
 } from '../api/prismClient';
 import { canPickFolder, pickFolder } from '../api/folderPicker';
 import { BusyButton } from './BusyButton';
+import { ModelPicker } from './models/ModelPicker';
 import { GithubStartPanel } from './GithubStartPanel';
 import { WorkflowDiagram } from './WorkflowSettingsSection';
 import {
@@ -167,7 +167,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   importMode = false,
   tokens,
   initialConfig,
-  effectiveModels = [],
   currentWorkspaceRoot,
   initialWorkspaceRoot,
   requireGeneratedPlan = false,
@@ -536,28 +535,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       );
     }
   }, [open, importMode, initialConfig, initialWorkspaceRoot, initialSource]);
-
-  const availableModels = useMemo(() => {
-    if (effectiveModels.length > 0) {
-      return [...effectiveModels];
-    }
-    const fromCfg = initialConfig ? configuredFallbackModels(initialConfig) : [];
-    const base =
-      fromCfg.length > 0
-        ? fromCfg
-        : [STARTER_PLANNING_MODEL, STARTER_EXECUTION_MODEL];
-    return [...new Set(base)].sort();
-  }, [effectiveModels, initialConfig]);
-
-  // The core's model list already includes the project's own default models (policy applied).
-  const modelChoices = availableModels;
-
-  // Never swap the intended model for another one: a value that was not discovered stays
-  // selected and is offered as an extra option (the harness is handed the name as is).
-  const optionsWith = (value: string) =>
-    value && !modelChoices.includes(value) ? [value, ...modelChoices] : modelChoices;
-  const modelLabel = (m: string) =>
-    modelChoices.includes(m) ? m : `${m} (not detected \u2014 will be passed as is)`;
 
   const workflowItems = useMemo(
     () =>
@@ -979,20 +956,21 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     testId: string,
     value: string,
     onChange: (value: string) => void,
+    label: string,
   ) => (
-    <Select
-      size="small"
+    <ModelPicker
+      testId={testId}
+      label={label}
       value={value}
-      onChange={(e) => onChange(String(e.target.value))}
-      data-testid={testId}
-      sx={{ minWidth: 220, height: 30, fontSize: '13px' }}
-    >
-      {optionsWith(value).map((m) => (
-        <MenuItem key={m} value={m} sx={{ fontSize: '13px' }}>
-          {modelLabel(m)}
-        </MenuItem>
-      ))}
-    </Select>
+      harness={harness}
+      workspaceRoot={currentWorkspaceRoot}
+      defaultHarness={harness}
+      minWidth={260}
+      onChange={(choice) => {
+        onChange(choice.model);
+        if (choice.harness && choice.harness !== harness) setHarness(choice.harness);
+      }}
+    />
   );
 
   return (
@@ -1369,19 +1347,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                 <Typography sx={{ fontSize: '13px' }}>Planned by</Typography>
-                <Select
-                  size="small"
-                  value={planningModel}
-                  onChange={(e) => setPlanningModel(String(e.target.value))}
-                  data-testid="wizard-planning-model-select"
-                  sx={{ minWidth: 200, height: 28, fontSize: '13px' }}
-                >
-                  {optionsWith(planningModel).map((m) => (
-                    <MenuItem key={m} value={m} sx={{ fontSize: '13px' }}>
-                      {modelLabel(m)}
-                    </MenuItem>
-                  ))}
-                </Select>
+                {modelSelect('wizard-planning-model-select', planningModel, setPlanningModel, 'Planned by')}
                 <Typography sx={helpSx}>
                   The stronger AI model. You can change it on the next step.
                 </Typography>
@@ -1476,7 +1442,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   Used less often, so it can be a more capable (and more expensive) model.
                 </Typography>
               </Box>
-              {modelSelect('wizard-strong-model-select', planningModel, setPlanningModel)}
+              {modelSelect('wizard-strong-model-select', planningModel, setPlanningModel, 'Stronger model')}
 
               <Box>
                 <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
@@ -1486,7 +1452,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   Does most of the work, one small step at a time. A fast, inexpensive model fits.
                 </Typography>
               </Box>
-              {modelSelect('wizard-execution-model-select', executionModel, setExecutionModel)}
+              {modelSelect('wizard-execution-model-select', executionModel, setExecutionModel, 'Faster model')}
 
               <Box>
                 <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>

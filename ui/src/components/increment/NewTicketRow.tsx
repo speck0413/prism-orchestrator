@@ -4,6 +4,8 @@ import React from 'react';
 import { Box, Chip, Typography } from '@mui/material';
 import CheckIcon from '@mui/icons-material/Check';
 import type { Ticket } from '../../types/prism';
+import { modelDisplayName } from '../../utils/words';
+import { useModelCatalog } from '../models/useModelCatalog';
 
 interface NewTicketRowProps {
   ticket: Ticket;
@@ -17,6 +19,7 @@ interface NewTicketRowProps {
 }
 
 export const NewTicketRow: React.FC<NewTicketRowProps> = ({ ticket, existing, versionOf, newIds, waitsFor, onOpenTicket }) => {
+  const { entries } = useModelCatalog();
   const builtOn = ticket.depends_on.filter((d) => existing.has(d));
   const after = ticket.depends_on.filter((d) => newIds.has(d));
   const doneWhen = ticket.acceptance_criteria?.filter((c) => c.trim()) ?? [];
@@ -71,7 +74,7 @@ export const NewTicketRow: React.FC<NewTicketRowProps> = ({ ticket, existing, ve
           </Typography>
         ))}
       </Box>
-      <Chip size="small" variant="outlined" label={ticket.model_assignment.model} sx={{ flex: 'none' }} />
+      <Chip size="small" variant="outlined" label={modelDisplayName(ticket.model_assignment.model, entries)} sx={{ flex: 'none' }} />
     </Box>
   );
 };

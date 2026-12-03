@@ -2,10 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Box,
   Button,
-  FormControl,
   IconButton,
-  MenuItem,
-  Select,
   TextField,
   Typography,
 } from '@mui/material';
@@ -28,6 +25,8 @@ import type { NeedsRequest } from './panels/needsYouModel';
 import { detailsRequest } from './detailsModel';
 import type { CardView } from './board/cardState';
 import { formatResumeTime } from '../utils/format';
+import { ModelPicker } from './models/ModelPicker';
+import { useModelCatalog } from './models/useModelCatalog';
 import { harnessWords, modelDisplayName, modelVia } from '../utils/words';
 import type {
   BoardEntry,
@@ -112,8 +111,6 @@ const NOW_TONE: Record<CardView['state'], 'running' | 'needsYou' | 'error' | 'us
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   tokens,
   ticket,
-  availableModels,
-  modelAliases = {},
   modelsVerified = false,
   contextLimits,
   feedbackQueue,
@@ -162,6 +159,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [dispatching, setDispatching] = useState(false);
   const [planningError, setPlanningError] = useState<string | null>(null);
+  const catalog = useModelCatalog(workspaceRoot || undefined);
   const [overrideError, setOverrideError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -169,14 +167,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const queuedTicketFeedback = ticketFeedback.filter((item) => item.status === 'queued');
   const ceiling =
     contextLimits[ticket.model_assignment.model] ?? contextLimits.default ?? 100000;
-
-  const aliasesForModel = (model: string): string[] =>
-    Object.entries(modelAliases)
-      .filter(([, target]) => target === model)
-      .map(([alias]) => alias)
-      .sort();
-
-  const currentModelInPool = availableModels.includes(ticket.model_assignment.model);
 
   const handleModelChange = async (nextModel: string) => {
     setOverrideError(null);
@@ -387,7 +377,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 Waiting for usage — resumes at {formatResumeTime(usageWait.resume_at_epoch_secs)}
               </Typography>
               <Typography variant="caption" sx={{ display: 'block' }}>
-                {modelDisplayName(usageWait.model)} through {harnessWords(usageWait.harness)} is out of
+                {modelDisplayName(usageWait.model, catalog.entries)} through {harnessWords(usageWait.harness)} is out of
                 usage and nothing else is set to take over. This ticket is not blocked: it continues by
                 itself when usage is back.
               </Typography>
@@ -400,11 +390,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <DetailsSection tokens={tokens} title="Who builds it" testId="inspector-model-section">
           <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, flexWrap: 'wrap' }}>
             <Typography variant="subtitle1" data-testid="inspector-assignee">
-              {isHuman ? 'You' : modelDisplayName(ticket.model_assignment.model)}
+              {isHuman ? 'You' : modelDisplayName(ticket.model_assignment.model, catalog.entries)}
             </Typography>
             {!isHuman && (
               <Typography variant="caption" sx={muted}>
-                {modelVia(ticket.model_assignment.model).split(' · ')[1] ?? ''}
+                {modelVia(ticket.model_assignment.model, catalog.entries).split(' · ')[1] ?? ''}
               </Typography>
             )}
           </Box>
@@ -428,8 +418,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               }}
             >
               <Typography
-                component="label"
-                htmlFor="inspector-model-select"
+                component="span"
                 variant="caption"
                 sx={muted}
               >
@@ -456,29 +445,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 )}
               </Box>
             </Box>
-            <FormControl fullWidth size="small">
-              <Select
-                id="inspector-model-select"
-                data-testid="inspector-model-override"
-                value={ticket.model_assignment.model}
-                onChange={(e) => void handleModelChange(String(e.target.value))}
-                sx={{ fontSize: '13px' }}
-              >
-                {!currentModelInPool && (
-                  <MenuItem value={ticket.model_assignment.model} disabled sx={{ fontSize: '13px' }}>
-                    {ticket.model_assignment.model} (not allowed by the settings)
-                  </MenuItem>
-                )}
-                {availableModels.map((model) => {
-                  const tiers = aliasesForModel(model);
-                  return (
-                    <MenuItem key={model} value={model} sx={{ fontSize: '13px' }}>
-                      {tiers.length > 0 ? `${model} (${tiers.join(', ')})` : model}
-                    </MenuItem>
-                  );
-                })}
-              </Select>
-            </FormControl>
+            <ModelPicker
+              testId="inspector-model-override"
+              label={`Who builds ${ticket.id}`}
+              value={ticket.model_assignment.model}
+              workspaceRoot={workspaceRoot || undefined}
+              onChange={(choice) => void handleModelChange(choice.model)}
+            />
             {overrideError && (
               <Typography
                 data-testid="inspector-model-error"
@@ -594,7 +567,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               }}
             >
               <Typography variant="caption" sx={{ fontWeight: 600, color: tokens.accent, display: 'block' }}>
-                The planner replied ({modelDisplayName(lastPlanningResponse.model)})
+                The planner replied ({modelDisplayName(lastPlanningResponse.model, catalog.entries)})
               </Typography>
               <MarkdownView source={lastPlanningResponse.summary} variant="message" compact />
             </Box>

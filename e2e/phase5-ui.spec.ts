@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { chooseModel, openPicker, optionIds } from './model-picker';
 import { openView, openProjects } from './ribbon-nav';
 
 // Phase 5 UI in the browser preview: prompt files, the Window group, the step editor, model
@@ -66,13 +67,14 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     await page.getByTestId('window-default-width').fill('1600');
     await expect(page.getByTestId('window-default-width')).toHaveValue('1600');
 
-    // Model fields are pickers over the effective model list, and still take any text.
-    const options = page.getByTestId('settings-agent-model-options').locator('option');
-    expect(await options.count()).toBeGreaterThan(2);
+    // Model fields are pickers over the project's model list, and still take any id.
     const model = page.getByTestId('settings-role-model-implement');
-    await expect(model).toHaveAttribute('list', 'settings-agent-models');
-    await model.fill('a-model-nobody-listed');
-    await expect(model).toHaveValue('a-model-nobody-listed');
+    await expect(model).toHaveAttribute('aria-haspopup', 'listbox');
+    await openPicker(page, 'settings-role-model-implement');
+    expect((await optionIds(page)).length).toBeGreaterThan(2);
+    await page.keyboard.press('Escape');
+    await chooseModel(page, 'settings-role-model-implement', 'a-model-nobody-listed');
+    await expect(model).toHaveAttribute('data-model', 'a-model-nobody-listed');
   });
 
   test('Settings: the step editor exposes the new keys and saving preserves them', async ({ page }) => {

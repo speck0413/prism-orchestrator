@@ -1,5 +1,6 @@
 import { FIXTURE_PLACE } from '../markdown/fixtures';
 import { invoke } from '@tauri-apps/api/core';
+import { modelDisplayName } from '../utils/words';
 import { listen } from '@tauri-apps/api/event';
 import {
   STARTER_EXECUTION_MODEL,
@@ -29,6 +30,7 @@ import type {
   LaunchResult,
   ModelCatalog,
   ModelEntry,
+  ModelSource,
   HarnessInfo,
   RecentProjects,
   ModelCheckReport,
@@ -283,6 +285,7 @@ function computeActiveAliases(
   return active;
 }
 
+const PREVIEW_OTHER_MODEL = 'qwen3-coder';
 const CLAUDE_PREVIEW_MODEL_IDS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
 
 /** The models a project actually chose: defaults, roles, endpoints and aliases. */
@@ -3200,14 +3203,37 @@ export async function listModelEntries(
     });
   }
   const catalog = await listAvailableModels(refresh, workspaceRoot, harnessOverride, cacheOnly);
-  return catalog.effective_models.map((id) => ({
-    id,
-    display_name: id,
-    family: 'other' as const,
-    harness: catalog.harness,
-    source: 'configured' as const,
-    found: false,
-  }));
+  if (catalog.harness !== 'claude') {
+    // The browser preview pretends one other tool is installed, with one local model.
+    return [
+      {
+        id: PREVIEW_OTHER_MODEL,
+        display_name: 'Qwen3 Coder',
+        family: 'other' as const,
+        harness: catalog.harness,
+        source: 'detected' as const,
+        found: true,
+      },
+    ];
+  }
+  const discovered = new Set(catalog.discovered_models);
+    const ids = [...new Set([...catalog.effective_models, ...typed])];
+  const familyOf = (id: string) => /(haiku|sonnet|opus|fable)/.exec(id)?.[1] ?? 'other';
+  const full = ids.filter((id) => id.startsWith('claude-'));
+  const entries = ids
+    .filter((id) => id.startsWith('claude-') || !full.some((f) => familyOf(f) === id))
+    .map((id) => ({
+      id,
+      display_name: modelDisplayName(id),
+      family: familyOf(id) as ModelEntry['family'],
+      harness: catalog.harness,
+      source: (typed.includes(id) ? 'typed' : discovered.has(id) ? 'detected' : 'configured') as ModelSource,
+      found: discovered.has(id) || CLAUDE_PREVIEW_MODEL_IDS.includes(id),
+    }));
+  const rank = ['haiku', 'sonnet', 'opus', 'fable', 'other'];
+  return entries.sort(
+    (x, y) => rank.indexOf(x.family) - rank.indexOf(y.family) || y.id.localeCompare(x.id),
+  );
 }
 
 /** Which agent CLIs are installed (cached briefly on the app side). */
@@ -3215,15 +3241,19 @@ export async function detectHarnesses(): Promise<HarnessInfo[]> {
   if (isTauriRuntime()) {
     return invoke<HarnessInfo[]>('detect_harnesses');
   }
+  const tool = (name: string, display_name: string, found: boolean, version: string | null, experimental: boolean) => ({
+    name,
+    display_name,
+    found,
+    version,
+    path: found ? `/usr/local/bin/${name}` : null,
+    experimental,
+  });
   return [
-    {
-      name: STARTER_HARNESS,
-      display_name: 'Claude Code',
-      found: true,
-      version: null,
-      path: null,
-      experimental: false,
-    },
+    tool(STARTER_HARNESS, 'Claude Code', true, '2.1.4', false),
+    tool('opencode', 'OpenCode', true, '0.3.1', true),
+    tool('codex', 'Codex', false, null, true),
+    tool('pi', 'Pi', false, null, true),
   ];
 }
 

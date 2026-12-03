@@ -6,8 +6,6 @@ import {
   Button,
   Chip,
   Collapse,
-  MenuItem,
-  Select,
   TextField,
   Typography,
 } from '@mui/material';
@@ -16,6 +14,7 @@ import AddIcon from '@mui/icons-material/Add';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
+import { ModelPicker } from '../models/ModelPicker';
 import { STATUS_VAR } from '../../theme/tokens';
 import type { QueuedFeedbackItem } from '../../types/prism';
 import type { AddProjectState } from './logic';
@@ -31,7 +30,7 @@ interface StepDescribeProps {
   error: string | null;
   notes: QueuedFeedbackItem[];
   included: Set<string>;
-  models: string[];
+  root: string;
   planningModel: string;
   executionModel: string;
   defaultPlanning: string;
@@ -54,32 +53,21 @@ const ModelSelect: React.FC<{
   label: string;
   value: string;
   fallback: string;
-  models: string[];
+  root: string;
   onChange: (v: string) => void;
-}> = ({ testId, label, value, fallback, models, onChange }) => (
+}> = ({ testId, label, value, fallback, root, onChange }) => (
   <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, minWidth: 0 }}>
     <Typography component="label" id={`${testId}-label`} sx={{ fontSize: '13px', fontWeight: 600 }}>
       {label}
     </Typography>
-    <Select
-      size="small"
+    <ModelPicker
+      testId={testId}
+      label={label}
       value={value}
-      displayEmpty
-      onChange={(e) => onChange(String(e.target.value))}
-      data-testid={testId}
-      inputProps={{ 'aria-labelledby': `${testId}-label` }}
-      renderValue={(v) => (v ? String(v) : `Same as the project (${fallback})`)}
-      sx={{ fontSize: '13px' }}
-    >
-      <MenuItem value="" sx={{ fontSize: '13px' }}>
-        Same as the project ({fallback})
-      </MenuItem>
-      {(value && !models.includes(value) ? [value, ...models] : models).map((m) => (
-        <MenuItem key={m} value={m} sx={{ fontSize: '13px' }}>
-          {m}
-        </MenuItem>
-      ))}
-    </Select>
+      workspaceRoot={root}
+      inherit={{ what: 'the project', model: fallback }}
+      onChange={(choice) => onChange(choice.model)}
+    />
   </Box>
 );
 
@@ -191,8 +179,8 @@ export const StepDescribe: React.FC<StepDescribeProps> = (p) => {
               Same as the rest of this project unless you change it here.
             </Typography>
             <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
-              <ModelSelect testId="add-planning-model" label="Plans and reviews" value={p.planningModel} fallback={p.defaultPlanning} models={p.models} onChange={p.onPlanningModel} />
-              <ModelSelect testId="add-execution-model" label="Writes the code" value={p.executionModel} fallback={p.defaultExecution} models={p.models} onChange={p.onExecutionModel} />
+              <ModelSelect testId="add-planning-model" label="Plans and reviews" value={p.planningModel} fallback={p.defaultPlanning} root={p.root} onChange={p.onPlanningModel} />
+              <ModelSelect testId="add-execution-model" label="Writes the code" value={p.executionModel} fallback={p.defaultExecution} root={p.root} onChange={p.onExecutionModel} />
             </Box>
           </Box>
         </Collapse>

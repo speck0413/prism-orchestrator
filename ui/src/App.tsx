@@ -111,6 +111,7 @@ import { GanttView } from './components/GanttView';
 import { MatrixView } from './components/MatrixView';
 import { SpecificationView, starterSpec } from './components/SpecificationView';
 import { InspectorPanel } from './components/InspectorPanel';
+import { invalidateModelCatalog } from './components/models/useModelCatalog';
 import { HomeHubView } from './components/HomeHubView';
 import { SetupWizardModal } from './components/SetupWizardModal';
 import {
@@ -1136,6 +1137,7 @@ export const App: React.FC = () => {
   const handleSaveFullConfig = useCallback(
     async (nextConfig: PrismConfig) => {
       const updated = await saveFullConfig(nextConfig, snapshot?.workspace_root);
+      invalidateModelCatalog();
       setSnapshot(updated);
       const [reloadedFull, allWs, openWs, catalog] = await Promise.all([
         loadFullConfig(updated.workspace_root),
@@ -1160,6 +1162,7 @@ export const App: React.FC = () => {
           harnessOverride,
         );
         setModelCatalog(catalog);
+        invalidateModelCatalog();
         setSnapshot((prev) =>
           prev
             ? {

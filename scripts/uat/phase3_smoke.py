@@ -411,7 +411,7 @@ def main() -> int:
         wait_until(lambda: exists("card-menu-model"), "the card menu offers 'Change who builds it'")
         app.click_testid("card-menu-model")
         wait_until(lambda: exists("kanban-assignee-T06"), "the who-builds picker opened")
-        select("kanban-assignee-T06", "__me__")
+        app.click_testid("kanban-assign-me-T06")
 
         def t06_is_human() -> bool:
             dag = json.loads((ws / ".prism/tickets-dag.json").read_text())

@@ -109,10 +109,11 @@ export function harnessWords(harness: string): string {
   return HARNESS_WORDS[harness] ?? harness;
 }
 
-/** "claude-haiku-5-5" -> "Haiku 5.5", "claude-sonnet" -> "Sonnet"; null when the id is not a Claude name. */
+/** "claude-haiku-5-5" -> "Haiku 5.5", "claude-sonnet" or "sonnet" -> "Sonnet"; null when the id is not a Claude name. */
 function parseClaudeName(id: string): string | null {
-  const m = /(?:^|\/)claude-(haiku|sonnet|opus|fable)(?:-(\d+)(?:-(\d+))?)?(?:-\d{8})?$/.exec(id);
+  const m = /(?:^|\/)(?:claude-)?(haiku|sonnet|opus|fable)(?:-(\d+)(?:-(\d+))?)?(?:-\d{8})?$/.exec(id);
   if (!m) return null;
+  if (!id.includes('claude-') && m[2]) return null;
   const family = m[1].charAt(0).toUpperCase() + m[1].slice(1);
   if (!m[2]) return family;
   return m[3] ? `${family} ${m[2]}.${m[3]}` : `${family} ${m[2]}`;
@@ -125,11 +126,23 @@ export interface ModelNameSource {
 }
 
 /** The name a person reads for a model id: the structured list's display name when it has one,
- *  else a name worked out from a Claude id, else the id itself. */
+ *  else a name worked out from a Claude id, else the id itself. A family alias ("claude-sonnet")
+ *  shows the version of the newest model of that family in the list, so a chip never reads
+ *  "Sonnet" in one place and "Sonnet 5.5" in another. */
 export function modelDisplayName(id: string, entries: ModelNameSource[] = []): string {
   const entry = entries.find((e) => e.id === id);
-  if (entry && entry.display_name && entry.display_name !== entry.id) return entry.display_name;
-  return parseClaudeName(id) ?? id;
+  const named = entry && entry.display_name && entry.display_name !== entry.id ? entry.display_name : null;
+  const parsed = parseClaudeName(id);
+  const name = named ?? parsed ?? id;
+  if (parsed && !/\d/.test(name)) {
+    const family = parsed.toLowerCase();
+    const newest = entries.find((e) => {
+      const n = parseClaudeName(e.id);
+      return n !== null && n.toLowerCase().startsWith(`${family} `) && /\d/.test(n);
+    });
+    if (newest) return parseClaudeName(newest.id) as string;
+  }
+  return name;
 }
 
 /** The tooltip line under a model name: "claude-haiku-5-5 · via Claude Code". */

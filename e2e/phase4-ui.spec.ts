@@ -1,3 +1,4 @@
+import { chooseModel } from './model-picker';
 import { expect, test } from '@playwright/test';
 
 // Phase 4 UI in the browser preview. `?preview=phase4` puts the sample workspace into the states
@@ -29,12 +30,10 @@ test.describe('PRISM Phase 4 — agents, fallbacks, usage waits and human gates'
 
     // A role gets a tool, a model and its own fallback pair.
     await page.getByTestId('settings-role-harness-implement').selectOption('claude');
-    await page.getByTestId('settings-role-model-implement').fill('claude-haiku-5-5');
+    await chooseModel(page, 'settings-role-model-implement', 'claude-haiku-5-5');
     await page.getByTestId('settings-role-fallback-implement').selectOption('pair');
     await page.getByTestId('settings-role-fallback-pair-implement-harness').selectOption('opencode');
-    await page
-      .getByTestId('settings-role-fallback-pair-implement-model')
-      .fill('claude-agent/claude-haiku-5-5');
+    await chooseModel(page, 'settings-role-fallback-pair-implement-model', 'claude-agent/claude-haiku-5-5');
     // "Wait" at the role level.
     await page.getByTestId('settings-role-fallback-qa').selectOption('wait');
     await expect(page.getByTestId('settings-role-fallback-pair-qa-harness')).toHaveCount(0);
@@ -43,15 +42,15 @@ test.describe('PRISM Phase 4 — agents, fallbacks, usage waits and human gates'
     await page.getByTestId('settings-fallback-add').click();
     await expect(page.getByTestId('settings-fallback-row-0')).toBeVisible();
     await page.getByTestId('settings-fallback-from-0-harness').selectOption('claude');
-    await page.getByTestId('settings-fallback-from-0-model').fill('claude-sonnet-5');
-    await page.getByTestId('settings-fallback-to-0-model').fill('local-qwen');
+    await chooseModel(page, 'settings-fallback-from-0-model', 'claude-sonnet-5');
+    await chooseModel(page, 'settings-fallback-to-0-model', 'local-qwen');
     await page.getByTestId('settings-fallback-add').click();
-    await page.getByTestId('settings-fallback-from-1-model').fill('claude-opus');
+    await chooseModel(page, 'settings-fallback-from-1-model', 'claude-opus');
     await page.getByTestId('settings-fallback-mode-1').selectOption('wait');
     await expect(page.getByTestId('settings-fallback-to-1-model')).toHaveCount(0);
     await page.getByTestId('settings-fallback-remove-0').click();
     await expect(page.getByTestId('settings-fallback-row-1')).toHaveCount(0);
-    await expect(page.getByTestId('settings-fallback-from-0-model')).toHaveValue('claude-opus');
+    await expect(page.getByTestId('settings-fallback-from-0-model')).toHaveAttribute('data-model', 'claude-opus');
   });
 
   test('Usage wait is shown apart from blocked and from "waiting on you"', async ({ page }) => {

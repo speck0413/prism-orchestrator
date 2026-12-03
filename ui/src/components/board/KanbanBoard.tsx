@@ -13,13 +13,12 @@ import {
 } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
-import { listModelEntries, listWorkflows } from '../../api/prismClient';
+import { listWorkflows } from '../../api/prismClient';
 import { STATUS_VAR } from '../../theme/tokens';
 import type {
   ActiveStep,
   BoardEntry,
   ControlResult,
-  ModelEntry,
   PlanningChatResponse,
   QueuedFeedbackItem,
   ReleaseMilestone,
@@ -28,6 +27,8 @@ import type {
   Ticket,
 } from '../../types/prism';
 import { modelDisplayName, modelVia } from '../../utils/words';
+import { ModelPicker } from '../models/ModelPicker';
+import { useModelCatalog } from '../models/useModelCatalog';
 import { CardMenu, type CardMenuTarget } from './CardMenu';
 import { cardView, columnOf, type ColumnId } from './cardState';
 import { TicketCard } from './TicketCard';
@@ -87,7 +88,6 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   onSelectTicket,
   onQueueFeedback,
   onSendAllFeedback,
-  availableModels = [],
   boardEntries = [],
   runState = null,
   working = [],
@@ -107,20 +107,11 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   const [feedbackDialogTicket, setFeedbackDialogTicket] = useState<Ticket | null>(null);
   const [feedbackDraft, setFeedbackDraft] = useState('');
   const [assignTicket, setAssignTicketDialog] = useState<Ticket | null>(null);
-  const [modelEntries, setModelEntries] = useState<ModelEntry[]>([]);
   const [stepOrder, setStepOrder] = useState<string[]>(DEFAULT_STEPS);
   const now = nowSecs ?? Math.floor(Date.now() / 1000);
 
-  // Friendly model names come from the structured list (cache only: no tool is started).
-  useEffect(() => {
-    let live = true;
-    void listModelEntries(false, workspaceRoot, undefined, true)
-      .then((entries) => live && setModelEntries(entries))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [workspaceRoot]);
+  // Friendly model names come from the shared model list (the same one every picker offers).
+  const { entries: modelEntries } = useModelCatalog(workspaceRoot);
 
   // The dots follow the project's workflow, one dot per step a ticket goes through.
   useEffect(() => {
@@ -489,8 +480,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
           {assignTicket && (
             <AssignPicker
               ticket={assignTicket}
-              availableModels={availableModels}
-              entries={modelEntries}
+              workspaceRoot={workspaceRoot}
               notice={assignNotice[assignTicket.id]}
               onChange={(value) => void handleAssign(assignTicket, value)}
             />
@@ -506,35 +496,36 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
 const AssignPicker: React.FC<{
   ticket: Ticket;
-  availableModels: string[];
-  entries: ModelEntry[];
+  workspaceRoot?: string;
   notice?: { text: string; error: boolean };
   onChange: (value: string) => void;
-}> = ({ ticket, availableModels, entries, notice, onChange }) => {
+}> = ({ ticket, workspaceRoot, notice, onChange }) => {
   const isHuman = ticket.assignee === 'human';
-  const current = isHuman ? ASSIGN_ME : ticket.model_assignment.model;
-  const options = availableModels.includes(ticket.model_assignment.model)
-    ? availableModels
-    : [ticket.model_assignment.model, ...availableModels];
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
       <Typography sx={{ fontSize: '12px', color: 'text.secondary' }}>{ticket.title}</Typography>
-      <select
-        className="prism-select"
-        data-testid={`kanban-assignee-${ticket.id}`}
-        aria-label={`Who builds ${ticket.id}`}
-        value={current}
-        disabled={ticket.status === 'verified'}
-        onChange={(e) => onChange(e.target.value)}
-        style={{ height: 32, fontSize: 13 }}
-      >
-        <option value={ASSIGN_ME}>Me</option>
-        {options.map((model) => (
-          <option key={model} value={model} title={modelVia(model, entries)}>
-            {modelDisplayName(model, entries)}
-          </option>
-        ))}
-      </select>
+      <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+        <Button
+          size="small"
+          variant={isHuman ? 'contained' : 'outlined'}
+          aria-pressed={isHuman}
+          data-testid={`kanban-assign-me-${ticket.id}`}
+          disabled={ticket.status === 'verified'}
+          onClick={() => onChange(ASSIGN_ME)}
+        >
+          Me
+        </Button>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <ModelPicker
+            testId={`kanban-assignee-${ticket.id}`}
+            label={`Who builds ${ticket.id}`}
+            value={ticket.model_assignment.model}
+            workspaceRoot={workspaceRoot}
+            disabled={ticket.status === 'verified'}
+            onChange={(choice) => onChange(choice.model)}
+          />
+        </Box>
+      </Box>
       {notice?.text && (
         <Typography
           data-testid={`kanban-assign-notice-${ticket.id}`}

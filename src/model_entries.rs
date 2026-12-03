@@ -126,7 +126,6 @@ pub fn build_model_entries(
     for id in catalog
         .effective_models
         .iter()
-        .chain(catalog.discovered_models.iter())
         .chain(typed.iter())
     {
         let id = id.trim();
@@ -262,6 +261,18 @@ mod tests {
         );
         assert!(out.iter().all(|e| e.harness == "claude" && e.found));
         assert_eq!(out[1].display_name, "Sonnet 5.5");
+    }
+
+    #[test]
+    fn models_the_policy_removed_are_not_offered() {
+        let cat = catalog(
+            &["claude-sonnet-5-5", "claude-haiku-5-5"],
+            &["claude-sonnet-5-5"],
+            &[],
+        );
+        let out = build_model_entries("claude", &cat, &[]);
+        let ids: Vec<&str> = out.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["claude-sonnet-5-5"]);
     }
 
     #[test]

@@ -1130,11 +1130,22 @@ def run_uat_u09() -> dict[str, Any]:
     the request through the real backend, the card and the panel disappear, the header leaves
     Waiting for you, the status-bar count goes, and the command is on the project's allowed list."""
     ws_proj = make_temp_dir("uat-u09-folio")
+    models_dir = make_temp_dir("uat-u09-models")
     try:
+        # The tool reports two models, so the project's pool is the same on every machine.
+        lister = models_dir / "list-models.sh"
+        lister.write_text("#!/bin/sh\necho inkling-2-mini\necho uat-second-model\n", encoding="utf-8")
+        lister.chmod(0o755)
+        config_u09 = _base_config().replace(
+            "[models]\nallowed = []\ndenied = []\n",
+            f'[models]\nallowed = []\ndenied = []\nlist_models_command = ["{lister}"]\n',
+            1,
+        )
+        assert str(lister) in config_u09
         git_init_workspace(
             ws_proj,
             {
-                "prism.config.toml": _base_config(),
+                "prism.config.toml": config_u09,
                 ".prism/tickets-dag.json": json.dumps(_folder_project_dag(), indent=2),
                 "docs/PRD.md": SPEC_TEXT,
             },
@@ -1275,6 +1286,58 @@ def run_uat_u09() -> dict[str, Any]:
             )
             assert toggle == "false", toggle
             shot_details = app.screenshot_png(write_evidence("UAT-U09", "details.png", b""))
+
+            # Who builds it: the one model picker. Change F03's model through it and the choice is on disk
+            # as a user override, and the picker, the chip and the Details heading all say the same name.
+            picker_id = "inspector-model-override"
+            before_model = app.execute_sync(
+                "return document.querySelector('[data-testid=\"inspector-model-override\"]').getAttribute('data-model');"
+            )
+            assert before_model == "inkling-2-mini", before_model
+            chosen = "uat-second-model"
+            row_testid = f"model-picker-option-{chosen}"
+            app.click_testid(picker_id)
+            app.wait_for_testid(f"{picker_id}-popover", timeout=20.0)
+            deadline = time.time() + 20.0
+            while time.time() < deadline and not present(app, row_testid):
+                time.sleep(0.3)
+            assert present(app, row_testid), "The picker does not list the second model the tool reports"
+            groups = app.execute_sync(
+                "return Array.from(document.querySelectorAll('[data-testid^=\"model-picker-group-\"]'))"
+                ".map(e => e.getAttribute('data-testid'));"
+            )
+            assert groups, "The picker shows no tool groups"
+            row_text = text_of(app, row_testid)
+            assert chosen in row_text and "via" in row_text, row_text
+            shot_picker = app.screenshot_png(write_evidence("UAT-U09", "model-picker.png", b""))
+            app.execute_sync(
+                "document.querySelector('[data-testid=\"' + arguments[0] + '\"]').click(); return true;",
+                [row_testid],
+            )
+            wait_gone(app, f"{picker_id}-popover")
+            deadline = time.time() + 20.0
+            on_disk: dict = {}
+            while time.time() < deadline:
+                dag_now = json.loads(dag_file.read_text(encoding="utf-8"))
+                on_disk = next(t for t in dag_now["tickets"] if t["id"] == "F03")["model_assignment"]
+                if on_disk.get("model") == chosen:
+                    break
+                time.sleep(0.3)
+            assert on_disk.get("model") == chosen and on_disk.get("user_override") is True, (
+                on_disk, text_of(app, "inspector-model-error"),
+            )
+            shown_model = app.execute_sync(
+                "return document.querySelector('[data-testid=\"inspector-model-override\"]').getAttribute('data-model');"
+            )
+            assert shown_model == chosen, shown_model
+            # A reload of the plan from disk shows the same choice.
+            app.click_testid("outline-ticket-F03")
+            deadline = time.time() + 10.0
+            while time.time() < deadline and text_of(app, "inspector-ticket-id") != "F03":
+                time.sleep(0.25)
+            assert app.execute_sync(
+                "return document.querySelector('[data-testid=\"inspector-model-override\"]').getAttribute('data-model');"
+            ) == chosen
 
             # The specification file in the document editor: type, save with Ctrl+S, and the file on disk is
             # exactly the old bytes plus what was typed (Windows line endings and the missing final newline kept).
@@ -1507,12 +1570,17 @@ def run_uat_u09() -> dict[str, Any]:
                 "allow_list_files": allowed_files,
                 "details_headings": headings,
                 "details_now": now_words,
+                "model_before": before_model,
+                "model_chosen": chosen,
+                "model_on_disk": on_disk,
+                "picker_groups": groups,
                 "spec_bytes_after": expected_bytes.decode("utf-8"),
                 "screenshots": [
                     str(shot_waiting),
                     str(shot_panel),
                     str(shot_after),
                     str(shot_details),
+                    str(shot_picker),
                     str(shot_editing),
                     str(shot_saved),
                 ],
@@ -1521,10 +1589,11 @@ def run_uat_u09() -> dict[str, Any]:
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed; then docs/PRD.md opened in the document editor (the Specification view), its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept; then Plan > Edit... selected Format, typed text saved to the file on disk, and a plan ticket clicked in the rail opened its Details",
+            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed, and its model changed through the model picker (a user override in the plan file); then docs/PRD.md opened in the document editor (the Specification view), its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept; then Plan > Edit... selected Format, typed text saved to the file on disk, and a plan ticket clicked in the rail opened its Details",
         }
     finally:
         shutil.rmtree(ws_proj, ignore_errors=True)
+        shutil.rmtree(models_dir, ignore_errors=True)
 
 
 SCENARIOS = {

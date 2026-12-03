@@ -26,8 +26,12 @@ test.describe('Wizard model pickers keep the intended model', () => {
     await page.getByTestId('wizard-next-btn').click();
 
     const faster = page.getByTestId('wizard-execution-model-select');
-    await expect(faster).toContainText('claude-haiku-5-5');
-    await expect(faster).toContainText('not detected');
+    await expect(faster).toHaveAttribute('data-model', 'claude-haiku-5-5');
+    await expect(faster).toContainText('Haiku 5.5');
+    await faster.click();
+    await expect(page.getByTestId('model-picker-option-claude-haiku-5-5')).toContainText('Not found on this computer');
+    await page.keyboard.press('Escape');
+    await expect(faster).toHaveAttribute('data-model', 'claude-haiku-5-5');
 
     // Walk to the review step.
     for (let i = 0; i < 6; i++) {

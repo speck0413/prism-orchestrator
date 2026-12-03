@@ -116,15 +116,15 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     // Settings Planning Mode default model dropdown reflects filtered effective pool
     await page.getByTestId('settings-planning-model-select').click();
     await expect(
-      page.getByRole('option', { name: 'claude-sonnet-5-5', exact: true }),
+      page.getByTestId('model-picker-option-claude-sonnet-5-5'),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: 'inkling-2-mini', exact: true }),
+      page.getByTestId('model-picker-option-inkling-2-mini'),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: 'claude-haiku-5-5', exact: true }),
+      page.getByTestId('model-picker-option-claude-haiku-5-5'),
     ).toHaveCount(0);
-    await page.getByRole('option', { name: 'claude-sonnet-5-5', exact: true }).click();
+    await page.getByTestId('model-picker-option-claude-sonnet-5-5').click();
     await page.getByTestId('settings-save-all-btn').click();
     await page.getByRole('button', { name: 'Close' }).click();
 
@@ -139,10 +139,10 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
       page.getByRole('option', { name: /claude-sonnet-5-5/ }),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: 'claude-opus', exact: true }),
+      page.getByTestId('model-picker-option-claude-opus'),
     ).toHaveCount(0);
     await expect(
-      page.getByRole('option', { name: 'claude-opus-5-5', exact: true }),
+      page.getByTestId('model-picker-option-claude-opus-5-5'),
     ).toHaveCount(0);
 
     // Select inkling-2-mini and verify ticket badge updates
@@ -159,13 +159,13 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
     await page.getByTestId('wizard-planning-model-select').click();
     await expect(
-      page.getByRole('option', { name: 'claude-sonnet-5-5', exact: true }),
+      page.getByTestId('model-picker-option-claude-sonnet-5-5'),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: 'inkling-2-mini', exact: true }),
+      page.getByTestId('model-picker-option-inkling-2-mini'),
     ).toBeVisible();
     await expect(
-      page.getByRole('option', { name: 'claude-haiku-5-5', exact: true }),
+      page.getByTestId('model-picker-option-claude-haiku-5-5'),
     ).toHaveCount(0);
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Cancel' }).click();

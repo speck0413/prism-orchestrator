@@ -19,6 +19,8 @@ import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import { ModelPicker } from './models/ModelPicker';
+import { useModelCatalog } from './models/useModelCatalog';
 import { computeEffectiveModelPool, configuredFallbackModels } from '../api/prismClient';
 import { BusyButton } from './BusyButton';
 import { AutomationSettingsSection } from './AutomationSettingsSection';
@@ -171,6 +173,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [listCmdInput, setListCmdInput] = useState<string>(() =>
     (config.models?.list_models_command ?? []).join(' '),
   );
+  const pickerCatalog = useModelCatalog(workspaceRoot || undefined);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [checkingEndpoint, setCheckingEndpoint] = useState<string | null>(null);
@@ -242,6 +245,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setRefreshingModels(true);
     try {
       await onRefreshModels(draft.harness.active);
+      void pickerCatalog.refresh();
     } finally {
       setRefreshingModels(false);
     }
@@ -719,76 +723,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                 Planning mode default model
               </Typography>
-              <Select
-                size="small"
+              <ModelPicker
+                testId="settings-planning-model-select"
+                label="Planning mode default model"
                 value={draft.planning.default_model}
-                data-testid="settings-planning-model-select"
-                onChange={(e) => {
+                harness={draft.harness.active}
+                workspaceRoot={workspaceRoot || undefined}
+                compact
+                onChange={(choice) => {
                   setSavedBanner(false);
                   setDraft((prev) => ({
                     ...prev,
-                    planning: {
-                      ...prev.planning,
-                      default_model: String(e.target.value),
-                    },
+                    planning: { ...prev.planning, default_model: choice.model },
                   }));
                 }}
-                sx={{ height: 30, fontSize: '12px' }}
-              >
-                {!effectivePoolPreview.includes(draft.planning.default_model) && (
-                  <MenuItem
-                    value={draft.planning.default_model}
-                    disabled
-                    sx={{ fontSize: '12px' }}
-                  >
-                    {draft.planning.default_model} (not in effective pool)
-                  </MenuItem>
-                )}
-                {effectivePoolPreview.map((m) => (
-                  <MenuItem key={m} value={m} sx={{ fontSize: '12px' }}>
-                    {m}
-                  </MenuItem>
-                ))}
-              </Select>
+              />
             </Box>
 
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
               <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                 Default execution model
               </Typography>
-              <Select
-                size="small"
+              <ModelPicker
+                testId="settings-execution-model-select"
+                label="Default execution model"
                 value={draft.planning.default_execution_model}
-                data-testid="settings-execution-model-select"
-                onChange={(e) => {
+                harness={draft.harness.active}
+                workspaceRoot={workspaceRoot || undefined}
+                compact
+                onChange={(choice) => {
                   setSavedBanner(false);
                   setDraft((prev) => ({
                     ...prev,
-                    planning: {
-                      ...prev.planning,
-                      default_execution_model: String(e.target.value),
-                    },
+                    planning: { ...prev.planning, default_execution_model: choice.model },
                   }));
                 }}
-                sx={{ height: 30, fontSize: '12px' }}
-              >
-                {!effectivePoolPreview.includes(
-                  draft.planning.default_execution_model,
-                ) && (
-                  <MenuItem
-                    value={draft.planning.default_execution_model}
-                    disabled
-                    sx={{ fontSize: '12px' }}
-                  >
-                    {draft.planning.default_execution_model} (not in effective pool)
-                  </MenuItem>
-                )}
-                {effectivePoolPreview.map((m) => (
-                  <MenuItem key={m} value={m} sx={{ fontSize: '12px' }}>
-                    {m}
-                  </MenuItem>
-                ))}
-              </Select>
+              />
             </Box>
           </Box>
 
@@ -984,7 +954,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <AgentsSettingsSection
           tokens={tokens}
-          availableModels={effectivePoolPreview}
+          workspaceRoot={workspaceRoot}
           draft={draft}
           setDraft={(update) => {
             setSavedBanner(false);
