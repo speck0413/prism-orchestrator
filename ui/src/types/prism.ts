@@ -1261,3 +1261,19 @@ export interface RecentProjects {
   recent: RecentProject[];
   last: string | null;
 }
+
+/** What a chosen folder is (the backend's `inspect_folder`). */
+export interface FolderInspection {
+  exists: boolean;
+  writable: boolean;
+  empty: boolean;
+  is_git_repo: boolean;
+  is_prism_project: boolean;
+  prism_summary?: {
+    name: string;
+    tickets_total: number;
+    tickets_done: number;
+    milestones: number;
+  };
+  problem?: string;
+}

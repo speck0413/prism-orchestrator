@@ -3,8 +3,10 @@ import {
   Box,
   Button,
   Chip,
+  Alert,
   CircularProgress,
   CssBaseline,
+  Snackbar,
   Dialog,
   DialogActions,
   DialogContent,
@@ -22,6 +24,7 @@ import {
   generateStandupReview,
   getRunState,
   getWorkspaceActivity,
+  inspectFolder,
   isDesktopRuntime,
   launchWorkspaceApp,
   listAgentSpecs,
@@ -55,6 +58,7 @@ import {
   updateStandupReviewConfig,
   writeWorkspaceFile,
 } from './api/prismClient';
+import { canPickFolder, pickFolder } from './api/folderPicker';
 import { createFacetTheme, FACET_TOKENS, resolveThemeMode } from './theme/facetTheme';
 import type {
   BudgetView,
@@ -179,6 +183,14 @@ export const App: React.FC = () => {
   const [runState, setRunState] = useState<RunState | null>(null);
   const [activity, setActivity] = useState<WorkspaceActivity | null>(null);
   const [usageOpen, setUsageOpen] = useState<boolean>(false);
+  // A folder chosen with the folder dialog that needs a decision (import it, start a project in it).
+  const [folderOffer, setFolderOffer] = useState<{
+    path: string;
+    kind: 'import' | 'new' | 'problem';
+    message: string;
+  } | null>(null);
+  const [folderToast, setFolderToast] = useState<string | null>(null);
+  const [wizardRoot, setWizardRoot] = useState<string | null>(null);
   // A change the active run was asked to make but has not applied yet.
   const [requestNotice, setRequestNotice] = useState<string | null>(null);
   // True while the Engineering Drawer shows its git view: the only place the git report is read.
@@ -495,6 +507,68 @@ export const App: React.FC = () => {
       }
     },
     [hydrateWorkspaceExtras],
+  );
+
+  /** A folder was chosen to open: a PRISM project opens as it is, anything else gets a decision. */
+  const openChosenFolder = useCallback(
+    async (path: string) => {
+      let info;
+      try {
+        info = await inspectFolder(path);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      if (info.is_prism_project) {
+        await handleSwitchWorkspace(path);
+        if (info.prism_summary) {
+          const { name, tickets_done, tickets_total } = info.prism_summary;
+          setFolderToast(
+            `Found an existing PRISM project: ${name}, ${tickets_done} of ${tickets_total} tickets done`,
+          );
+        }
+        return;
+      }
+      if (!info.exists) {
+        setFolderOffer({ path, kind: 'problem', message: `${path} does not exist.` });
+      } else if (!info.writable) {
+        setFolderOffer({
+          path,
+          kind: 'problem',
+          message: info.problem ?? `PRISM cannot write to ${path}.`,
+        });
+      } else if (info.is_git_repo || !info.empty) {
+        setFolderOffer({
+          path,
+          kind: 'import',
+          message: `${path} is not a PRISM project yet. Import it to plan and build on what is there; nothing is changed until you create the project.`,
+        });
+      } else {
+        setFolderOffer({
+          path,
+          kind: 'new',
+          message: `${path} is empty. Start a new project in it?`,
+        });
+      }
+    },
+    [handleSwitchWorkspace],
+  );
+
+  /** Open the folder dialog and act on the folder chosen. Without a dialog (browser preview), `fallback` runs. */
+  const pickAndOpenFolder = useCallback(
+    async (fallback?: () => void) => {
+      if (!canPickFolder()) {
+        fallback?.();
+        return;
+      }
+      try {
+        const path = await pickFolder({ title: 'Open a project folder' });
+        if (path) await openChosenFolder(path);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [openChosenFolder],
   );
 
   /** Start (or resume) the run of one workspace and show "starting" at once. */
@@ -1001,6 +1075,7 @@ export const App: React.FC = () => {
   const actions: CommandActions = {
     selectView: handleSelectTab,
     openProjects,
+    pickFolder: () => void pickAndOpenFolder(openProjects),
     openWizard,
     openSettings,
     openFile: (path) => void handleOpenFileInEditor(path),
@@ -1470,6 +1545,7 @@ export const App: React.FC = () => {
                     setWizardOpen(true);
                   }}
                   onOpenWorkspace={(root) => void handleSwitchWorkspace(root)}
+                  onPickFolder={canPickFolder() ? () => pickAndOpenFolder() : undefined}
                   onCloseHome={() => setHomeHubOpen(false)}
                 />
               ) : missingProject ? (
@@ -1717,15 +1793,85 @@ export const App: React.FC = () => {
             (missingProject ? modelCatalog?.effective_models : snapshot?.config.available_models) ?? []
           }
           currentWorkspaceRoot={snapshot?.workspace_root}
-          initialWorkspaceRoot={missingProject ? (missingFolder ?? undefined) : undefined}
+          initialWorkspaceRoot={wizardRoot ?? (missingProject ? (missingFolder ?? undefined) : undefined)}
           requireGeneratedPlan={isDesktopRuntime()}
           onSubscribePlanProgress={onPlanProgress}
-          onClose={() => setWizardOpen(false)}
+          onClose={() => {
+            setWizardOpen(false);
+            setWizardRoot(null);
+          }}
+          onOpenExistingProject={(root) => {
+            setWizardOpen(false);
+            setWizardRoot(null);
+            void openChosenFolder(root);
+          }}
+          onImportInstead={(root) => {
+            setWizardImport(true);
+            setWizardRoot(root);
+          }}
           onCreateProject={handleCreateProject}
           onDispatchPlanningChat={handleDispatchPlanningChat}
           onGenerateProjectPlan={handleGenerateProjectPlan}
           onCheckPrerequisites={(items) => checkPrerequisites(items, snapshot?.workspace_root)}
         />
+
+        <Dialog
+          open={folderOffer !== null}
+          onClose={() => setFolderOffer(null)}
+          maxWidth="xs"
+          fullWidth
+          PaperProps={{ 'data-testid': 'folder-offer-dialog' } as object}
+        >
+          <DialogTitle>
+            {folderOffer?.kind === 'problem' ? 'This folder cannot be used' : 'Open a folder'}
+          </DialogTitle>
+          <DialogContent>
+            <Typography data-testid="folder-offer-message" sx={{ fontSize: '13px' }}>
+              {folderOffer?.message}
+            </Typography>
+          </DialogContent>
+          <DialogActions>
+            <Button
+              size="small"
+              data-testid="folder-offer-cancel"
+              onClick={() => setFolderOffer(null)}
+            >
+              {folderOffer?.kind === 'problem' ? 'Close' : 'Cancel'}
+            </Button>
+            {folderOffer && folderOffer.kind !== 'problem' && (
+              <Button
+                size="small"
+                variant="contained"
+                data-testid="folder-offer-accept"
+                onClick={() => {
+                  const offer = folderOffer;
+                  setFolderOffer(null);
+                  setWizardImport(offer.kind === 'import');
+                  setWizardRoot(offer.path);
+                  setWizardOpen(true);
+                }}
+              >
+                {folderOffer.kind === 'import' ? 'Import it' : 'Start a new project here'}
+              </Button>
+            )}
+          </DialogActions>
+        </Dialog>
+        <Snackbar
+          open={folderToast !== null}
+          autoHideDuration={8000}
+          onClose={() => setFolderToast(null)}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        >
+          <Alert
+            severity="success"
+            variant="outlined"
+            onClose={() => setFolderToast(null)}
+            data-testid="folder-found-toast"
+            sx={{ fontSize: '13px', bgcolor: tokens.panelBg }}
+          >
+            {folderToast}
+          </Alert>
+        </Snackbar>
 
         {/* Stand-Up Review Reel Preview Dialog (Slice 5 preserved) */}
         <Dialog

@@ -1321,6 +1321,123 @@ where
         .map_err(|e| format!("the background task failed: {e}"))?
 }
 
+/// What a chosen folder is, so the window can decide what to do with it (see [`inspect_folder`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrismFolderSummary {
+    pub name: String,
+    pub tickets_total: usize,
+    pub tickets_done: usize,
+    pub milestones: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FolderInspection {
+    pub exists: bool,
+    pub writable: bool,
+    pub empty: bool,
+    pub is_git_repo: bool,
+    pub is_prism_project: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prism_summary: Option<PrismFolderSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+fn path_is_writable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|m| !m.permissions().readonly())
+        .unwrap_or(false)
+}
+
+/// Look at `root` without changing it: what is there, and whether it is a PRISM project (the
+/// same test the importer uses, so the two never disagree).
+pub fn inspect_folder_at(root: &Path) -> FolderInspection {
+    let mut out = FolderInspection {
+        exists: false,
+        writable: false,
+        empty: false,
+        is_git_repo: false,
+        is_prism_project: false,
+        prism_summary: None,
+        problem: None,
+    };
+    if !root.exists() {
+        // A folder that does not exist yet can be created if the nearest folder above it can be written.
+        out.writable = root
+            .ancestors()
+            .skip(1)
+            .find(|a| a.is_dir())
+            .map(path_is_writable)
+            .unwrap_or(false);
+        if !out.writable {
+            out.problem = Some(format!("{} cannot be created here.", root.display()));
+        }
+        return out;
+    }
+    if let Err(e) = prism_core::import::check_importable(root, true) {
+        out.exists = true;
+        out.problem = Some(e);
+        return out;
+    }
+    out.exists = true;
+    out.writable = path_is_writable(root);
+    out.empty = std::fs::read_dir(root)
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(false);
+    out.is_git_repo = root.join(".git").exists();
+    out.is_prism_project = prism_core::import::is_prism_project(root);
+    if out.is_prism_project {
+        let dag_path = [
+            root.join(".prism").join("tickets-dag.json"),
+            root.join("tickets-dag.json"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        match dag_path.map(|p| TicketDag::load_from_file(&p)) {
+            Some(Ok(dag)) => {
+                out.prism_summary = Some(PrismFolderSummary {
+                    name: dag.project_name.clone(),
+                    tickets_total: dag.tickets.len(),
+                    tickets_done: dag.tickets.iter().filter(|t| t.status.is_done()).count(),
+                    milestones: dag.milestones.len(),
+                });
+            }
+            Some(Err(e)) => {
+                out.problem = Some(format!("This PRISM project's plan could not be read: {e}"));
+            }
+            None => {}
+        }
+    }
+    if !out.writable && out.problem.is_none() {
+        out.problem = Some(format!("PRISM cannot write to {}.", root.display()));
+    }
+    out
+}
+
+#[tauri::command]
+async fn inspect_folder(path: String) -> Result<FolderInspection, String> {
+    blocking(move || Ok(inspect_folder_at(Path::new(path.trim())))).await
+}
+
+/// Where the folder picker opens: the person's Documents folder, else their home folder.
+fn default_folder_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    let docs = home.join("Documents");
+    Some(if docs.is_dir() { docs } else { home })
+}
+
+#[tauri::command]
+async fn default_projects_folder() -> Result<String, String> {
+    blocking(move || {
+        default_folder_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| "no home folder is set".to_string())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn load_dag_workspace(
     state: State<'_, AppState>,
@@ -4256,9 +4373,12 @@ pub fn run() {
     prism_core::run_control::mark_embedded_host();
     let root = resolve_workspace_root();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new(root))
         .invoke_handler(tauri::generate_handler![
             load_dag_workspace,
+            inspect_folder,
+            default_projects_folder,
             list_workspaces,
             open_workspace,
             get_recent_projects,
@@ -4359,6 +4479,63 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+
+    fn inspect_dir(name: &str) -> PathBuf {
+        temp_workspace(name)
+    }
+
+    #[test]
+    fn inspect_folder_reports_an_empty_folder() {
+        let ws = inspect_dir("inspect-empty");
+        let r = inspect_folder_at(&ws);
+        assert!(r.exists && r.empty && r.writable);
+        assert!(!r.is_git_repo && !r.is_prism_project && r.problem.is_none());
+    }
+
+    #[test]
+    fn inspect_folder_sees_git_without_prism() {
+        let ws = inspect_dir("inspect-git");
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        let r = inspect_folder_at(&ws);
+        assert!(r.is_git_repo && !r.is_prism_project && !r.empty);
+        assert!(r.prism_summary.is_none());
+    }
+
+    #[test]
+    fn inspect_folder_summarises_a_prism_project() {
+        let ws = inspect_dir("inspect-prism");
+        std::fs::create_dir_all(ws.join(".prism")).unwrap();
+        std::fs::write(
+            ws.join(".prism").join("tickets-dag.json"),
+            r#"{"project_id":"folio","project_name":"Folio","architectural_layers":["Core","UI"],"output_layers":["UI"],"tickets":[]}"#,
+        )
+        .unwrap();
+        let r = inspect_folder_at(&ws);
+        assert!(r.is_prism_project);
+        let sum = r.prism_summary.expect("summary");
+        assert_eq!(sum.name, "Folio");
+        assert_eq!((sum.tickets_total, sum.tickets_done), (0, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspect_folder_flags_an_unwritable_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let ws = inspect_dir("inspect-ro");
+        std::fs::set_permissions(&ws, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = inspect_folder_at(&ws);
+        std::fs::set_permissions(&ws, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.exists && !r.writable);
+        assert!(r.problem.is_some());
+    }
+
+    #[test]
+    fn inspect_folder_reports_a_missing_folder() {
+        let ws = inspect_dir("inspect-missing");
+        let r = inspect_folder_at(&ws.join("not-here"));
+        assert!(!r.exists && !r.is_prism_project);
+        assert!(r.writable, "it can be created under a writable folder");
+    }
     use super::*;
     use prism_core::{ModelAssignment, ReleaseMilestone, Ticket, TransitionPolicy};
     use std::time::SystemTime;

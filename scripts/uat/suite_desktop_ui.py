@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Category 4: Live prism-desktop UI & Tauri IPC Seams (UAT-U01..U05)."""
+"""Category 4: Live prism-desktop UI & Tauri IPC Seams (UAT-U01..U06)."""
 
 from __future__ import annotations
 
@@ -596,10 +596,119 @@ def run_uat_u05() -> dict[str, Any]:
         shutil.rmtree(ws, ignore_errors=True)
 
 
+def _folder_project_dag() -> dict[str, Any]:
+    """Three tickets over two layers: two verified, one still queued behind them."""
+    dag = _simple_dag("folio-fixture", "Folio Fixture", "F01", "Parse a PDF")
+    base = dag["tickets"][0]
+
+    def ticket(tid: str, title: str, status: str, depends: list[str]) -> dict[str, Any]:
+        t = dict(base)
+        t.update(
+            id=tid,
+            title=title,
+            status=status,
+            depends_on=depends,
+            implementation_state="perform_qa" if status == "verified" else "unit_tests",
+        )
+        return t
+
+    dag["tickets"] = [
+        ticket("F01", "Parse a PDF", "verified", []),
+        ticket("F02", "Show the pages", "verified", ["F01"]),
+        ticket("F03", "Annotate a page", "queued", ["F02"]),
+    ]
+    dag["milestones"][0]["required_tickets"] = ["F01", "F02", "F03"]
+    dag["milestones"][0]["vision_e2e_passed"] = False
+    return dag
+
+
+def run_uat_u06() -> dict[str, Any]:
+    """Opening a folder that is already a PRISM project (folder-dialog code path, no native dialog)
+    loads its plan and statuses directly: no wizard, verified tickets shown as Done."""
+    ws_home = make_temp_dir("uat-u06-home")
+    ws_proj = make_temp_dir("uat-u06-folio")
+    try:
+        git_init_workspace(
+            ws_home,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-home", "Home UAT", "H01", "Home ticket"), indent=2
+                ),
+            },
+        )
+        git_init_workspace(
+            ws_proj,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(_folder_project_dag(), indent=2),
+            },
+        )
+        with TauriDesktopSession(ws_home, width=1280, height=800) as app:
+            info = app.invoke_tauri("inspect_folder", {"path": str(ws_proj)})
+            assert info["is_prism_project"] and info["is_git_repo"] and info["exists"], info
+            assert info["prism_summary"] == {
+                "name": "Folio Fixture",
+                "tickets_total": 3,
+                "tickets_done": 2,
+                "milestones": 1,
+            }, info
+            default_dir = app.invoke_tauri("default_projects_folder", {})
+            assert default_dir and Path(default_dir).is_dir(), default_dir
+
+            # Stand in for the native dialog only; everything after the pick is the real path.
+            app.execute_sync(
+                "window.__PRISM_PICK_FOLDER = () => arguments[0]; return true;", [str(ws_proj)]
+            )
+            app.wait_for_testid("outline-ticket-H01", timeout=10.0)
+            app.execute_sync(
+                "document.querySelector('[data-cmd=\"open-folder\"]').click(); return true;"
+            )
+            time.sleep(0.4)
+            app.execute_sync(
+                "document.querySelector('[data-cmd=\"open-other-folder\"]').click(); return true;"
+            )
+            app.wait_for_testid("kanban-card-F01", timeout=15.0)
+            app.wait_for_testid("folder-found-toast", timeout=10.0)
+
+            def card_state(tid: str) -> list[Any] | None:
+                return app.execute_sync(
+                    "const c = document.querySelector('[data-testid=\"kanban-card-' + arguments[0] + '\"]');"
+                    " return c ? [c.getAttribute('data-state'), c.innerText] : null;",
+                    [tid],
+                )
+
+            f01, f02, f03 = card_state("F01"), card_state("F02"), card_state("F03")
+            assert f01 and f01[0] == "done" and "Done" in f01[1], f"F01: {f01}"
+            assert f02 and f02[0] == "done" and "Done" in f02[1], f02
+            assert f03 and f03[0] != "done", f03
+            body = app.execute_sync("return document.body.innerText;")
+            assert "Found an existing PRISM project: Folio Fixture, 2 of 3 tickets done" in body, body[:400]
+            assert not app.execute_sync(
+                "return !!document.querySelector('[data-testid=\"setup-wizard-modal\"]');"
+            ), "The setup wizard opened for an existing project"
+            shot = app.screenshot_png(write_evidence("UAT-U06", "opened-existing-project.png", b""))
+
+        ev_path = write_evidence(
+            "UAT-U06",
+            "evidence.json",
+            {"inspect": info, "cards": {"F01": f01, "F02": f02, "F03": f03}, "screenshot": str(shot)},
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Folder pick of an existing PRISM project opened it directly: 2 verified tickets Done, no wizard, found-project toast shown",
+        }
+    finally:
+        shutil.rmtree(ws_home, ignore_errors=True)
+        shutil.rmtree(ws_proj, ignore_errors=True)
+
+
 SCENARIOS = {
     "UAT-U01": run_uat_u01,
     "UAT-U02": run_uat_u02,
     "UAT-U03": run_uat_u03,
     "UAT-U04": run_uat_u04,
     "UAT-U05": run_uat_u05,
+    "UAT-U06": run_uat_u06,
 }

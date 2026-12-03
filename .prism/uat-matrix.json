@@ -235,6 +235,17 @@
         "Opens and closes command palette with both Ctrl+P and Ctrl+K in live prism-desktop",
         "Toggles Dark+ and Light themes, verifies distinct surface tokens, and asserts top+bottom chrome <= 120 px in both themes"
       ]
+    },
+    {
+      "id": "UAT-U06",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: choosing a folder that is already a PRISM project opens it directly with its statuses",
+      "target": "prism-desktop",
+      "assertions": [
+        "inspect_folder reports the PRISM project with its name and ticket counts",
+        "Open folder > Another folder (dialog stood in for) opens the project with no wizard and shows the found-project toast",
+        "Verified tickets show as Done on the board and the queued one does not"
+      ]
     }
   ]
 }

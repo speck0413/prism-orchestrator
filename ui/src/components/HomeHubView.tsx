@@ -11,6 +11,7 @@ import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
+import { BusyButton } from './BusyButton';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { WorkspaceSummary } from '../types/prism';
 
@@ -21,6 +22,8 @@ interface HomeHubViewProps {
   /** Bring an existing project folder into PRISM (a short wizard that reads the folder first). */
   onOpenImport?: () => void;
   onOpenWorkspace: (workspaceRoot: string) => void;
+  /** Open the folder dialog and act on the folder chosen; without it only the path box shows. */
+  onPickFolder?: () => Promise<void>;
   onCloseHome: () => void;
 }
 
@@ -39,9 +42,11 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   onOpenWizard,
   onOpenImport,
   onOpenWorkspace,
+  onPickFolder,
   onCloseHome,
 }) => {
   const [folderPath, setFolderPath] = useState('');
+  const [picking, setPicking] = useState(false);
 
   const handleOpenFolderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,6 +154,22 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
               'aria-label': 'Local project folder path',
             }}
           />
+          {onPickFolder && (
+            <BusyButton
+              variant="outlined"
+              size="small"
+              data-testid="home-choose-folder-btn"
+              busy={picking}
+              busyLabel="Choosing…"
+              onClick={() => {
+                setPicking(true);
+                void onPickFolder().finally(() => setPicking(false));
+              }}
+              sx={{ flexShrink: 0 }}
+            >
+              Choose folder…
+            </BusyButton>
+          )}
           <Button
             type="submit"
             variant="outlined"

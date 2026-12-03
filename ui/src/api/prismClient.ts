@@ -58,6 +58,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceSnapshot,
   WorkspaceSummary,
+  FolderInspection,
   PromptFileStatus,
   PromptFileContent,
   Prerequisite,
@@ -1233,6 +1234,37 @@ function createStarterConfig(): PrismConfig {
   cfg.models = { ...createDefaultModelsConfig(), aliases: {}, endpoints: {} };
   cfg.context_limits = { default: 100000 };
   return cfg;
+}
+
+/** The folder dialogs open in: the person's Documents folder (their home when there is none). */
+export async function defaultProjectsFolder(): Promise<string> {
+  if (isTauriRuntime()) return invoke<string>('default_projects_folder');
+  return '/workspace';
+}
+
+/**
+ * Look at a folder before doing anything with it (what is in it, whether it is a PRISM project).
+ * In the browser preview the answer comes from words in the path: `prism-project`, `git-repo`,
+ * `non-empty`, `readonly`, `missing`; any other path is an empty folder.
+ */
+export async function inspectFolder(path: string): Promise<FolderInspection> {
+  if (isTauriRuntime()) return invoke<FolderInspection>('inspect_folder', { path });
+  const base = { exists: true, writable: true, empty: false, is_git_repo: false, is_prism_project: false };
+  if (/missing/.test(path)) return { ...base, exists: false, empty: false };
+  if (/readonly/.test(path)) {
+    return { ...base, writable: false, problem: `PRISM cannot write to ${path}.` };
+  }
+  if (/prism-project/.test(path)) {
+    return {
+      ...base,
+      is_prism_project: true,
+      is_git_repo: true,
+      prism_summary: { name: 'Folio', tickets_total: 4, tickets_done: 2, milestones: 1 },
+    };
+  }
+  if (/git-repo/.test(path)) return { ...base, is_git_repo: true };
+  if (/non-empty/.test(path)) return { ...base };
+  return { ...base, empty: true };
 }
 
 export async function openWorkspace(workspaceRoot: string): Promise<WorkspaceSnapshot> {

@@ -49,13 +49,16 @@ import type {
 import {
   applyPlanDecisions,
   configuredFallbackModels,
+  defaultProjectsFolder,
   getWindowPrefs,
+  inspectFolder,
   listWorkflows,
   previewAgentPermissions,
   scanImportFolder,
   setWindowPrefs,
   suggestRewrites,
 } from '../api/prismClient';
+import { canPickFolder, pickFolder } from '../api/folderPicker';
 import { BusyButton } from './BusyButton';
 import { WorkflowDiagram } from './WorkflowSettingsSection';
 import {
@@ -88,6 +91,10 @@ interface SetupWizardModalProps {
    */
   requireGeneratedPlan?: boolean;
   onClose: () => void;
+  /** The folder chosen is already a PRISM project: close the wizard and open it as it is. */
+  onOpenExistingProject?: (workspaceRoot: string) => void;
+  /** The folder chosen for a new project already has files: switch to importing it. */
+  onImportInstead?: (workspaceRoot: string) => void;
   onCreateProject: (
     request: CreateProjectRequest,
     options: { startBuilding: boolean },
@@ -159,13 +166,17 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   initialWorkspaceRoot,
   requireGeneratedPlan = false,
   onClose,
+  onOpenExistingProject,
+  onImportInstead,
   onCreateProject,
   onDispatchPlanningChat,
   onGenerateProjectPlan,
   onCheckPrerequisites,
   onSubscribePlanProgress,
 }) => {
-  const baseFolder = parentFolder(requireGeneratedPlan ? currentWorkspaceRoot : undefined);
+  const [baseFolder, setBaseFolder] = useState(() =>
+    parentFolder(requireGeneratedPlan ? currentWorkspaceRoot : undefined),
+  );
   const [step, setStep] = useState(0);
   const [planningDispatching, setPlanningDispatching] = useState(false);
   const [planningError, setPlanningError] = useState<string | null>(null);
@@ -182,6 +193,34 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [projectName, setProjectName] = useState('');
   const [workspaceRoot, setWorkspaceRoot] = useState(`${baseFolder}/new-project`);
   const [workspaceRootTouched, setWorkspaceRootTouched] = useState(false);
+  /** What the folder dialog's choice turned out to be, when it needs a word or a decision. */
+  const [folderNote, setFolderNote] = useState<{
+    kind: 'prism' | 'nonempty' | 'problem';
+    path: string;
+    message: string;
+  } | null>(null);
+  const [pickingFolder, setPickingFolder] = useState(false);
+
+  // New projects start in the person's Documents folder, not wherever the app was launched from.
+  useEffect(() => {
+    if (!open || (requireGeneratedPlan && currentWorkspaceRoot)) return;
+    let cancelled = false;
+    void defaultProjectsFolder()
+      .then((dir) => {
+        if (!cancelled && dir) setBaseFolder(dir);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [open, requireGeneratedPlan, currentWorkspaceRoot]);
+  useEffect(() => {
+    if (!importMode && !workspaceRootTouched) {
+      setWorkspaceRoot(`${baseFolder}/${projectName.trim() ? slugify(projectName) : 'new-project'}`);
+    }
+    // Only a new base folder moves the suggestion; typing a name does that itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseFolder]);
   const [targetUser, setTargetUser] = useState('');
   const [coreWorkflows, setCoreWorkflows] = useState('');
   const [constraints, setConstraints] = useState('');
@@ -219,8 +258,125 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [gateText, setGateText] = useState('');
   const stepLabels = importMode ? IMPORT_STEP_LABELS : STEP_LABELS;
 
-  const scanFolder = async () => {
-    const path = workspaceRoot.trim();
+  const chooseFolder = async () => {
+    setPickingFolder(true);
+    setFolderNote(null);
+    try {
+      const current = workspaceRoot.trim();
+      const picked = await pickFolder({
+        title: importMode ? 'Choose the project folder to import' : 'Choose a folder for the project',
+        defaultPath: importMode && current ? current : baseFolder,
+      });
+      if (!picked) return;
+      const found = await inspectFolder(picked);
+      if (found.is_prism_project) {
+        const sum = found.prism_summary;
+        setFolderNote({
+          kind: 'prism',
+          path: picked,
+          message: sum
+            ? `Found an existing PRISM project: ${sum.name}, ${sum.tickets_done} of ${sum.tickets_total} tickets done.`
+            : 'Found an existing PRISM project.',
+        });
+        return;
+      }
+      if (!found.exists || !found.writable) {
+        setFolderNote({
+          kind: 'problem',
+          path: picked,
+          message: found.problem ?? `PRISM cannot write to ${picked}.`,
+        });
+        return;
+      }
+      setDossier(null);
+      setScanError(null);
+      if (importMode) {
+        setWorkspaceRoot(picked);
+        setWorkspaceRootTouched(true);
+        void scanFolder(picked);
+      } else if (found.empty) {
+        setWorkspaceRoot(picked);
+        setWorkspaceRootTouched(true);
+      } else {
+        setFolderNote({
+          kind: 'nonempty',
+          path: picked,
+          message: `${picked} already has files in it. Import it as an existing project, or make a new folder inside it.`,
+        });
+      }
+    } catch (err) {
+      setFolderNote({
+        kind: 'problem',
+        path: '',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPickingFolder(false);
+    }
+  };
+
+  const folderNoteView = folderNote && (
+    <Alert
+      severity={folderNote.kind === 'problem' ? 'error' : 'info'}
+      data-testid="wizard-folder-note"
+      sx={{ py: 0.5, fontSize: '13px' }}
+      action={
+        folderNote.kind === 'prism' && onOpenExistingProject ? (
+          <Button
+            size="small"
+            data-testid="wizard-folder-open-existing"
+            onClick={() => onOpenExistingProject(folderNote.path)}
+          >
+            Open it
+          </Button>
+        ) : folderNote.kind === 'nonempty' ? (
+          <Box sx={{ display: 'flex', gap: 0.5 }}>
+            {onImportInstead && (
+              <Button
+                size="small"
+                data-testid="wizard-folder-import-instead"
+                onClick={() => onImportInstead(folderNote.path)}
+              >
+                Import it
+              </Button>
+            )}
+            <Button
+              size="small"
+              data-testid="wizard-folder-subfolder"
+              onClick={() => {
+                setWorkspaceRoot(
+                  `${folderNote.path.replace(/[\\/]+$/, '')}/${slugify(projectName.trim() || 'new-project')}`,
+                );
+                setWorkspaceRootTouched(true);
+                setFolderNote(null);
+              }}
+            >
+              New subfolder
+            </Button>
+          </Box>
+        ) : undefined
+      }
+    >
+      {folderNote.message}
+    </Alert>
+  );
+
+  const chooseFolderButton = canPickFolder() ? (
+    <BusyButton
+      size="small"
+      variant="outlined"
+      data-testid="wizard-choose-folder-btn"
+      busy={pickingFolder}
+      busyLabel="Choosing…"
+      onClick={() => void chooseFolder()}
+      sx={{ height: 40, flexShrink: 0 }}
+    >
+      {importMode ? 'Choose folder…' : 'Change…'}
+    </BusyButton>
+  ) : null;
+
+  const scanFolder = async (pathOverride?: string) => {
+    const path = (pathOverride ?? workspaceRoot).trim();
     if (!path) return;
     setScanning(true);
     setScanError(null);
@@ -908,6 +1064,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       setWorkspaceRoot(e.target.value);
                       setDossier(null);
                       setScanError(null);
+                      setFolderNote(null);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') void scanFolder();
@@ -915,6 +1072,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     InputLabelProps={{ shrink: true }}
                     inputProps={{ 'data-testid': 'wizard-workspace-root' }}
                   />
+                  {chooseFolderButton}
                   <Button
                     size="small"
                     variant="contained"
@@ -926,6 +1084,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     {scanning ? 'Reading…' : 'Look at the project'}
                   </Button>
                 </Box>
+                {folderNoteView}
                 {scanError && (
                   <Alert severity="error" data-testid="wizard-import-error" sx={{ py: 0.5, fontSize: '13px' }}>
                     {scanError}
@@ -1007,20 +1166,26 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 InputLabelProps={{ shrink: true }}
                 inputProps={{ 'data-testid': 'wizard-project-name' }}
               />
-              <TextField
-                label="Folder on this computer"
-                size="small"
-                value={workspaceRoot}
-                helperText="A new folder is created here for the project."
-                onChange={(e) => {
-                  setWorkspaceRootTouched(true);
-                  setWorkspaceRoot(e.target.value);
-                }}
-                InputLabelProps={{ shrink: true }}
-                FormHelperTextProps={{ sx: { fontSize: '12px', ml: 0 } }}
-                inputProps={{ 'data-testid': 'wizard-workspace-root' }}
-              />
+              <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                <TextField
+                  label="Folder on this computer"
+                  size="small"
+                  fullWidth
+                  value={workspaceRoot}
+                  helperText="A new folder is created here for the project."
+                  onChange={(e) => {
+                    setWorkspaceRootTouched(true);
+                    setWorkspaceRoot(e.target.value);
+                    setFolderNote(null);
+                  }}
+                  InputLabelProps={{ shrink: true }}
+                  FormHelperTextProps={{ sx: { fontSize: '12px', ml: 0 } }}
+                  inputProps={{ 'data-testid': 'wizard-workspace-root' }}
+                />
+                {chooseFolderButton}
+              </Box>
             </Box>
+            {folderNoteView}
 
               </>
             )}

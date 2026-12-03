@@ -19,6 +19,7 @@
     "@mui/icons-material": "^6.4.6",
     "@mui/material": "^6.4.6",
     "@tauri-apps/api": "^2.3.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "monaco-editor": "^0.58.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

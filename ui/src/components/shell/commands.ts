@@ -127,6 +127,8 @@ export interface Command {
 export interface CommandActions {
   selectView: (view: ViewTabId) => void;
   openProjects: () => void;
+  /** Open the folder dialog and open or import what is chosen (the Projects page without a dialog). */
+  pickFolder: () => void;
   openWizard: (importMode: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
   openFile: (relativePath: string) => void;
@@ -281,9 +283,9 @@ export function buildCommands(ctx: CommandContext): Command[] {
       {
         id: 'open-other-folder',
         label: 'Another folder…',
-        help: 'Type or paste the folder path on the Projects page',
+        help: 'Choose a folder on this computer',
         palette: false,
-        run: a.openProjects,
+        run: a.pickFolder,
       },
     ],
     run: a.openProjects,

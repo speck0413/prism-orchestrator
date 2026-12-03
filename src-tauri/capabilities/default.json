@@ -4,6 +4,7 @@
   "description": "Minimal default capability for PRISM Facet UI Shell",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "dialog:allow-open"
   ]
 }
