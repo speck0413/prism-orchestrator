@@ -729,6 +729,66 @@ export interface GeneratedProjectPlan {
   spec_record?: SpecRecord;
 }
 
+/** One line of a cost estimate (`vertical`, `planner`, `acceptance`, ...). */
+export interface EstimateLine {
+  item: string;
+  count: number;
+  each_usd: number;
+  usd: number;
+}
+
+/** What the new work is expected to cost (the increment only). */
+export interface BaselineEstimate {
+  lines: EstimateLine[];
+  total_usd: number;
+  low_usd: number;
+  high_usd: number;
+  /** The cap that would cover it, with headroom. */
+  proposed_usd: number;
+  confidence: number;
+  source: string;
+  history_tickets: number;
+  price_basis?: string | null;
+}
+
+/** What the person asks for in "Add to this project". Blank harness and models use the project's. */
+export interface IncrementRequest {
+  description: string;
+  constraints?: string;
+  harness?: string | null;
+  planning_model?: string | null;
+  execution_model?: string | null;
+}
+
+/** A new ticket that must finish before an existing, still queued ticket may start. */
+export interface IncrementPrerequisite {
+  new_ticket: string;
+  target: string;
+}
+
+/** A planned increment, for review; nothing is written until `applyProjectIncrement`. */
+export interface IncrementPlan {
+  milestone_label: string;
+  tickets: Ticket[];
+  prerequisite_for?: IncrementPrerequisite[];
+  /** Markdown appended to the specification under an "Increment N" heading. */
+  spec_addendum: string;
+  decisions?: PlanDecisions;
+  proposals?: PlanProposals;
+  budget_estimate?: BaselineEstimate | null;
+  warnings?: LintFinding[];
+  planning_calls?: PlanningCall[];
+}
+
+/** How an applied increment reached the project. */
+export interface ApplyIncrementResult {
+  /** `written` (files changed and committed) or `queued` (a run is active and applies it). */
+  mode: 'written' | 'queued';
+  commit: string | null;
+  run_started: boolean;
+  message: string;
+}
+
 export interface AgentSpecFile {
   name: string;
   relative_path: string;

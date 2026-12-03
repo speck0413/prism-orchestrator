@@ -3158,6 +3158,180 @@ async fn generate_project_plan(
     .map_err(|e| format!("plan generation task failed: {e}"))?
 }
 
+/// Plan an increment ("Add to this project") with the harness adapter supplied by the caller (the
+/// parity test passes a stub). The request's harness and models win; blank ones fall back to the
+/// project's own planning settings. Nothing is written.
+pub fn plan_workspace_increment_with<A>(
+    workspace_root: &Path,
+    req: &prism_core::increment::IncrementRequest,
+    adapter: &A,
+    registry: Option<&dyn prism_core::agents::HarnessRegistry>,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+) -> Result<prism_core::increment::IncrementPlan, String>
+where
+    A: prism_core::HarnessAdapter + Sync,
+{
+    let cfg =
+        prism_core::increment::config_for_request(load_full_prism_config(workspace_root)?, req);
+    prism_core::increment::plan_workspace_increment(
+        workspace_root,
+        &cfg,
+        adapter,
+        req,
+        progress,
+        registry,
+        false,
+    )
+}
+
+/// [`plan_workspace_increment_with`] with the project's own harness registry.
+pub fn plan_workspace_increment(
+    workspace_root: &Path,
+    req: &prism_core::increment::IncrementRequest,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+) -> Result<prism_core::increment::IncrementPlan, String> {
+    let cfg =
+        prism_core::increment::config_for_request(load_full_prism_config(workspace_root)?, req);
+    // Fresh prices for the estimate (best effort, bounded; planning reads the cache).
+    if cfg.budget_enabled() {
+        let _ = prism_core::pricing::PriceBook::load(
+            workspace_root,
+            &cfg,
+            prism_core::pricing::Refresh::IfStale,
+            &prism_core::pricing::Env::for_user(),
+        );
+    }
+    let planner = prism_core::planner_agent(&cfg);
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
+        .with_workspace_root(workspace_root);
+    let harness = if req.harness.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+        cfg.harness.active.clone()
+    } else {
+        planner.pair.harness.clone()
+    };
+    let adapter = registry.cli_adapter(&harness).map_err(|e| e.to_string())?;
+    plan_workspace_increment_with(
+        workspace_root,
+        req,
+        adapter.as_ref(),
+        Some(&registry),
+        progress,
+    )
+}
+
+/// How an applied increment reached the project, and whether a run was started for it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApplyIncrementResult {
+    /// `written` (files changed and committed) or `queued` (a run is active and applies it).
+    pub mode: String,
+    pub commit: Option<String>,
+    pub run_started: bool,
+    /// Why no run was started, or what happens next.
+    pub message: String,
+}
+
+/// Add a planned increment to the project: `decisions` (the person's checks and answers) replace
+/// the plan's, the increment is written (or queued for an active run) and, with `start_run`, a
+/// run is started when none is active. The caller holds the workspace's mutation lock for the
+/// write; the run is started after `apply` returns.
+pub fn apply_workspace_increment(
+    workspace_root: &Path,
+    mut plan: prism_core::increment::IncrementPlan,
+    decisions: Option<prism_core::decisions::PlanDecisions>,
+) -> Result<ApplyIncrementResult, String> {
+    use prism_core::increment::ApplyMode;
+    // Without the person's answers the planner's own proposals are recorded, tagged as such (what
+    // `prism plan extend` does when nothing is decided).
+    match decisions {
+        Some(decisions) => plan.patch.decisions = decisions,
+        None if plan.patch.decisions.is_empty() => {
+            plan.patch.decisions = plan.proposals.defaults().normalized();
+        }
+        None => {}
+    }
+    let mode = prism_core::increment::apply_increment(workspace_root, &plan)?;
+    Ok(match mode {
+        ApplyMode::Written { commit } => ApplyIncrementResult {
+            mode: "written".into(),
+            commit,
+            run_started: false,
+            message: "Added to the plan.".into(),
+        },
+        ApplyMode::Queued => ApplyIncrementResult {
+            mode: "queued".into(),
+            commit: None,
+            run_started: false,
+            message: "A run is active; it adds the increment at its next safe point.".into(),
+        },
+    })
+}
+
+#[tauri::command]
+async fn plan_project_increment(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    request: prism_core::increment::IncrementRequest,
+    workspace_root: Option<String>,
+) -> Result<prism_core::increment::IncrementPlan, String> {
+    let root = state.resolve_root(workspace_root)?;
+    blocking(move || {
+        let emit = |progress: PlanProgress| {
+            let _ = app.emit(
+                PLAN_PROGRESS_EVENT,
+                PlanProgressEvent {
+                    message: progress.describe(),
+                    progress,
+                },
+            );
+        };
+        plan_workspace_increment(&root, &request, &emit)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn apply_project_increment(
+    state: State<'_, AppState>,
+    plan: prism_core::increment::IncrementPlan,
+    decisions: Option<prism_core::decisions::PlanDecisions>,
+    start_run: bool,
+    workspace_root: Option<String>,
+) -> Result<ApplyIncrementResult, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let mut result = {
+            let lock = state.mutation_lock(&root);
+            let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            apply_workspace_increment(&root, plan, decisions)?
+        };
+        if start_run && result.mode == "written" {
+            let pause_flag = {
+                let mut flags = state
+                    .pause_flags
+                    .lock()
+                    .map_err(|_| "failed to lock pause_flags".to_string())?;
+                flags
+                    .entry(root.clone())
+                    .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+                    .clone()
+            };
+            match start_workspace_run(&root, 2, pause_flag) {
+                Ok(started) => {
+                    result.run_started = started.started;
+                    result.message = started.message;
+                }
+                Err(err) => {
+                    result.message = format!("Added to the plan, but the run did not start: {err}");
+                }
+            }
+        }
+        Ok(result)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn dispatch_planning_chat(
     state: State<'_, AppState>,
@@ -4094,6 +4268,8 @@ pub fn run() {
             list_model_entries,
             create_project_workspace,
             generate_project_plan,
+            plan_project_increment,
+            apply_project_increment,
             apply_plan_decisions,
             suggest_rewrites,
             get_budget,

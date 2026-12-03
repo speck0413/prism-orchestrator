@@ -11,6 +11,9 @@ supported. It ships as a Rust CLI (`prism`) and a Tauri desktop app (`prism-desk
 ## Highlights
 - **Size-driven planning**: a brief becomes as many slices as the project needs, each with at most
   three acceptance criteria and its own files (`prism plan generate`).
+- **Add to a project**: `prism plan extend "<what to add>"` plans a new release (milestone, slices,
+  a specification section and a cost estimate) against the plan you already have; `--dry-run` only
+  shows it, `--decide N=<choice>` answers its questions, `--run` starts building it.
 - **Import an existing project**: `prism import <dir>` (or Home > Import existing project) reads the
   folder (docs, manifests, CI, tests, tree, recent history; secrets are never read), asks only what
   the files do not answer, and plans just the changes you want, with the project's own commands as

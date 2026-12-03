@@ -66,6 +66,9 @@ Usage:
                       [--workflow <id>] [--param <name>=<value> ...] [--max-parallel <n>]
                       [--check <text> ...] [--check-self <text> ...] [--decide <N|question>=<choice> ...]
                       [--answers <file.json>] [--skip-suggestions]
+  prism plan extend \"<text>\" [--constraints <text>] [--harness <h>] [--planning-model <m>]
+                    [--execution-model <m>] [--dry-run] [--decide <N|question>=<choice> ...]
+                    [--run] [--json] [--workspace <path>]
   prism import <dir> [--want <text>] [--answers <file.json>] [--dry-run] [--force]
                      [--harness <h>] [--planning-model <m>] [--execution-model <m>] [--resume]
                      [--check <text> ...] [--decide <N|question>=<choice> ...] [--skip-suggestions]
@@ -225,9 +228,10 @@ where
                 .into(),
         )),
         ["plan", "generate", rest @ ..] => cmd_plan_generate(rest, cwd),
+        ["plan", "extend", rest @ ..] => cmd_plan_extend(rest, cwd),
         ["import", rest @ ..] => cmd_import(rest, cwd),
         ["plan", ..] => Err(CliError::Usage(
-            "unknown `prism plan` subcommand; expected `prism plan generate ...`".into(),
+            "unknown `prism plan` subcommand; expected `prism plan generate ...` or `prism plan extend \"<text>\" ...`".into(),
         )),
         ["ticket", ..] => Err(CliError::Usage(
             "unknown `ticket` subcommand; expected `prism ticket submit <ticket_id> --summary <text>`, `prism ticket assign <ticket_id> (--model <[harness:]model_or_alias> | --human)`, `prism ticket approve <ticket_id> [--note <text>]`, `prism ticket reject <ticket_id> --note <text>` or `prism ticket resolve <ticket_id> --note <text> [--state <state_id>]`"
@@ -3227,6 +3231,379 @@ where
     let parsed = parse_plan_args(args, cwd, false)?;
     let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
     plan_generate_and_write(&parsed, &workspace, config, adapter, None)
+}
+
+/// What `prism plan extend` was asked.
+#[derive(Debug, Default)]
+struct ExtendArgs {
+    request: crate::increment::IncrementRequest,
+    workspace: Option<String>,
+    dry_run: bool,
+    run: bool,
+    json: bool,
+    answers: Vec<(String, String)>,
+}
+
+fn parse_extend_args(args: &[&str]) -> Result<ExtendArgs, CliError> {
+    let usage = |msg: String| CliError::Usage(msg);
+    let mut parsed = ExtendArgs::default();
+    let mut description: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i];
+        match flag {
+            "--dry-run" => {
+                parsed.dry_run = true;
+                i += 1;
+                continue;
+            }
+            "--run" => {
+                parsed.run = true;
+                i += 1;
+                continue;
+            }
+            "--json" => {
+                parsed.json = true;
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if !flag.starts_with("--") {
+            if description.is_some() {
+                return Err(usage(format!(
+                    "unexpected argument '{flag}' for `prism plan extend`; quote the text"
+                )));
+            }
+            description = Some(flag.to_string());
+            i += 1;
+            continue;
+        }
+        let value = args
+            .get(i + 1)
+            .copied()
+            .ok_or_else(|| usage(format!("missing value for `{flag}` in `prism plan extend`")))?;
+        match flag {
+            "--constraints" => parsed.request.constraints = value.to_string(),
+            "--harness" => parsed.request.harness = Some(value.to_string()),
+            "--planning-model" => parsed.request.planning_model = Some(value.to_string()),
+            "--execution-model" => parsed.request.execution_model = Some(value.to_string()),
+            "--workspace" => parsed.workspace = Some(value.to_string()),
+            "--decide" => {
+                let (question, choice) = value.split_once('=').ok_or_else(|| {
+                    usage(format!(
+                        "invalid `--decide` value '{value}'; expected <N or question text>=<choice>"
+                    ))
+                })?;
+                parsed
+                    .answers
+                    .push((question.trim().to_string(), choice.trim().to_string()));
+            }
+            other => {
+                return Err(usage(format!(
+                    "unexpected argument '{other}' for `prism plan extend`"
+                )))
+            }
+        }
+        i += 2;
+    }
+    parsed.request.description = description.unwrap_or_default();
+    if parsed.request.description.trim().is_empty() {
+        return Err(usage(
+            "`prism plan extend` needs what to add: `prism plan extend \"<text>\" [--constraints <text>] ...`"
+                .into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+/// The project a `prism plan extend` works on, with its configuration (the request's harness applied).
+fn extend_workspace_and_config(
+    parsed: &ExtendArgs,
+    cwd: &Path,
+) -> Result<(PathBuf, PrismConfig), CliError> {
+    let workspace = match parsed.workspace.as_deref() {
+        Some(path) => resolve_path(cwd, path),
+        None => cwd.to_path_buf(),
+    };
+    let config_path = workspace.join("prism.config.toml");
+    if !config_path.is_file() || !crate::runner::default_dag_path(&workspace).is_file() {
+        return Err(CliError::Import(format!(
+            "{} is not a PRISM project with a plan (prism.config.toml and the ticket plan are needed). `prism plan generate` or `prism import` create one.",
+            workspace.display()
+        )));
+    }
+    let config = PrismConfig::load_from_file(&config_path)?;
+    Ok((
+        workspace,
+        crate::increment::config_for_request(config, &parsed.request),
+    ))
+}
+
+/// `prism plan extend "<text>"`: plan an increment (a new release) for this project and, unless
+/// `--dry-run`, add it to the plan.
+fn cmd_plan_extend(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let parsed = parse_extend_args(args)?;
+    let (workspace, config) = extend_workspace_and_config(&parsed, cwd)?;
+    let prism_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("prism"));
+    let planner = crate::runner::planner_agent(&config);
+    let registry = crate::agents::CliHarnessRegistry::from_prism_config(&config, prism_bin)
+        .with_workspace_root(&workspace);
+    let harness = match parsed.request.harness.as_deref() {
+        Some(_) => config.harness.active.clone(),
+        None => planner.pair.harness.clone(),
+    };
+    let adapter = registry.cli_adapter(&harness)?;
+    if config.budget_enabled() {
+        let _ = crate::pricing::PriceBook::load(
+            &workspace,
+            &config,
+            crate::pricing::Refresh::IfStale,
+            &crate::pricing::Env::for_user(),
+        );
+    }
+    extend_and_apply(
+        &parsed,
+        &workspace,
+        &config,
+        adapter.as_ref(),
+        Some(&registry),
+        true,
+    )
+}
+
+/// `prism plan extend` with the harness adapter supplied by the caller (tests pass a fake). With
+/// `--run` the increment is applied but no run is started.
+pub fn run_extend_with_adapter<A>(
+    args: &[&str],
+    cwd: &Path,
+    adapter: &A,
+) -> Result<String, CliError>
+where
+    A: crate::harness::HarnessAdapter + Sync,
+{
+    let parsed = parse_extend_args(args)?;
+    let (workspace, config) = extend_workspace_and_config(&parsed, cwd)?;
+    extend_and_apply(&parsed, &workspace, &config, adapter, None, false)
+}
+
+/// The shared body of `prism plan extend`. `start_runs`: honour `--run` by starting the run.
+fn extend_and_apply<A>(
+    parsed: &ExtendArgs,
+    workspace: &Path,
+    config: &PrismConfig,
+    adapter: &A,
+    registry: Option<&dyn crate::agents::HarnessRegistry>,
+    start_runs: bool,
+) -> Result<String, CliError>
+where
+    A: crate::harness::HarnessAdapter + Sync,
+{
+    let mut plan = crate::increment::plan_workspace_increment(
+        workspace,
+        config,
+        adapter,
+        &parsed.request,
+        &|progress| eprintln!("prism plan: {}", progress.describe()),
+        registry,
+        parsed.dry_run,
+    )
+    .map_err(CliError::Import)?;
+
+    // What the person decided (`--decide N=<choice>`), or the planner's own picks tagged as such.
+    let decide = PlanArgs {
+        answers: parsed.answers.clone(),
+        ..PlanArgs::default()
+    };
+    if let Some(decisions) = plan_decisions_for(&decide, &plan.proposals) {
+        plan.patch.decisions = decisions;
+    }
+
+    let dag = crate::dag::TicketDag::load_from_file(crate::runner::default_dag_path(workspace))?;
+    let merged = crate::increment::merge_increment(&dag, &plan.patch)
+        .map_err(|e| CliError::Import(format!("the increment cannot be added: {e}")))?;
+
+    let applied = if parsed.dry_run {
+        None
+    } else {
+        Some(crate::increment::apply_increment(workspace, &plan).map_err(CliError::Import)?)
+    };
+
+    if parsed.json {
+        let value = serde_json::json!({
+            "plan": plan,
+            "applied": applied,
+            "dry_run": parsed.dry_run,
+        });
+        return Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        ));
+    }
+
+    let mut out = String::new();
+    write_extend_summary(&mut out, &plan, &dag, &merged, parsed);
+    match &applied {
+        None => {
+            let _ = writeln!(out, "\nDry run: nothing was written.");
+        }
+        Some(crate::increment::ApplyMode::Written { commit }) => {
+            let _ = writeln!(
+                out,
+                "\nAdded to the plan{}. The specification has the new section.",
+                match commit {
+                    Some(c) => format!(" and committed ({c})"),
+                    None => String::new(),
+                }
+            );
+        }
+        Some(crate::increment::ApplyMode::Queued) => {
+            let _ = writeln!(
+                out,
+                "\nA run is active: the increment is queued and the run adds it at its next safe point."
+            );
+        }
+    }
+    if parsed.run && applied.is_some() {
+        match applied {
+            Some(crate::increment::ApplyMode::Queued) => {}
+            _ if start_runs => {
+                let config_path = workspace.join("prism.config.toml");
+                let config_arg = config_path.display().to_string();
+                out.push_str(&cmd_resume(&["--config", &config_arg], workspace)?);
+            }
+            _ => {
+                let _ = writeln!(out, "No run was started here; `prism resume` continues.");
+            }
+        }
+    } else if applied.is_some() && !parsed.run {
+        let _ = writeln!(
+            out,
+            "`prism resume` starts building it (or rerun with `--run`)."
+        );
+    }
+    Ok(out)
+}
+
+fn write_extend_summary(
+    out: &mut String,
+    plan: &crate::increment::IncrementPlan,
+    before: &crate::dag::TicketDag,
+    merged: &crate::dag::TicketDag,
+    parsed: &ExtendArgs,
+) {
+    let known: std::collections::HashSet<&str> =
+        before.tickets.iter().map(|t| t.id.as_str()).collect();
+    let milestone = merged.milestones.last();
+    let _ = writeln!(
+        out,
+        "New release: {} {} ({})",
+        milestone.map(|m| m.id.as_str()).unwrap_or("?"),
+        milestone.map(|m| m.version.as_str()).unwrap_or(""),
+        plan.patch.milestone_label
+    );
+    let new: Vec<&crate::dag::Ticket> = merged
+        .tickets
+        .iter()
+        .filter(|t| !known.contains(t.id.as_str()))
+        .collect();
+    let _ = writeln!(out, "  Tickets ({}):", new.len());
+    for t in &new {
+        let _ = writeln!(
+            out,
+            "    {}: {}{}",
+            t.id,
+            t.title,
+            if t.depends_on.is_empty() {
+                String::new()
+            } else {
+                format!(" (after {})", t.depends_on.join(", "))
+            }
+        );
+    }
+    for link in &plan.patch.prerequisite_for {
+        let _ = writeln!(
+            out,
+            "  {} waits for the new ticket {}",
+            link.target, link.new_ticket
+        );
+    }
+    if !plan.patch.spec_addendum.trim().is_empty() {
+        let _ = writeln!(out, "  Specification addendum:");
+        for line in plan.patch.spec_addendum.trim().lines() {
+            let _ = writeln!(out, "    {line}");
+        }
+    }
+    if let Some(b) = &plan.budget_estimate {
+        let _ = writeln!(
+            out,
+            "  Cost of the new work: about ${:.2} (range ${:.2} to ${:.2}, confidence {:.0}%); a cap of ${:.2} would cover it.",
+            b.total_usd,
+            b.low_usd,
+            b.high_usd,
+            b.confidence * 100.0,
+            b.proposed_usd
+        );
+    }
+    if !plan.patch.decisions.checks.is_empty() {
+        let _ = writeln!(out, "  How we'll know it works:");
+        for check in &plan.patch.decisions.checks {
+            let _ = writeln!(out, "    - {}", check.text);
+        }
+    }
+    if !plan.patch.decisions.decisions.is_empty() {
+        let _ = writeln!(out, "  Decisions and edge cases:");
+        for d in &plan.patch.decisions.decisions {
+            let _ = writeln!(
+                out,
+                "    - {} -> {} [{}]",
+                d.question,
+                d.choice,
+                if d.user_decided {
+                    "decided by you"
+                } else {
+                    "the planner's pick: nobody was asked"
+                }
+            );
+        }
+    }
+    let unanswered: Vec<(usize, &crate::decisions::EdgeQuestion)> = plan
+        .proposals
+        .questions
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| {
+            !plan
+                .patch
+                .decisions
+                .decisions
+                .iter()
+                .any(|d| d.question == q.question && d.user_decided)
+        })
+        .collect();
+    if parsed.dry_run && !unanswered.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Questions you can still answer (rerun with `--decide <N>=<choice>`):"
+        );
+        for (idx, q) in unanswered {
+            let _ = writeln!(
+                out,
+                "    {}. {} Options: {}",
+                idx + 1,
+                q.question,
+                q.options.join(" / ")
+            );
+        }
+    }
+    if plan.warnings.is_empty() {
+        let _ = writeln!(out, "  Warnings: none");
+    } else {
+        let _ = writeln!(out, "  Warnings ({}):", plan.warnings.len());
+        for w in &plan.warnings {
+            let _ = writeln!(out, "    - [{}] {}: {}", w.code, w.subject, w.message);
+        }
+    }
 }
 
 /// `prism import <dir> ...`: the arguments, checked, with the folder as workspace.

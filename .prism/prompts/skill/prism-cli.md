@@ -29,7 +29,8 @@ description: Invoke PRISM's deterministic Rust orchestrator CLI and emit structu
 ```
 
 PRISM itself owns orchestration (starting runs, worktrees, merges, tags). Do not start runs or
-create/remove worktrees yourself; finish your state and emit the signal below.
+create/remove worktrees yourself, and do not extend the plan: `"{{bin}}" plan extend "<text>"`
+(plan and add a new release to this project) is for the person, never for an agent mid-ticket; finish your state and emit the signal below.
 
 ## Structured Output Signal Contract
 

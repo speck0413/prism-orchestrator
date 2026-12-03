@@ -567,6 +567,70 @@ where
     })
 }
 
+/// The project's configuration with the request's harness applied (an explicit harness wins over
+/// the planner role's own). Models need no handling here: planning reads them from the request.
+pub fn config_for_request(mut config: PrismConfig, req: &IncrementRequest) -> PrismConfig {
+    if let Some(harness) = req
+        .harness
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        if config.harness.active != harness {
+            config.harness.active = harness.to_string();
+            config.harness.binary_path = None;
+        }
+        if let Some(role) = config.roles.get_mut(crate::runner::PLANNER_ROLE) {
+            role.harness = None;
+        }
+    }
+    config
+}
+
+/// Plan an increment for the project at `root` (its DAG and prompts), the one entry point the CLI
+/// and the desktop app share. `config` is the project's configuration, already adjusted by
+/// [`config_for_request`]. With `private_prompts` (a dry run) the prompt templates are populated
+/// in a scratch directory when the workspace has none of its own, so nothing is written there.
+pub fn plan_workspace_increment<A>(
+    root: &Path,
+    config: &PrismConfig,
+    adapter: &A,
+    req: &IncrementRequest,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    registry: Option<&dyn crate::agents::HarnessRegistry>,
+    private_prompts: bool,
+) -> Result<IncrementPlan, String>
+where
+    A: HarnessAdapter + Sync,
+{
+    let dag = TicketDag::load_from_file(default_dag_path(root)).map_err(|e| e.to_string())?;
+    let scratch = crate::plan_gen::ScratchDir::create()
+        .map_err(|e| format!("failed to create a scratch directory for the planner: {e}"))?;
+    let has_own_prompts = root.join(crate::prompts::PROMPTS_REL_DIR).is_dir()
+        || root.join(crate::prompts::AGENTS_REL_DIR).is_dir();
+    let prompt_root: &Path = if private_prompts && !has_own_prompts {
+        scratch.path()
+    } else {
+        root
+    };
+    plan_increment_with(
+        config,
+        adapter,
+        root,
+        &dag,
+        req,
+        scratch.path(),
+        progress,
+        &PlanOptions {
+            prompt_root,
+            stage_dir: None,
+            resume: false,
+            registry,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,6 +645,27 @@ mod tests {
             stable_git_tag: None,
             standup_review_artifact: None,
         }
+    }
+
+    #[test]
+    fn the_request_harness_overrides_the_project_and_blank_keeps_it() {
+        let base = crate::plan_gen::starter_config("claude", "p", "e");
+        let kept = config_for_request(
+            base.clone(),
+            &IncrementRequest {
+                harness: Some("  ".into()),
+                ..IncrementRequest::default()
+            },
+        );
+        assert_eq!(kept.harness.active, base.harness.active);
+        let changed = config_for_request(
+            base,
+            &IncrementRequest {
+                harness: Some(" codex ".into()),
+                ..IncrementRequest::default()
+            },
+        );
+        assert_eq!(changed.harness.active, "codex");
     }
 
     #[test]

@@ -33,6 +33,9 @@ import type {
   ModelCheckReport,
   ModelsConfig,
   PlanDecisions,
+  IncrementRequest,
+  IncrementPlan,
+  ApplyIncrementResult,
   PlanningChatResponse,
   PlanProgressEvent,
   PlanProposals,
@@ -2974,6 +2977,107 @@ export async function suggestRewrites(
         ],
       };
     });
+}
+
+/**
+ * "Add to this project": plan a new release against the open project's plan. Emits the same
+ * `plan-progress` events as the wizard's planning. Nothing is written until `applyProjectIncrement`.
+ * (Cancelling a planning run is not supported yet.)
+ */
+export async function planProjectIncrement(
+  request: IncrementRequest,
+  workspaceRoot?: string,
+): Promise<IncrementPlan> {
+  if (isTauriRuntime()) {
+    return invoke<IncrementPlan>('plan_project_increment', {
+      request,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  if (request.description.trim() === '') {
+    throw new Error('Say what you want to add.');
+  }
+  const last = record.dag.tickets
+    .map((t) => Number(/^T(\d+)$/.exec(t.id)?.[1] ?? 0))
+    .reduce((a, b) => Math.max(a, b), 0);
+  const id = (n: number) => `T${String(last + n).padStart(2, '0')}`;
+  const model = request.execution_model || 'inkling-2-mini';
+  const ticket = (n: number, title: string, deps: string[]): Ticket => ({
+    id: id(n),
+    title,
+    description: `${title}: ${request.description.trim()}`,
+    status: 'queued',
+    depends_on: deps,
+    layers_impacted: record.dag.architectural_layers.slice(0, 2),
+    implementation_state: 'make_it_red',
+    model_assignment: { model, rationale: 'Preview slice.', user_override: false, context_tokens: 0 },
+    worktree_branch: null,
+    milestone_id: null,
+  });
+  const verified = record.dag.tickets.filter((t) => t.status === 'verified').map((t) => t.id);
+  return {
+    milestone_label: request.description.trim().slice(0, 40),
+    tickets: [
+      ticket(1, 'Core of the new feature', verified.slice(-1)),
+      ticket(2, 'Screen for the new feature', [id(1)]),
+    ],
+    prerequisite_for: [],
+    spec_addendum: `${request.description.trim()}\n`,
+    decisions: { checks: [], decisions: [] },
+    proposals: previewScenario() === 'suggestions' ? previewProposals() : { checks: [], questions: [] },
+    budget_estimate: {
+      lines: [{ item: 'vertical', count: 2, each_usd: 0.41, usd: 0.82 }],
+      total_usd: 2.7,
+      low_usd: 1.9,
+      high_usd: 4.3,
+      proposed_usd: 3.5,
+      confidence: 0.35,
+      source: 'defaults',
+      history_tickets: 0,
+      price_basis: null,
+    },
+    warnings: [],
+    planning_calls: [],
+  };
+}
+
+/**
+ * Add a planned increment to the project. `decisions` (the person's checks and answers) replace the
+ * plan's; with `startRun` a run starts when none is active (an active run queues it instead).
+ */
+export async function applyProjectIncrement(
+  plan: IncrementPlan,
+  decisions: PlanDecisions | null,
+  startRun: boolean,
+  workspaceRoot?: string,
+): Promise<ApplyIncrementResult> {
+  if (isTauriRuntime()) {
+    return invoke<ApplyIncrementResult>('apply_project_increment', {
+      plan,
+      decisions,
+      startRun,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const record = getBrowserWorkspace(workspaceRoot);
+  const milestoneId = `M${record.dag.milestones.length + 1}`;
+  record.dag.milestones.push({
+    id: milestoneId,
+    version: `v0.${record.dag.milestones.length + 1}.0`,
+    label: plan.milestone_label,
+    required_tickets: plan.tickets.map((t) => t.id),
+    vision_e2e_passed: false,
+    stable_git_tag: null,
+    standup_review_artifact: null,
+  });
+  record.dag.tickets.push(...plan.tickets.map((t) => ({ ...t, milestone_id: milestoneId })));
+  return {
+    mode: 'written',
+    commit: 'abc1234',
+    run_started: startRun,
+    message: startRun ? 'Run started.' : 'Added to the plan.',
+  };
 }
 
 /** Add what the person confirmed to a generated plan (specification and slice criteria). */
