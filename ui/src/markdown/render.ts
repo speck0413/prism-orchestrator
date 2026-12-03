@@ -14,9 +14,9 @@ export interface RenderOptions {
   baseDir?: string;
 }
 
-type CalloutStatus = 'running' | 'ok' | 'needsYou' | 'error' | 'waiting';
+export type CalloutStatus = 'running' | 'ok' | 'needsYou' | 'error' | 'waiting';
 
-const CALLOUT_STATUS: Record<string, CalloutStatus> = {
+export const CALLOUT_STATUS: Record<string, CalloutStatus> = {
   note: 'running', info: 'running', abstract: 'running', summary: 'running', tldr: 'running', example: 'running',
   tip: 'ok', hint: 'ok', success: 'ok', check: 'ok', done: 'ok',
   warning: 'needsYou', caution: 'needsYou', attention: 'needsYou', important: 'needsYou', question: 'needsYou',

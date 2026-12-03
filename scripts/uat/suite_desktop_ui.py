@@ -1117,7 +1117,10 @@ def run_uat_u08() -> dict[str, Any]:
 
 
 # A specification with Windows line endings and no final newline, so a save that changed either shows up.
-SPEC_TEXT = "# Folio\r\n\r\nA small PDF reader.\r\n\r\n## Goals\r\n\r\n- Open a file\r\n- Annotate a page"
+SPEC_TEXT = (
+    "# Folio\r\n\r\nA small PDF reader.\r\n\r\n```mermaid\r\nflowchart LR\r\n  A[Open] --> B[Annotate]\r\n```\r\n\r\n"
+    "## Goals\r\n\r\n- Open a file\r\n- Annotate a page"
+)
 
 
 def run_uat_u09() -> dict[str, Any]:
@@ -1331,6 +1334,41 @@ def run_uat_u09() -> dict[str, Any]:
             got = wait_first_line(True)
             assert got.startswith("# Folio"), f"The mark should show with the caret on the heading: {got!r}"
             assert spec_file.read_bytes() == before_bytes, "Live preview changed the file"
+
+            # The diagram: drawn (an svg, no fence text) while the caret is on the heading; entering it shows the
+            # source and a live preview underneath; the file is still untouched.
+            def diagram_state() -> dict[str, Any]:
+                return app.execute_sync(
+                    "const ed = document.querySelector('[data-testid=\"doc-editor\"]');"
+                    " const dia = ed.querySelector('[data-testid=\"doc-diagram\"]');"
+                    " const prev = ed.querySelector('[data-testid=\"doc-diagram-preview\"]');"
+                    " const fill = dia && dia.querySelector('svg .node rect')"
+                    " ? getComputedStyle(dia.querySelector('svg .node rect')).fill : '';"
+                    " return {drawn: !!(dia && dia.querySelector('.cm-lp-pane-svg svg')), fill: fill,"
+                    " preview: !!(prev && prev.querySelector('.cm-lp-pane-svg svg')),"
+                    " text: ed.querySelector('.cm-content').innerText};"
+                )
+
+            deadline = time.time() + 60.0
+            state_now = diagram_state()
+            while time.time() < deadline and not state_now["drawn"]:
+                time.sleep(0.5)
+                state_now = diagram_state()
+            assert state_now["drawn"], "The diagram was not drawn in Live preview"
+            assert "flowchart" not in state_now["text"] and "```mermaid" not in state_now["text"], state_now["text"]
+            assert state_now["fill"].startswith("rgb("), state_now["fill"]
+            app.execute_sync(
+                "const d = document.querySelector('[data-testid=\"doc-diagram\"]');"
+                " d.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true})); return true;"
+            )
+            deadline = time.time() + 60.0
+            state_now = diagram_state()
+            while time.time() < deadline and not state_now["preview"]:
+                time.sleep(0.5)
+                state_now = diagram_state()
+            assert "flowchart LR" in state_now["text"] and "```mermaid" in state_now["text"], state_now["text"]
+            assert state_now["preview"], "Entering the fence showed no live preview"
+            assert spec_file.read_bytes() == before_bytes, "Entering the diagram changed the file"
             focused = app.execute_sync(
                 "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content');"
                 " c.focus(); document.getSelection().selectAllChildren(c); document.getSelection().collapseToEnd();"
@@ -1410,7 +1448,7 @@ def run_uat_u09() -> dict[str, Any]:
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed; then docs/PRD.md opened in the document editor, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept",
+            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed; then docs/PRD.md opened in the document editor, its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept",
         }
     finally:
         shutil.rmtree(ws_proj, ignore_errors=True)

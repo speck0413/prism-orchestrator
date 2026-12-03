@@ -6,20 +6,13 @@ import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import type { DiagramResult } from './mermaid';
 import type { ResolvedThemeMode } from '../theme/tokens';
 import { copyText } from './copy';
+import { plainSentence } from './diagramDom';
 
 type State =
   | { phase: 'waiting' }
   | { phase: 'drawing' }
   | { phase: 'done'; result: DiagramResult }
   | { phase: 'unavailable' };
-
-/** One plain sentence for the parser messages we can map; otherwise a generic line. */
-function plainSentence(message: string): string {
-  if (/maxTextSize|Maximum text size/i.test(message)) return 'The diagram is too large to draw';
-  if (/maxEdges|Maximum edges/i.test(message)) return 'The diagram has too many connections to draw';
-  if (/Expecting 'SQE'|got 'PS'|Unterminated|EOF/i.test(message)) return 'A box is opened with [ and never closed';
-  return 'The diagram text could not be understood';
-}
 
 export const MermaidDiagram: React.FC<{ source: string }> = ({ source }) => {
   const theme = useTheme();

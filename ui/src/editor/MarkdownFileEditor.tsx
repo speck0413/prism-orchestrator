@@ -29,9 +29,12 @@ import { findLanguage } from '../markdown/highlight';
 import { countWords, parseDocText } from './bytes';
 import { DiskNotice } from './DiskNotice';
 import { DOC_MODE_EVENT, FILE_SAVE_EVENT } from './events';
+import { focusTracker } from './extensions/blockState';
+import { docContext } from './extensions/docContext';
 import { livePreview } from './extensions/livePreview';
+import { isTemplatePath, templateTags } from './extensions/templateTags';
 import { linkOpener } from './extensions/links';
-import { initialMode, MODE_HINT, MODE_LABEL, rememberMode, toggleRead, type DocMode } from './extensions/modes';
+import { initialMode, isLargeFile, MODE_HINT, MODE_LABEL, rememberMode, toggleRead, type DocMode } from './extensions/modes';
 import { registerFileEditor } from './fileEditors';
 import { EDITOR_ATTR } from './scope';
 import { createFindPanel, openReplace } from './findPanel';
@@ -54,6 +57,8 @@ interface MarkdownFileEditorProps {
   readDisk: (relativePath: string) => Promise<WorkspaceFileContent | null>;
   onDirtyChange: (relativePath: string, dirty: boolean) => void;
   onStatus: (status: DocStatus | null) => void;
+  /** Reads a project picture as a data: URL (size-capped, inside the project, picture types only). */
+  readImage?: (relativePath: string) => Promise<string>;
 }
 
 /** Tests can shorten the check for a changed file: `window.__PRISM_FILE_POLL_MS = 200`. */
@@ -101,11 +106,15 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
   readDisk,
   onDirtyChange,
   onStatus,
+  readImage,
 }) => {
   const openProjectFile = React.useContext(OpenFileContext);
   const openFileRef = useRef(openProjectFile);
   openFileRef.current = openProjectFile;
-  const [mode, setModeState] = useState<DocMode>(() => initialMode(file.relative_path));
+  const [large] = useState(() => isLargeFile(file.content));
+  const [mode, setModeState] = useState<DocMode>(() => initialMode(file.relative_path, isLargeFile(file.content)));
+  const readImageRef = useRef(readImage);
+  readImageRef.current = readImage;
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const lastEditing = useRef<DocMode>(mode === 'read' ? 'live' : mode);
@@ -166,6 +175,12 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
       extensions: [
         EditorState.lineSeparator.of(parsed.eol),
         modeCompartment.of(modeExtensions(modeRef.current)),
+        focusTracker,
+        docContext.of({
+          path,
+          readImage: (p) => (readImageRef.current ? readImageRef.current(p) : Promise.reject(new Error('pictures are not available'))),
+        }),
+        isTemplatePath(path) ? templateTags() : [],
         linkOpener({ path: () => path, openFile: () => openFileRef.current }),
         drawSelection(),
         history(),
@@ -321,6 +336,12 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
         const head = view.state.selection.main.head;
         const line = view.state.doc.lineAt(head);
         return { line: line.number, column: head - line.from + 1 };
+      },
+      // Test seam: put the caret at a line and column (both counted from 1) and focus the editor.
+      goto: (lineNumber: number, column = 1) => {
+        const line = view.state.doc.line(Math.min(Math.max(1, lineNumber), view.state.doc.lines));
+        view.dispatch({ selection: { anchor: Math.min(line.from + column - 1, line.to) }, scrollIntoView: true });
+        view.focus();
       },
     };
     const unregister = registerFileEditor(path, { save: () => saveRef.current() });
@@ -521,6 +542,34 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
           ))}
         </Box>
       </Box>
+      {large && mode === 'source' && (
+        <Box
+          data-testid="doc-large-notice"
+          role="note"
+          sx={(t: Theme) => ({
+            display: 'flex',
+            alignItems: 'center',
+            gap: 3,
+            px: 4,
+            py: 1.5,
+            fontSize: '13px',
+            color: t.prism.status.needsYou.fg,
+            backgroundColor: t.prism.status.needsYou.bg,
+            borderBottom: `1px solid ${t.prism.status.needsYou.border}`,
+          })}
+        >
+          <span>This file is large, so it opens as plain text.</span>
+          <Box
+            component="button"
+            type="button"
+            data-testid="doc-large-live"
+            onClick={() => changeMode('live')}
+            sx={(t: Theme) => ({ ...segment(false, false)(t), border: `1px solid ${t.prism.border.strong}`, borderRadius: `${t.prism.radius.control}px` })}
+          >
+            Show it formatted anyway
+          </Box>
+        </Box>
+      )}
       {conflict !== null && (
         <DiskNotice
           testIdPrefix="doc-disk"

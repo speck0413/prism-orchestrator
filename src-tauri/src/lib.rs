@@ -805,6 +805,92 @@ pub fn read_workspace_file_safe(
     })
 }
 
+/// Largest picture the editor will read from a project (5 MiB).
+pub const MAX_WORKSPACE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// The picture type a file's first bytes announce, when it is one the editor shows.
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Read a picture of the workspace as a `data:` URL for the document editor. The path is resolved
+/// through symbolic links and must stay inside the workspace root; only PNG, JPEG, GIF and WebP
+/// files are returned (by extension and by their first bytes, so a renamed text file or an SVG
+/// is refused), and nothing over [`MAX_WORKSPACE_IMAGE_BYTES`].
+pub fn read_workspace_image_safe(
+    workspace_root: &Path,
+    relative_path: &str,
+) -> Result<String, String> {
+    use std::io::Read;
+    let full_path =
+        prism_core::fs_util::resolve_workspace_path(workspace_root, relative_path, false)?;
+    let ext = full_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+        return Err(format!(
+            "not a picture the editor can show: {relative_path}"
+        ));
+    }
+    let meta = std::fs::metadata(&full_path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(format!("file not found: {relative_path}"));
+    }
+    if meta.len() > MAX_WORKSPACE_IMAGE_BYTES {
+        return Err(format!(
+            "picture is too large to show ({} bytes, the limit is {MAX_WORKSPACE_IMAGE_BYTES})",
+            meta.len()
+        ));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&full_path)
+        .map_err(|e| e.to_string())?
+        .take(MAX_WORKSPACE_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_WORKSPACE_IMAGE_BYTES {
+        return Err("picture is too large to show".to_string());
+    }
+    let mime = sniff_image_mime(&bytes)
+        .ok_or_else(|| format!("not a picture the editor can show: {relative_path}"))?;
+    Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
 /// Write a text file of the workspace. The path is resolved through symbolic links and must stay
 /// inside the workspace root; `.git/` and `.prism/state/` are never written.
 pub fn write_workspace_file_safe(
@@ -1900,6 +1986,21 @@ async fn read_workspace_file(
         let state = &state;
         let root = state.resolve_root(workspace_root)?;
         read_workspace_file_safe(&root, &relative_path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_workspace_image(
+    state: State<'_, AppState>,
+    relative_path: String,
+    workspace_root: Option<String>,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        read_workspace_image_safe(&root, &relative_path)
     })
     .await
 }
@@ -4645,6 +4746,7 @@ pub fn run() {
             save_agent_spec,
             list_workspace_files,
             read_workspace_file,
+            read_workspace_image,
             write_workspace_file,
             get_git_status_and_diff,
             override_ticket_model,
@@ -5761,6 +5863,41 @@ mod phase3_tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn workspace_image_reads_are_contained_typed_and_capped() {
+        let base = std::env::temp_dir().join(format!("prism-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(ws.join("docs")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n0000";
+        std::fs::write(ws.join("docs/ok.png"), png).unwrap();
+        std::fs::write(outside.join("secret.png"), png).unwrap();
+        std::fs::write(ws.join("docs/notes.txt"), "text").unwrap();
+        std::fs::write(ws.join("docs/fake.png"), "<html>not a picture</html>").unwrap();
+        std::fs::write(ws.join("docs/vector.svg"), "<svg/>").unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.png"), ws.join("docs/evil.png")).unwrap();
+        let big = std::fs::File::create(ws.join("docs/big.png")).unwrap();
+        big.set_len(MAX_WORKSPACE_IMAGE_BYTES + 1).unwrap();
+
+        let url = read_workspace_image_safe(&ws, "docs/ok.png").unwrap();
+        assert_eq!(url, "data:image/png;base64,iVBORw0KGgowMDAw");
+        assert!(read_workspace_image_safe(&ws, "../outside/secret.png").is_err());
+        assert!(read_workspace_image_safe(&ws, "/etc/hostname").is_err());
+        assert!(read_workspace_image_safe(&ws, "link/secret.png").is_err());
+        assert!(read_workspace_image_safe(&ws, "docs/evil.png").is_err());
+        assert!(read_workspace_image_safe(&ws, "docs/notes.txt").is_err());
+        assert!(read_workspace_image_safe(&ws, "docs/vector.svg").is_err());
+        let fake = read_workspace_image_safe(&ws, "docs/fake.png").unwrap_err();
+        assert!(fake.contains("not a picture"), "{fake}");
+        let err = read_workspace_image_safe(&ws, "docs/big.png").unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        assert!(read_workspace_image_safe(&ws, "docs/missing.png").is_err());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     #[test]
     fn workspace_file_write_keeps_every_byte_of_the_text() {
         let base = temp_workspace("bytes");

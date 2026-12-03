@@ -14,10 +14,22 @@ const perFile = new Map<string, DocMode>();
 
 const isMode = (v: unknown): v is DocMode => v === 'source' || v === 'live' || v === 'read';
 
-/** The file's own mode this session, else the last mode the person used (Reading is never inherited), else Live preview. */
-export function initialMode(path: string): DocMode {
+export const LARGE_BYTES = 1_000_000;
+export const LARGE_LINES = 20_000;
+
+/** Over 1 MB or 20,000 lines a file opens as plain text (design spec I1); Live preview can still be chosen. */
+export function isLargeFile(text: string): boolean {
+  if (text.length > LARGE_BYTES) return true;
+  let lines = 1;
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) if (++lines > LARGE_LINES) return true;
+  return false;
+}
+
+/** The file's own mode this session, else Source for a large file, else the last mode the person used (Reading is never inherited), else Live preview. */
+export function initialMode(path: string, large = false): DocMode {
   const own = perFile.get(path);
   if (own) return own;
+  if (large) return 'source';
   try {
     const stored = window.localStorage.getItem(STORE_KEY);
     if (isMode(stored) && stored !== 'read') return stored;

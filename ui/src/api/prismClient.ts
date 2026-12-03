@@ -1829,6 +1829,32 @@ export async function readWorkspaceFile(
   return structuredClone(file);
 }
 
+/**
+ * A picture of the project as a `data:` URL, read by a size-capped backend command (the path must stay inside
+ * the project, only PNG, JPEG, GIF and WebP files, 5 MiB at most). The browser preview serves pictures a test
+ * seeds with `window.__PRISM_PREVIEW_SEED_IMAGES = { 'docs/pic.png': 'data:image/png;base64,...' }`, under
+ * the same path and type rules.
+ */
+export async function readWorkspaceImage(
+  relativePath: string,
+  workspaceRoot?: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('read_workspace_image', {
+      relativePath,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const w = window as unknown as { __PRISM_PREVIEW_SEED_IMAGES?: Record<string, string>; __prismImageReads?: string[] };
+  (w.__prismImageReads = w.__prismImageReads ?? []).push(relativePath);
+  const unsafe = relativePath.startsWith('/') || relativePath.split(/[\\/]/).includes('..');
+  if (unsafe) throw new Error(`unsafe path rejected: ${relativePath}`);
+  if (!/\.(png|jpe?g|gif|webp)$/i.test(relativePath)) throw new Error(`not a picture the editor can show: ${relativePath}`);
+  const url = w.__PRISM_PREVIEW_SEED_IMAGES?.[relativePath];
+  if (!url) throw new Error(`file not found: ${relativePath}`);
+  return url;
+}
+
 export async function writeWorkspaceFile(
   relativePath: string,
   content: string,

@@ -23,20 +23,27 @@ const LIVE = [
   '', // 15
   'Go to [other](other.md) now', // 16
   '', // 17
-  '```js', // 18
-  'let a = 1;', // 19
-  '```', // 20
-  '', // 21
-  '| a | b |', // 22
-  '|---|---|', // 23
-  '| 1 | 2 |', // 24
-  '', // 25
-  'The last line.', // 26
+  'The last line.', // 18
 ].join('\n');
 
-const BIG = Array.from({ length: 5000 }, (_, i) =>
-  i % 50 === 0 ? `## Section ${i / 50}` : i % 7 === 0 ? `- item ${i} with **bold** and [a link](https://example.com/${i})` : `Line ${i} of ordinary text with \`code\` in it.`,
-).join('\n');
+// 5,000 lines of ordinary text with a code block, a table and a callout every 100 lines and a diagram every 500.
+const BIG = Array.from({ length: 5000 }, (_, i) => {
+  const at = i % 100;
+  const diagram = Math.floor(i / 100) % 5 === 0;
+  if (at === 10 && diagram) return '```mermaid';
+  if (at === 11 && diagram) return 'flowchart LR';
+  if (at === 12 && diagram) return `  A[Part ${i}] --> B[Done]`;
+  if (at === 13 && diagram) return '```';
+  if (at === 20) return '```ts';
+  if (at === 21) return `const value${i}: number = ${i};`;
+  if (at === 22) return '```';
+  if (at === 30) return '| name | value |';
+  if (at === 31) return '|------|------:|';
+  if (at === 32) return `| row ${i} | ${i} |`;
+  if (at === 40) return `> [!tip] Tip ${i}`;
+  if (at === 41) return '> a short body line';
+  return i % 50 === 0 ? `## Section ${i / 50}` : i % 7 === 0 ? `- item ${i} with **bold** and [a link](https://example.com/${i})` : `Line ${i} of ordinary text with \`code\` in it.`;
+}).join('\n');
 
 const SEED = { 'docs/live.md': LIVE, 'docs/other.md': 'other\n', 'docs/big.md': BIG };
 
@@ -91,7 +98,7 @@ test('opens in Live preview by default, and moving around never changes the text
   await expect(editor).toHaveAttribute('data-mode', 'live');
   await expect(editor.getByTestId('doc-mode-live')).toHaveAttribute('aria-pressed', 'true');
   await expect(editor.locator('.cm-gutters')).toHaveCount(0);
-  for (const n of [3, 8, 12, 14, 26, 1]) await gotoLine(page, n);
+  for (const n of [3, 8, 12, 14, 18, 1]) await gotoLine(page, n);
   await page.keyboard.press('Control+a');
   await page.keyboard.press('ArrowRight');
   expect(await docValue(page, 'docs/live.md')).toBe(LIVE);
@@ -100,7 +107,7 @@ test('opens in Live preview by default, and moving around never changes the text
 
 test('headings: sized without their marks; the mark shows on the caret line only, height unchanged', async ({ page }) => {
   const editor = await openDoc(page);
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   const h1 = line(editor, 1);
   await expect(h1).toHaveText('Big title');
   await expect(h1).toHaveCSS('font-size', '24px');
@@ -118,7 +125,7 @@ test('headings: sized without their marks; the mark shows on the caret line only
 
 test('inline marks follow the span the caret touches, not the whole line', async ({ page }) => {
   const editor = await openDoc(page);
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   const l3 = line(editor, 3);
   await expect(l3).toHaveText('Plain with bold and ital and gone and code and site end');
   await expect(l3.locator('.cm-lp-strong')).toHaveCSS('font-weight', '700');
@@ -143,7 +150,7 @@ test('inline marks follow the span the caret touches, not the whole line', async
 
 test('links: styled text; Ctrl+click opens through the address policy; a plain click only reveals', async ({ page }) => {
   const editor = await openDoc(page);
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   const opened = () => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened);
   const link = line(editor, 3).locator('.cm-lp-link');
   await expect(link).toHaveText('site');
@@ -152,11 +159,11 @@ test('links: styled text; Ctrl+click opens through the address policy; a plain c
   await link.click();
   expect(await opened()).toEqual([]);
   await expect(line(editor, 3)).toContainText('[site](https://example.com/x)');
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   await link.click({ modifiers: ['Control'] });
   await expect.poll(opened).toEqual(['https://example.com/x']);
   // A project link opens the file in the app.
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   await line(editor, 16).locator('.cm-lp-link').click({ modifiers: ['Control'] });
   await expect(page.getByTestId('file-tab-docs/other.md')).toBeVisible();
   expect(await opened()).toEqual(['https://example.com/x']);
@@ -164,7 +171,7 @@ test('links: styled text; Ctrl+click opens through the address policy; a plain c
 
 test('lists: dots for bullets, numbers stay; the marker shows when the caret is on it', async ({ page }) => {
   const editor = await openDoc(page);
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   await expect(line(editor, 7)).toHaveText('• bullet one');
   await expect(line(editor, 7).locator('.cm-lp-bullet')).toHaveCount(1);
   await expect(line(editor, 10)).toHaveText('1. first');
@@ -178,7 +185,7 @@ test('lists: dots for bullets, numbers stay; the marker shows when the caret is 
 
 test('tasks: real checkboxes; a click flips the box in one undoable change and the caret stays', async ({ page }) => {
   const editor = await openDoc(page);
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   await page.keyboard.press('End');
   const boxes = editor.getByTestId('doc-task-box');
   await expect(boxes).toHaveCount(2);
@@ -203,7 +210,7 @@ test('tasks: real checkboxes; a click flips the box in one undoable change and t
 
 test('quotes and rules: drawn off the caret line, source on it', async ({ page }) => {
   const editor = await openDoc(page);
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   const q = line(editor, 12);
   await expect(q).toHaveText('quoted text');
   await expect(q).toHaveCSS('border-left-width', '3px');
@@ -218,15 +225,6 @@ test('quotes and rules: drawn off the caret line, source on it', async ({ page }
   expect(await docValue(page, 'docs/live.md')).toBe(LIVE);
 });
 
-test('code blocks and tables stay as styled source (M5 draws them)', async ({ page }) => {
-  const editor = await openDoc(page);
-  await gotoLine(page, 26);
-  await expect(line(editor, 18)).toHaveText('```js');
-  await expect(line(editor, 19)).toHaveText('let a = 1;');
-  await expect(line(editor, 22)).toHaveText('| a | b |');
-  await expect(line(editor, 19)).toHaveCSS('font-size', '12px');
-});
-
 test('nothing is revealed while the editor has no focus', async ({ page }) => {
   const editor = await openDoc(page);
   await gotoLine(page, 1);
@@ -238,10 +236,10 @@ test('nothing is revealed while the editor has no focus', async ({ page }) => {
 
 test('undo, redo, copy and select-all work on the source', async ({ page }) => {
   const editor = await openDoc(page);
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   await page.keyboard.press('End');
   await page.keyboard.type(' More.');
-  await expect(line(editor, 26)).toHaveText('The last line. More.');
+  await expect(line(editor, 18)).toHaveText('The last line. More.');
   await page.keyboard.press('Control+z');
   expect(await docValue(page, 'docs/live.md')).toBe(LIVE);
   await page.keyboard.press('Control+Shift+z');
@@ -308,7 +306,7 @@ test('modes: the header switch, Reading is read-only, Ctrl+E, the status bar men
 
 test('switching modes keeps the caret and the undo history', async ({ page }) => {
   const editor = await openDoc(page);
-  await gotoLine(page, 26);
+  await gotoLine(page, 18);
   await page.keyboard.press('End');
   await page.keyboard.type('!');
   const at = await cursor(page, 'docs/live.md');
@@ -347,6 +345,10 @@ test('performance: a 5,000-line document opens and scrolls with no long task ove
   const editor = await openDoc(page, 'docs/big.md');
   await expect(editor).toHaveAttribute('data-mode', 'live');
   await expect(editor.locator('.cm-lp-h2').first()).toBeVisible();
+  // The blocks are in the mix: a diagram, a code block and a table are drawn in the first screen.
+  await expect(editor.getByTestId('doc-code-head').first()).toBeVisible();
+  await expect(editor.locator('table.cm-lp-grid').first()).toBeVisible();
+  await expect(editor.getByTestId('doc-diagram').locator('svg').first()).toBeVisible();
   const stats = await editor.locator('.cm-scroller').evaluate(async (el) => {
     const frames: number[] = [];
     let last = performance.now();
@@ -359,6 +361,21 @@ test('performance: a 5,000-line document opens and scrolls with no long task ove
     }
     return { worst: Math.max(...frames), top: el.scrollTop, lines: el.querySelectorAll('.cm-line').length };
   });
+  // Typing in the middle of the document, with every block around it, stays quick too.
+  await page.evaluate(() => (window as unknown as { __prismDocs: Record<string, { goto: (l: number) => void }> }).__prismDocs['docs/big.md'].goto(2501));
+  const typing = await page.evaluate(async () => {
+    const worst: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const t0 = performance.now();
+      document.execCommand('insertText', false, 'x');
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      worst.push(performance.now() - t0);
+    }
+    return Math.max(...worst);
+  });
+  console.log(`perf: slowest keystroke to next frame ${typing.toFixed(0)} ms`);
+  expect(typing).toBeLessThan(150);
+  await page.keyboard.press('Control+z');
   const long = await page.evaluate(() => (window as unknown as { __long: number[] }).__long);
   console.log(`perf: worst frame ${stats.worst.toFixed(0)} ms, long tasks ${JSON.stringify(long.map(Math.round))}, rendered lines ${stats.lines}`);
   expect(stats.top).toBeGreaterThan(10000);

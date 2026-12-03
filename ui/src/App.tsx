@@ -50,6 +50,7 @@ import {
   overrideDecision,
   queueTicketFeedback,
   readWorkspaceFile,
+  readWorkspaceImage,
   resolveEscalation,
   resolveMilestone,
   saveAgentSpec,
@@ -824,6 +825,11 @@ export const App: React.FC = () => {
   const handleReadDisk = useCallback(
     (relativePath: string) =>
       readWorkspaceFile(relativePath, snapshot?.workspace_root).catch(() => null),
+    [snapshot?.workspace_root],
+  );
+
+  const handleReadImage = useCallback(
+    (relativePath: string) => readWorkspaceImage(relativePath, snapshot?.workspace_root),
     [snapshot?.workspace_root],
   );
 
@@ -1956,6 +1962,7 @@ export const App: React.FC = () => {
                       active={activeTab === `file:${relPath}` && !settingsOpen && !homeHubOpen}
                       onSave={handleSaveWorkspaceFile}
                       readDisk={handleReadDisk}
+                      readImage={handleReadImage}
                       onDirtyChange={handleDirtyChange}
                       onStatus={setDocStatus}
                     />

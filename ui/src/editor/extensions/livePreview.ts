@@ -3,8 +3,8 @@
 // changed, so copy, paste, undo and saving all work on the source.
 //
 // Only the visible ranges are walked, and the plugin rebuilds when the document, the selection, the focus, the
-// viewport or the parse tree changes. Out of scope until M5: code blocks, callouts, tables, pictures and diagrams
-// stay as styled source (their lines get a mono class and their contents are not decorated).
+// viewport or the parse tree changes. Code blocks, callouts, tables, pictures and diagrams are the block layer's
+// (blocks.ts); indented code and raw HTML stay as styled source here.
 import { syntaxTree } from '@codemirror/language';
 import type { EditorState, Extension, Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
@@ -12,6 +12,8 @@ import type { SyntaxNode } from '@lezer/common';
 import { BulletWidget } from '../widgets/BulletWidget';
 import { CheckboxWidget } from '../widgets/CheckboxWidget';
 import { RuleWidget } from '../widgets/RuleWidget';
+import { blockWidgets } from './blocks';
+import { calloutOf } from './callout';
 import { onHeadLine, touches, type RevealContext } from './reveal';
 
 const hide = Decoration.replace({});
@@ -21,7 +23,9 @@ const rule = Decoration.replace({ widget: new RuleWidget() });
 const lineDeco = (cls: string) => Decoration.line({ class: cls });
 
 /** Blocks that stay as styled source in M4: their lines are mono and nothing inside them is decorated. */
-const SOURCE_BLOCKS = new Set(['FencedCode', 'CodeBlock', 'Table', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock']);
+const SOURCE_BLOCKS = new Set(['CodeBlock', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock']);
+/** Blocks the block layer (blocks.ts) draws: this plugin leaves them, and everything inside them, alone. */
+const BLOCK_LAYER = new Set(['FencedCode', 'Table', 'Image']);
 
 const INLINE: Record<string, { cls: string; mark: string }> = {
   StrongEmphasis: { cls: 'cm-lp-strong', mark: 'EmphasisMark' },
@@ -83,8 +87,9 @@ export function buildDecorations(state: EditorState, ranges: readonly { from: nu
       to: vis.to,
       enter: (ref) => {
         const name = ref.name;
+        if (BLOCK_LAYER.has(name)) return false;
         if (SOURCE_BLOCKS.has(name)) {
-          lines(ref.from, ref.to, 'cm-lp-src', vis);
+          lines(ref.from, ref.to, name === 'HTMLBlock' ? 'cm-lp-src cm-lp-html' : 'cm-lp-src', vis);
           return false;
         }
         const heading = /^ATXHeading([1-6])$/.exec(name) ?? /^SetextHeading([12])$/.exec(name);
@@ -125,11 +130,15 @@ export function buildDecorations(state: EditorState, ranges: readonly { from: nu
           return undefined;
         }
         if (name === 'Blockquote') {
-          lines(ref.from, ref.to, 'cm-lp-quote', vis);
+          // A callout is drawn by the block layer; its lines get a box, not the quote bar.
+          if (!calloutOf(state, ref.node)) lines(ref.from, ref.to, 'cm-lp-quote', vis);
           return undefined;
         }
         if (name === 'QuoteMark') {
           const line = doc.lineAt(ref.from);
+          // The first mark of a callout sits in the title line, which the block layer owns.
+          const quote = ref.node.parent;
+          if (quote && quote.from === ref.from && calloutOf(state, quote)) return undefined;
           if (onHeadLine(ctx, line.from)) out.push(markShown.range(ref.from, ref.to));
           else hideRange(ref.from, Math.min(ref.to + 1, line.to));
           return undefined;
@@ -197,5 +206,5 @@ const plugin = ViewPlugin.fromClass(LivePreviewPlugin, {
 
 /** The Live preview extension: decorations, the caret skipping hidden marks, and the class the theme keys on. */
 export function livePreview(): Extension {
-  return [plugin, EditorView.editorAttributes.of({ class: 'cm-live' })];
+  return [plugin, blockWidgets(), EditorView.editorAttributes.of({ class: 'cm-live' })];
 }
