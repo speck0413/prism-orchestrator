@@ -1,5 +1,6 @@
 // The list behind the Needs-you panel: one entry per request for a person, in the order the
 // header counts them. Pure, so the kinds and their wording can be tested without a browser.
+import { plainText } from '../../markdown/plainText';
 import type { BudgetRequest, RunControlStatus, RunState, Ticket } from '../../types/prism';
 import { activeUsageWaits, type Attention } from '../shell/runAttention';
 
@@ -111,7 +112,7 @@ export function buildNeedsRequests(input: NeedsInput): NeedsRequest[] {
         ...base,
         kind: item.kind,
         label: KIND_LABEL[item.kind],
-        question: item.reason,
+        question: plainText(item.reason),
         detail: item.tickets.length > 1 ? `Affects ${item.tickets.join(', ')}.` : undefined,
       });
     }

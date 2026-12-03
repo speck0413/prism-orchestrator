@@ -98,8 +98,9 @@ export const Markdown: React.FC<MarkdownProps> = ({ source, variant = 'document'
 
   return (
     <Root
+      as={variant === 'inline' ? 'span' : 'div'}
       ref={rootRef}
-      className={compact ? 'md md-compact' : 'md'}
+      className={variant === 'inline' ? 'md md-inline' : compact ? 'md md-compact' : 'md'}
       data-testid={testId ?? 'markdown'}
       onClick={(e) => {
         if (activate(e.target)) e.preventDefault();
@@ -111,7 +112,11 @@ export const Markdown: React.FC<MarkdownProps> = ({ source, variant = 'document'
         }
       }}
     >
-      <div className="md-html" dangerouslySetInnerHTML={{ __html: html }} />
+      {variant === 'inline' ? (
+        <span className="md-html" dangerouslySetInnerHTML={{ __html: html }} />
+      ) : (
+        <div className="md-html" dangerouslySetInnerHTML={{ __html: html }} />
+      )}
       {diagrams.map((d, i) => createPortal(<MermaidDiagram source={d.text} />, d.el, `d${i}`))}
       {codes.map((c, i) => createPortal(<CopyButton text={c.text} />, c.el, `c${i}`))}
     </Root>

@@ -1,3 +1,4 @@
+import { MarkdownView } from '../markdown/MarkdownView';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Box, Button, Switch, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
@@ -60,7 +61,7 @@ export const PlanBudgetProposal: React.FC<WizardProps> = ({
         {proposalSummary(proposal)}
       </Typography>
       <Typography data-testid="plan-budget-rationale" sx={muted}>
-        {proposal.rationale}
+        <MarkdownView source={proposal.rationale} variant="inline" />
         {proposal.source === 'baseline' ? ' (PRISM’s own estimate; the planner gave none.)' : ''}
       </Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
@@ -276,7 +277,9 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEna
           <Typography sx={{ fontSize: '12px' }}>
             {proposalSummary(view.proposal)}
           </Typography>
-          <Typography sx={muted}>{view.proposal.rationale}</Typography>
+          <Typography sx={muted}>
+            <MarkdownView source={view.proposal.rationale} variant="inline" />
+          </Typography>
           <Box>
             <Button
               size="small"

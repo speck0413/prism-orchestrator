@@ -1,3 +1,4 @@
+import { MarkdownView } from '../markdown/MarkdownView';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Button, TextField, Typography } from '@mui/material';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
@@ -226,7 +227,9 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
                     </Button>
                   </Box>
                 </Box>
-                <Typography sx={{ fontSize: '12px' }}>{w.description}</Typography>
+                <Typography component="div" sx={{ fontSize: '12px' }}>
+                  <MarkdownView source={w.description} variant="message" compact testId={`workflow-description-${w.id}`} />
+                </Typography>
                 <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                   Best for: {w.best_for}
                 </Typography>

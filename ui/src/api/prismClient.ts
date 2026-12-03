@@ -1,3 +1,4 @@
+import { FIXTURE_PLACE } from '../markdown/fixtures';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -758,7 +759,9 @@ function previewProposal(): BudgetProposal {
     low_usd: 28,
     high_usd: 64,
     confidence: 0.55,
-    rationale: 'Eight component slices and one integration pass; the OCR runtime is unproven here.',
+    rationale: previewMarkdownOn()
+      ? FIXTURE_PLACE
+      : 'Eight component slices and one integration pass; the OCR runtime is unproven here.',
     baseline_usd: 32,
     source: 'planner',
   };
@@ -770,6 +773,15 @@ function previewScenario(): string | null {
     return new URLSearchParams(window.location.search).get('preview');
   } catch {
     return null;
+  }
+}
+
+/** `&md=1`: every read-only text place gets the same formatted sample (bold, a list, code, a diagram, hostile HTML). */
+function previewMarkdownOn(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('md') === '1';
+  } catch {
+    return false;
   }
 }
 
@@ -973,6 +985,11 @@ if (!isTauriRuntime() && (previewScenario() === 'cards' || previewScenario() ===
         '**Text selection** keeps working after a zoom',
         'Zooming to `200%` does not blur the page',
       ];
+    }
+    if (previewMarkdownOn() && t04) {
+      t04.description = FIXTURE_PLACE;
+      t04.acceptance_criteria = [FIXTURE_PLACE];
+      record.run_state.needs_human = { ...(record.run_state.needs_human ?? {}), T07: FIXTURE_PLACE };
     }
     const t05 = record.run_state.tickets['T05'];
     t05.waiting_for_usage = {
@@ -2408,13 +2425,13 @@ export async function getWorkspaceActivity(workspaceRoot?: string): Promise<Work
     });
   }
   if (previewReadsFail()) throw new Error('The project folder cannot be read.');
-  if (previewHas('phase4')) {
+  if (previewHas('phase4') || previewMarkdownOn()) {
     const now = Math.floor(Date.now() / 1000);
     const long =
       'The export step now writes the annotations in one pass and keeps the page order stable; the three end-to-end tests cover an empty document, a document with one page and a document with two hundred pages. '.repeat(
         4,
       );
-    const board: WorkspaceActivity['board'] = previewHas('phase5')
+    const board: WorkspaceActivity['board'] = previewHas('phase5') || previewMarkdownOn()
       ? ['attempt', 'review', 'gate', 'handoff'].map((kind, idx) => ({
           id: `preview-${idx}`,
           timestamp_epoch_secs: now - 60 * (4 - idx),
@@ -2423,7 +2440,7 @@ export async function getWorkspaceActivity(workspaceRoot?: string): Promise<Work
           author_role: idx % 2 === 0 ? 'implement' : 'qa',
           author_model: 'claude-haiku-5-5',
           state_id: 'make_it_green',
-          body: long,
+          body: previewMarkdownOn() ? FIXTURE_PLACE : long,
           metadata: {},
         }))
       : [];
@@ -2804,8 +2821,9 @@ export async function dispatchPlanningChat(
     dispatchedIds.includes(item.id) ? { ...item, status: 'dispatched' } : item,
   );
 
-  const summary =
-    contextKind === 'setup_wizard'
+  const summary = previewMarkdownOn()
+    ? FIXTURE_PLACE
+    : contextKind === 'setup_wizard'
       ? `Planning agent (${planningModel}) reviewed Setup Wizard scope under ${record.run_state.domain_profile}: thin vertical slices confirmed.`
       : `Dispatched ${dispatchedIds.length} queued feedback item(s) to ${planningModel} on ${record.config.harness.active}; plan updated.`;
 
@@ -3210,7 +3228,10 @@ export async function generateProjectPlan(
     tickets: titles.map((wf, idx) => ({
       id: `T0${idx + 1}`,
       title: wf,
-      description: `Vertical slice for ${wf} under constraints: ${request.constraints}.`,
+      description: previewMarkdownOn()
+        ? FIXTURE_PLACE
+        : `Vertical slice for ${wf} under constraints: ${request.constraints}.`,
+      ...(previewMarkdownOn() ? { acceptance_criteria: [FIXTURE_PLACE] } : {}),
       status: 'queued',
       depends_on: idx === 0 ? [] : ['T01'],
       layers_impacted: ['Core Engine', 'UI / Viewport'],
@@ -3240,7 +3261,12 @@ export async function generateProjectPlan(
     model: request.planning_model,
     harness: record.config.harness.active,
     summary: `Generated PRD and ${dag.tickets.length} vertical slice(s) on ${request.planning_model}.`,
-    prd_markdown: `# PRD — ${request.project_name}\n\n## Overview\n${request.target_user}\n\n## Workflows\n${workflows.map((w) => `- ${w}`).join('\n')}\n`,
+    ...(previewMarkdownOn()
+      ? { warnings: [{ code: 'sample', subject: 'T01', message: FIXTURE_PLACE }] }
+      : {}),
+    prd_markdown: previewMarkdownOn()
+      ? `# PRD — ${request.project_name}\n\n${FIXTURE_PLACE}`
+      : `# PRD — ${request.project_name}\n\n## Overview\n${request.target_user}\n\n## Workflows\n${workflows.map((w) => `- ${w}`).join('\n')}\n`,
     dag,
     qa_required_commands: imported
       ? ['npm run build', 'npm run lint', 'npm test', 'npm run test:e2e']
@@ -3420,6 +3446,7 @@ function previewIncrementPlan(
     tickets,
     prerequisite_for: [],
     spec_addendum:
+      (previewMarkdownOn() ? FIXTURE_PLACE + '\n\n' : '') +
       'People can sign a PDF without printing it. A signature is **drawn once** with the mouse or a pen, kept, and placed on any page.\n\n' +
       '- Draw a signature, or pick a saved one.\n- Place it on a page, then move and resize it.\n\n' +
       '### Done when\n\n- A signed file opens in another PDF reader with the signature in place.\n' +
@@ -3972,8 +3999,9 @@ const PREVIEW_WORKFLOWS: WorkflowSummary[] = [
   {
     id: 'prism-e2e',
     name: 'PRISM end-to-end',
-    description:
-      'Implement the slice with end-to-end tests, gate it with QA, then verify the whole milestone end to end.',
+    description: previewMarkdownOn()
+      ? FIXTURE_PLACE
+      : 'Implement the slice with end-to-end tests, gate it with QA, then verify the whole milestone end to end.',
     best_for: 'Most projects: thin slices proven through the real user-facing surface.',
     source_title: 'PRISM default flow',
     source_url: '',

@@ -15,6 +15,7 @@ import {
   setAgentPermissionMode,
 } from '../../api/prismClient';
 import { formatUsd, parseAmount } from '../BudgetControls';
+import { MarkdownView } from '../../markdown/MarkdownView';
 import { BusyButton } from '../BusyButton';
 import type { NeedsRequest, RequestKind } from './needsYouModel';
 
@@ -421,9 +422,10 @@ export const RequestCard: React.FC<RequestCardProps> = ({
           <Typography
             variant="body2"
             data-testid={ids.detail ?? (r.kind === 'spend-cap' ? 'run-spend-cap-text' : `needs-detail-${r.key}`)}
-            sx={{ color: tokens.textMuted, whiteSpace: 'pre-wrap' }}
+            component="div"
+            sx={{ color: tokens.textMuted }}
           >
-            {r.detail}
+            <MarkdownView source={r.detail} variant="message" compact testId="request-detail-text" />
           </Typography>
         )}
         {renderActions(r)}

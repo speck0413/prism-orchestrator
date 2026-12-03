@@ -1,3 +1,4 @@
+import { MarkdownView } from '../../markdown/MarkdownView';
 import React from 'react';
 import { Box, Tooltip, Typography } from '@mui/material';
 import { keyframes } from '@mui/material/styles';
@@ -432,7 +433,9 @@ const ModelChip: React.FC<{ ticket: Ticket; name: string; via: string }> = ({ ti
           <Typography sx={{ fontSize: '12px', mb: 0.5 }}>
             {a.user_override ? 'Chosen by you' : 'Chosen by PRISM'}
           </Typography>
-          <Typography sx={{ fontSize: '12px' }}>{a.rationale}</Typography>
+          <Typography component="div" sx={{ fontSize: '12px' }}>
+            <MarkdownView source={a.rationale} variant="inline" />
+          </Typography>
           <Typography sx={{ fontSize: '12px', opacity: 0.8, mt: 0.5 }}>
             Context: {a.context_tokens.toLocaleString()} tokens
           </Typography>

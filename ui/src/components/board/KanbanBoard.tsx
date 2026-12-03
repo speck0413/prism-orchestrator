@@ -1,3 +1,5 @@
+import { MarkdownView } from '../../markdown/MarkdownView';
+import { plainText } from '../../markdown/plainText';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Box,
@@ -222,7 +224,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
       {lastPlanningResponse && (
         <Typography
           data-testid="kanban-feedback-dispatch-banner"
-          title={lastPlanningResponse.summary}
+          title={plainText(lastPlanningResponse.summary)}
           sx={{
             flexShrink: 0,
             fontSize: '12px',
@@ -232,7 +234,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             whiteSpace: 'nowrap',
           }}
         >
-          {lastPlanningResponse.summary}
+          <MarkdownView source={lastPlanningResponse.summary} variant="inline" />
         </Typography>
       )}
 

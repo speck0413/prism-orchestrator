@@ -1,3 +1,4 @@
+import { MarkdownView } from '../markdown/MarkdownView';
 import { PlanBudgetProposal } from './BudgetControls';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1443,9 +1444,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       What the planner understood ({wizardPlanningResponse.model} via{' '}
                       {wizardPlanningResponse.harness})
                     </Typography>
-                    <Typography sx={{ fontSize: '13px', mt: 0.5 }}>
-                      {wizardPlanningResponse.summary}
-                    </Typography>
+                    <Box sx={{ fontSize: '13px', mt: 0.5 }}>
+                      <MarkdownView source={wizardPlanningResponse.summary} variant="message" compact testId="wizard-planning-response-text" />
+                    </Box>
                   </Box>
                 )}
               </Box>
@@ -1971,7 +1972,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5, maxHeight: 120, overflowY: 'auto' }}>
                   {warnings.map((warning, idx) => (
                     <li key={idx} data-testid={`wizard-plan-warning-${idx}`}>
-                      <strong>{warning.subject}</strong>: {warning.message}
+                      <strong>{warning.subject}</strong>: <MarkdownView source={warning.message} variant="inline" />
                     </li>
                   ))}
                 </Box>
@@ -1988,38 +1989,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 borderRadius: '3px',
               }}
             >
-              {activePrdMarkdown.split('\n').map((line, idx) => {
-                if (line.startsWith('# ')) {
-                  return (
-                    <Typography key={idx} sx={{ fontSize: '15px', fontWeight: 700, mb: 1 }}>
-                      {line.slice(2)}
-                    </Typography>
-                  );
-                }
-                if (line.startsWith('## ')) {
-                  return (
-                    <Typography
-                      key={idx}
-                      sx={{ fontSize: '13px', fontWeight: 700, mt: 1.25, mb: 0.5 }}
-                    >
-                      {line.slice(3)}
-                    </Typography>
-                  );
-                }
-                if (line.startsWith('- ')) {
-                  return (
-                    <Typography key={idx} sx={{ fontSize: '13px', pl: 1.5 }}>
-                      • {line.slice(2)}
-                    </Typography>
-                  );
-                }
-                if (!line.trim()) return <Box key={idx} sx={{ height: 4 }} />;
-                return (
-                  <Typography key={idx} sx={{ fontSize: '13px', color: tokens.textMuted }}>
-                    {line}
-                  </Typography>
-                );
-              })}
+              <MarkdownView source={activePrdMarkdown} variant="document" compact testId="wizard-prd-preview-text" />
             </Box>
 
             <Box>
@@ -2094,9 +2064,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                                 data-testid={`wizard-slice-criteria-${t.id}`}
                                 sx={{ mt: 0.75, pl: 2.5, fontSize: '13px' }}
                               >
-                                <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
-                                  {t.description}
-                                </Typography>
+                                <Box sx={{ fontSize: '13px', color: tokens.textMuted }}>
+                                  <MarkdownView source={t.description} variant="message" compact testId={`wizard-slice-description-${t.id}`} />
+                                </Box>
                                 <Typography sx={{ fontSize: '13px', fontWeight: 600, mt: 0.5 }}>
                                   Done when
                                 </Typography>
@@ -2107,7 +2077,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                                 ) : (
                                   <Box component="ol" sx={{ m: 0, pl: 2.5 }}>
                                     {criteria.map((criterion, idx) => (
-                                      <li key={idx}>{criterion}</li>
+                                      <li key={idx}>
+                                        <MarkdownView source={criterion} variant="inline" />
+                                      </li>
                                     ))}
                                   </Box>
                                 )}

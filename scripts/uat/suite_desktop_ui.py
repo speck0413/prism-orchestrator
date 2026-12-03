@@ -1172,7 +1172,7 @@ def run_uat_u09() -> dict[str, Any]:
                 key: {
                     "key": key,
                     "kind": "permission",
-                    "title": f"An agent was refused `{command}`",
+                    "title": f"An agent was refused **{command}** and needs a person to say yes",
                     "command": command,
                     "tickets": ["F03"],
                     "since_epoch_secs": int(time.time()),
@@ -1205,6 +1205,20 @@ def run_uat_u09() -> dict[str, Any]:
             assert title == "Needs you (1)", title
             card = text_of(app, "run-status-needs-F03")
             assert "Permission" in card and command in card, card
+            # The reason is agent text: it is shown formatted, not as raw marks.
+            formatted = ""
+            deadline = time.time() + 15.0
+            while time.time() < deadline and formatted != command:
+                formatted = app.execute_sync(
+                    "const c = document.querySelector('[data-testid=\"run-status-needs-F03\"]');"
+                    " const s = c ? c.querySelector('[data-testid=\"request-detail-text\"] strong') : null;"
+                    " return s ? s.textContent : '';"
+                )
+                if formatted != command:
+                    time.sleep(0.3)
+            card = text_of(app, "run-status-needs-F03")
+            assert formatted == command, f"The request's reason is not formatted: {formatted!r} in {card!r}"
+            assert "**" not in card, card
             shot_panel = app.screenshot_png(write_evidence("UAT-U09", "panel.png", b""))
 
             app.click_testid("run-status-allow-F03")

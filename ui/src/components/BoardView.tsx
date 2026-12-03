@@ -1,3 +1,4 @@
+import { MarkdownView } from '../markdown/MarkdownView';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, TextField, Typography } from '@mui/material';
 import SendOutlinedIcon from '@mui/icons-material/SendOutlined';
@@ -342,7 +343,6 @@ className="prism-select"
                 sx={{
                   fontSize: '12px',
                   mt: 0.5,
-                  whiteSpace: 'pre-wrap',
                   wordBreak: 'break-word',
                   ...(isOpen
                     ? {}
@@ -354,7 +354,12 @@ className="prism-select"
                       }),
                 }}
               >
-                {entry.body}
+                <MarkdownView
+                  source={entry.body}
+                  variant={isOpen ? 'message' : 'inline'}
+                  compact
+                  testId={`board-entry-text-${entry.id}`}
+                />
               </Typography>
               {outcome === 'decision_auto' && onOverrideDecision && (
                 <Box

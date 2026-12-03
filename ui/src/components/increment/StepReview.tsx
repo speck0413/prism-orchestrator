@@ -10,7 +10,8 @@ import { STATUS_VAR } from '../../theme/tokens';
 import type { BudgetView, IncrementPlan, Ticket, TicketDag } from '../../types/prism';
 import { CapRaise, type CapChoice } from './CapRaise';
 import { NewTicketRow } from './NewTicketRow';
-import { SafeMarkdown } from './SafeMarkdown';
+import { MarkdownView } from '../../markdown/MarkdownView';
+import { plainText } from '../../markdown/plainText';
 import {
   capAdvice,
   costRange,
@@ -190,14 +191,14 @@ export const StepReview: React.FC<StepReviewProps> = (p) => {
               {popover.ticket.status === 'verified' ? 'Done' : 'Not done yet'}
               {versionOf(popover.ticket.milestone_id) ? `, part of ${versionOf(popover.ticket.milestone_id)}` : ''}
             </Typography>
-            <Typography sx={{ fontSize: '14px' }}>{popover.ticket.description}</Typography>
+            <MarkdownView source={popover.ticket.description} variant="message" compact testId="add-popover-description" />
           </Box>
         )}
       </Popover>
 
       <Section title="What is added to the specification">
         <Box data-testid="add-spec" sx={{ border: 1, borderColor: 'divider', borderRadius: 1, p: 2 }}>
-          <SafeMarkdown source={`## ${p.version}: ${p.plan.milestone_label}\n\n${p.plan.spec_addendum}`} />
+          <MarkdownView source={`## ${p.version}: ${plainText(p.plan.milestone_label)}\n\n${p.plan.spec_addendum}`} variant="document" compact testId="add-spec-text" />
         </Box>
         <Typography sx={{ fontSize: '12px', color: 'text.secondary' }}>
           Added as a new section at the end of {p.specPath}. Nothing already written there is changed.

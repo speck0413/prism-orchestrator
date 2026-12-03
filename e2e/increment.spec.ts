@@ -265,7 +265,7 @@ test.describe('Add features: review and adding', () => {
 
     // The specification section is rendered, not shown as marks.
     const spec = page.getByTestId('add-spec');
-    await expect(spec.locator('h3')).toContainText(`${version}: Sign documents`);
+    await expect(spec.locator('h2')).toContainText(`${version}: Sign documents`);
     await expect(spec.locator('li').first()).toBeVisible();
     await expect(spec.locator('strong')).toContainText('drawn once');
     expect(await spec.textContent()).not.toMatch(/\*\*|^#|\n#/);

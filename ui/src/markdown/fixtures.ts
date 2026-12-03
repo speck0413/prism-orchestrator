@@ -101,3 +101,21 @@ export const FIXTURES: Record<string, string> = {
   hostile: FIXTURE_HOSTILE,
   plain: '# No diagrams here\n\nJust text and `code`.\n\n```ts\nlet x = 1;\n```\n',
 };
+
+/** One sample for every read-only place (`&md=1` in the browser preview): bold, a list, code, a diagram and hostile HTML. */
+export const FIXTURE_PLACE = `Start with **bold words** and see [the plan](docs/PRD.md).
+
+- first item
+- second item
+
+\`\`\`ts
+const sample = 1;
+\`\`\`
+
+\`\`\`mermaid
+flowchart TD
+  A[Start] --> B[Done]
+\`\`\`
+
+<script>window.__pwned = 'script'</script><img src="x" onerror="window.__pwned = 'onerror'">
+`;

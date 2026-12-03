@@ -1,3 +1,5 @@
+import { MarkdownView } from '../markdown/MarkdownView';
+import { plainText } from '../markdown/plainText';
 import React, { useState } from 'react';
 import { Box, Button, Checkbox, FormControlLabel, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
@@ -127,11 +129,11 @@ export const RewriteCard: React.FC<RewriteCardProps> = ({
           data-testid="wizard-rewrite-original"
           sx={{ fontSize: '13px', p: 1, border: `1px solid ${tokens.border}`, borderRadius: '3px' }}
         >
-          {suggestion.original}
+          <MarkdownView source={suggestion.original} variant="inline" />
         </Typography>
         {suggestion.why && (
           <Typography data-testid="wizard-rewrite-why" sx={{ fontSize: '12px', color: tokens.textMuted, mt: 0.5 }}>
-            {suggestion.why}
+            <MarkdownView source={suggestion.why} variant="inline" />
           </Typography>
         )}
       </Box>
@@ -145,7 +147,7 @@ export const RewriteCard: React.FC<RewriteCardProps> = ({
             onClick={() => onChoose(text)}
             sx={{ flex: 1, textTransform: 'none', justifyContent: 'flex-start', textAlign: 'left', fontSize: '13px' }}
           >
-            {text}
+            {plainText(text)}
           </Button>
           <Button
             size="small"
@@ -219,7 +221,7 @@ export const EdgeCaseCard: React.FC<EdgeCardProps> = ({
     >
       {question.why && (
         <Typography data-testid="wizard-edge-why" sx={{ fontSize: '12px', color: tokens.textMuted }}>
-          {question.why}
+          <MarkdownView source={question.why} variant="inline" />
         </Typography>
       )}
       {question.options.map((option, i) => (
@@ -231,7 +233,7 @@ export const EdgeCaseCard: React.FC<EdgeCardProps> = ({
             onClick={() => onChoose(option)}
             sx={{ flex: 1, textTransform: 'none', justifyContent: 'flex-start', textAlign: 'left', fontSize: '13px' }}
           >
-            {option}
+            {plainText(option)}
           </Button>
           <Button
             size="small"
@@ -363,7 +365,7 @@ export const ChecksCard: React.FC<ChecksCardProps> = ({
                 />
               ) : (
                 <Typography data-testid={`wizard-check-text-${at}`} sx={{ fontSize: '13px', flex: 1, pt: 0.5 }}>
-                  {row.text}
+                  <MarkdownView source={row.text} variant="inline" />
                 </Typography>
               )}
               <Button
@@ -378,7 +380,7 @@ export const ChecksCard: React.FC<ChecksCardProps> = ({
             </Box>
             {row.why && (
               <Typography data-testid={`wizard-check-why-${at}`} sx={{ fontSize: '12px', color: tokens.textMuted, pl: 4.5 }}>
-                {row.why}
+                <MarkdownView source={row.why} variant="inline" />
               </Typography>
             )}
             <FormControlLabel

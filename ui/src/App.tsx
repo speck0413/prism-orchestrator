@@ -1,3 +1,5 @@
+import { OpenFileContext } from './markdown/openFileContext';
+import { plainText } from './markdown/plainText';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -637,7 +639,7 @@ export const App: React.FC = () => {
       const result = await startExecutionRun(2, root);
       setRunState(result.state);
       if (result.already_running) {
-        setRequestNotice(result.message);
+        setRequestNotice(plainText(result.message));
       } else {
         setRequestNotice(null);
         // The backend now reports "starting"; show it without waiting for the next tick.
@@ -782,7 +784,7 @@ export const App: React.FC = () => {
   const afterControl = useCallback(
     async (result: ControlResult): Promise<ControlResult> => {
       setRunState(result.state);
-      setRequestNotice(result.applied ? null : result.message);
+      setRequestNotice(result.applied ? null : plainText(result.message));
       const root = snapshot?.workspace_root;
       const [snap, liveActivity] = await Promise.all([
         loadDagWorkspace(undefined, root).catch(() => null),
@@ -800,7 +802,7 @@ export const App: React.FC = () => {
     try {
       const result = await stopExecutionRun(snapshot?.workspace_root);
       setRunState(result.state);
-      setRequestNotice(result.message);
+      setRequestNotice(plainText(result.message));
       setError(null);
       const root = snapshot?.workspace_root;
       const [snap, status] = await Promise.all([
@@ -1160,7 +1162,7 @@ export const App: React.FC = () => {
       setHomeHubOpen(false);
       setSettingsOpen(false);
       setActiveTab('kanban');
-      setAddNotice(info.toast);
+      setAddNotice(plainText(info.toast));
       if (info.mode === 'queued') setQueuedWork({ root, tickets: info.tickets });
       else if (!info.runStarted) {
         setAddedWork({ root, version: info.version, tickets: info.tickets, earlier: info.earlier });
@@ -1429,7 +1431,7 @@ export const App: React.FC = () => {
         enabled: alertsEnabled.current,
         now: Date.now(),
       },
-      needsRequests[0]?.question ?? null,
+      plainText(needsRequests[0]?.question) || null,
     );
     if (alert) void attentionAlert(alert.title, alert.body, true).catch(() => undefined);
   }, [snapshot, headline.state, needsCount, needsRequests]);
@@ -1540,8 +1542,11 @@ export const App: React.FC = () => {
     [settingsOpen, ribbonTab],
   );
 
+  const openProjectFile = useCallback((path: string) => void handleOpenFileInEditor(path), [handleOpenFileInEditor]);
+
   return (
     <ThemeProvider theme={muiTheme}>
+      <OpenFileContext.Provider value={openProjectFile}>
       <CssBaseline />
       <Box
         data-testid="facet-shell"
@@ -2257,6 +2262,7 @@ export const App: React.FC = () => {
           </DialogActions>
         </Dialog>
       </Box>
+      </OpenFileContext.Provider>
     </ThemeProvider>
   );
 };

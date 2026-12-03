@@ -6,7 +6,7 @@ import type { Token } from 'markdown-it';
 import { classifyLink } from './urlPolicy';
 import { sanitizeHtml } from './sanitize';
 
-export type MarkdownVariant = 'document' | 'message';
+export type MarkdownVariant = 'document' | 'message' | 'inline';
 
 export interface RenderOptions {
   variant?: MarkdownVariant;
@@ -172,9 +172,33 @@ function create(breaks: boolean): InstanceType<typeof MarkdownIt> {
   return md;
 }
 
-const instances: Record<MarkdownVariant, InstanceType<typeof MarkdownIt>> = { document: create(false), message: create(true) };
+const instances = { document: create(false), message: create(true) };
+
+const chip = (word: string) => `<span class="md-chip">${word}</span>`;
+
+/** One line: bold, italic, code and links stay; a diagram, table or code block becomes a small chip. */
+function renderInlineHtml(source: string, baseDir: string): string {
+  const md = instances.message;
+  const env = { baseDir };
+  const tokens = md.parse(source ?? '', env);
+  const parts: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.type === 'inline') parts.push(md.renderer.renderInline(t.children ?? [], md.options, env));
+    else if (t.type === 'fence') {
+      const lang = t.info.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+      parts.push(chip(lang === 'mermaid' ? 'Diagram' : 'Code'));
+    } else if (t.type === 'code_block') parts.push(chip('Code'));
+    else if (t.type === 'table_open') {
+      parts.push(chip('Table'));
+      while (i < tokens.length && tokens[i].type !== 'table_close') i++;
+    }
+  }
+  return parts.filter(Boolean).join(' ');
+}
 
 export function renderMarkdown(source: string, options: RenderOptions = {}): string {
+  if (options.variant === 'inline') return sanitizeHtml(renderInlineHtml(source, options.baseDir ?? ''));
   const md = instances[options.variant ?? 'document'];
   return sanitizeHtml(md.render(source ?? '', { baseDir: options.baseDir ?? '' }));
 }
