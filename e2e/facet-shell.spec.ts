@@ -124,7 +124,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     );
     await page.getByTestId('inspector-model-override').click();
     await page.getByRole('option', { name: 'claude-opus' }).click();
-    await expect(page.getByTestId('model-badge-T03')).toContainText('claude-opus');
+    await expect(page.getByTestId('model-badge-T03')).toContainText('Opus');
 
     // Queue a planning chat note
     await page
@@ -155,11 +155,11 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     );
 
     // Kanban: hover model badge for rationale & right-click feedback queueing
-    await page.getByTestId('model-badge-T01').hover();
+    await page.getByTestId('model-badge-T03').hover();
     // The Launch button's own tooltip can still be fading out; match the badge's tooltip by text.
     await expect(
       page.getByRole('tooltip').filter({
-        hasText: 'Promoted to Sonnet to establish clean project skeleton',
+        hasText: 'Sonnet handles tile eviction cache',
       }),
     ).toBeVisible();
 

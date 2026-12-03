@@ -139,10 +139,10 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
     // -------------------------------------------------------------------------
     await test.step('demo:V1-03 — Kanban, Gantt orthogonal elbows, and Vertical Slices Matrix', async () => {
       // Kanban: model badge hover rationale
-      await page.getByTestId('model-badge-T01').hover();
+      await page.getByTestId('model-badge-T03').hover();
       await expect(
         page.getByRole('tooltip').filter({
-          hasText: 'Promoted to Sonnet to establish clean project skeleton',
+          hasText: 'Sonnet handles tile eviction cache',
         }),
       ).toBeVisible();
       await pause(page, 750);
@@ -270,8 +270,9 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await pause(page, 650);
 
       // Also dispatch remaining queued Kanban feedback if present
-      const kanbanSendAll = page.getByTestId('kanban-send-all-feedback-btn');
-      if ((await kanbanSendAll.count()) > 0) {
+      await openTab(page, 'plan');
+      const kanbanSendAll = page.locator('[data-cmd="send-notes"]');
+      if (await kanbanSendAll.isEnabled()) {
         await kanbanSendAll.click();
         await expect(
           page.getByTestId('kanban-feedback-dispatch-banner'),

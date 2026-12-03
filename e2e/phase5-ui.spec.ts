@@ -185,7 +185,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
 
       await noHorizontalOverflow('view-kanban');
       // Every column is visible without scrolling sideways.
-      for (const column of ['queued', 'in_progress', 'in_qa', 'awaiting_human', 'blocked', 'verified']) {
+      for (const column of ['queued', 'in_progress', 'in_qa', 'awaiting_human', 'verified']) {
         const box = await page.getByTestId(`kanban-column-${column}`).boundingBox();
         expect(box, `column ${column}`).not.toBeNull();
         expect(box!.x).toBeGreaterThanOrEqual(0);

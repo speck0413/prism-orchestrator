@@ -197,6 +197,15 @@ def run_uat_u01() -> dict[str, Any]:
             assert len(snap_a_again["feedback_queue"]) == 1
             assert snap_a_again["feedback_queue"][0]["message"] == "ALPHA_ONLY_FEEDBACK_ISOLATION_TOKEN"
 
+            # The board shows the ticket as a card that says its state in words.
+            app.wait_for_testid("kanban-card-A01", timeout=10.0)
+            card = app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"kanban-card-A01\"]');"
+                " return c ? [c.getAttribute('data-state'), c.innerText] : null;"
+            )
+            assert card and card[0] == "done" and "Done" in card[1], f"Unexpected card state: {card}"
+            assert "Blocked" not in app.execute_sync("return document.body.innerText;")
+
         ev_path = write_evidence(
             "UAT-U01",
             "evidence.json",

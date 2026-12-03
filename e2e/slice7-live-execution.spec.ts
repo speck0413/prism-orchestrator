@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openProjects, launchApp, assertChromeBudget } from './ribbon-nav';
+import { openProjects, launchApp, assertChromeBudget, openTab } from './ribbon-nav';
 
 test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution, Planning Chat & launch.json', () => {
   test.beforeEach(async ({ page }) => {
@@ -52,13 +52,16 @@ test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution,
     await assertChromeBudget(page);
 
     // 3. Live Planning Chat "Send All Feedback" dispatch from Kanban
-    await expect(page.getByTestId('kanban-send-all-feedback-btn')).toBeVisible();
-    await page.getByTestId('kanban-send-all-feedback-btn').click();
+    // Sending notes lives on the ribbon (Plan) and in the card menu, not on the board header.
+    await expect(page.getByTestId('kanban-send-all-feedback-btn')).toHaveCount(0);
+    await openTab(page, 'plan');
+    await expect(page.locator('[data-cmd="send-notes"]')).toBeEnabled();
+    await page.locator('[data-cmd="send-notes"]').click();
     await expect(
       page.getByTestId('kanban-feedback-dispatch-banner'),
     ).toContainText('claude-agent/claude-sonnet-5');
-    // Queue is now dispatched, so Send All Feedback button hides
-    await expect(page.getByTestId('kanban-send-all-feedback-btn')).toHaveCount(0);
+    // Queue is now dispatched, so the Send notes command is off
+    await expect(page.locator('[data-cmd="send-notes"]')).toBeDisabled();
 
     // Also verify Setup Wizard live Planning Agent dispatch
     await openProjects(page);

@@ -96,7 +96,7 @@ import {
 } from './components/shell/commands';
 import { SidePanel } from './components/SidePanel';
 import { CommandPalette } from './components/CommandPalette';
-import { KanbanView } from './components/KanbanView';
+import { KanbanBoard } from './components/board/KanbanBoard';
 import { GanttView } from './components/GanttView';
 import { MatrixView } from './components/MatrixView';
 import { PrdView } from './components/PrdView';
@@ -229,6 +229,7 @@ export const App: React.FC = () => {
   const [stopToken, setStopToken] = useState<number>(0);
   const [scrollRequest, setScrollRequest] = useState<{ testid: string; n: number } | null>(null);
   const [noteRequest, setNoteRequest] = useState<NoteDialogRequest | null>(null);
+  const [activitySubject, setActivitySubject] = useState<{ subject: string; n: number } | null>(null);
   const [settingsDirty, setSettingsDirty] = useState<boolean>(false);
   // The last real view, so closing a file (or its tab strip's first tab) comes back to it.
   const lastViewRef = useRef<ViewTabId>('kanban');
@@ -1503,21 +1504,32 @@ export const App: React.FC = () => {
               ) : (
                 <>
                   {snapshot && activeTab === 'kanban' && (
-                    <KanbanView
-                      tokens={tokens}
+                    <KanbanBoard
                       tickets={snapshot.dag.tickets}
                       milestones={snapshot?.dag.milestones ?? []}
                       readyTicketIds={snapshot.ready_ticket_ids}
                       selectedTicketId={selectedTicketId}
                       feedbackQueue={snapshot.feedback_queue}
                       lastPlanningResponse={lastPlanningResponse}
+                      workspaceRoot={snapshot.workspace_root}
                       availableModels={snapshot.config.available_models}
                       boardEntries={activity?.board ?? []}
                       runState={runState}
+                      working={controlStatus?.working ?? []}
+                      phase={controlStatus?.phase ?? null}
+                      nowSecs={clockSecs}
                       onAssignTicket={isDesktopRuntime() ? handleAssignTicket : undefined}
                       showSuperseded={showReplaced}
                       onToggleSuperseded={() => setShowReplaced((prev) => !prev)}
                       onSelectTicket={selectTicket}
+                      onAnswer={(id) => {
+                        selectTicket(id);
+                        setNeedsToken((n) => n + 1);
+                      }}
+                      onShowInActivity={(id) => {
+                        setActivitySubject({ subject: id, n: Date.now() });
+                        handleSelectTab('board');
+                      }}
                       onQueueFeedback={(id, msg, src) =>
                         void handleQueueFeedback(id, msg, src)
                       }
@@ -1541,6 +1553,7 @@ export const App: React.FC = () => {
                       onPostComment={handlePostBoardComment}
                       onOverrideDecision={handleOverrideDecision}
                       onSelectTicket={selectTicket}
+                      subjectRequest={activitySubject}
                     />
                   )}
 

@@ -95,3 +95,51 @@ export const RUN_PHASE_WORD: Record<RunPhase, string> = {
   blocked: 'Waiting for you',
   completed: 'Finished',
 };
+
+const HARNESS_WORDS: Record<string, string> = {
+  claude: 'Claude Code',
+  'claude-agent': 'Claude Code',
+  opencode: 'OpenCode',
+  pi: 'Pi',
+  codex: 'Codex',
+};
+
+/** "claude" -> "Claude Code"; unknown tools keep their own name. */
+export function harnessWords(harness: string): string {
+  return HARNESS_WORDS[harness] ?? harness;
+}
+
+/** "claude-haiku-5-5" -> "Haiku 5.5", "claude-sonnet" -> "Sonnet"; null when the id is not a Claude name. */
+function parseClaudeName(id: string): string | null {
+  const m = /(?:^|\/)claude-(haiku|sonnet|opus|fable)(?:-(\d+)(?:-(\d+))?)?(?:-\d{8})?$/.exec(id);
+  if (!m) return null;
+  const family = m[1].charAt(0).toUpperCase() + m[1].slice(1);
+  if (!m[2]) return family;
+  return m[3] ? `${family} ${m[2]}.${m[3]}` : `${family} ${m[2]}`;
+}
+
+export interface ModelNameSource {
+  id: string;
+  display_name: string;
+  harness: string;
+}
+
+/** The name a person reads for a model id: the structured list's display name when it has one,
+ *  else a name worked out from a Claude id, else the id itself. */
+export function modelDisplayName(id: string, entries: ModelNameSource[] = []): string {
+  const entry = entries.find((e) => e.id === id);
+  if (entry && entry.display_name && entry.display_name !== entry.id) return entry.display_name;
+  return parseClaudeName(id) ?? id;
+}
+
+/** The tooltip line under a model name: "claude-haiku-5-5 · via Claude Code". */
+export function modelVia(id: string, entries: ModelNameSource[] = []): string {
+  const entry = entries.find((e) => e.id === id);
+  const harness = entry?.harness ?? (id.startsWith('claude') ? 'claude' : null);
+  return harness ? `${id} · via ${harnessWords(harness)}` : id;
+}
+
+/** The first letter capitalised: "writing code" -> "Writing code". */
+export function sentence(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}

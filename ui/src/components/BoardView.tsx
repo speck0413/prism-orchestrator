@@ -31,6 +31,8 @@ interface BoardViewProps {
   /** Replace a decision PRISM took itself (option number as text, or the person's own words). */
   onOverrideDecision?: (decisionId: string, choice: string) => Promise<ControlResult>;
   onSelectTicket: (ticketId: string) => void;
+  /** Filter the list to one ticket ("Show in Activity" on a card); a new `n` applies it again. */
+  subjectRequest?: { subject: string; n: number } | null;
 }
 
 const GROUP_COLORS: Record<string, string> = {
@@ -73,8 +75,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
   onPostComment,
   onOverrideDecision,
   onSelectTicket,
+  subjectRequest = null,
 }) => {
-  const [subjectFilter, setSubjectFilter] = useState('all');
+  const [subjectFilter, setSubjectFilter] = useState(subjectRequest?.subject ?? 'all');
+  useEffect(() => {
+    if (subjectRequest) setSubjectFilter(subjectRequest.subject);
+  }, [subjectRequest]);
   const [roleFilter, setRoleFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState('all');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});

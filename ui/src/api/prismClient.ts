@@ -47,6 +47,7 @@ import type {
   ActiveStep,
   RunControlStatus,
   RunPhase,
+  Ticket,
   TicketDag,
   TicketRunState,
   WorkspaceActivity,
@@ -896,6 +897,83 @@ if (!isTauriRuntime() && RUN_HEADER_SCENARIOS.includes(previewScenario() ?? ''))
       record.run_state.status = 'completed';
       spend(11.37);
     }
+  }
+}
+
+/**
+ * Card scenarios (browser preview): `?preview=cards` shows every ticket card state at once
+ * (done, active, needs you, stuck, waiting for usage, ready, after another ticket) and
+ * `?preview=cardspaused` the same board with the run paused mid-step.
+ */
+if (!isTauriRuntime() && (previewScenario() === 'cards' || previewScenario() === 'cardspaused')) {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    const now = Math.floor(Date.now() / 1000);
+    const paused = previewScenario() === 'cardspaused';
+    const base = record.dag.tickets[0];
+    const extra = (id: string, title: string, deps: string[], model: string): Ticket => ({
+      ...structuredClone(base),
+      id,
+      title,
+      status: 'queued',
+      depends_on: deps,
+      implementation_state: 'make_it_red',
+      model_assignment: { ...base.model_assignment, model, user_override: false },
+      worktree_branch: null,
+      milestone_id: 'm1-core-viewer',
+    });
+    record.dag.tickets.push(
+      extra('T08', 'Remember the last page you read in each file', [], 'claude-haiku-5-5'),
+      extra('T09', 'Export a page range as images', ['T07'], 'claude-haiku-5-5'),
+      extra('T10', 'Print the current page range to the system printer', [], 'claude-sonnet-5-5'),
+    );
+    for (const t of record.dag.tickets) {
+      if (!record.run_state.tickets[t.id]) {
+        record.run_state.tickets[t.id] = {
+          ticket_id: t.id,
+          status: t.status,
+          resolved_model: t.model_assignment.model,
+          worktree_branch: null,
+          worktree_path: null,
+          context_tokens: 0,
+          attempts: 0,
+          escalation: null,
+        };
+      }
+    }
+    const t05 = record.run_state.tickets['T05'];
+    t05.waiting_for_usage = {
+      harness: 'claude',
+      model: 'claude-haiku-5-5',
+      since_epoch_secs: now - 600,
+      resume_at_epoch_secs: now + 3600,
+    };
+    const t06 = record.dag.tickets.find((t) => t.id === 'T06');
+    if (t06) {
+      t06.status = 'awaiting_human';
+      t06.implementation_state = 'review';
+      record.run_state.tickets['T06'].status = 'awaiting_human';
+      record.run_state.tickets['T06'].awaiting_approval = 'review';
+    }
+    const t10 = record.dag.tickets.find((t) => t.id === 'T10');
+    if (t10) {
+      const key = 'permission:cargo test --quiet';
+      t10.status = 'awaiting_human';
+      record.run_state.tickets['T10'].status = 'awaiting_human';
+      record.run_state.tickets['T10'].awaiting_request = key;
+      record.run_state.human_requests = {
+        [key]: {
+          key,
+          kind: 'permission',
+          title: 'An agent was refused `cargo test --quiet`',
+          command: 'cargo test --quiet',
+          tickets: ['T10'],
+        },
+      };
+    }
+    record.run_state.status = paused ? 'paused' : 'running';
+    record.run_state.stopped = false;
+    record.run_state.updated_at_epoch_secs = now - 200;
   }
 }
 

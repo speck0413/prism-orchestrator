@@ -74,15 +74,13 @@ test.describe('PRISM Phase 4 — agents, fallbacks, usage waits and human gates'
 
     // Kanban: the waiting slice keeps its column and carries the usage badge; the blocked one
     // and the one waiting on a person do not.
-    await expect(page.getByTestId('kanban-usage-wait-T05')).toContainText(
-      'Waiting for usage — resumes at',
-    );
+    await expect(page.getByTestId('kanban-usage-wait-T05')).toContainText('resumes');
+    await expect(page.getByTestId('card-step-T05')).toHaveText('Waiting for usage');
+    await expect(page.getByTestId('kanban-card-T05')).toHaveAttribute('data-state', 'usage');
     await expect(page.getByTestId('kanban-column-queued')).toContainText('T05');
     await expect(page.getByTestId('kanban-usage-wait-T07')).toHaveCount(0);
     await expect(page.getByTestId('kanban-usage-wait-T06')).toHaveCount(0);
-    await expect(page.getByTestId('kanban-awaiting-approval-T06')).toContainText(
-      'Waiting for your approval',
-    );
+    await expect(page.getByTestId('card-step-T06')).toContainText('wants your approval');
     await expect(page.getByTestId('kanban-column-awaiting_human')).toContainText('T06');
 
     // Inspector of the waiting slice says so and offers no approval buttons.
@@ -106,7 +104,7 @@ test.describe('PRISM Phase 4 — agents, fallbacks, usage waits and human gates'
     await page.getByTestId('inspector-gate-approve').click();
     await expect(page.getByTestId('inspector-gate-notice')).toContainText('T06 is approved');
     await expect(page.getByTestId('inspector-gate-approve')).toHaveCount(0);
-    await expect(page.getByTestId('kanban-awaiting-approval-T06')).toHaveCount(0);
+    await expect(page.getByTestId('card-step-T06')).not.toContainText('wants your approval');
     await expect(page.getByTestId('kanban-column-in_progress')).toContainText('T06');
   });
 

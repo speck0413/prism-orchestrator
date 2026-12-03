@@ -45,7 +45,10 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
     await expect(page.getByTestId('kanban-column-awaiting_human')).toContainText(
       'Waiting for you',
     );
-    await expect(page.getByTestId('kanban-column-blocked')).toContainText('T07');
+    // A stuck ticket waits in the same column, marked "Stuck" ("Blocked" is no longer a column).
+    await expect(page.getByTestId('kanban-column-awaiting_human')).toContainText('T07');
+    await expect(page.getByTestId('kanban-card-T07')).toHaveAttribute('data-state', 'failed');
+    await expect(page.getByTestId('card-step-T07')).toContainText('Stuck');
 
     // Usage: status bar summary opens the detail panel.
     await page.getByTestId('status-usage-summary').click();

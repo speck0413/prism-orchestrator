@@ -350,7 +350,8 @@ def main() -> int:
 
         # 1. Kanban: awaiting_human column, superseded tickets with replacement links, late rejection.
         check("T03" in text("kanban-column-awaiting_human"), "T03 is in the 'Waiting for you' column")
-        check("T03" not in text("kanban-column-blocked"), "a human ticket is not shown as blocked")
+        check(not exists("kanban-column-blocked"), "there is no Blocked column any more")
+        check("Needs you" in text("kanban-card-T03"), "the human ticket card says it needs you")
         app.click_testid("kanban-superseded-toggle")
         wait_until(lambda: exists("kanban-replacement-T05-T06"), "the app picked up the seeded board")
         check("T05" in text("kanban-superseded-T05"), "superseded T05 is listed with a badge")
@@ -406,6 +407,10 @@ def main() -> int:
         # 4. Kanban: change an assignee to "Me".
         app.click_testid("view-tab-kanban")
         text("view-kanban")
+        app.click_testid("kanban-card-menu-T06")
+        wait_until(lambda: exists("card-menu-model"), "the card menu offers 'Change who builds it'")
+        app.click_testid("card-menu-model")
+        wait_until(lambda: exists("kanban-assignee-T06"), "the who-builds picker opened")
         select("kanban-assignee-T06", "__me__")
 
         def t06_is_human() -> bool:
