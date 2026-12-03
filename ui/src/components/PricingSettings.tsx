@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Box, Button, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { ModelPrice, PricingConfig, PricingSource, PricingView } from '../types/prism';
-import { getPricing, setPricingSource } from '../api/prismClient';
+import { getPricing } from '../api/prismClient';
+import { roleLabel } from './settings/rolesModel';
 
 const SOURCES: { value: PricingSource; label: string }[] = [
   { value: 'models.dev', label: 'models.dev (public price table)' },
@@ -11,6 +12,11 @@ const SOURCES: { value: PricingSource; label: string }[] = [
   { value: 'file', label: 'Only .prism/pricing.toml' },
   { value: 'none', label: 'No prices' },
 ];
+
+/** What stops a price source from being saved, in words (null when it is fine). */
+export function pricingProblem(pricing: PricingConfig | null): string | null {
+  return pricing?.source === 'url' && !(pricing.url ?? '').trim() ? 'A custom source needs a URL.' : null;
+}
 
 /** `$4`, `$0.10`: USD per million tokens. */
 export function formatPrice(v: number): string {
@@ -34,50 +40,51 @@ function cacheText(p: ModelPrice): string {
 
 interface Props {
   tokens: FacetTokens;
-  /** Called after the source was saved, so the settings draft stays in step. */
-  onSaved?: (pricing: PricingConfig) => void;
+  /** The source in the page's draft (null = the default, models.dev). */
+  pricing: PricingConfig | null;
+  onChange: (pricing: PricingConfig) => void;
+  /** Changes after each save, so the table is read again. */
+  savedTick?: number;
 }
 
-/** Settings: where model prices come from, when they were fetched, and the project's models' prices. */
-export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
+/**
+ * Settings › Spending › Prices: where model prices come from (a field of the page's draft), when
+ * they were fetched, and the prices of the project's roles. "Refresh now" acts at once.
+ */
+export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, savedTick = 0 }) => {
   const [view, setView] = useState<PricingView | null>(null);
-  const [source, setSource] = useState<PricingSource>('models.dev');
-  const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-
-  const show = useCallback((next: PricingView) => {
-    setView(next);
-    setSource(next.status.source);
-    setUrl(next.status.url ?? '');
-  }, []);
+  const source: PricingSource = pricing?.source ?? 'models.dev';
+  const url = pricing?.url ?? '';
+  const change = (patch: Partial<PricingConfig>) =>
+    onChange({
+      source,
+      url: pricing?.url ?? null,
+      refresh_hours: pricing?.refresh_hours ?? view?.status.refresh_hours ?? 24,
+      ...patch,
+    });
 
   useEffect(() => {
     let live = true;
     // The cached table at once, then a refresh when it is due (never blocks the screen).
     getPricing('cache')
       .then((v) => {
-        if (live) show(v);
+        if (live) setView(v);
         return getPricing('stale');
       })
-      .then((v) => live && show(v))
+      .then((v) => live && setView(v))
       .catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
     return () => {
       live = false;
     };
-  }, [show]);
+  }, [savedTick]);
 
-  const run = async (work: () => Promise<PricingView>, done?: PricingConfig) => {
+  const refreshNow = async () => {
     setBusy(true);
     setError(null);
-    setSaved(false);
     try {
-      show(await work());
-      if (done) {
-        onSaved?.(done);
-        setSaved(true);
-      }
+      setView(await getPricing('force'));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -87,7 +94,8 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
 
   const muted = { fontSize: '12px', color: tokens.textMuted };
   const status = view?.status;
-  const online = source === 'models.dev' || source === 'aws' || source === 'url';
+  const savedSource = view?.status.source ?? source;
+  const online = savedSource === 'models.dev' || savedSource === 'aws' || savedSource === 'url';
   const cell = { fontSize: '12px', py: 0.25, pr: 2 };
   const selectStyle: React.CSSProperties = {
     height: 28,
@@ -112,8 +120,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
           data-testid="settings-pricing-source"
           value={source}
           onChange={(e) => {
-            setSource(e.target.value as PricingSource);
-            setSaved(false);
+            change({ source: e.target.value as PricingSource });
           }}
           style={selectStyle}
         >
@@ -128,32 +135,16 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
             size="small"
             placeholder="https://…/api.json"
             value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => change({ url: e.target.value })}
             inputProps={{ 'data-testid': 'settings-pricing-url', 'aria-label': 'Price table URL' }}
             sx={{ width: 280, '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
           />
         )}
         <Button
           size="small"
-          variant="contained"
-          data-testid="settings-pricing-save"
-          disabled={busy || (source === 'url' && url.trim() === '')}
-          onClick={() =>
-            void run(() => setPricingSource(source, source === 'url' ? url.trim() : null), {
-              source,
-              url: source === 'url' ? url.trim() : null,
-              refresh_hours: status?.refresh_hours ?? 24,
-            })
-          }
-          sx={{ height: 28 }}
-        >
-          Use this source
-        </Button>
-        <Button
-          size="small"
           data-testid="settings-pricing-refresh"
           disabled={busy || !online}
-          onClick={() => void run(() => getPricing('force'))}
+          onClick={() => void refreshNow()}
           sx={{ height: 28 }}
         >
           Refresh now
@@ -164,9 +155,9 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
         {status && online ? ` · refreshed at most every ${status.refresh_hours} hours` : ''}
         {status && status.models > 0 ? ` · ${status.models} models` : ''}
       </Typography>
-      {saved && (
-        <Typography data-testid="settings-pricing-saved" sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)' }}>
-          Price source saved.
+      {pricingProblem(pricing) && (
+        <Typography data-testid="settings-pricing-field-error" role="alert" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
+          {pricingProblem(pricing)}
         </Typography>
       )}
       {status?.note && (
@@ -182,7 +173,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
       <Box component="table" data-testid="settings-pricing-table" sx={{ borderCollapse: 'collapse', width: '100%' }}>
         <thead>
           <tr style={{ textAlign: 'left', color: tokens.textMuted, fontSize: 12 }}>
-            <th>Role</th>
+            <th>Kind of work</th>
             <th>Model</th>
             <th>Input / M</th>
             <th>Output / M</th>
@@ -193,7 +184,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, onSaved }) => {
         <tbody>
           {(view?.rows ?? []).map((r) => (
             <tr key={r.role} data-testid={`pricing-row-${r.role}`}>
-              <Box component="td" sx={cell}>{r.role}</Box>
+              <Box component="td" sx={cell} title={r.role}>{roleLabel(r.role)}</Box>
               <Box component="td" sx={{ ...cell, fontWeight: 600 }}>{r.model}</Box>
               {r.price ? (
                 <>

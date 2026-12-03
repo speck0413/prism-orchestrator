@@ -1,5 +1,5 @@
 import { MarkdownView } from '../markdown/MarkdownView';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Box, Button, Switch, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { BudgetProposal, BudgetView } from '../types/prism';
@@ -8,8 +8,6 @@ import {
   decideBudgetRequest,
   getBudget,
   raiseRunCap,
-  setBudgetEnabled,
-  setRunCap,
 } from '../api/prismClient';
 
 /** `$40`, `$12.50`: whole dollars without decimals. */
@@ -116,67 +114,78 @@ export const COST_TRACKING_EVENT = 'prism-cost-tracking';
 
 interface SettingsProps {
   tokens: FacetTokens;
-  /** Called after the cap was saved, so the rest of the settings draft stays in step. */
-  onSaved?: (cap: number | null) => void;
-  /** Called after cost tracking and limits were switched on or off. */
-  onEnabledChange?: (enabled: boolean) => void;
+  /** The cap in the page's draft: -1 unlimited, a positive amount, or null (not set). */
+  cap: number | null;
+  onCapChange: (cap: number | null) => void;
+  /** Cost tracking and limits, in the draft. */
+  enabled: boolean;
+  onEnabledChange: (enabled: boolean) => void;
+  /** An action that wrote the cap at once (approve a proposal or a request): the page keeps what it shows in step. */
+  onCapWritten?: (cap: number | null) => void;
+  /** Changes after each save, so what is on disk is read again. */
+  savedTick?: number;
+  /** A save error about the cap, shown next to the field. */
+  capError?: string | null;
 }
 
-/** Settings: the spending cap for the whole run, what was spent, the proposal and requests. */
-export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEnabledChange }) => {
+/**
+ * Settings › Spending: the cap for the whole run (a field of the page's draft), what was spent,
+ * the planner's proposal and the open requests (actions that act at once, as the busy pattern).
+ */
+export const RunCapSettings: React.FC<SettingsProps> = ({
+  tokens,
+  cap,
+  onCapChange,
+  enabled,
+  onEnabledChange,
+  onCapWritten,
+  savedTick = 0,
+  capError = null,
+}) => {
   const [view, setView] = useState<BudgetView | null>(null);
-  const [amount, setAmount] = useState('');
-  const [unlimited, setUnlimited] = useState(false);
+  const [amount, setAmount] = useState(() => (cap !== null && cap > 0 ? String(cap) : ''));
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [edits, setEdits] = useState<Record<string, string>>({});
+  const unlimited = cap === -1;
 
-  const show = useCallback((next: BudgetView) => {
-    setView(next);
-    setUnlimited(next.mode === 'unlimited');
-    setAmount(next.cap_usd !== null ? String(next.cap_usd) : '');
-  }, []);
+  // The draft changed from outside this field (Discard, an approved proposal): show it.
+  useEffect(() => {
+    setAmount((current) => {
+      if (cap === null) return parseAmount(current) === null ? current : '';
+      if (cap === -1) return current;
+      return parseAmount(current) === cap ? current : String(cap);
+    });
+  }, [cap]);
 
   useEffect(() => {
     let live = true;
     getBudget()
       .then((v) => {
-        if (live) show(v);
+        if (live) setView(v);
       })
       .catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
     return () => {
       live = false;
     };
-  }, [show]);
+  }, [savedTick]);
 
   const act = async (work: () => Promise<BudgetView>, done: string) => {
     setError(null);
     setMessage(null);
     try {
       const next = await work();
-      show(next);
+      setView(next);
       setMessage(done);
-      onSaved?.(next.mode === 'unlimited' ? -1 : next.cap_usd);
+      onCapWritten?.(next.mode === 'unlimited' ? -1 : next.cap_usd);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
   const parsed = parseAmount(amount);
-  const canSave = unlimited || parsed !== null;
+  const invalid = !unlimited && amount.trim() !== '' && parsed === null;
   const muted = { fontSize: '12px', color: tokens.textMuted };
-  const enabled = view?.enabled !== false;
-  const toggle = async (next: boolean) => {
-    setError(null);
-    setMessage(null);
-    try {
-      show(await setBudgetEnabled(next));
-      onEnabledChange?.(next);
-      window.dispatchEvent(new CustomEvent(COST_TRACKING_EVENT, { detail: next }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
   const stateText =
     view === null
       ? ''
@@ -192,58 +201,54 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEna
         <Switch
           size="small"
           checked={enabled}
-          onChange={(e) => void toggle(e.target.checked)}
+          onChange={(e) => onEnabledChange(e.target.checked)}
           inputProps={{ 'data-testid': 'settings-cost-tracking', 'aria-label': 'Cost tracking and limits' } as React.InputHTMLAttributes<HTMLInputElement>}
         />
-        <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>Cost tracking and limits</Typography>
+        <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>Cost tracking and limits</Typography>
       </Box>
       <Typography data-testid="settings-cost-tracking-help" sx={muted}>
         {enabled
           ? 'On: costs are shown, estimated before a build, and a spending cap can pause it. Turn off to stop all of that; what agents report is still recorded quietly.'
           : 'Off: no spending cap, no cost estimates or budget questions, no price look-ups. What agents report is still recorded, and turning this on shows it again.'}
       </Typography>
-      {error && !enabled && (
-        <Typography data-testid="settings-cost-tracking-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
-          {error}
-        </Typography>
-      )}
       {enabled && (<>
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }} title="runner.max_run_usd">
-        What the build may spend
-      </Typography>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, maxWidth: 420 }}>
-        <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>Spending cap for the whole run (USD)</Typography>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, maxWidth: 520 }} title="runner.max_run_usd">
+        <Typography component="label" htmlFor="settings-run-cap" sx={{ fontSize: '13px', fontWeight: 600 }}>
+          Spending cap for the whole build
+        </Typography>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+          <Typography component="span" sx={{ fontSize: '13px' }}>$</Typography>
           <TextField
             size="small"
             placeholder="not set"
             value={unlimited ? '' : amount}
             disabled={unlimited}
-            onChange={(e) => setAmount(e.target.value)}
-            error={!unlimited && amount.trim() !== '' && parsed === null}
-            inputProps={{ 'data-testid': 'settings-run-cap', inputMode: 'decimal', 'aria-label': 'Spending cap for the whole run' }}
-            sx={{ width: 140, '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
+            onChange={(e) => {
+              const text = e.target.value;
+              setAmount(text);
+              if (text.trim() === '') onCapChange(null);
+              else {
+                const n = parseAmount(text);
+                if (n !== null) onCapChange(n);
+              }
+            }}
+            error={invalid || Boolean(capError)}
+            inputProps={{ id: 'settings-run-cap', 'data-testid': 'settings-run-cap', inputMode: 'decimal', 'aria-label': 'Spending cap for the whole build' }}
+            sx={{ width: 140, '& .MuiInputBase-root': { fontSize: '13px', height: 30 } }}
           />
           <Switch
             size="small"
             checked={unlimited}
-            onChange={(e) => setUnlimited(e.target.checked)}
-            inputProps={{ 'data-testid': 'settings-run-cap-unlimited', 'aria-label': 'Unlimited' } as React.InputHTMLAttributes<HTMLInputElement>}
+            onChange={(e) => onCapChange(e.target.checked ? -1 : parsed)}
+            inputProps={{ 'data-testid': 'settings-run-cap-unlimited', 'aria-label': 'No limit' } as React.InputHTMLAttributes<HTMLInputElement>}
           />
-          <Typography sx={{ fontSize: '12px' }}>Unlimited</Typography>
-          <Button
-            size="small"
-            variant="contained"
-            data-testid="settings-run-cap-save"
-            disabled={!canSave}
-            onClick={() =>
-              void act(() => setRunCap(unlimited ? -1 : (parsed as number)), 'Spending cap saved.')
-            }
-            sx={{ height: 28 }}
-          >
-            Save cap
-          </Button>
+          <Typography sx={{ fontSize: '13px' }}>No limit</Typography>
         </Box>
+        {(invalid || capError) && (
+          <Typography data-testid="settings-run-cap-field-error" role="alert" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
+            {invalid ? 'Type an amount in dollars, like 15 or 12.50.' : capError}
+          </Typography>
+        )}
         <Typography data-testid="settings-run-cap-state" sx={muted}>
           Now: {stateText}
           {view?.run_override_usd != null ? ` · this run only: ${view.run_override_usd === -1 ? 'unlimited' : formatUsd(view.run_override_usd)}` : ''}
@@ -252,7 +257,7 @@ export const RunCapSettings: React.FC<SettingsProps> = ({ tokens, onSaved, onEna
           Spent so far: {view ? `$${view.spent_usd.toFixed(2)}` : '…'}
         </Typography>
         <Typography sx={muted}>
-          When the build reaches the cap it pauses and asks you; running agents finish first. Unlimited
+          When the build reaches the cap it pauses and asks you; running agents finish first. No limit
           never pauses.
         </Typography>
         {view?.problem && (

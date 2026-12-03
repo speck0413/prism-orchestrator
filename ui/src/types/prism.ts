@@ -76,6 +76,18 @@ export interface PrerequisiteStatus extends Prerequisite {
 }
 
 /** The "Window" settings: a per-user preference, not part of any project. */
+/** A skill or an MCP server that exists on this computer, and where it was found. */
+export interface ExtraItem {
+  name: string;
+  /** `project` (the project's own folder) or `tool` (the AI coding tool's own settings). */
+  source: 'project' | 'tool';
+}
+
+export interface DetectedExtras {
+  skills: ExtraItem[];
+  mcp_servers: ExtraItem[];
+}
+
 export interface WindowPrefs {
   default_width: number;
   default_height: number;

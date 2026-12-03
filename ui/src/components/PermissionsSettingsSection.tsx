@@ -3,6 +3,7 @@ import { Box, Button, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { AllowEntry, PermissionMode, PrismConfig, ReviewerPermissions } from '../types/prism';
 import { getEffectivePermissions } from '../api/prismClient';
+import { SettingsCard } from './settings/SettingsParts';
 
 export const PERMISSION_MODES: { value: PermissionMode; label: string; description: string }[] = [
   {
@@ -52,7 +53,6 @@ interface PermissionsSettingsSectionProps {
   workspaceRoot: string;
   draft: PrismConfig;
   setDraft: React.Dispatch<React.SetStateAction<PrismConfig>>;
-  sectionSx: object;
 }
 
 /** "What agents may run": the mode, the effective command list and the user's own commands. */
@@ -61,7 +61,6 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
   workspaceRoot,
   draft,
   setDraft,
-  sectionSx,
 }) => {
   const mode: PermissionMode = draft.permissions?.mode ?? 'project_commands';
   const reviewers: ReviewerPermissions = draft.permissions?.reviewers ?? 'allow_everything';
@@ -113,13 +112,13 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
   };
 
   return (
-    <Box sx={sectionSx} data-testid="settings-section-permissions">
-      <Typography variant="subtitle1" component="h3" title="permissions">
-        What agents may run
-      </Typography>
-      <Typography sx={helpSx}>
-        File edits are always allowed. This decides which commands agents may run without asking.
-      </Typography>
+    <>
+    <SettingsCard
+      title="What agents may run"
+      lead="File edits are always allowed. This decides which commands agents may run without asking."
+      keyName="permissions"
+      testId="settings-section-permissions"
+    >
 
       <Box role="radiogroup" aria-label="What agents may run" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
         {PERMISSION_MODES.map((option) => (
@@ -148,16 +147,23 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
         ))}
       </Box>
 
-      {mode === 'allow_everything' ? (
+      {mode === 'allow_everything' && (
         <Typography
           data-testid="settings-permission-warning"
           sx={{ fontSize: '12px', color: 'var(--prism-status-needs-you-fg)', fontWeight: 600 }}
         >
           {ALLOW_EVERYTHING_WARNING}
         </Typography>
-      ) : (
+      )}
+    </SettingsCard>
+
+      {mode !== 'allow_everything' && (
+      <SettingsCard
+        title="Allowed commands"
+        testId="settings-allowed-commands"
+      >
         <Box data-testid="settings-permission-list" sx={{ display: 'flex', flexDirection: 'column' }}>
-          <Typography sx={{ fontSize: '12px', fontWeight: 600, mt: 0.5 }}>
+          <Typography sx={{ fontSize: '13px', fontWeight: 600, mt: 0.5 }}>
             Agents may run {projectRows.length + userCommands.length} command
             {projectRows.length + userCommands.length === 1 ? '' : 's'}
           </Typography>
@@ -221,15 +227,14 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
           </Box>
           <Typography sx={helpSx}>
             A command also covers the same command with other arguments (adding <code>cargo test</code>{' '}
-            allows <code>cargo test --quiet</code>). Save to apply; a run in progress uses the new
-            list from its next step.
+            allows <code>cargo test --quiet</code>). A build in progress uses the new list from its
+            next step.
           </Typography>
         </Box>
+      </SettingsCard>
       )}
 
-      <Typography sx={{ fontSize: '12px', fontWeight: 700, mt: 1 }}>
-        Reviewers (milestone and release checks)
-      </Typography>
+    <SettingsCard title="Reviewers (milestone and release checks)">
       <Box
         role="radiogroup"
         aria-label="Reviewers (milestone and release checks)"
@@ -268,6 +273,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
           {ALLOW_EVERYTHING_WARNING}
         </Typography>
       )}
-    </Box>
+    </SettingsCard>
+    </>
   );
 };

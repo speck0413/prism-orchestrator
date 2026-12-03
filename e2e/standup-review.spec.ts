@@ -33,8 +33,10 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     await expect(enabledToggle).toBeChecked();
     await voiceInput.fill('af_bella');
     await outputDirInput.fill('.prism/reviews-custom');
-    await page.getByTestId('settings-standup-save-btn').click();
-    await expect(page.getByTestId('settings-standup-saved-badge')).toBeVisible();
+    // No button of its own: the page's one Save writes it.
+    await expect(page.getByTestId('settings-standup-save-btn')).toHaveCount(0);
+    await page.getByTestId('settings-save-all-btn').click();
+    await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
 
     // Close and reopen Settings to confirm state persisted
     await page.getByRole('button', { name: 'Close' }).click();

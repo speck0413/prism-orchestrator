@@ -61,7 +61,6 @@ import {
   submitTicket,
   decideTicketGate,
   checkPrerequisites,
-  updateStandupReviewConfig,
   writeWorkspaceFile,
 } from './api/prismClient';
 import { canPickFolder, pickFolder } from './api/folderPicker';
@@ -82,7 +81,6 @@ import type {
   ReleaseMilestone,
   RunControlStatus,
   RunState,
-  StandupReviewConfig,
   ThemeMode,
   ViewTabId,
   WorkspaceActivity,
@@ -122,6 +120,7 @@ import {
 } from './components/WorkspaceProblem';
 import { STARTER_HARNESS } from './api/starterDefaults';
 import { SettingsView, SETTINGS_COMMAND_EVENT, SETTINGS_STATE_EVENT } from './components/SettingsView';
+import { SETTINGS_DIRTY_KEY, saveSettingsPage } from './components/settings/settingsSave';
 import { OPEN_SETTINGS_EVENT, requestSettingsSection } from './components/settings/settingsNav';
 import { EngineeringDrawer } from './components/EngineeringDrawer';
 import { FILE_SAVE_EVENT, isDocumentFile } from './editor/events';
@@ -233,6 +232,11 @@ export const App: React.FC = () => {
     if (dirty.length === 0) proceed();
     else setLeaveRequest({ paths: dirty, proceed });
   }, []);
+  /** Leaving Settings with unsaved changes asks Save / Discard / Stay first (the same ask as a document's). */
+  const leaveSettings = useCallback(
+    (proceed: () => void) => requestLeave([SETTINGS_DIRTY_KEY], proceed),
+    [requestLeave],
+  );
   const [gitReport, setGitReport] = useState<GitDiffReport | null>(null);
   const [runState, setRunState] = useState<RunState | null>(null);
   const [activity, setActivity] = useState<WorkspaceActivity | null>(null);
@@ -526,7 +530,7 @@ export const App: React.FC = () => {
         } else if (wizardOpen) {
           setWizardOpen(false);
         } else if (settingsOpen) {
-          setSettingsOpen(false);
+          leaveSettings(() => setSettingsOpen(false));
         } else if (homeHubOpen) {
           setHomeHubOpen(false);
         } else if (selectedTicketId !== null) {
@@ -543,14 +547,19 @@ export const App: React.FC = () => {
     settingsOpen,
     homeHubOpen,
     selectedTicketId,
+    leaveSettings,
   ]);
 
-  const handleSelectTab = useCallback((tab: ViewTabId) => {
-    setHomeHubOpen(false);
-    setSettingsOpen(false);
-    setActiveTab(tab);
-    if (!tab.startsWith('file:')) lastViewRef.current = tab;
-  }, []);
+  const handleSelectTab = useCallback(
+    (tab: ViewTabId) =>
+      leaveSettings(() => {
+        setHomeHubOpen(false);
+        setSettingsOpen(false);
+        setActiveTab(tab);
+        if (!tab.startsWith('file:')) lastViewRef.current = tab;
+      }),
+    [leaveSettings],
+  );
 
   /** Select a ticket: its Details panel opens, and the Ticket tab appears (it never steals focus). */
   const selectTicket = useCallback((id: string | null) => {
@@ -563,14 +572,19 @@ export const App: React.FC = () => {
   }, []);
 
   /** Open the Needs-you panel (optionally at one ticket's request); it remembers who opened it. */
-  const openNeedsYou = useCallback((ticketId: string | null = null) => {
-    setSettingsOpen(false);
-    setHomeHubOpen(false);
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body) needsOpenerRef.current = active;
-    setNeedsOpen(true);
-    setNeedsHighlight((prev) => (ticketId ? { key: null, ticketId, n: (prev?.n ?? 0) + 1 } : prev));
-  }, []);
+  const openNeedsYou = useCallback(
+    (ticketId: string | null = null) => {
+      const active = document.activeElement;
+      leaveSettings(() => {
+        setSettingsOpen(false);
+        setHomeHubOpen(false);
+        if (active instanceof HTMLElement && active !== document.body) needsOpenerRef.current = active;
+        setNeedsOpen(true);
+        setNeedsHighlight((prev) => (ticketId ? { key: null, ticketId, n: (prev?.n ?? 0) + 1 } : prev));
+      });
+    },
+    [leaveSettings],
+  );
 
   const closeNeedsYou = useCallback(() => {
     setNeedsOpen(false);
@@ -614,7 +628,7 @@ export const App: React.FC = () => {
   const handleSwitchWorkspace = useCallback(
     (workspaceRoot: string) =>
       new Promise<void>((resolve) => {
-        const open = [...openFileTabs, specPath];
+        const open = [...openFileTabs, specPath, SETTINGS_DIRTY_KEY];
         requestLeave(
           open,
           () => void switchWorkspaceNow(workspaceRoot).finally(resolve),
@@ -747,7 +761,7 @@ export const App: React.FC = () => {
     [hydrateWorkspaceExtras, startRunAt],
   );
 
-  const handleOpenFileInEditor = useCallback(
+  const openFileNow = useCallback(
     async (relativePath: string) => {
       // The specification is one editor, whoever opens it: the Specification view shows it.
       if (relativePath.replace(/^\.\//, '') === specPath) {
@@ -776,18 +790,27 @@ export const App: React.FC = () => {
     },
     [snapshot?.workspace_root, activeTab, specPath],
   );
+  const handleOpenFileInEditor = useCallback(
+    (relativePath: string) =>
+      new Promise<void>((resolve) => {
+        requestLeave([SETTINGS_DIRTY_KEY], () => void openFileNow(relativePath).finally(resolve));
+        if (dirtyPathsRef.current.includes(SETTINGS_DIRTY_KEY)) stayResolvers.current.push(resolve);
+      }),
+    [requestLeave, openFileNow],
+  );
 
   /** Plan › Read and Plan › Edit…: the Specification view, in Reading or in Live preview. */
   const openSpec = useCallback(
-    (how: 'read' | 'edit') => {
-      setHomeHubOpen(false);
-      setSettingsOpen(false);
-      setActiveTab('prd');
-      lastViewRef.current = 'prd';
-      setSpecRequest((prev) => ({ mode: how === 'read' ? 'read' : 'live', n: (prev?.n ?? 0) + 1 }));
-      if (how === 'edit') setRibbonTab('format');
-    },
-    [],
+    (how: 'read' | 'edit') =>
+      leaveSettings(() => {
+        setHomeHubOpen(false);
+        setSettingsOpen(false);
+        setActiveTab('prd');
+        lastViewRef.current = 'prd';
+        setSpecRequest((prev) => ({ mode: how === 'read' ? 'read' : 'live', n: (prev?.n ?? 0) + 1 }));
+        if (how === 'edit') setRibbonTab('format');
+      }),
+    [leaveSettings],
   );
 
   // The Specification view reads the file when it is first shown (or again while it is missing).
@@ -899,7 +922,8 @@ export const App: React.FC = () => {
     const request = leaveRequest;
     if (!request) return;
     for (const path of request.paths) {
-      if (!(await saveFileEditor(path))) return; // a conflict or a failed write: stay, the editor explains
+      const saved = path === SETTINGS_DIRTY_KEY ? await saveSettingsPage() : await saveFileEditor(path);
+      if (!saved) return; // a conflict or a failed write: stay, the editor explains
     }
     setLeaveRequest(null);
     stayResolvers.current = [];
@@ -1122,19 +1146,6 @@ export const App: React.FC = () => {
     [snapshot?.workspace_root],
   );
 
-  const handleSaveStandupConfig = useCallback(
-    async (nextConfig: StandupReviewConfig) => {
-      const updated = await updateStandupReviewConfig(
-        nextConfig,
-        snapshot?.workspace_root,
-      );
-      setSnapshot(updated);
-      const reloadedFull = await loadFullConfig(updated.workspace_root);
-      setFullConfig(reloadedFull);
-    },
-    [snapshot?.workspace_root],
-  );
-
   const handleSaveFullConfig = useCallback(
     async (nextConfig: PrismConfig) => {
       const updated = await saveFullConfig(nextConfig, snapshot?.workspace_root);
@@ -1316,31 +1327,53 @@ export const App: React.FC = () => {
   }, [scrollRequest]);
 
   useEffect(() => {
-    const onState = (e: Event) => setSettingsDirty(Boolean((e as CustomEvent<{ dirty: boolean }>).detail?.dirty));
+    const onState = (e: Event) => {
+      const dirty = Boolean((e as CustomEvent<{ dirty: boolean }>).detail?.dirty);
+      setSettingsDirty(dirty);
+      handleDirtyChange(SETTINGS_DIRTY_KEY, dirty);
+    };
     window.addEventListener(SETTINGS_STATE_EVENT, onState);
     return () => window.removeEventListener(SETTINGS_STATE_EVENT, onState);
-  }, []);
+  }, [handleDirtyChange]);
 
-  const openProjects = useCallback(() => {
-    setSettingsOpen(false);
-    setHomeHubOpen((prev) => !prev);
-  }, []);
-  const openWizard = useCallback((importMode: boolean) => {
-    setWizardImport(importMode);
-    setWizardSource(undefined);
-    setWizardOpen(true);
-  }, []);
-  const openGithubWizard = useCallback(() => {
-    setWizardImport(false);
-    setWizardSource('github');
-    setWizardRoot(null);
-    setWizardOpen(true);
-  }, []);
-  const openAddFeatures = useCallback(() => {
-    setHomeHubOpen(false);
-    setSettingsOpen(false);
-    setAddOpen(true);
-  }, []);
+  const openProjects = useCallback(
+    () =>
+      leaveSettings(() => {
+        setSettingsOpen(false);
+        setHomeHubOpen((prev) => !prev);
+      }),
+    [leaveSettings],
+  );
+  const openWizard = useCallback(
+    (importMode: boolean) =>
+      leaveSettings(() => {
+        setSettingsOpen(false);
+        setWizardImport(importMode);
+        setWizardSource(undefined);
+        setWizardOpen(true);
+      }),
+    [leaveSettings],
+  );
+  const openGithubWizard = useCallback(
+    () =>
+      leaveSettings(() => {
+        setSettingsOpen(false);
+        setWizardImport(false);
+        setWizardSource('github');
+        setWizardRoot(null);
+        setWizardOpen(true);
+      }),
+    [leaveSettings],
+  );
+  const openAddFeatures = useCallback(
+    () =>
+      leaveSettings(() => {
+        setHomeHubOpen(false);
+        setSettingsOpen(false);
+        setAddOpen(true);
+      }),
+    [leaveSettings],
+  );
   const openAddFeaturesFor = useCallback(
     async (root: string) => {
       if (root !== snapshot?.workspace_root) await handleSwitchWorkspace(root);
@@ -1426,7 +1459,6 @@ export const App: React.FC = () => {
       setDrawerRequest((prev) => ({ tab, n: (prev?.n ?? 0) + 1 }));
     },
     toggleReplaced: () => setShowReplaced((prev) => !prev),
-    setTheme: setThemeSetting,
     toggleTheme: handleToggleTheme,
     toggleRibbon: () => setRibbonCollapsed((prev) => !prev),
     openPalette: () => setPaletteOpen(true),
@@ -1469,11 +1501,12 @@ export const App: React.FC = () => {
     settingsCommand: (kind) => window.dispatchEvent(new CustomEvent(SETTINGS_COMMAND_EVENT, { detail: kind })),
     startRun: () => void handleStartOrResumeRun(),
     pauseRun: () => void handlePauseRun(),
-    stopRun: () => {
-      setSettingsOpen(false);
-      setHomeHubOpen(false);
-      window.setTimeout(() => setStopToken((n) => n + 1), 50);
-    },
+    stopRun: () =>
+      leaveSettings(() => {
+        setSettingsOpen(false);
+        setHomeHubOpen(false);
+        window.setTimeout(() => setStopToken((n) => n + 1), 50);
+      }),
   };
 
   // What waits for a person, worked out here (always mounted) so the header, the bell, the
@@ -1743,11 +1776,17 @@ export const App: React.FC = () => {
         setSettingsOpen(true);
         return;
       }
-      if (settingsOpen) setSettingsOpen(false);
-      else if (tab !== ribbonTab) setHomeHubOpen(false);
+      if (settingsOpen) {
+        leaveSettings(() => {
+          setSettingsOpen(false);
+          setRibbonTab(tab);
+        });
+        return;
+      }
+      if (tab !== ribbonTab) setHomeHubOpen(false);
       setRibbonTab(tab);
     },
-    [settingsOpen, ribbonTab],
+    [settingsOpen, ribbonTab, leaveSettings],
   );
 
   const openProjectFile = useCallback((path: string) => void handleOpenFileInEditor(path), [handleOpenFileInEditor]);
@@ -1803,11 +1842,13 @@ export const App: React.FC = () => {
               activeWorkspaceRoot={snapshot.workspace_root}
               workspaceFiles={workspaceFiles}
               selectedTicketId={selectedTicketId}
-              onSelectTicket={(id) => {
-                setHomeHubOpen(false);
-                setSettingsOpen(false);
-                selectTicket(id);
-              }}
+              onSelectTicket={(id) =>
+                leaveSettings(() => {
+                  setHomeHubOpen(false);
+                  setSettingsOpen(false);
+                  selectTicket(id);
+                })
+              }
               onSelectTab={handleSelectTab}
               onSwitchWorkspace={(root) => void handleSwitchWorkspace(root)}
               onOpenFileInEditor={(relPath) => void handleOpenFileInEditor(relPath)}
@@ -1908,20 +1949,20 @@ export const App: React.FC = () => {
               {settingsOpen && fullConfig ? (
                 <SettingsView
                   tokens={tokens}
-                  themeMode={themeMode}
+                  themeSetting={themeSetting}
                   workspaceRoot={snapshot?.workspace_root ?? ''}
                   config={fullConfig}
                   modelCatalog={modelCatalog}
                   agentSpecs={agentSpecs}
                   onSaveFullConfig={handleSaveFullConfig}
-                  onSaveStandupConfig={handleSaveStandupConfig}
                   onGenerateStandupReview={handleGenerateStandupReview}
                   milestones={snapshot?.dag.milestones ?? []}
                   onSaveAgentSpec={handleSaveAgentSpec}
                   onRefreshModels={handleRefreshModels}
                   onCheckModelEndpoint={handleCheckModelEndpoint}
-                  onToggleTheme={handleToggleTheme}
-                  onClose={() => setSettingsOpen(false)}
+                  onSetTheme={setThemeSetting}
+                  onOpenFile={(path) => void handleOpenFileInEditor(path)}
+                  onClose={() => leaveSettings(() => setSettingsOpen(false))}
                 />
               ) : homeHubOpen ? (
                 <HomeHubView
@@ -2220,7 +2261,6 @@ export const App: React.FC = () => {
           ticketCount={snapshot?.dag.tickets.length ?? 0}
           launchMode={snapshot?.launch_mode ?? 'stable'}
           activeStableTag={snapshot?.active_stable_tag ?? null}
-          themeMode={themeMode}
           drawerOpen={drawerOpen}
           onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
           usageSummary={usageSummary}
@@ -2253,11 +2293,13 @@ export const App: React.FC = () => {
           tickets={snapshot?.dag.tickets ?? []}
           workspaces={allWorkspaces}
           onClose={() => setPaletteOpen(false)}
-          onSelectTicket={(id) => {
-            setHomeHubOpen(false);
-            setSettingsOpen(false);
-            selectTicket(id);
-          }}
+          onSelectTicket={(id) =>
+            leaveSettings(() => {
+              setHomeHubOpen(false);
+              setSettingsOpen(false);
+              selectTicket(id);
+            })
+          }
           onSwitchWorkspace={(root) => void handleSwitchWorkspace(root)}
         />
 
@@ -2323,7 +2365,9 @@ export const App: React.FC = () => {
             Save your changes to{' '}
             {leaveRequest
               ? leaveRequest.paths.length === 1
-                ? (leaveRequest.paths[0].split('/').pop() ?? leaveRequest.paths[0])
+                ? leaveRequest.paths[0] === SETTINGS_DIRTY_KEY
+                  ? 'Settings'
+                  : (leaveRequest.paths[0].split('/').pop() ?? leaveRequest.paths[0])
                 : `${leaveRequest.paths.length} files`
               : ''}
             ?

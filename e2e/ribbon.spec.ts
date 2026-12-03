@@ -147,7 +147,7 @@ test.describe('Ribbon shell (batch 1b)', () => {
       'view-gantt', 'view-matrix', 'needs-you', 'open-app', 'launch-stable', 'launch-experimental',
       'reload-plan', 'refresh-models', 'spec-edit', 'milestones', 'add-note', 'send-notes', 'standup-review',
       'edit-plan-file', 'changes', 'logs', 'usage', 'spending-cap', 'post-note', 'toggle-sidebar', 'details',
-      'toggle-engineering-drawer', 'toggle-replaced', 'theme-light', 'theme-dark', 'theme-system',
+      'toggle-engineering-drawer', 'toggle-replaced',
       'toggle-ribbon', 'open-palette', 'settings-save', 'settings-discard', 'settings-ai', 'settings-advanced',
       'check-ai-tools', 'restore-prompts', 'open-settings-file', 'show-in-activity', 'approve', 'send-back',
       'unblock', 'change-model', 'do-it-myself', 'submit-checks', 'copy-worktree', 'owned-files', 'clear-selection',
@@ -275,18 +275,19 @@ test.describe('Ribbon shell (batch 1b)', () => {
     await expect(page.getByTestId('view-kanban')).toBeVisible();
   });
 
-  test('menus: More views and Theme', async ({ page }) => {
+  test('menus: More views; the theme has one place in the title bar and one in Settings', async ({ page }) => {
     await openTab(page, 'home');
     await page.locator('[data-cmd="more-views"]').click();
     await page.getByRole('menuitem', { name: /Timeline/ }).click();
     await expect(page.getByTestId('view-gantt')).toBeVisible();
 
+    // The title-bar toggle is the quick one; the View tab has no second theme menu.
     await openTab(page, 'view');
-    await page.locator('[data-cmd="theme"]').click();
-    await page.getByRole('menuitem', { name: 'Light' }).click();
+    await expect(page.locator('[data-cmd="theme"]')).toHaveCount(0);
+    await expect(page.getByTestId('facet-shell')).toHaveAttribute('data-theme-mode', 'dark');
+    await page.getByTestId('theme-toggle-btn').click();
     await expect(page.getByTestId('facet-shell')).toHaveAttribute('data-theme-mode', 'light');
-    await page.locator('[data-cmd="theme"]').click();
-    await page.getByRole('menuitem', { name: 'Dark' }).click();
+    await page.getByTestId('theme-toggle-btn').click();
     await expect(page.getByTestId('facet-shell')).toHaveAttribute('data-theme-mode', 'dark');
   });
 

@@ -15,6 +15,7 @@ import type {
   BudgetProposal,
   BudgetRequest,
   BudgetView,
+  DetectedExtras,
   CostProjection,
   PricingSource,
   PricingView,
@@ -1764,6 +1765,9 @@ export async function saveFullConfig(
     });
   }
   await previewDelay();
+  // Tests: `window.__PRISM_PREVIEW_SAVE_ERROR = 'text'` makes the next saves fail with that text.
+  const failure = (window as unknown as { __PRISM_PREVIEW_SAVE_ERROR?: string }).__PRISM_PREVIEW_SAVE_ERROR;
+  if (failure) throw new Error(failure);
   const record = getBrowserWorkspace(workspaceRoot);
   record.config = structuredClone(config);
   const configured = configuredFallbackModels(record.config);
@@ -1840,6 +1844,10 @@ export async function readWorkspaceFile(
   const record = getBrowserWorkspace(workspaceRoot);
   const file = record.files[relativePath];
   if (!file) {
+    // Browser preview: the prompt and role files are plain files of the project too.
+    if (previewPromptFiles[relativePath] !== undefined) {
+      return { relative_path: relativePath, language: 'markdown', content: previewPromptFiles[relativePath] };
+    }
     throw new Error(`File not found: ${relativePath}`);
   }
   return structuredClone(file);
@@ -2013,6 +2021,9 @@ export async function checkModelEndpoint(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  // Tests: `window.__PRISM_PREVIEW_ENDPOINT_ERROR = 'text'` makes the check fail with that text.
+  const failure = (window as unknown as { __PRISM_PREVIEW_ENDPOINT_ERROR?: string }).__PRISM_PREVIEW_ENDPOINT_ERROR;
+  if (failure) throw new Error(failure);
   const record = getBrowserWorkspace(workspaceRoot);
   const modelsCfg = record.config.models ?? createDefaultModelsConfig();
   const catalog = buildBrowserModelCatalog(record);
@@ -2966,6 +2977,16 @@ const previewPromptFiles: Record<string, string> = Object.fromEntries(
   Object.entries(PREVIEW_PROMPT_DEFAULTS).map(([path, def]) => [path, def.text]),
 );
 
+// Tests change a prompt file the way the app's editor would: `window.__PRISM_PREVIEW_EDIT_PROMPT(path, text)`.
+if (typeof window !== 'undefined') {
+  (window as unknown as { __PRISM_PREVIEW_EDIT_PROMPT?: (path: string, text: string) => void }).__PRISM_PREVIEW_EDIT_PROMPT = (
+    path,
+    text,
+  ) => {
+    if (path in previewPromptFiles) previewPromptFiles[path] = text;
+  };
+}
+
 function previewDiff(before: string, after: string): string {
   if (before === after) return '';
   const a = before.split('\n');
@@ -3880,6 +3901,31 @@ function setBrowserCap(record: BrowserWorkspaceRecord, usd: number) {
     ...record.config,
     runner: { ...(record.config.runner ?? DEFAULT_PREVIEW_RUNNER), max_run_usd: usd },
   };
+}
+
+/**
+ * The skills and MCP servers the project and the AI coding tool already have. Browser preview:
+ * none, unless the address has `?extras=1` (a few of each).
+ */
+export async function detectExtras(workspaceRoot?: string): Promise<DetectedExtras> {
+  if (isTauriRuntime()) {
+    return invoke<DetectedExtras>('detect_extras', { workspaceRoot: workspaceRoot ?? null });
+  }
+  let some = false;
+  try {
+    some = new URLSearchParams(window.location.search).get('extras') === '1';
+  } catch {
+    some = false;
+  }
+  return some
+    ? {
+        skills: [
+          { name: 'grill-me', source: 'project' },
+          { name: 'to-spec', source: 'tool' },
+        ],
+        mcp_servers: [{ name: 'filesystem', source: 'project' }],
+      }
+    : { skills: [], mcp_servers: [] };
 }
 
 /** The spending cap, what was spent, the planner's proposal and the open budget requests. */

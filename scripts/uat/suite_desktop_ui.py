@@ -372,8 +372,9 @@ def run_uat_u03() -> dict[str, Any]:
 
             select_mui_option("settings-harness-select", "Claude Code")
 
-            # The step editor is under Advanced.
+            # The step editor is under Advanced, in a disclosure that is closed until opened.
             app.click_testid("settings-nav-advanced")
+            app.click_testid("settings-disclosure-toggle-steps")
             app.wait_for_testid("settings-section-state-machines")
 
             # Planning state machine -> next_previous_only
@@ -390,6 +391,64 @@ def run_uat_u03() -> dict[str, Any]:
             app.click_testid("settings-save-all-btn")
             app.wait_for_testid("settings-saved-badge", timeout=10.0)
             shot = app.screenshot_png(write_evidence("UAT-U03", "settings-saved.png", b""))
+
+            def present(testid: str) -> bool:
+                return bool(
+                    app.execute_sync(
+                        "return !!document.querySelector('[data-testid=\"' + arguments[0] + '\"]');", [testid]
+                    )
+                )
+
+            def wait_until(predicate, what: str, timeout: float = 15.0) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if predicate():
+                        return
+                    time.sleep(0.2)
+                raise AssertionError(f"Timed out waiting for: {what}")
+
+            def theme_mode() -> str:
+                return app.execute_sync(
+                    "return document.querySelector('[data-testid=\"facet-shell\"]').getAttribute('data-theme-mode');"
+                )
+
+            # One save model: the spending cap is a draft, the floating bar shows it, nothing is written
+            # yet, and leaving Settings asks; Save in that ask writes the file.
+            assert not present("settings-unsaved-bar"), "the bar shows with nothing changed"
+            app.click_testid("settings-nav-spending")
+            app.wait_for_testid("settings-run-cap")
+            app.set_input_value("settings-run-cap", "17")
+            app.wait_for_testid("settings-unsaved-bar")
+            time.sleep(0.5)
+            assert "max_run_usd = 17" not in (ws / "prism.config.toml").read_text(encoding="utf-8"), (
+                "the cap was written before Save"
+            )
+            app.execute_sync("document.querySelector('[data-tab=\"home\"]').click(); return true;")
+            app.wait_for_testid("unsaved-dialog")
+            app.click_testid("unsaved-save")
+            wait_until(lambda: not present("settings-view"), "Settings to close after Save in the ask")
+            deadline = time.time() + 20.0
+            cap_cfg: dict = {}
+            while time.time() < deadline:
+                cap_cfg = tomllib.loads((ws / "prism.config.toml").read_text(encoding="utf-8"))
+                if cap_cfg.get("runner", {}).get("max_run_usd") == 17:
+                    break
+                time.sleep(0.3)
+            assert cap_cfg.get("runner", {}).get("max_run_usd") == 17, cap_cfg.get("runner")
+
+            # Settings > Window: the theme is part of the same save; Dark applies when it is saved.
+            app.click_testid("activity-settings-btn")
+            app.click_testid("settings-nav-window")
+            app.click_testid("settings-theme-light")
+            app.wait_for_testid("settings-unsaved-bar")
+            assert theme_mode() == "dark", "the theme changed before Save"
+            app.click_testid("settings-save-all-btn")
+            wait_until(lambda: theme_mode() == "light", "the Light theme to apply after Save")
+            app.click_testid("settings-theme-dark")
+            app.wait_for_testid("settings-unsaved-bar")
+            app.click_testid("settings-save-all-btn")
+            wait_until(lambda: theme_mode() == "dark", "the Dark theme to apply after Save")
+            assert not present("settings-unsaved-bar"), "the bar stays after Save"
 
         cfg_text = (ws / "prism.config.toml").read_text(encoding="utf-8")
         assert 'active = "claude"' in cfg_text, f"Harness switch not persisted:\n{cfg_text}"
@@ -469,6 +528,7 @@ export default defineConfig({
         with TauriDesktopSession(ws) as app:
             app.click_testid("activity-settings-btn")
             app.click_testid("settings-nav-advanced")
+            app.click_testid("settings-disclosure-toggle-standup")
             app.wait_for_testid("settings-section-standup-review")
             app.click_testid("settings-standup-generate-btn")
             gen_result = app.wait_for_testid("settings-standup-generate-result", timeout=45.0)

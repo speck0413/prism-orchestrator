@@ -29,9 +29,11 @@ export const SETTINGS_NAV: {
 interface SettingsNavProps {
   section: SettingsSectionId;
   onSelect: (section: SettingsSectionId) => void;
+  /** Sections with unsaved changes get a dot. */
+  dirty?: ReadonlySet<SettingsSectionId>;
 }
 
-export const SettingsNav: React.FC<SettingsNavProps> = ({ section, onSelect }) => (
+export const SettingsNav: React.FC<SettingsNavProps> = ({ section, onSelect, dirty }) => (
   <Box
     component="nav"
     aria-label="Settings sections"
@@ -70,6 +72,7 @@ export const SettingsNav: React.FC<SettingsNavProps> = ({ section, onSelect }) =
             color: current ? t.prism.text.primary : t.prism.text.secondary,
             bgcolor: current ? t.prism.action.selected : 'transparent',
             fontWeight: current ? 600 : 400,
+            position: 'relative',
             '&:hover': { bgcolor: t.prism.action.hover },
             '@media (max-width: 1000px)': { width: 40, justifyContent: 'center', px: 0 },
           })}
@@ -81,6 +84,24 @@ export const SettingsNav: React.FC<SettingsNavProps> = ({ section, onSelect }) =
           >
             {label}
           </Typography>
+          {dirty?.has(id) && (
+            <Box
+              component="span"
+              role="img"
+              aria-label="Has unsaved changes"
+              title="Has unsaved changes"
+              data-testid={`settings-nav-dot-${id}`}
+              sx={(t: Theme) => ({
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                flex: 'none',
+                ml: 'auto',
+                bgcolor: t.prism.status.needsYou.solid,
+                '@media (max-width: 1000px)': { position: 'absolute', top: 6, right: 6, ml: 0 },
+              })}
+            />
+          )}
         </ButtonBase>
       );
     })}

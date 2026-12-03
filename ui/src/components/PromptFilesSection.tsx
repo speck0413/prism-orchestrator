@@ -1,18 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Button, TextField, Typography } from '@mui/material';
+import { Box, Button, Typography } from '@mui/material';
+import type { Theme } from '@mui/material/styles';
 import type { FacetTokens } from '../theme/facetTheme';
-import type { PromptFileContent, PromptFileStatus } from '../types/prism';
-import {
-  listPromptFiles,
-  readPromptFile,
-  restorePromptFiles,
-  savePromptFile,
-} from '../api/prismClient';
+import type { PromptFileStatus } from '../types/prism';
+import { listPromptFiles, restorePromptFiles } from '../api/prismClient';
+import { SettingsCard } from './settings/SettingsParts';
 
 interface PromptFilesSectionProps {
   tokens: FacetTokens;
   workspaceRoot: string;
-  sectionSx: object;
+  /** Open a project file in the app's markdown editor. */
+  onOpenFile: (relativePath: string) => void;
 }
 
 const GROUP_LABELS: Record<string, string> = {
@@ -25,33 +23,38 @@ const GROUP_LABELS: Record<string, string> = {
   notes: 'Notes PRISM adds',
   reasons: 'Why work stopped',
   probe: 'Usage checks',
-  board: 'Agent Chat messages',
+  board: 'Activity messages',
   skill: 'Skill file',
   bridge: 'Local models (tool calling)',
   docs: 'How templates work',
   custom: 'Your own files',
 };
 
-const STATUS_COLORS: Record<string, string> = {
-  default: 'var(--prism-status-ok-fg)',
-  modified: 'var(--prism-status-needs-you-fg)',
-  missing: 'var(--prism-status-error-fg)',
-  custom: 'var(--prism-status-running-fg)',
-};
+/** The state of a file against the built-in one, in the words the page uses. */
+export function promptState(status: string): { label: string; tone: 'quiet' | 'ok' | 'attention' | 'error' } {
+  switch (status) {
+    case 'default':
+      return { label: 'Built-in', tone: 'quiet' };
+    case 'modified':
+      return { label: 'Changed by you', tone: 'attention' };
+    case 'outdated':
+      return { label: 'Newer built-in available', tone: 'attention' };
+    case 'missing':
+      return { label: 'Missing', tone: 'error' };
+    case 'custom':
+      return { label: 'Your own file', tone: 'ok' };
+    default:
+      return { label: status, tone: 'quiet' };
+  }
+}
 
 /**
- * Settings: every file an agent's instructions come from, grouped by purpose, with its status
- * against the factory default, an editor, a diff and "Restore factory default".
+ * Settings › Prompts: every file an agent's instructions come from, with what it is used for and
+ * its state against the built-in version. Edit opens the file in the app's markdown editor; each
+ * file is its own save (the prompt editor proper comes later). Restoring is an action.
  */
-export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
-  tokens,
-  workspaceRoot,
-  sectionSx,
-}) => {
+export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({ tokens, workspaceRoot, onOpenFile }) => {
   const [files, setFiles] = useState<PromptFileStatus[]>([]);
-  const [selected, setSelected] = useState<PromptFileContent | null>(null);
-  const [draft, setDraft] = useState('');
-  const [showDiff, setShowDiff] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   const refresh = useCallback(async () => {
@@ -81,194 +84,121 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({
     await refresh();
   };
 
-  const open = (path: string) =>
-    run(async () => {
-      const content = await readPromptFile(path, workspaceRoot);
-      setSelected(content);
-      setDraft(content.content);
-      setShowDiff(false);
-    });
-  const adopt = (content: PromptFileContent) => {
-    setSelected(content);
-    setDraft(content.content);
-  };
-
   const shortName = (path: string) => path.replace(/^\.prism\/(prompts|agents)\//, '');
+  const toneColor = (tone: string) => (t: Theme) =>
+    tone === 'attention'
+      ? t.prism.status.needsYou.fg
+      : tone === 'ok'
+        ? t.prism.status.ok.fg
+        : tone === 'error'
+          ? t.prism.status.error.fg
+          : t.prism.text.secondary;
+  const cell = { fontSize: '13px', py: 0.5, pr: 2, verticalAlign: 'middle' as const };
 
   return (
-    <Box sx={sectionSx} data-testid="settings-section-prompts">
+    <SettingsCard testId="settings-section-prompts">
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-          What the agents are told (prompt and role files)
+        <Typography sx={{ fontSize: '13px', color: tokens.textMuted, flex: 1 }}>
+          These are plain files in your project. Agents read them again every time one starts, so a change
+          applies to the next agent. Only Restore ever replaces your text.
         </Typography>
         <Button
           size="small"
+          variant="outlined"
           data-testid="prompt-restore-all"
           onClick={() =>
             void run(async () => {
               const restored = await restorePromptFiles(null, workspaceRoot);
-              if (selected) adopt(await readPromptFile(selected.path, workspaceRoot));
-              return `${restored.length} file(s) restored to the factory default.`;
+              return `${restored.length} file(s) restored to the built-in version.`;
             })
           }
-          sx={{ ml: 'auto', height: 24, fontSize: '12px' }}
         >
-          Restore all to factory default
+          Restore all to built-in
         </Button>
       </Box>
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-        Everything an agent reads comes from these files and is read again every time an agent
-        starts. Edit them freely; only &quot;Restore factory default&quot; ever replaces your text.
-      </Typography>
       {notice && (
         <Typography
           data-testid="prompt-notice"
-          sx={{ fontSize: '12px', color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
+          role={notice.error ? 'alert' : 'status'}
+          sx={{ fontSize: '13px', color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
         >
           {notice.text}
         </Typography>
       )}
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 340px) 1fr', gap: 2 }}>
-        <Box
-          data-testid="prompt-file-list"
-          sx={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 420, overflowY: 'auto' }}
-        >
+      <Box component="table" data-testid="prompt-file-list" sx={{ borderCollapse: 'collapse', width: '100%' }}>
+        <thead>
+          <tr style={{ textAlign: 'left', color: tokens.textMuted, fontSize: 12 }}>
+            <th>File</th>
+            <th>Used by</th>
+            <th>State</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
           {Object.entries(groups).map(([group, entries]) => (
-            <Box key={group} data-testid={`prompt-group-${group}`}>
-              <Typography sx={{ fontSize: '12px', color: tokens.textMuted, fontWeight: 700 }}>
-                {GROUP_LABELS[group] ?? group}
-              </Typography>
-              {entries.map((file) => (
-                <Box
-                  key={file.path}
-                  component="button"
-                  type="button"
-                  data-testid={`prompt-file-${shortName(file.path)}`}
-                  title={file.purpose}
-                  onClick={() => void open(file.path)}
-                  sx={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 1,
-                    width: '100%',
-                    textAlign: 'left',
-                    border: 'none',
-                    borderRadius: '2px',
-                    cursor: 'pointer',
-                    fontSize: '12px',
-                    py: 0.25,
-                    px: 0.5,
-                    bgcolor: selected?.path === file.path ? tokens.selectionBg : 'transparent',
-                    color: selected?.path === file.path ? tokens.selectionFg : tokens.textPrimary,
-                  }}
-                >
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {shortName(file.path)}
-                  </span>
-                  <span
-                    data-testid={`prompt-status-${shortName(file.path)}`}
-                    style={{
-                      fontSize: 12,
-                      padding: '0 5px',
-                      borderRadius: 2,
-                      border: `1px solid ${STATUS_COLORS[file.status] ?? tokens.border}`,
-                      color: STATUS_COLORS[file.status] ?? tokens.textMuted,
-                    }}
-                  >
-                    {file.status === 'modified'
-                      ? 'changed by you'
-                      : file.status === 'outdated'
-                        ? 'outdated default (will upgrade)'
-                        : file.status}
-                  </span>
+            <React.Fragment key={group}>
+              <tr data-testid={`prompt-group-${group}`}>
+                <Box component="td" colSpan={4} sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted, pt: 1.5, pb: 0.25 }}>
+                  {GROUP_LABELS[group] ?? group}
                 </Box>
-              ))}
-            </Box>
+              </tr>
+              {entries.map((file) => {
+                const state = promptState(file.status);
+                const name = shortName(file.path);
+                return (
+                  <tr key={file.path} data-testid={`prompt-file-${name}`}>
+                    <Box component="td" sx={cell}>
+                      <code>{name}</code>
+                    </Box>
+                    <Box component="td" sx={{ ...cell, color: tokens.textMuted }}>{file.purpose}</Box>
+                    <Box component="td" sx={cell}>
+                      <Box
+                        component="span"
+                        data-testid={`prompt-status-${name}`}
+                        sx={(t: Theme) => ({
+                          fontSize: '12px',
+                          px: 0.75,
+                          borderRadius: `${t.prism.radius.pill}px`,
+                          border: `1px solid ${t.prism.border.strong}`,
+                          color: toneColor(state.tone)(t),
+                          whiteSpace: 'nowrap',
+                        })}
+                      >
+                        {state.label}
+                      </Box>
+                    </Box>
+                    <Box component="td" sx={{ ...cell, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {file.status !== 'default' && file.status !== 'custom' && file.status !== 'missing' && (
+                        <Button
+                          size="small"
+                          data-testid={`prompt-restore-${name}`}
+                          onClick={() =>
+                            void run(async () => {
+                              await restorePromptFiles(file.path, workspaceRoot);
+                              return `${name} restored to the built-in version.`;
+                            })
+                          }
+                        >
+                          Restore
+                        </Button>
+                      )}
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        data-testid={`prompt-edit-${name}`}
+                        disabled={file.status === 'missing'}
+                        onClick={() => onOpenFile(file.path)}
+                      >
+                        Edit
+                      </Button>
+                    </Box>
+                  </tr>
+                );
+              })}
+            </React.Fragment>
           ))}
-        </Box>
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-          {selected ? (
-            <>
-              <Typography data-testid="prompt-editor-path" sx={{ fontSize: '12px', fontWeight: 600 }}>
-                {selected.path}
-              </Typography>
-              <TextField
-                multiline
-                minRows={10}
-                maxRows={18}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                inputProps={{ 'data-testid': 'prompt-editor', spellCheck: false }}
-                sx={{ '& .MuiInputBase-root': { fontSize: '12px', fontFamily: 'monospace' } }}
-              />
-              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                <Button
-                  size="small"
-                  variant="contained"
-                  data-testid="prompt-save"
-                  disabled={draft === selected.content}
-                  onClick={() =>
-                    void run(async () => {
-                      adopt(await savePromptFile(selected.path, draft, workspaceRoot));
-                      return 'Saved. The next agent that starts reads it.';
-                    })
-                  }
-                  sx={{ height: 26, fontSize: '12px' }}
-                >
-                  Save
-                </Button>
-                <Button
-                  size="small"
-                  data-testid="prompt-diff-toggle"
-                  disabled={selected.default_content === null}
-                  onClick={() => setShowDiff((prev) => !prev)}
-                  sx={{ height: 26, fontSize: '12px' }}
-                >
-                  {showDiff ? 'Hide changes' : 'Show changes from factory default'}
-                </Button>
-                <Button
-                  size="small"
-                  color="warning"
-                  data-testid="prompt-restore"
-                  disabled={selected.default_content === null}
-                  onClick={() =>
-                    void run(async () => {
-                      await restorePromptFiles(selected.path, workspaceRoot);
-                      adopt(await readPromptFile(selected.path, workspaceRoot));
-                      return 'Restored to the factory default.';
-                    })
-                  }
-                  sx={{ height: 26, fontSize: '12px' }}
-                >
-                  Restore factory default
-                </Button>
-              </Box>
-              {showDiff && (
-                <Box
-                  component="pre"
-                  data-testid="prompt-diff"
-                  sx={{
-                    m: 0,
-                    p: 1,
-                    fontSize: '12px',
-                    maxHeight: 200,
-                    overflow: 'auto',
-                    bgcolor: tokens.contentBg,
-                    border: `1px solid ${tokens.border}`,
-                    whiteSpace: 'pre-wrap',
-                  }}
-                >
-                  {selected.diff || 'No changes: this is the factory default.'}
-                </Box>
-              )}
-            </>
-          ) : (
-            <Typography data-testid="prompt-editor-empty" sx={{ fontSize: '12px', color: tokens.textMuted }}>
-              Choose a file on the left to read or change it.
-            </Typography>
-          )}
-        </Box>
+        </tbody>
       </Box>
-    </Box>
+    </SettingsCard>
   );
 };

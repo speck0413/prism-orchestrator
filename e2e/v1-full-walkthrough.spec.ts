@@ -385,10 +385,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await page
         .getByTestId('settings-agent-spec-editor')
         .fill('# Implementer\nStrict vertical-slice TDD implementation agent spec.\n');
-      await page.getByTestId('settings-agent-spec-save-btn').click();
-      await expect(
-        page.getByTestId('settings-agent-spec-saved-badge'),
-      ).toBeVisible();
+      // The role file is written by the page's one Save, below.
       await pause(page, 650);
 
       // [standup_review] settings

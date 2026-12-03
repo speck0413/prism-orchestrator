@@ -274,6 +274,8 @@ test.describe('Attention while the window is in the background', () => {
     await expect(toggle).toBeChecked();
     await toggle.uncheck();
     await expect(toggle).not.toBeChecked();
+    await page.getByTestId('settings-save-all-btn').click();
+    await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
     await addRequest(page);
     await page.waitForTimeout(600);
     expect(await alerts(page)).toHaveLength(0);

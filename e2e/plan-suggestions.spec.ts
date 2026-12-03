@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
+import { gotoSection } from './settings-nav';
 
 // The wizard's helpers for people who are not specialists, in the browser preview
 // (`?preview=suggestions` stands in for the planner): sharper wording for vague answers, "what
@@ -311,8 +312,11 @@ test.describe('Planning suggestions', () => {
     await page.keyboard.press('Control+k');
     await page.getByTestId('command-palette-input').fill('Open Settings');
     await page.keyboard.press('Enter');
+    await gotoSection(page, 'window');
     await expect(page.getByTestId('settings-skip-suggestions')).toBeChecked();
     await page.getByTestId('settings-skip-suggestions').uncheck();
+    await page.getByTestId('settings-save-all-btn').click();
+    await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
     await page.reload();
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();

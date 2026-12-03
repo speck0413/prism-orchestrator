@@ -31,7 +31,6 @@ import ViewSidebarOutlinedIcon from '@mui/icons-material/ViewSidebarOutlined';
 import VerticalSplitOutlinedIcon from '@mui/icons-material/VerticalSplitOutlined';
 import TerminalOutlinedIcon from '@mui/icons-material/TerminalOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
-import ContrastOutlinedIcon from '@mui/icons-material/ContrastOutlined';
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
 import UndoOutlinedIcon from '@mui/icons-material/UndoOutlined';
 import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
@@ -71,7 +70,6 @@ import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import BuildOutlinedIcon from '@mui/icons-material/BuildOutlined';
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
-import SettingsBrightnessOutlinedIcon from '@mui/icons-material/SettingsBrightnessOutlined';
 import type { ActiveDoc, DocOp } from '../../editor/activeEditor';
 import type {
   ReleaseMilestone,
@@ -175,7 +173,6 @@ export interface CommandActions {
   toggleDrawer: () => void;
   openDrawer: (tab: 'git' | 'audit') => void;
   toggleReplaced: () => void;
-  setTheme: (mode: ThemeMode) => void;
   toggleTheme: () => void;
   toggleRibbon: () => void;
   openPalette: () => void;
@@ -691,34 +688,13 @@ export function buildCommands(ctx: CommandContext): Command[] {
     places: [at('view', 'Board', 'low')],
     run: a.toggleReplaced,
   });
-  const themeEntry = (mode: ThemeMode, label: string, icon: SvgIconComponent): MenuEntry => ({
-    id: `theme-${mode}`,
-    label,
-    icon,
-    pressed: ctx.themeSetting === mode,
-    run: () => a.setTheme(mode),
-  });
-  add({
-    id: 'theme',
-    label: 'Theme',
-    icon: ContrastOutlinedIcon,
-    help: 'Light, dark or follow Windows',
-    category: 'Appearance',
-    places: [at('view', 'Appearance')],
-    children: [
-      themeEntry('light', 'Light', LightModeOutlinedIcon),
-      themeEntry('dark', 'Dark', DarkModeOutlinedIcon),
-      themeEntry('system', 'Follow Windows', SettingsBrightnessOutlinedIcon),
-    ],
-    run: () => undefined,
-  });
   add({
     id: 'toggle-ribbon',
     label: ctx.ribbonCollapsed ? 'Show the ribbon' : 'Collapse the ribbon',
     icon: ExpandLessIcon,
     shortcut: 'Ctrl+F1',
     category: 'Layout',
-    places: [at('view', 'Appearance', 'overflow')],
+    places: [at('view', 'Appearance')],
     run: a.toggleRibbon,
   });
   add({

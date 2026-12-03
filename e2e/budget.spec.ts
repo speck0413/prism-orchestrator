@@ -10,6 +10,12 @@ test.describe('PRISM spending cap', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
   });
 
+  /** The page's one Save, from the floating bar. */
+  async function saveSettings(page: import('@playwright/test').Page) {
+    await page.getByTestId('settings-save-all-btn').click();
+    await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
+  }
+
   async function openAutomationSettings(page: import('@playwright/test').Page) {
     await page.keyboard.press('Control+k');
     await page.getByTestId('command-palette-input').fill('Open Settings');
@@ -28,24 +34,28 @@ test.describe('PRISM spending cap', () => {
     await expect(page.getByTestId('settings-run-cap')).toHaveValue('');
     await expect(page.getByTestId('settings-run-cap-spent')).toContainText('Spent so far: $');
 
-    // An invalid amount cannot be saved.
+    // An invalid amount says so next to the field and changes nothing.
     await page.getByTestId('settings-run-cap').fill('0');
-    await expect(page.getByTestId('settings-run-cap-save')).toBeDisabled();
+    await expect(page.getByTestId('settings-run-cap-field-error')).toBeVisible();
+    await expect(page.getByTestId('settings-unsaved-bar')).toHaveCount(0);
+    // A valid one is a draft until Save: the line "Now" still shows what is saved.
     await page.getByTestId('settings-run-cap').fill('25');
-    await page.getByTestId('settings-run-cap-save').click();
-    await expect(page.getByTestId('settings-run-cap-saved')).toBeVisible();
+    await expect(page.getByTestId('settings-run-cap-field-error')).toHaveCount(0);
+    await expect(page.getByTestId('settings-unsaved-bar')).toBeVisible();
+    await expect(page.getByTestId('settings-run-cap-state')).toContainText('Not set');
+    await saveSettings(page);
     await expect(page.getByTestId('settings-run-cap-state')).toContainText('$25 for the whole run');
 
-    // Unlimited writes -1 (shown as "Unlimited") and disables the amount.
+    // No limit writes -1 (shown as "Unlimited") and disables the amount.
     await page.getByTestId('settings-run-cap-unlimited').check();
     await expect(page.getByTestId('settings-run-cap')).toBeDisabled();
-    await page.getByTestId('settings-run-cap-save').click();
+    await saveSettings(page);
     await expect(page.getByTestId('settings-run-cap-state')).toContainText('Unlimited');
 
     // Back to an amount.
     await page.getByTestId('settings-run-cap-unlimited').uncheck();
     await page.getByTestId('settings-run-cap').fill('12.5');
-    await page.getByTestId('settings-run-cap-save').click();
+    await saveSettings(page);
     await expect(page.getByTestId('settings-run-cap-state')).toContainText('$12.50');
 
     // The saved value is still there after leaving Settings and coming back.
@@ -159,33 +169,39 @@ test.describe('PRISM spending cap', () => {
     await expect(page.getByTestId('pricing-input-planner')).toHaveText('$4');
     await expect(page.getByTestId('pricing-output-planner')).toHaveText('$20');
     await expect(page.getByTestId('pricing-row-implement')).toContainText('claude-haiku');
+    // The kinds of work are named as in "Who does what".
+    await expect(page.getByTestId('pricing-row-planner')).toContainText('Planning');
+    await expect(page.getByTestId('pricing-row-implement')).toContainText('Building');
 
     // A custom URL source needs a URL.
     await page.getByTestId('settings-pricing-source').selectOption('url');
-    await expect(page.getByTestId('settings-pricing-save')).toBeDisabled();
+    // Without an address the page says so next to the field and Save refuses.
+    await expect(page.getByTestId('settings-pricing-field-error')).toContainText('needs a URL');
+    await page.getByTestId('settings-save-all-btn').click();
+    await expect(page.getByTestId('settings-bar-error')).toContainText('needs a URL');
     await page.getByTestId('settings-pricing-url').fill('https://example.test/prices.json');
-    await page.getByTestId('settings-pricing-save').click();
-    await expect(page.getByTestId('settings-pricing-saved')).toBeVisible();
+    await expect(page.getByTestId('settings-pricing-field-error')).toHaveCount(0);
+    await saveSettings(page);
     await expect(page.getByTestId('settings-pricing-source')).toHaveValue('url');
 
     // AWS without the CLI says so and falls back.
     await page.getByTestId('settings-pricing-source').selectOption('aws');
-    await page.getByTestId('settings-pricing-save').click();
+    await saveSettings(page);
     await expect(page.getByTestId('settings-pricing-note')).toContainText('`aws` CLI is not installed');
 
     // `none` and `file`: no online source, no refresh, no prices (the built-in averages stand in).
     await page.getByTestId('settings-pricing-source').selectOption('none');
-    await page.getByTestId('settings-pricing-save').click();
+    await saveSettings(page);
     await expect(page.getByTestId('settings-pricing-fetched')).toContainText('No online source');
     await expect(page.getByTestId('settings-pricing-refresh')).toBeDisabled();
     await expect(page.getByTestId('pricing-none-planner')).toContainText('no price');
     await page.getByTestId('settings-pricing-source').selectOption('file');
-    await page.getByTestId('settings-pricing-save').click();
+    await saveSettings(page);
     await expect(page.getByTestId('settings-pricing-refresh')).toBeDisabled();
 
-    // Back to models.dev and a manual refresh.
+    // Back to models.dev and a manual refresh (an action: it needs no Save).
     await page.getByTestId('settings-pricing-source').selectOption('models.dev');
-    await page.getByTestId('settings-pricing-save').click();
+    await saveSettings(page);
     await expect(page.getByTestId('settings-pricing-refresh')).toBeEnabled();
     await page.getByTestId('settings-pricing-refresh').click();
     await expect(page.getByTestId('settings-pricing-fetched')).toContainText('Fetched just now');
@@ -206,16 +222,19 @@ test.describe('PRISM spending cap', () => {
 
     await openAutomationSettings(page);
     await page.getByTestId('settings-run-cap').fill('25');
-    await page.getByTestId('settings-run-cap-save').click();
+    await saveSettings(page);
     await expect(page.getByTestId('settings-run-cap-state')).toContainText('$25');
     await expect(page.getByTestId('settings-cost-tracking')).toBeChecked();
     await expect(page.getByTestId('settings-pricing')).toBeVisible();
 
     await page.getByTestId('settings-cost-tracking').uncheck();
     await expect(page.getByTestId('settings-cost-tracking-help')).toContainText('Off:');
-    for (const gone of ['settings-run-cap', 'settings-run-cap-save', 'settings-pricing', 'settings-budget-proposal']) {
+    for (const gone of ['settings-run-cap', 'settings-pricing', 'settings-budget-proposal']) {
       await expect(page.getByTestId(gone)).toHaveCount(0);
     }
+    // Nothing changes until Save: the status bar still shows money.
+    await expect(page.getByTestId('status-usage-summary')).toContainText(/^\$\d/);
+    await saveSettings(page);
 
     // Off: no money anywhere, tokens still counted.
     await expect(page.getByTestId('status-usage-summary')).not.toContainText('$');
@@ -227,7 +246,9 @@ test.describe('PRISM spending cap', () => {
     await page.keyboard.press('Escape');
 
     // On again: the history and the cap are back.
+    await openAutomationSettings(page);
     await page.getByTestId('settings-cost-tracking').check();
+    await saveSettings(page);
     await expect(page.getByTestId('settings-run-cap')).toHaveValue('25');
     await expect(page.getByTestId('settings-pricing')).toBeVisible();
     await expect(page.getByTestId('status-usage-summary')).toContainText(/^\$\d/);
@@ -243,6 +264,7 @@ test.describe('PRISM spending cap', () => {
     await expect(page.getByTestId('budget-request-BR-1')).toBeVisible();
     await page.getByTestId('settings-cost-tracking').uncheck();
     await expect(page.getByTestId('budget-request-BR-1')).toHaveCount(0);
+    await saveSettings(page);
     // Leave Settings for the board: no cap card.
     await openProjects(page);
     await expect(page.getByTestId('run-spend-cap')).toHaveCount(0);

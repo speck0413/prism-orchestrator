@@ -13,45 +13,39 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     await expect(page.getByTestId('settings-view')).toBeVisible();
   };
 
-  test('Settings: prompt and role files with status, editor, diff and restore', async ({ page }) => {
+  test('Settings: prompt and role files with their state, Edit in the app editor, and restore', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openSettings(page);
     await gotoSection(page, 'prompts');
-    // Grouped by purpose, each with a status chip.
+    // A table grouped by purpose: file, used by, state, Edit.
     await expect(page.getByTestId('prompt-group-agents')).toContainText('Role instructions');
     await expect(page.getByTestId('prompt-group-slice')).toContainText('Agent prompts');
-    await expect(page.getByTestId('prompt-status-slice/frame.md')).toHaveText('default');
-    await expect(page.getByTestId('prompt-editor-empty')).toBeVisible();
+    await expect(page.getByTestId('prompt-status-slice/frame.md')).toHaveText('Built-in');
+    await expect(page.getByTestId('prompt-file-slice/frame.md')).toContainText('frame.md');
+    // No editor on the page itself: Edit opens the file in the app's markdown editor.
+    await expect(page.getByTestId('prompt-editor')).toHaveCount(0);
+    await page.getByTestId('prompt-edit-slice/frame.md').click();
+    await expect(page.getByTestId('settings-view')).toHaveCount(0);
+    await expect(page.getByTestId('file-tab-.prism/prompts/slice/frame.md')).toBeVisible();
+  });
 
-    await page.getByTestId('prompt-file-slice/frame.md').click();
-    await expect(page.getByTestId('prompt-editor-path')).toHaveText('.prism/prompts/slice/frame.md');
-    const editor = page.getByTestId('prompt-editor');
-    await expect(editor).toHaveValue(/# PRISM task/);
-    await expect(page.getByTestId('prompt-save')).toBeDisabled();
-    await editor.fill('# Our task\n- Ticket: {{ticket.id}}\n');
-    await page.getByTestId('prompt-save').click();
-    await expect(page.getByTestId('prompt-notice')).toContainText('next agent');
-    await expect(page.getByTestId('prompt-status-slice/frame.md')).toHaveText('changed by you');
-
-    await page.getByTestId('prompt-diff-toggle').click();
-    await expect(page.getByTestId('prompt-diff')).toContainText('+ # Our task');
-    await expect(page.getByTestId('prompt-diff')).toContainText('- # PRISM task');
-
-    // Another file is untouched by that edit; restoring is per file...
-    await expect(page.getByTestId('prompt-status-shared/rules.md')).toHaveText('default');
-    await page.getByTestId('prompt-restore').click();
-    await expect(page.getByTestId('prompt-status-slice/frame.md')).toHaveText('default');
-    await expect(editor).toHaveValue(/# PRISM task/);
-
-    // ...or for everything at once.
-    await page.getByTestId('prompt-file-shared/rules.md').click();
-    await editor.fill('## My rules\n');
-    await page.getByTestId('prompt-save').click();
-    await expect(page.getByTestId('prompt-status-shared/rules.md')).toHaveText('changed by you');
-    await page.getByTestId('prompt-restore-all').click();
-    await expect(page.getByTestId('prompt-notice')).toContainText('1 file(s) restored');
-    await expect(page.getByTestId('prompt-status-shared/rules.md')).toHaveText('default');
-    await expect(editor).toHaveValue(/## Rules/);
+  test('Settings: a changed file says so, and Restore puts the built-in version back', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openSettings(page);
+    await page.evaluate(() => {
+      // The preview keeps the prompt files in memory: change one as the editor would.
+      (window as unknown as { __PRISM_PREVIEW_EDIT_PROMPT?: (p: string, t: string) => void }).__PRISM_PREVIEW_EDIT_PROMPT?.(
+        '.prism/prompts/slice/frame.md',
+        '# Our task\n',
+      );
+    });
+    await gotoSection(page, 'prompts');
+    await expect(page.getByTestId('prompt-status-slice/frame.md')).toHaveText('Changed by you');
+    await expect(page.getByTestId('prompt-status-shared/rules.md')).toHaveText('Built-in');
+    await page.getByTestId('prompt-restore-slice/frame.md').click();
+    await expect(page.getByTestId('prompt-notice')).toContainText('restored');
+    await expect(page.getByTestId('prompt-status-slice/frame.md')).toHaveText('Built-in');
+    await expect(page.getByTestId('prompt-restore-slice/frame.md')).toHaveCount(0);
   });
 
   test('Settings: Window group and model pickers', async ({ page }) => {

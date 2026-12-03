@@ -206,3 +206,11 @@ export function applyRows(config: PrismConfig, rows: Record<RoleRowId, RoleRowVa
   }
   return next;
 }
+
+/** The words the roles table uses for a `[roles.<role>]` key (the price table and the usage panel say the same). */
+export function roleLabel(role: string): string {
+  const row = ROLE_ROWS.find((r) => r.role === role || r.companionRole === role);
+  if (row) return row.label;
+  if (role === 'acceptance') return 'High-stakes review';
+  return role;
+}

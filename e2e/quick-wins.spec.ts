@@ -64,13 +64,16 @@ test.describe('Quick wins', () => {
     await expect(refresh).toContainText('Refreshing…');
     await expect(refresh.getByTestId('busy-spinner')).toBeVisible();
     await expect(refresh).toContainText('Refresh models');
+    // Save is on the floating bar, which shows once something changed.
+    await gotoSection(page, 'spending');
+    await page.getByTestId('settings-run-cap').fill('20');
     const save = page.getByTestId('settings-save-all-btn');
     await save.click();
     await expect(save).toBeDisabled();
     await expect(save).toContainText('Saving…');
     await expect(save.getByTestId('busy-spinner')).toBeVisible();
     await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
-    await expect(save).toBeEnabled();
+    await expect(save).toHaveCount(0);
     await page.getByRole('button', { name: 'Close' }).click();
 
     // Plan generation and Create.

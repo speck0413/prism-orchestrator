@@ -4,7 +4,10 @@ import { Box, Button, TextField, Typography } from '@mui/material';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import TerminalOutlinedIcon from '@mui/icons-material/TerminalOutlined';
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import type { Theme } from '@mui/material/styles';
 import type { FacetTokens } from '../theme/facetTheme';
+import { SettingsCard } from './settings/SettingsParts';
 import type { WorkflowListing, WorkflowStep, WorkflowSummary } from '../types/prism';
 import {
   applyWorkflow,
@@ -17,7 +20,10 @@ import {
 interface WorkflowSettingsSectionProps {
   tokens: FacetTokens;
   workspaceRoot: string;
-  sectionSx: object;
+  /** The steps in the page's draft, for a flow that came from no template. */
+  stepLabels: string[];
+  /** A template was applied: PRISM wrote the steps to the project's configuration at once. */
+  onApplied: () => void;
 }
 
 const KIND_LABELS: Record<WorkflowStep['kind'], string> = {
@@ -91,8 +97,10 @@ export const WorkflowDiagram: React.FC<{
 export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = ({
   tokens,
   workspaceRoot,
-  sectionSx,
+  stepLabels,
+  onApplied,
 }) => {
+  const [choosing, setChoosing] = useState(false);
   const [listing, setListing] = useState<WorkflowListing | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
@@ -132,30 +140,66 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
 
   const inputSx = { '& .MuiInputBase-input': { fontSize: '12px', py: 0.5 } };
 
+  const appliedWorkflow = listing?.workflows.find((w) => w.id === listing.applied) ?? null;
+  const chipLabels = appliedWorkflow
+    ? appliedWorkflow.steps.filter((st) => !st.repair).map((st) => st.label)
+    : stepLabels;
+  const currentName = appliedWorkflow?.name ?? 'Your own steps';
+
   return (
-    <Box sx={sectionSx} data-testid="settings-section-workflow">
-      <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-        Workflow: how the work flows
-      </Typography>
-      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-        The steps every slice goes through before it merges. Pick a template and apply it to this
-        project; your previous flow is backed up first. A flow cannot be changed while a run is
-        active.
+    <SettingsCard title="Steps for each ticket" testId="settings-section-workflow">
+      <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
+        Every ticket goes through these steps before it merges.
       </Typography>
       {notice && (
         <Typography
           data-testid="workflow-notice"
-          sx={{ fontSize: '12px', color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
+          role={notice.error ? 'alert' : 'status'}
+          sx={{ fontSize: '13px', color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
         >
           {notice.text}
         </Typography>
       )}
       {runActive && (
-        <Typography data-testid="workflow-run-active" sx={{ fontSize: '12px', color: 'var(--prism-status-needs-you-fg)' }}>
-          A run is active. Stop it to change the workflow.
+        <Typography data-testid="workflow-run-active" sx={{ fontSize: '13px', color: 'var(--prism-status-needs-you-fg)' }}>
+          A build is running. The steps cannot be changed until it stops; the other changes on this page apply when the build is next started.
         </Typography>
       )}
-
+      <Box data-testid="workflow-steps" sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+        {chipLabels.map((label, i) => (
+          <React.Fragment key={`${label}-${i}`}>
+            {i > 0 && <ChevronRightIcon aria-hidden sx={{ fontSize: 16, color: tokens.textMuted }} />}
+            <Box
+              component="span"
+              data-testid="workflow-step-chip"
+              sx={(t: Theme) => ({
+                fontSize: '13px',
+                px: 1,
+                py: 0.25,
+                borderRadius: `${t.prism.radius.pill}px`,
+                border: `1px solid ${t.prism.status.running.border}`,
+                bgcolor: t.prism.status.running.bg,
+                color: t.prism.status.running.fg,
+              })}
+            >
+              {i + 1}. {label}
+            </Box>
+          </React.Fragment>
+        ))}
+      </Box>
+      <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
+        Template: <span data-testid="workflow-template-name">{currentName}</span>.{' '}
+        <Button
+          size="small"
+          variant="text"
+          data-testid="workflow-choose-another"
+          aria-expanded={choosing}
+          onClick={() => setChoosing((v) => !v)}
+        >
+          {choosing ? 'Hide the templates' : 'Choose another template…'}
+        </Button>
+      </Typography>
+      {choosing && (<>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 1fr) minmax(260px, 340px)', gap: 2 }}>
         <Box data-testid="workflow-list" sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {(listing?.workflows ?? []).map((w) => {
@@ -200,6 +244,7 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
                         e.stopPropagation();
                         void run(async () => {
                           const report = await applyWorkflow(w.id, {}, workspaceRoot);
+                          onApplied();
                           return `Applied "${w.name}". The previous flow is saved to ${report.backup}.`;
                         });
                       }}
@@ -354,6 +399,7 @@ export const WorkflowSettingsSection: React.FC<WorkflowSettingsSectionProps> = (
           Import
         </Button>
       </Box>
-    </Box>
+      </>)}
+    </SettingsCard>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -20,17 +20,32 @@ import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import { useModelCatalog } from './models/useModelCatalog';
-import { computeEffectiveModelPool, configuredFallbackModels } from '../api/prismClient';
+import {
+  computeEffectiveModelPool,
+  configuredFallbackModels,
+  detectExtras,
+  getWindowPrefs,
+  loadFullConfig,
+  setRunCap,
+  setWindowPrefs,
+} from '../api/prismClient';
 import { BusyButton } from './BusyButton';
-import { AutomationSettingsSection } from './AutomationSettingsSection';
+import { COST_TRACKING_EVENT } from './BudgetControls';
+import { pricingProblem } from './PricingSettings';
+import { AutomationSettingsSection, DEFAULT_RUNNER } from './AutomationSettingsSection';
 import { PermissionsSettingsSection } from './PermissionsSettingsSection';
 import { AgentsSettingsSection } from './AgentsSettingsSection';
 import { PromptFilesSection } from './PromptFilesSection';
 import { WorkflowSettingsSection } from './WorkflowSettingsSection';
 import { StateStepOptions } from './StateStepOptions';
-import { WindowSettingsSection } from './WindowSettingsSection';
+import { WINDOW_PREFS_EVENT, WindowSettingsSection } from './WindowSettingsSection';
 import { AiToolsCard } from './settings/AiToolsCard';
 import { RolesTable } from './settings/RolesTable';
+import { SettingsBar } from './settings/SettingsBar';
+import { Disclosure } from './settings/SettingsParts';
+import { SpendingSection } from './settings/SpendingSection';
+import { configChanged, dirtySections } from './settings/settingsDirty';
+import { registerSettingsSaver } from './settings/settingsSave';
 import { SETTINGS_NAV, SettingsNav } from './settings/SettingsNav';
 import {
   SETTINGS_SECTION_EVENT,
@@ -40,6 +55,7 @@ import {
 import type { FacetTokens } from '../theme/facetTheme';
 import type {
   AgentSpecFile,
+  DetectedExtras,
   ModelCatalog,
   ModelCheckReport,
   ModelsConfig,
@@ -49,36 +65,37 @@ import type {
   StateDefinition,
   ThemeMode,
   TransitionPolicy,
+  WindowPrefs,
 } from '../types/prism';
 import type { ReviewGenerationReport } from '../api/prismClient';
 
 interface SettingsViewProps {
   tokens: FacetTokens;
-  themeMode: ThemeMode;
+  /** The chosen theme (light, dark or follow Windows); the page's Theme field is a draft of it. */
+  themeSetting: ThemeMode;
   workspaceRoot: string;
   config: PrismConfig;
   modelCatalog: ModelCatalog | null;
   agentSpecs: AgentSpecFile[];
   milestones?: ReleaseMilestone[];
   onSaveFullConfig: (config: PrismConfig) => Promise<void>;
-  onSaveStandupConfig: (standup: StandupReviewConfig) => Promise<void>;
   onGenerateStandupReview?: (milestoneId: string) => Promise<ReviewGenerationReport>;
   onSaveAgentSpec: (relativePath: string, content: string) => Promise<void>;
   onRefreshModels: (harnessOverride?: string) => Promise<ModelCatalog | null>;
   onCheckModelEndpoint: (model: string) => Promise<ModelCheckReport>;
-  onToggleTheme: () => void;
+  onSetTheme: (mode: ThemeMode) => void;
+  /** Open a project file in the app's markdown editor (Prompts › Edit). */
+  onOpenFile: (relativePath: string) => void;
   onClose: () => void;
 }
 
-const KNOWN_SKILLS = [
-  'prism-orchestrator-cli',
-  'grill-me',
-  'to-spec',
-  'to-tickets',
-  'facet-ui-audit',
+/** Which section a save error belongs to, by what it talks about. */
+const SAVE_ERROR_SECTIONS: [RegExp, SettingsSectionId][] = [
+  [/max_run_usd|spending|cap\b|budget|pric/i, 'spending'],
+  [/harness|binary|model/i, 'ai'],
+  [/permission/i, 'permissions'],
+  [/state machine|context_limits|standup/i, 'advanced'],
 ];
-
-const KNOWN_MCPS = ['filesystem', 'git-audit', 'playwright-e2e', 'sqlite'];
 
 const POLICY_OPTIONS: { value: TransitionPolicy; label: string; description: string }[] = [
   {
@@ -136,31 +153,42 @@ export const SETTINGS_STATE_EVENT = 'prism:settings-state';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   tokens,
-  themeMode,
+  themeSetting,
   workspaceRoot,
   config,
   modelCatalog,
   agentSpecs,
   milestones = [],
   onSaveFullConfig,
-  onSaveStandupConfig,
   onGenerateStandupReview,
   onSaveAgentSpec,
   onRefreshModels,
   onCheckModelEndpoint,
-  onToggleTheme,
+  onSetTheme,
+  onOpenFile,
   onClose,
 }) => {
+  // What was last saved, and the draft every field edits. Nothing is written until Save.
+  const [baseline, setBaseline] = useState<PrismConfig>(() => structuredClone(config));
   const [draft, setDraft] = useState<PrismConfig>(() => structuredClone(config));
   const [section, setSection] = useState<SettingsSectionId>(() => takePendingSettingsSection() ?? 'ai');
   const [savedBanner, setSavedBanner] = useState(false);
-  const [standupSaved, setStandupSaved] = useState(false);
   const [selectedReviewMilestone, setSelectedReviewMilestone] = useState<string>(
     () => milestones[0]?.id ?? '',
   );
   const [generatingReview, setGeneratingReview] = useState(false);
   const [reviewGenResult, setReviewGenResult] = useState<string | null>(null);
   const [reviewGenError, setReviewGenError] = useState<string | null>(null);
+
+  // The parts of the page that are not in prism.config.toml are drafts too.
+  const [winSaved, setWinSaved] = useState<WindowPrefs | null>(null);
+  const [winDraft, setWinDraft] = useState<WindowPrefs | null>(null);
+  const [winError, setWinError] = useState<string | null>(null);
+  const [themeDraft, setThemeDraft] = useState<ThemeMode>(themeSetting);
+  const [specEdits, setSpecEdits] = useState<Record<string, string>>({});
+  const [extras, setExtras] = useState<DetectedExtras>({ skills: [], mcp_servers: [] });
+  const [saveErrors, setSaveErrors] = useState<Partial<Record<SettingsSectionId, string>>>({});
+  const [savedTick, setSavedTick] = useState(0);
 
   // [models] policy & discovery controls
   const [allowedInput, setAllowedInput] = useState<string>(() =>
@@ -178,6 +206,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [checkingEndpoint, setCheckingEndpoint] = useState<string | null>(null);
   const [endpointCheckResult, setEndpointCheckResult] =
     useState<ModelCheckReport | null>(null);
+  const [endpointCheckError, setEndpointCheckError] = useState<string | null>(null);
 
   // Context limit add row
   const [newModelKey, setNewModelKey] = useState('');
@@ -192,30 +221,62 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     null,
   );
 
-  // Agent spec editor controls
+  // Agent spec editor controls (the edits are part of the draft: `specEdits`)
   const [selectedSpecPath, setSelectedSpecPath] = useState<string>(
     agentSpecs[0]?.relative_path ?? '',
   );
-  const [specDraftContent, setSpecDraftContent] = useState<string>(
-    agentSpecs[0]?.content ?? '',
+  const selectedSpec = agentSpecs.find((s) => s.relative_path === selectedSpecPath) ?? null;
+  const specDraftContent = specEdits[selectedSpecPath] ?? selectedSpec?.content ?? '';
+
+  const resetDrafts = useCallback(
+    (from: PrismConfig) => {
+      setBaseline(structuredClone(from));
+      setDraft(structuredClone(from));
+      setAllowedInput((from.models?.allowed ?? []).join(', '));
+      setDeniedInput((from.models?.denied ?? []).join(', '));
+      setListCmdInput((from.models?.list_models_command ?? []).join(' '));
+      setSpecEdits({});
+      setSaveErrors({});
+    },
+    [],
   );
-  const [specSaved, setSpecSaved] = useState(false);
 
   useEffect(() => {
-    setDraft(structuredClone(config));
-    setAllowedInput((config.models?.allowed ?? []).join(', '));
-    setDeniedInput((config.models?.denied ?? []).join(', '));
-    setListCmdInput((config.models?.list_models_command ?? []).join(' '));
+    resetDrafts(config);
     setEndpointCheckResult(null);
-    // Reset draft only when switching workspaces; avoid clobbering unsaved edits
-    // when standup_review saves independently.
+    setEndpointCheckError(null);
+    // Reset the draft only when switching projects: a refreshed copy of the saved settings must
+    // not clobber unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceRoot]);
+
+  useEffect(() => {
+    let live = true;
+    getWindowPrefs()
+      .then((p) => {
+        if (!live) return;
+        setWinSaved(p);
+        setWinDraft(p);
+      })
+      .catch((err) => live && setWinError(err instanceof Error ? err.message : String(err)));
+    return () => {
+      live = false;
+    };
+  }, []);
+  useEffect(() => setThemeDraft(themeSetting), [themeSetting]);
+  useEffect(() => {
+    let live = true;
+    detectExtras(workspaceRoot || undefined)
+      .then((found) => live && setExtras(found))
+      .catch(() => live && setExtras({ skills: [], mcp_servers: [] }));
+    return () => {
+      live = false;
+    };
   }, [workspaceRoot]);
 
   useEffect(() => {
     if (agentSpecs.length > 0 && !agentSpecs.some((s) => s.relative_path === selectedSpecPath)) {
       setSelectedSpecPath(agentSpecs[0].relative_path);
-      setSpecDraftContent(agentSpecs[0].content);
     }
   }, [agentSpecs, selectedSpecPath]);
 
@@ -270,32 +331,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleCheckEndpointClick = async (modelKey: string) => {
     setCheckingEndpoint(modelKey);
+    setEndpointCheckError(null);
     try {
       const report = await onCheckModelEndpoint(modelKey);
       setEndpointCheckResult(report);
+    } catch (err) {
+      setEndpointCheckResult(null);
+      setEndpointCheckError(err instanceof Error ? err.message : String(err));
     } finally {
       setCheckingEndpoint(null);
     }
   };
 
   const updateStandupDraft = (next: StandupReviewConfig) => {
+    setSavedBanner(false);
     setDraft((prev) => ({ ...prev, standup_review: next }));
-  };
-
-  const handleSaveAll = async () => {
-    setSavingConfig(true);
-    try {
-      await onSaveFullConfig(draft);
-      setSavedBanner(true);
-    } finally {
-      setSavingConfig(false);
-    }
-  };
-
-  const handleSaveStandupOnly = async (next: StandupReviewConfig) => {
-    updateStandupDraft(next);
-    await onSaveStandupConfig(next);
-    setStandupSaved(true);
   };
 
   const toggleSkill = (skill: string) => {
@@ -391,14 +441,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSelectSpec = (spec: AgentSpecFile) => {
     setSelectedSpecPath(spec.relative_path);
-    setSpecDraftContent(spec.content);
-    setSpecSaved(false);
   };
 
-  const handleSaveSpec = async () => {
-    if (!selectedSpecPath || !specDraftContent.trim()) return;
-    await onSaveAgentSpec(selectedSpecPath, specDraftContent);
-    setSpecSaved(true);
+  const editSpec = (content: string) => {
+    if (!selectedSpec) return;
+    setSavedBanner(false);
+    setSpecEdits((prev) => {
+      const next = { ...prev };
+      if (content === selectedSpec.content) delete next[selectedSpecPath];
+      else next[selectedSpecPath] = content;
+      return next;
+    });
+  };
+
+  // An action that wrote the cap at once (approving a proposal or a request): the saved copy and
+  // the draft both take it, so it does not count as an unsaved change.
+  const applyCapNow = (cap: number | null) => {
+    const patch = (prev: PrismConfig): PrismConfig => ({
+      ...prev,
+      runner: { ...DEFAULT_RUNNER, ...(prev.runner ?? {}), max_run_usd: cap },
+    });
+    setBaseline(patch);
+    setDraft(patch);
+  };
+  // A template was applied: PRISM wrote the steps to the project at once.
+  const stepsWrittenNow = async () => {
+    try {
+      const fresh = await loadFullConfig(workspaceRoot || undefined);
+      const patch = (prev: PrismConfig): PrismConfig => ({ ...prev, state_machines: fresh.state_machines });
+      setBaseline(patch);
+      setDraft(patch);
+    } catch {
+      // The steps on screen stay as they were; the next Save writes them.
+    }
   };
 
   const sectionCardSx = {
@@ -411,29 +486,116 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     gap: 1.5,
   };
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(config);
+  // ---- the one save ----
+  const WINDOW_KEYS = [
+    'default_width',
+    'default_height',
+    'remember_geometry',
+    'reopen_maximized',
+    'skip_suggestions',
+    'attention_alerts',
+  ] as const;
+  const windowDirty =
+    winSaved !== null &&
+    winDraft !== null &&
+    WINDOW_KEYS.some((k) => (winSaved[k] ?? false) !== (winDraft[k] ?? false));
+  const themeDirty = themeDraft !== themeSetting;
+  const dirtyIds = dirtySections(draft, baseline, {
+    window: windowDirty || themeDirty,
+    agentFiles: Object.keys(specEdits).length > 0,
+  });
+  const dirty = dirtyIds.size > 0;
+  const errorText = Object.values(saveErrors).filter(Boolean).join(' ');
+
+  const handleSaveAll = async (): Promise<boolean> => {
+    const priceProblem = pricingProblem(draft.pricing ?? null);
+    if (priceProblem) {
+      setSaveErrors({ spending: priceProblem });
+      return false;
+    }
+    setSavingConfig(true);
+    const errors: Partial<Record<SettingsSectionId, string>> = {};
+    const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+    try {
+      if (configChanged(draft, baseline)) {
+        const was = baseline.runner?.max_run_usd ?? null;
+        const now = draft.runner?.max_run_usd ?? null;
+        try {
+          await onSaveFullConfig(draft);
+          // Writing the cap through its own command also drops a one-off cap kept for a stopped build.
+          if (now !== null && now !== was) await setRunCap(now, workspaceRoot || undefined).catch(() => undefined);
+          if ((baseline.budget?.enabled !== false) !== (draft.budget?.enabled !== false)) {
+            window.dispatchEvent(new CustomEvent(COST_TRACKING_EVENT, { detail: draft.budget?.enabled !== false }));
+          }
+          setBaseline(structuredClone(draft));
+          setSavedTick((n) => n + 1);
+        } catch (err) {
+          const text = message(err);
+          const hit = SAVE_ERROR_SECTIONS.find(([re]) => re.test(text))?.[1];
+          const home = hit && dirtyIds.has(hit) ? hit : dirtyIds.has(section) ? section : ([...dirtyIds][0] ?? section);
+          errors[home] = text;
+        }
+      }
+      for (const [path, content] of Object.entries(specEdits)) {
+        try {
+          await onSaveAgentSpec(path, content);
+          setSpecEdits((prev) => {
+            const next = { ...prev };
+            delete next[path];
+            return next;
+          });
+        } catch (err) {
+          errors.advanced = message(err);
+        }
+      }
+      if (windowDirty && winDraft) {
+        try {
+          // The window's last position is kept by the app itself: only the preferences are written.
+          const fresh = await getWindowPrefs();
+          const merged: WindowPrefs = { ...fresh };
+          for (const k of WINDOW_KEYS) (merged as unknown as Record<string, unknown>)[k] = winDraft[k];
+          const saved = await setWindowPrefs(merged);
+          setWinSaved(saved);
+          setWinDraft(saved);
+          window.dispatchEvent(new CustomEvent(WINDOW_PREFS_EVENT, { detail: saved }));
+        } catch (err) {
+          errors.window = message(err);
+        }
+      }
+      if (themeDirty) onSetTheme(themeDraft);
+    } finally {
+      setSavingConfig(false);
+    }
+    setSaveErrors(errors);
+    const ok = Object.keys(errors).length === 0;
+    if (ok) setSavedBanner(true);
+    return ok;
+  };
+
+  const handleDiscard = () => {
+    resetDrafts(baseline);
+    setWinDraft(winSaved);
+    setThemeDraft(themeSetting);
+    setSavedBanner(false);
+  };
+
   const latestCommands = useRef({
-    save: () => {},
+    save: async (): Promise<boolean> => true,
     discard: () => {},
   });
-  latestCommands.current = {
-    save: () => void handleSaveAll(),
-    discard: () => {
-      setDraft(structuredClone(config));
-      setAllowedInput((config.models?.allowed ?? []).join(', '));
-      setDeniedInput((config.models?.denied ?? []).join(', '));
-      setListCmdInput((config.models?.list_models_command ?? []).join(' '));
-      setSavedBanner(false);
-    },
-  };
+  latestCommands.current = { save: handleSaveAll, discard: handleDiscard };
   useEffect(() => {
     const onCommand = (e: Event) => {
       const kind = (e as CustomEvent<'save' | 'discard'>).detail;
-      if (kind === 'save') latestCommands.current.save();
+      if (kind === 'save') void latestCommands.current.save();
       else if (kind === 'discard') latestCommands.current.discard();
     };
     window.addEventListener(SETTINGS_COMMAND_EVENT, onCommand);
-    return () => window.removeEventListener(SETTINGS_COMMAND_EVENT, onCommand);
+    registerSettingsSaver(() => latestCommands.current.save());
+    return () => {
+      window.removeEventListener(SETTINGS_COMMAND_EVENT, onCommand);
+      registerSettingsSaver(null);
+    };
   }, []);
   useEffect(() => {
     window.dispatchEvent(new CustomEvent(SETTINGS_STATE_EVENT, { detail: { dirty } }));
@@ -445,8 +607,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     [],
   );
 
-  const allSkills = [...new Set([...KNOWN_SKILLS, ...draft.harness.skills])];
-  const allMcps = [...new Set([...KNOWN_MCPS, ...draft.harness.mcp_servers])];
   const contextLimitEntries = Object.entries(draft.context_limits).sort(([a], [b]) =>
     a === 'default' ? -1 : b === 'default' ? 1 : a.localeCompare(b),
   );
@@ -455,6 +615,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     currentMachine.states.find((s) => s.id === selectedDiagramStateId) ??
     currentMachine.states[0] ??
     null;
+  const sectionError = saveErrors[section] ?? null;
+  const capError = saveErrors.spending && /cap|max_run_usd|spend/i.test(saveErrors.spending) ? saveErrors.spending : null;
+
+  // Skills and MCP servers: only what was found, or nothing at all (a name the project lists that was not found is left as it is).
+  const skillNames = extras.skills.map((i) => i.name);
+  const mcpNames = extras.mcp_servers.map((i) => i.name);
+  const foundWhere = (list: DetectedExtras['skills'], name: string) =>
+    list.find((i) => i.name === name)?.source === 'tool' ? ' (from the AI tool)' : '';
 
   return (
     <Box
@@ -462,6 +630,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       role="region"
       aria-label="PRISM Settings"
       sx={{
+        position: 'relative',
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
@@ -469,7 +638,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         color: tokens.textPrimary,
       }}
     >
-      {/* Top bar: the page's own Save (the ribbon's Save does the same), theme and Close */}
+      {/* Top bar: the title and Close. Saving is the floating bar's job (the ribbon's Save does the same). */}
       <Box
         sx={{
           display: 'flex',
@@ -486,27 +655,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           Settings
         </Typography>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          {savedBanner && (
+          {savedBanner && !dirty && (
             <Typography
               data-testid="settings-saved-badge"
-              sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
+              role="status"
+              sx={{ fontSize: '13px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
             >
-              Config saved
+              Settings saved
             </Typography>
           )}
-          <BusyButton
-            variant="contained"
-            size="small"
-            data-testid="settings-save-all-btn"
-            busy={savingConfig}
-            busyLabel="Saving…"
-            onClick={() => void handleSaveAll()}
-          >
-            Save configuration
-          </BusyButton>
-          <Button variant="outlined" size="small" onClick={onToggleTheme}>
-            {themeMode === 'dark' ? 'Light theme' : 'Dark theme'}
-          </Button>
           <Button variant="outlined" size="small" onClick={onClose}>
             Close
           </Button>
@@ -514,11 +671,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </Box>
 
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <SettingsNav section={section} onSelect={setSection} />
+        <SettingsNav section={section} onSelect={setSection} dirty={dirtyIds} />
         <Box data-testid="settings-view" data-section={section} sx={{ flex: 1, minWidth: 0, overflowY: 'auto', p: 3 }}>
           <Box
             data-testid={`settings-page-${section}`}
-            sx={{ maxWidth: 860, mx: 'auto', display: 'flex', flexDirection: 'column', gap: 2.5, pb: 4 }}
+            sx={{ maxWidth: 860, mx: 'auto', display: 'flex', flexDirection: 'column', gap: 2.5, pb: 10 }}
           >
             <Box>
               <Typography variant="h2" component="h2" data-testid="settings-section-title">
@@ -526,6 +683,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </Typography>
               <Typography sx={{ fontSize: '14px', color: tokens.textMuted }}>{sectionInfo.lead}</Typography>
             </Box>
+            {sectionError && (
+              <Typography
+                data-testid="settings-section-error"
+                role="alert"
+                sx={{ fontSize: '13px', color: 'var(--prism-status-error-fg)' }}
+              >
+                Could not save: {sectionError}
+              </Typography>
+            )}
 
             {section === 'ai' && (
               <>
@@ -622,6 +788,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </BusyButton>
                   </Box>
                 ))}
+              {endpointCheckError && (
+                <Typography
+                  data-testid="settings-endpoint-check-error"
+                  role="alert"
+                  sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}
+                >
+                  The check could not run: {endpointCheckError}
+                </Typography>
+              )}
               {endpointCheckResult && (
                 <Typography
                   data-testid="settings-endpoint-check-result"
@@ -646,7 +821,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
 
             {section === 'spending' && (
-              <AutomationSettingsSection tokens={tokens} draft={draft} setDraft={setDraftSaved} sectionSx={sectionCardSx} part="spending" />
+              <SpendingSection
+                tokens={tokens}
+                draft={draft}
+                setDraft={setDraftSaved}
+                onCapWritten={applyCapNow}
+                savedTick={savedTick}
+                capError={capError}
+              />
             )}
 
             {section === 'permissions' && (
@@ -656,7 +838,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   workspaceRoot={workspaceRoot}
                   draft={draft}
                   setDraft={setDraftSaved}
-                  sectionSx={sectionCardSx}
                 />
                 <AutomationSettingsSection tokens={tokens} draft={draft} setDraft={setDraftSaved} sectionSx={sectionCardSx} part="tools" />
               </>
@@ -664,24 +845,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {section === 'flow' && (
               <>
-                <WorkflowSettingsSection tokens={tokens} workspaceRoot={workspaceRoot} sectionSx={sectionCardSx} />
+                <WorkflowSettingsSection
+                  tokens={tokens}
+                  workspaceRoot={workspaceRoot}
+                  stepLabels={draft.state_machines.implementation.states.map((st) => st.label)}
+                  onApplied={() => void stepsWrittenNow()}
+                />
                 <AutomationSettingsSection tokens={tokens} draft={draft} setDraft={setDraftSaved} sectionSx={sectionCardSx} part="flow" />
               </>
             )}
 
             {section === 'prompts' && (
-              <PromptFilesSection tokens={tokens} workspaceRoot={workspaceRoot} sectionSx={sectionCardSx} />
+              <PromptFilesSection tokens={tokens} workspaceRoot={workspaceRoot} onOpenFile={onOpenFile} />
             )}
 
-            {section === 'window' && <WindowSettingsSection tokens={tokens} sectionSx={sectionCardSx} />}
+            {section === 'window' && (
+              <WindowSettingsSection
+                tokens={tokens}
+                prefs={winDraft}
+                onChange={(next) => {
+                  setSavedBanner(false);
+                  setWinDraft(next);
+                }}
+                theme={themeDraft}
+                onThemeChange={(mode) => {
+                  setSavedBanner(false);
+                  setThemeDraft(mode);
+                }}
+                error={winError}
+              />
+            )}
 
             {section === 'advanced' && (
               <>
-                <Box sx={sectionCardSx} data-testid="settings-section-models">
+                <Disclosure id="models" title="Model list rules" summary="Allowed and blocked models, a custom list command" keyName="models.allowed, models.denied">
+<Box data-testid="settings-section-models" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                   <Box>
-                    <Typography variant="subtitle1" component="h3" title="[models]">
-                      Model list rules
-                    </Typography>
+                    
                     <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                       The models that can be chosen are the ones the tools found that are allowed, minus the blocked ones. An empty allowed list permits every model that was found.
                     </Typography>
@@ -834,12 +1034,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             InputLabelProps={{ sx: { fontSize: '12px' } }}
           />
                 </Box>
-                <Box sx={sectionCardSx} data-testid="settings-section-skills">
-                  <Typography variant="subtitle1" component="h3" title="harness.skills, harness.mcp_servers">
-                    Extra instructions and tools
-                  </Typography>
+</Disclosure>
+                {(skillNames.length > 0 || mcpNames.length > 0) && (
+<Disclosure id="extras" title="Extra instructions and tools" summary="Skills and tool servers found in this project" keyName="harness.skills, harness.mcp_servers">
+<Box data-testid="settings-section-skills" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                  
           <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
+            {skillNames.length > 0 && (
             <Box
+              data-testid="settings-skills-card"
               sx={{
                 p: 1.5,
                 bgcolor: tokens.contentBg,
@@ -848,10 +1051,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
             >
               <Typography sx={{ fontSize: '12px', fontWeight: 600, mb: 0.5 }}>
-                Project-scoped Skills
+                Skills found
               </Typography>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
-                {allSkills.map((skill) => (
+                {skillNames.map((skill) => (
                   <FormControlLabel
                     key={skill}
                     sx={{ mr: 1.5 }}
@@ -863,13 +1066,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         inputProps={{ 'data-testid': `settings-skill-${skill}` } as React.InputHTMLAttributes<HTMLInputElement>}
                       />
                     }
-                    label={<Typography sx={{ fontSize: '12px' }}>{skill}</Typography>}
+                    label={<Typography sx={{ fontSize: '12px' }}>{skill}{foundWhere(extras.skills, skill)}</Typography>}
                   />
                 ))}
               </Box>
             </Box>
+            )}
 
+            {mcpNames.length > 0 && (
             <Box
+              data-testid="settings-mcp-card"
               sx={{
                 p: 1.5,
                 bgcolor: tokens.contentBg,
@@ -878,10 +1084,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
             >
               <Typography sx={{ fontSize: '12px', fontWeight: 600, mb: 0.5 }}>
-                Registered MCP servers
+                Tool servers found (MCP)
               </Typography>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
-                {allMcps.map((mcp) => (
+                {mcpNames.map((mcp) => (
                   <FormControlLabel
                     key={mcp}
                     sx={{ mr: 1.5 }}
@@ -893,18 +1099,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         inputProps={{ 'data-testid': `settings-mcp-${mcp}` } as React.InputHTMLAttributes<HTMLInputElement>}
                       />
                     }
-                    label={<Typography sx={{ fontSize: '12px' }}>{mcp}</Typography>}
+                    label={<Typography sx={{ fontSize: '12px' }}>{mcp}{foundWhere(extras.mcp_servers, mcp)}</Typography>}
                   />
                 ))}
               </Box>
             </Box>
+            )}
           </Box>
                 </Box>
+</Disclosure>
+)}
         {/* 3. Model-Aware Context Limits ([context_limits]) */}
-        <Box sx={sectionCardSx} data-testid="settings-section-context-limits">
-          <Typography sx={{ fontSize: '13px', fontWeight: 700 }} title="context_limits">
-            Context limits
-          </Typography>
+        <Disclosure id="context" title="Context limits" summary="How much each model can read at once" keyName="context_limits">
+<Box data-testid="settings-section-context-limits" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+          
           <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
             Token ceilings used by the Inspector and Engineering Audit panel to flag context pressure before pricing cliffs.
           </Typography>
@@ -975,9 +1183,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Button>
           </Box>
         </Box>
+</Disclosure>
 
         {/* 3. Dual State Machine Editor (Tabular + Interactive Diagram) */}
-        <Box sx={sectionCardSx} data-testid="settings-section-state-machines">
+        <Disclosure id="steps" title="Step editor" summary="Edit the planning and building steps as a table or diagram" keyName="state_machines">
+<Box data-testid="settings-section-state-machines" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           <Box
             sx={{
               display: 'flex',
@@ -987,9 +1197,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               gap: 1.5,
             }}
           >
-            <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-              Step editor (planning and building)
-            </Typography>
+            
 
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               {/* Machine selector */}
@@ -1365,12 +1573,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Box>
           )}
         </Box>
+</Disclosure>
 
         {/* 4. Inline Agent Spec Viewer / Editor (.prism/agents/*.md) */}
-        <Box sx={sectionCardSx} data-testid="settings-section-agent-specs">
-          <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-            Agent role files
-          </Typography>
+        <Disclosure id="agents" title="Agent role files" summary="The role description files agents load" keyName=".prism/agents">
+<Box data-testid="settings-section-agent-specs" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+          
           <Box sx={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 2 }}>
             <Box
               sx={{
@@ -1433,10 +1641,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 maxRows={10}
                 fullWidth
                 value={specDraftContent}
-                onChange={(e) => {
-                  setSpecDraftContent(e.target.value);
-                  setSpecSaved(false);
-                }}
+                onChange={(e) => editSpec(e.target.value)}
                 inputProps={{
                   'data-testid': 'settings-agent-spec-editor',
                   style: {
@@ -1446,36 +1651,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
               />
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  data-testid="settings-agent-spec-save-btn"
-                  disabled={!selectedSpecPath || !specDraftContent.trim()}
-                  onClick={() => void handleSaveSpec()}
-                >
-                  Save agent spec
-                </Button>
                 <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
                   {selectedSpecPath}
                 </Typography>
-                {specSaved && (
-                  <Typography
-                    data-testid="settings-agent-spec-saved-badge"
-                    sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
-                  >
-                    Spec saved
-                  </Typography>
-                )}
               </Box>
             </Box>
           </Box>
         </Box>
+</Disclosure>
 
         {/* 5. Preserved Slice 5 Stand-up review videos */}
-        <Box sx={sectionCardSx} data-testid="settings-section-standup-review">
-          <Typography sx={{ fontSize: '13px', fontWeight: 700 }} title="standup_review">
-            Stand-up review videos
-          </Typography>
+        <Disclosure id="standup" title="Stand-up review videos" summary="Narrated milestone summaries, voice and output folder" keyName="standup_review">
+<Box data-testid="settings-section-standup-review" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+          
 
           <FormControlLabel
             control={
@@ -1486,10 +1674,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   'aria-label': 'Automated Stand-Up Review Reels',
                   'data-testid': 'settings-standup-enabled-toggle',
                 } as React.InputHTMLAttributes<HTMLInputElement>}
-                onChange={(e) => {
-                  const next = { ...standupDraft, enabled: e.target.checked };
-                  void handleSaveStandupOnly(next);
-                }}
+                onChange={(e) => updateStandupDraft({ ...standupDraft, enabled: e.target.checked })}
               />
             }
             label={
@@ -1505,7 +1690,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               size="small"
               value={standupDraft.tts_engine}
               onChange={(e) => {
-                setStandupSaved(false);
                 updateStandupDraft({ ...standupDraft, tts_engine: e.target.value });
               }}
               inputProps={{ 'data-testid': 'settings-standup-tts-engine' }}
@@ -1516,7 +1700,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               size="small"
               value={standupDraft.tts_voice}
               onChange={(e) => {
-                setStandupSaved(false);
                 updateStandupDraft({ ...standupDraft, tts_voice: e.target.value });
               }}
               inputProps={{ 'data-testid': 'settings-standup-tts-voice' }}
@@ -1530,7 +1713,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             fullWidth
             value={standupDraft.output_dir}
             onChange={(e) => {
-              setStandupSaved(false);
               updateStandupDraft({ ...standupDraft, output_dir: e.target.value });
             }}
             inputProps={{ 'data-testid': 'settings-standup-output-dir' }}
@@ -1546,13 +1728,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   'aria-label': 'Require all milestone slices',
                   'data-testid': 'settings-standup-require-all',
                 } as React.InputHTMLAttributes<HTMLInputElement>}
-                onChange={(e) => {
-                  const next = {
-                    ...standupDraft,
-                    require_all_milestone_slices: e.target.checked,
-                  };
-                  void handleSaveStandupOnly(next);
-                }}
+                onChange={(e) =>
+                  updateStandupDraft({ ...standupDraft, require_all_milestone_slices: e.target.checked })
+                }
               />
             }
             label={
@@ -1563,14 +1741,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           />
 
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-            <Button
-              variant="contained"
-              size="small"
-              data-testid="settings-standup-save-btn"
-              onClick={() => void handleSaveStandupOnly(standupDraft)}
-            >
-              Save to prism.config.toml
-            </Button>
             {onGenerateStandupReview && milestones.length > 0 && (
               <>
                 <Select
@@ -1615,14 +1785,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </Button>
               </>
             )}
-            {standupSaved && (
-              <Typography
-                data-testid="settings-standup-saved-badge"
-                sx={{ fontSize: '12px', color: 'var(--prism-status-ok-fg)', fontWeight: 600 }}
-              >
-                Synced
-              </Typography>
-            )}
           </Box>
           {reviewGenResult && (
             <Typography
@@ -1641,11 +1803,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Typography>
           )}
         </Box>
+</Disclosure>
               </>
             )}
           </Box>
         </Box>
       </Box>
+      {dirty && (
+        <SettingsBar
+          saving={savingConfig}
+          error={errorText || null}
+          onDiscard={handleDiscard}
+          onSave={() => void handleSaveAll()}
+        />
+      )}
     </Box>
   );
 };

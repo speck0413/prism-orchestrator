@@ -1652,6 +1652,92 @@ async fn list_github_repos(
     blocking(move || prism_core::clone::list_github_repos(query.as_deref())).await
 }
 
+/// A skill or an MCP server that exists on this computer, and where it was found.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtraItem {
+    pub name: String,
+    /// `project` (the project's own folder) or `tool` (the AI coding tool's own settings).
+    pub source: String,
+}
+
+/// The skills and MCP servers the project and the AI coding tool already have. Only names are
+/// returned (never a server's command, address or keys).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DetectedExtras {
+    pub skills: Vec<ExtraItem>,
+    pub mcp_servers: Vec<ExtraItem>,
+}
+
+fn skill_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir() && e.path().join("SKILL.md").is_file())
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
+fn json_keys(file: &Path, key: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = value
+        .get(key)
+        .and_then(|v| v.as_object())
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    keys.sort();
+    keys
+}
+
+/// Look in the project folder and in the tool's own folder under `home` (read only).
+pub fn detect_extras_in(root: &Path, home: Option<&Path>) -> DetectedExtras {
+    let mut out = DetectedExtras::default();
+    let add = |list: &mut Vec<ExtraItem>, names: Vec<String>, source: &str| {
+        for name in names {
+            if !list.iter().any(|i| i.name == name) {
+                list.push(ExtraItem {
+                    name,
+                    source: source.to_string(),
+                });
+            }
+        }
+    };
+    add(&mut out.skills, skill_names(&root.join(".claude").join("skills")), "project");
+    add(&mut out.mcp_servers, json_keys(&root.join(".mcp.json"), "mcpServers"), "project");
+    add(&mut out.mcp_servers, json_keys(&root.join("opencode.json"), "mcp"), "project");
+    if let Some(home) = home {
+        add(&mut out.skills, skill_names(&home.join(".claude").join("skills")), "tool");
+        add(&mut out.mcp_servers, json_keys(&home.join(".claude.json"), "mcpServers"), "tool");
+    }
+    out
+}
+
+/// Settings › Advanced: the skills and MCP servers that exist, so the cards show only what there is.
+#[tauri::command]
+async fn detect_extras(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<DetectedExtras, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let state = &state;
+        let root = state.resolve_root(workspace_root)?;
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        Ok(detect_extras_in(&root, home.as_deref()))
+    })
+    .await
+}
+
 /// Where the folder picker opens: the person's Documents folder, else their home folder.
 fn default_folder_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")
@@ -4767,6 +4853,7 @@ pub fn run() {
             apply_plan_decisions,
             suggest_rewrites,
             get_budget,
+            detect_extras,
             set_run_cap,
             approve_budget_proposal,
             raise_run_cap,
@@ -6550,6 +6637,31 @@ mod phase3_tests {
 #[cfg(test)]
 mod app_settings_tests {
     use super::*;
+
+    #[test]
+    fn extras_are_found_in_the_project_and_the_tool_and_only_by_name() {
+        let base = std::env::temp_dir().join(format!("prism-extras-{}", std::process::id()));
+        let root = base.join("project");
+        let home = base.join("home");
+        std::fs::create_dir_all(root.join(".claude/skills/grill-me")).unwrap();
+        std::fs::write(root.join(".claude/skills/grill-me/SKILL.md"), "x").unwrap();
+        std::fs::create_dir_all(root.join(".claude/skills/not-a-skill")).unwrap();
+        std::fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers":{"filesystem":{"command":"secret-command","env":{"KEY":"s3cret"}}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.join(".claude/skills/to-spec")).unwrap();
+        std::fs::write(home.join(".claude/skills/to-spec/SKILL.md"), "x").unwrap();
+        std::fs::write(home.join(".claude.json"), r#"{"mcpServers":{"sqlite":{}}}"#).unwrap();
+        let found = detect_extras_in(&root, Some(&home));
+        let names = |l: &[ExtraItem]| l.iter().map(|i| format!("{}:{}", i.name, i.source)).collect::<Vec<_>>();
+        assert_eq!(names(&found.skills), vec!["grill-me:project", "to-spec:tool"]);
+        assert_eq!(names(&found.mcp_servers), vec!["filesystem:project", "sqlite:tool"]);
+        assert!(!serde_json::to_string(&found).unwrap().contains("secret"));
+        assert_eq!(detect_extras_in(&base.join("none"), None), DetectedExtras::default());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn recent_projects_are_deduplicated_ordered_and_capped() {

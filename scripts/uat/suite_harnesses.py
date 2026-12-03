@@ -518,6 +518,7 @@ agent_spec = ".prism/agents/implementer.md"
             app.click_testid("activity-settings-btn")
             # The model list rules are under Advanced, the endpoint checks under AI tools and models.
             app.click_testid("settings-nav-advanced")
+            app.click_testid("settings-disclosure-toggle-models")
             app.wait_for_testid("settings-section-models")
             pool_text = app.wait_for_testid("settings-effective-models-pool")
             app.click_testid("settings-nav-ai")

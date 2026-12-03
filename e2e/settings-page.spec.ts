@@ -61,6 +61,7 @@ const PARITY: Record<SettingsSectionId, string[]> = {
   permissions: ['settings-section-permissions', 'settings-permission-mode-project_commands', 'settings-harness-tools'],
   flow: [
     'settings-section-workflow',
+    'workflow-steps',
     'workflow-list',
     'settings-runner-session-reuse',
     'settings-runner-resume-idle',
@@ -101,14 +102,12 @@ const PARITY: Record<SettingsSectionId, string[]> = {
     'sm-add-state-btn',
     'settings-section-agent-specs',
     'settings-agent-spec-editor',
-    'settings-agent-spec-save-btn',
     'settings-section-standup-review',
     'settings-standup-enabled-toggle',
     'settings-standup-tts-engine',
     'settings-standup-tts-voice',
     'settings-standup-output-dir',
     'settings-standup-require-all',
-    'settings-standup-save-btn',
     'settings-standup-milestone-select',
     'settings-standup-generate-btn',
   ],
@@ -148,7 +147,8 @@ test.describe('Settings page', () => {
   });
 
   test('every control the single page had is still in Settings, under its section', async ({ page }) => {
-    await openSettings(page);
+    // `?extras=1`: the preview finds a few skills and tool servers.
+    await openSettings(page, '?extras=1');
     await page.getByTestId('settings-refresh-models-btn').click();
     for (const s of SECTIONS) {
       await gotoSection(page, s.id);
@@ -162,7 +162,9 @@ test.describe('Settings page', () => {
     for (const id of ['settings-fallbacks-table', 'settings-fallback-add']) {
       await expect(page.getByTestId(id)).toBeVisible();
     }
-    // The page's own Save and its saved mark.
+    // The page's one Save (on the floating bar, which shows once something changed) and its saved mark.
+    await gotoSection(page, 'spending');
+    await page.getByTestId('settings-runner-budget').fill('2');
     await page.getByTestId('settings-save-all-btn').click();
     await expect(page.getByTestId('settings-saved-badge')).toBeVisible();
   });

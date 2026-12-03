@@ -138,8 +138,8 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await page
       .getByTestId('settings-agent-spec-editor')
       .fill('# Implementer\nStrict TDD vertical slice spec updated in E2E.\n');
-    await page.getByTestId('settings-agent-spec-save-btn').click();
-    await expect(page.getByTestId('settings-agent-spec-saved-badge')).toBeVisible();
+    // The role file is part of the page's one Save, not a button of its own.
+    await expect(page.getByTestId('settings-agent-spec-save-btn')).toHaveCount(0);
 
     // 5. Preserved Slice 5 [standup_review] opt-in toggle
     await page.getByTestId('settings-standup-enabled-toggle').click();

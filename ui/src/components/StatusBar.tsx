@@ -7,7 +7,7 @@ import { DOC_MODE_EVENT } from '../editor/events';
 import { MODE_HINT, MODE_LABEL, type DocMode } from '../editor/extensions/modes';
 import TerminalOutlinedIcon from '@mui/icons-material/TerminalOutlined';
 import type { FacetTokens } from '../theme/facetTheme';
-import type { LaunchMode, ThemeMode } from '../types/prism';
+import type { LaunchMode } from '../types/prism';
 import { harnessWords } from '../utils/words';
 
 interface StatusBarProps {
@@ -18,7 +18,6 @@ interface StatusBarProps {
   ticketCount: number;
   launchMode: LaunchMode;
   activeStableTag: string | null;
-  themeMode: ThemeMode;
   drawerOpen: boolean;
   onToggleDrawer: () => void;
   /** Short usage summary, e.g. "1.2M tokens · $3.20"; opens the usage panel. */
@@ -44,7 +43,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   ticketCount,
   launchMode,
   activeStableTag,
-  themeMode,
   drawerOpen,
   onToggleDrawer,
   usageSummary = null,
@@ -207,9 +205,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           {launchMode === 'stable'
             ? `Stable (${activeStableTag ?? 'untagged'})`
             : 'Experimental (HEAD)'}
-        </Typography>
-        <Typography sx={{ fontSize: '12px', color: 'inherit' }}>
-          Theme: {themeMode === 'dark' ? 'Dark' : 'Light'}
         </Typography>
       </Box>
     </Box>
