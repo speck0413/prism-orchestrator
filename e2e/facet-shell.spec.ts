@@ -233,5 +233,6 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     await expect(page.getByTestId('view-prd')).toContainText(
       'PRD — Acrobat Reader Clone',
     );
+    await expect(page.getByTestId('spec-rail')).toBeVisible();
   });
 });

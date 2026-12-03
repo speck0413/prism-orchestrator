@@ -161,6 +161,8 @@ export interface CommandActions {
   addFeatures: () => void;
   openSettings: (section?: SettingsSection) => void;
   openFile: (relativePath: string) => void;
+  /** Plan › Read (Reading) and Plan › Edit… (Live preview with the Format tab): the Specification view on the real file. */
+  openSpec: (how: 'read' | 'edit') => void;
   closeFile: (relativePath: string) => void;
   saveFile: () => void;
   switchProject: (root: string) => void;
@@ -401,7 +403,6 @@ export function buildCommands(ctx: CommandContext): Command[] {
   ]);
   viewCmd('prd', 'view-prd', 'Specification', 'The project specification', 'Ctrl+3', [
     at('home', 'Views', 'low'),
-    at('plan', 'Specification', 'normal', 'Read'),
     at('view', 'Views', 'low'),
   ]);
   viewCmd('gantt', 'view-gantt', 'Timeline', 'Tickets on a timeline, with what depends on what', 'Ctrl+4', [
@@ -493,6 +494,17 @@ export function buildCommands(ctx: CommandContext): Command[] {
 
   // ---- Plan ----
   add({
+    id: 'spec-read',
+    label: 'Read',
+    icon: VisibilityOutlinedIcon,
+    help: 'Read the specification',
+    category: 'Plan',
+    enabled: ctx.hasProject,
+    disabledReason: noProject,
+    places: [at('plan', 'Specification')],
+    run: () => a.openSpec('read'),
+  });
+  add({
     id: 'spec-edit',
     label: 'Edit…',
     icon: EditOutlinedIcon,
@@ -501,7 +513,7 @@ export function buildCommands(ctx: CommandContext): Command[] {
     enabled: ctx.hasProject,
     disabledReason: noProject,
     places: [at('plan', 'Specification')],
-    run: () => a.openFile('docs/PRD.md'),
+    run: () => a.openSpec('edit'),
   });
   add({
     id: 'milestones',

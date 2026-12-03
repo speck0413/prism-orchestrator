@@ -58,6 +58,7 @@ import { isTemplatePath, templateTags } from './extensions/templateTags';
 import { linkOpener } from './extensions/links';
 import { initialMode, isLargeFile, MODE_HINT, MODE_LABEL, rememberMode, toggleRead, type DocMode } from './extensions/modes';
 import { registerFileEditor } from './fileEditors';
+import { parseOutline, publishOutline, registerOutlineNav, type OutlineItem } from './outline';
 import { EDITOR_ATTR } from './scope';
 import { createFindPanel, openReplace } from './findPanel';
 import { editorHighlighting, editorTheme } from './theme';
@@ -87,6 +88,10 @@ interface MarkdownFileEditorProps {
   absolutePath?: string;
   /** Show this file in the code editor instead (the file is saved first). */
   onOpenAsCode?: (relativePath: string) => void;
+  /** The Specification view shows this document's headings beside it: publish them and answer jumps. */
+  outline?: boolean;
+  /** Show the file in this mode now (each request has its own `n`; one is applied once, while the editor is showing). */
+  modeRequest?: { mode: DocMode; n: number } | null;
 }
 
 /** Tests can shorten the check for a changed file: `window.__PRISM_FILE_POLL_MS = 200`. */
@@ -179,6 +184,8 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
   projectFiles,
   absolutePath,
   onOpenAsCode,
+  outline = false,
+  modeRequest = null,
 }) => {
   const openProjectFile = React.useContext(OpenFileContext);
   const openFileRef = useRef(openProjectFile);
@@ -239,7 +246,55 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
       words: countWords(view.state.doc.toString()),
       line: modeRef.current === 'read' ? null : view.state.doc.lineAt(view.state.selection.main.head).number,
     });
+    publishOutlineRef.current(true);
   }, []);
+
+  const outlineItems = useRef<OutlineItem[]>([]);
+  const outlineOn = useRef(outline);
+  outlineOn.current = outline;
+  /** Until this time, scrolling does not change the current heading (a jump has just chosen it). */
+  const jumpUntil = useRef(0);
+  const currentHeading = useRef(-1);
+
+  /** The heading at the top of the screen, from the text's scroll position (or the reading view's). */
+  const findCurrent = useCallback((): number => {
+    const items = outlineItems.current;
+    if (items.length === 0) return -1;
+    const view = viewRef.current;
+    if (modeRef.current === 'read') {
+      const box = readRef.current;
+      if (!box) return currentHeading.current;
+      const heads = box.querySelectorAll('h1,h2,h3,h4,h5,h6');
+      const top = box.getBoundingClientRect().top + 24;
+      let cur = -1;
+      heads.forEach((h, i) => {
+        if (i < items.length && h.getBoundingClientRect().top <= top) cur = i;
+      });
+      return cur;
+    }
+    if (!view) return -1;
+    const sc = view.scrollDOM;
+    if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2 && sc.scrollTop > 0) return items.length - 1;
+    const pos = view.lineBlockAtHeight(sc.scrollTop + 4).from;
+    let cur = -1;
+    items.forEach((it, i) => {
+      if (it.from <= pos) cur = i;
+    });
+    return cur;
+  }, []);
+
+  const publishOutlineNow = useCallback(
+    (recount: boolean) => {
+      const view = viewRef.current;
+      if (!view || !outlineOn.current || !activeRef.current) return;
+      if (recount) outlineItems.current = parseOutline(view.state.doc.toString());
+      if (Date.now() >= jumpUntil.current) currentHeading.current = findCurrent();
+      publishOutline({ path, items: outlineItems.current, current: Math.min(currentHeading.current, outlineItems.current.length - 1) });
+    },
+    [path, findCurrent],
+  );
+  const publishOutlineRef = useRef(publishOutlineNow);
+  publishOutlineRef.current = publishOutlineNow;
 
   const schedulePublish = useCallback(() => {
     window.clearTimeout(statusTimer.current);
@@ -654,6 +709,49 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
     publishStatus();
   }, [mode, publishStatus]);
 
+  // The Specification view: headings beside the text, and a jump to one of them.
+  useEffect(() => {
+    if (!active || !outline) return undefined;
+    const view = viewRef.current;
+    if (!view) return undefined;
+    const unregister = registerOutlineNav({
+      path,
+      jump: (index) => {
+        const item = outlineItems.current[index];
+        if (!item) return;
+        jumpUntil.current = Date.now() + 500;
+        currentHeading.current = index;
+        if (modeRef.current === 'read') {
+          const heads = readRef.current?.querySelectorAll('h1,h2,h3,h4,h5,h6');
+          heads?.[index]?.scrollIntoView({ block: 'start' });
+        } else {
+          view.dispatch({ selection: { anchor: item.from }, effects: EditorView.scrollIntoView(item.from, { y: 'start', yMargin: 8 }) });
+          view.focus();
+        }
+        publishOutlineRef.current(false);
+      },
+    });
+    const onScroll = () => publishOutlineRef.current(false);
+    view.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
+    publishOutlineRef.current(true);
+    return () => {
+      view.scrollDOM.removeEventListener('scroll', onScroll);
+      unregister();
+    };
+  }, [active, outline, path]);
+  useEffect(() => {
+    if (mode === 'read') publishOutlineRef.current(true);
+  }, [mode, readText]);
+
+  // A request from the shell to show the file in one mode (Plan › Read, Plan › Edit…).
+  const handledRequest = useRef(0);
+  useEffect(() => {
+    if (!active || !modeRequest || modeRequest.n === handledRequest.current) return;
+    handledRequest.current = modeRequest.n;
+    changeMode(modeRequest.mode);
+    if (modeRequest.mode !== 'read') viewRef.current?.focus();
+  }, [active, modeRequest, changeMode]);
+
   // The status bar's mode menu.
   useEffect(() => {
     const onMode = (e: Event) => {
@@ -888,6 +986,7 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
           tabIndex={0}
           data-testid="doc-reading"
           aria-label={`Reading ${path}`}
+          onScroll={() => publishOutlineRef.current(false)}
           sx={{ flex: 1, minHeight: 0, overflow: 'auto', outline: 'none', px: 4, py: 4 }}
         >
           <Box sx={{ maxWidth: 760, mx: 'auto' }}>

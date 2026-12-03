@@ -214,11 +214,11 @@ test.describe('chunk split', () => {
   });
 });
 
-test('the Specification view shows slice descriptions through the renderer', async ({ page }) => {
+test('a slice picked in the Specification rail shows its description through the renderer', async ({ page }) => {
   await page.goto('/');
   await openView(page, 'prd');
-  const first = page.locator('[data-testid^="prd-description-"]').first();
+  await page.getByTestId('spec-ticket-T01').click();
+  const first = page.getByTestId('inspector-description');
   await expect(first).toBeVisible();
-  await expect(first).toHaveClass(/\bmd\b/);
   await expect(first.locator('.md-html')).not.toBeEmpty();
 });

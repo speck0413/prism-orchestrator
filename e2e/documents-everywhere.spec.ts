@@ -116,7 +116,9 @@ test.describe('formatted text in every read-only place', () => {
     await openCards(page);
     await page.getByTestId('kanban-card-T04').click();
     await page.getByTestId('inspector-description').getByRole('link', { name: 'the plan' }).click();
-    await expect(page.getByTestId('file-tab-strip')).toContainText('PRD.md');
+    // The specification opens in the Specification view, which is the same editor.
+    await expect(page.getByTestId('view-prd')).toBeVisible();
+    await expect(page.locator('[data-testid="doc-editor"][data-path="docs/PRD.md"]')).toBeVisible();
   });
 
   test('Settings: the flow descriptions are formatted', async ({ page }) => {

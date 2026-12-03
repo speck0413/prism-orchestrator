@@ -1096,6 +1096,9 @@ if (!isTauriRuntime() && typeof window !== 'undefined') {
       const files = getBrowserWorkspace().files;
       files[path] = { relative_path: path, language: files[path]?.language ?? 'markdown', content };
     },
+    remove: (path: string) => {
+      delete getBrowserWorkspace().files[path];
+    },
   };
 }
 

@@ -109,7 +109,7 @@ import { KanbanBoard } from './components/board/KanbanBoard';
 import { cardView } from './components/board/cardState';
 import { GanttView } from './components/GanttView';
 import { MatrixView } from './components/MatrixView';
-import { PrdView } from './components/PrdView';
+import { SpecificationView, starterSpec } from './components/SpecificationView';
 import { InspectorPanel } from './components/InspectorPanel';
 import { HomeHubView } from './components/HomeHubView';
 import { SetupWizardModal } from './components/SetupWizardModal';
@@ -318,6 +318,11 @@ export const App: React.FC = () => {
   const [settingsDirty, setSettingsDirty] = useState<boolean>(false);
   // The last real view, so closing a file (or its tab strip's first tab) comes back to it.
   const lastViewRef = useRef<ViewTabId>('kanban');
+  // The specification: the project's real file (`planning.spec_path`), shown by the Specification view with the plan rail.
+  const specPath = (fullConfig?.planning.spec_path ?? 'docs/PRD.md').replace(/^\.\//, '');
+  const [specMissing, setSpecMissing] = useState(false);
+  const [specCreating, setSpecCreating] = useState(false);
+  const [specRequest, setSpecRequest] = useState<{ mode: 'read' | 'live'; n: number } | null>(null);
 
   const missingProject = error !== null && isMissingProjectError(error);
   const missingFolder = error ? (folderFromDagError(error) ?? attemptedRoot) : null;
@@ -607,14 +612,15 @@ export const App: React.FC = () => {
   const handleSwitchWorkspace = useCallback(
     (workspaceRoot: string) =>
       new Promise<void>((resolve) => {
+        const open = [...openFileTabs, specPath];
         requestLeave(
-          openFileTabs,
+          open,
           () => void switchWorkspaceNow(workspaceRoot).finally(resolve),
         );
         // A "Stay" answer ends the request without switching.
-        if (openFileTabs.some((p) => dirtyPathsRef.current.includes(p))) stayResolvers.current.push(resolve);
+        if (open.some((p) => dirtyPathsRef.current.includes(p))) stayResolvers.current.push(resolve);
       }),
-    [openFileTabs, requestLeave, switchWorkspaceNow],
+    [openFileTabs, specPath, requestLeave, switchWorkspaceNow],
   );
 
   /** A folder was chosen to open: a PRISM project opens as it is, anything else gets a decision. */
@@ -741,6 +747,14 @@ export const App: React.FC = () => {
 
   const handleOpenFileInEditor = useCallback(
     async (relativePath: string) => {
+      // The specification is one editor, whoever opens it: the Specification view shows it.
+      if (relativePath.replace(/^\.\//, '') === specPath) {
+        setHomeHubOpen(false);
+        setSettingsOpen(false);
+        setActiveTab('prd');
+        lastViewRef.current = 'prd';
+        return;
+      }
       try {
         const fileData = await readWorkspaceFile(
           relativePath,
@@ -758,8 +772,62 @@ export const App: React.FC = () => {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [snapshot?.workspace_root, activeTab],
+    [snapshot?.workspace_root, activeTab, specPath],
   );
+
+  /** Plan › Read and Plan › Edit…: the Specification view, in Reading or in Live preview. */
+  const openSpec = useCallback(
+    (how: 'read' | 'edit') => {
+      setHomeHubOpen(false);
+      setSettingsOpen(false);
+      setActiveTab('prd');
+      lastViewRef.current = 'prd';
+      setSpecRequest((prev) => ({ mode: how === 'read' ? 'read' : 'live', n: (prev?.n ?? 0) + 1 }));
+      if (how === 'edit') setRibbonTab('format');
+    },
+    [],
+  );
+
+  // The Specification view reads the file when it is first shown (or again while it is missing).
+  const specLoaded = openFileContents[specPath] !== undefined;
+  const specWorkspace = snapshot?.workspace_root;
+  useEffect(() => {
+    setSpecMissing(false);
+  }, [specWorkspace, specPath]);
+  useEffect(() => {
+    if (activeTab !== 'prd' || !specWorkspace || specLoaded) return undefined;
+    let stopped = false;
+    const read = () =>
+      readWorkspaceFile(specPath, specWorkspace).then(
+        (file) => {
+          if (stopped) return;
+          setOpenFileContents((prev) => ({ ...prev, [specPath]: file }));
+          setSpecMissing(false);
+        },
+        () => {
+          if (!stopped) setSpecMissing(true);
+        },
+      );
+    void read();
+    return () => {
+      stopped = true;
+    };
+  }, [activeTab, specWorkspace, specPath, specLoaded]);
+  const handleCreateSpec = useCallback(async () => {
+    if (!snapshot) return;
+    setSpecCreating(true);
+    try {
+      const file = await writeWorkspaceFile(specPath, starterSpec(snapshot.dag), snapshot.workspace_root);
+      setOpenFileContents((prev) => ({ ...prev, [specPath]: file }));
+      setSpecMissing(false);
+      setSpecRequest((prev) => ({ mode: 'live', n: (prev?.n ?? 0) + 1 }));
+      void getGitStatusAndDiff(snapshot.workspace_root).then(setGitReport, () => undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSpecCreating(false);
+    }
+  }, [snapshot, specPath]);
 
   const handleSaveWorkspaceFile = useCallback(
     async (relativePath: string, content: string) => {
@@ -1191,18 +1259,31 @@ export const App: React.FC = () => {
     : (snapshot?.dag.project_name ?? (error ? 'No project open' : 'PRISM'));
   const activeFilePath = activeTab.startsWith('file:') ? activeTab.slice('file:'.length) : null;
   // The Format tab shows while a document can be edited: its tab is showing, and it is in Source or Live preview.
-  const formatAvailable = !settingsOpen && !homeHubOpen && activeDoc !== null && activeDoc.path === activeFilePath && activeDoc.mode !== 'read';
+  // The document the File and Format tabs act on: a file tab, or the specification while its view shows.
+  const docPath = activeFilePath ?? (activeTab === 'prd' && specLoaded ? specPath : null);
+  const formatAvailable = !settingsOpen && !homeHubOpen && activeDoc !== null && activeDoc.path === docPath && activeDoc.mode !== 'read';
   const effectiveRibbonTab: RibbonTabId = settingsOpen
     ? 'settings'
     : ribbonTab === 'ticket' && !selectedTicket
       ? 'home'
-      : ribbonTab === 'file' && !activeFilePath
+      : ribbonTab === 'file' && !docPath
         ? 'home'
         : ribbonTab === 'format' && !formatAvailable
-          ? activeFilePath
+          ? docPath
             ? 'file'
             : 'home'
           : ribbonTab;
+  // Opening a document in Source or Live preview selects the Format tab (design spec M, batch M6/M7).
+  const autoFormatFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeDoc || activeDoc.path !== docPath || settingsOpen || homeHubOpen) {
+      autoFormatFor.current = null;
+      return;
+    }
+    if (autoFormatFor.current === activeDoc.path) return;
+    autoFormatFor.current = activeDoc.path;
+    if (activeDoc.mode !== 'read') setRibbonTab('format');
+  }, [activeDoc, docPath, settingsOpen, homeHubOpen]);
   const recentProjects = useMemo(
     () => [...allWorkspaces].sort((a, b) => b.last_modified_epoch_secs - a.last_modified_epoch_secs),
     [allWorkspaces],
@@ -1316,6 +1397,7 @@ export const App: React.FC = () => {
     addFeatures: openAddFeatures,
     openSettings,
     openFile: (path) => void handleOpenFileInEditor(path),
+    openSpec,
     closeFile: handleCloseFileTab,
     saveFile: () => window.dispatchEvent(new CustomEvent(FILE_SAVE_EVENT)),
     doc: (op) => void runDocOp(op),
@@ -1606,9 +1688,9 @@ export const App: React.FC = () => {
     launchTag: snapshot?.active_stable_tag ?? null,
     launching: launchingApp,
     settingsDirty,
-    activeFile: activeFilePath,
+    activeFile: docPath,
     runPhase: controlStatus?.phase ?? null,
-    doc: !settingsOpen && !homeHubOpen && activeDoc !== null && activeDoc.path === activeFilePath ? activeDoc : null,
+    doc: !settingsOpen && !homeHubOpen && activeDoc !== null && activeDoc.path === docPath ? activeDoc : null,
     addFeaturesBlocked:
       addPlanning && addPlanning.root !== snapshot?.workspace_root
         ? 'PRISM is already planning an addition to another project. Open it first.'
@@ -1687,7 +1769,7 @@ export const App: React.FC = () => {
           commands={commands}
           tab={effectiveRibbonTab}
           ticketId={selectedTicket?.id ?? null}
-          hasFile={activeFileContent !== null}
+          hasFile={docPath !== null}
           hasFormat={formatAvailable}
           editorFocused={formatAvailable && activeDoc.focused}
           collapsed={ribbonCollapsed}
@@ -1964,14 +2046,6 @@ export const App: React.FC = () => {
                     />
                   )}
 
-                  {snapshot && activeTab === 'prd' && (
-                    <PrdView
-                      tokens={tokens}
-                      dag={snapshot.dag}
-                      onSelectTicket={selectTicket}
-                    />
-                  )}
-
                   {activeFileContent && !(isDocumentFile(activeFileContent) && !codeFiles.includes(activeFileContent.relative_path)) && (
                     <Suspense fallback={null}>
                       <CodeEditorView
@@ -1983,6 +2057,41 @@ export const App: React.FC = () => {
                     </Suspense>
                   )}
                 </>
+              )}
+
+              {/* The Specification view: the real specification file in the editor, with the plan rail. It stays mounted like the documents. */}
+              {snapshot && (
+                <SpecificationView
+                  active={activeTab === 'prd' && !settingsOpen && !homeHubOpen}
+                  specPath={specPath}
+                  dag={snapshot.dag}
+                  selectedTicketId={selectedTicketId}
+                  onSelectTicket={selectTicket}
+                  missing={specMissing && !specLoaded}
+                  loading={!specLoaded && !specMissing}
+                  creating={specCreating}
+                  onCreate={() => void handleCreateSpec()}
+                  running={runActive}
+                >
+                  {openFileContents[specPath] && (
+                    <Suspense fallback={null}>
+                      <MarkdownFileEditor
+                        file={openFileContents[specPath]}
+                        active={activeTab === 'prd' && !settingsOpen && !homeHubOpen}
+                        outline
+                        modeRequest={specRequest}
+                        onSave={handleSaveWorkspaceFile}
+                        readDisk={handleReadDisk}
+                        readImage={handleReadImage}
+                        projectFiles={workspaceFiles.map((f) => f.relative_path)}
+                        absolutePath={absoluteFilePath(snapshot.workspace_root, specPath)}
+                        onOpenAsCode={() => undefined}
+                        onDirtyChange={handleDirtyChange}
+                        onStatus={setDocStatus}
+                      />
+                    </Suspense>
+                  )}
+                </SpecificationView>
               )}
 
               {/* Documents stay mounted while another tab or Settings shows, so their unsaved edits survive. */}

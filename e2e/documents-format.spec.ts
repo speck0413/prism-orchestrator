@@ -546,6 +546,10 @@ test.describe('Shortcuts', () => {
     await expect(page.getByTestId('kanban-card-T03')).toBeVisible();
     await page.keyboard.press('Control+3');
     await expect(page.getByTestId('view-prd')).toBeVisible();
+    // The Specification view is an editor, so it has the keys: Ctrl P.
+    await expect(page.getByTestId('command-palette-trigger')).toContainText('Ctrl P');
+    await page.keyboard.press('Control+4');
+    await expect(page.getByTestId('view-gantt')).toBeVisible();
     // The search box hint follows the focus: Ctrl P while an editor has the keys, else Ctrl K.
     await expect(page.getByTestId('command-palette-trigger')).toContainText('Ctrl K');
     await openDoc(page, p);

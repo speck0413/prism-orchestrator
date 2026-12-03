@@ -1441,6 +1441,53 @@ def run_uat_u09() -> dict[str, Any]:
             expected_bytes = expected_bytes.replace(b"\r\nLast line", b"\r\n**Last** line")
             assert spec_file.read_bytes() == expected_bytes, spec_file.read_bytes()
 
+            # Plan > Edit...: the Specification view on the real file, Format selected; type, save, check the
+            # file on disk; then a ticket in the rail selects it and opens its Details.
+            app.click_testid("ribbon-tab-plan")
+            app.execute_sync("document.querySelector('[data-cmd=\"spec-edit\"]').click(); return true;")
+            app.wait_for_testid("spec-rail", timeout=20.0)
+            deadline = time.time() + 10.0
+            while time.time() < deadline and not app.execute_sync(
+                "const t = document.querySelector('[data-tab=\"format\"]');"
+                " return !!t && t.getAttribute('aria-selected') === 'true';"
+            ):
+                time.sleep(0.2)
+            assert app.execute_sync(
+                "return document.querySelector('[data-tab=\"format\"]').getAttribute('aria-selected');"
+            ) == "true", "Plan > Edit... did not select the Format tab"
+            assert text_of(app, "doc-editor-filepath") == "docs/PRD.md", text_of(app, "doc-editor-filepath")
+            outline = app.execute_sync(
+                "return Array.from(document.querySelectorAll('[data-testid^=\"spec-outline-item-\"]'))"
+                ".map(e => e.textContent);"
+            )
+            assert outline and outline[0] == "Folio", outline
+            focused = app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content');"
+                " c.focus(); document.getSelection().selectAllChildren(c); document.getSelection().collapseToEnd();"
+                " return document.activeElement === c;"
+            )
+            assert focused, "The editor text could not be focused after Plan > Edit..."
+            typed = app.execute_sync("return document.execCommand('insertText', false, ' Via Plan Edit.');")
+            assert typed, "The webview refused the typed text"
+            deadline = time.time() + 10.0
+            while time.time() < deadline and not text_of(app, "doc-state").startswith("Edited"):
+                time.sleep(0.2)
+            assert text_of(app, "doc-state").startswith("Edited"), text_of(app, "doc-state")
+            app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content');"
+                " c.dispatchEvent(new KeyboardEvent('keydown', {key: 's', code: 'KeyS', ctrlKey: true,"
+                " bubbles: true, cancelable: true})); return true;"
+            )
+            deadline = time.time() + 10.0
+            while time.time() < deadline and text_of(app, "doc-state") != "Saved":
+                time.sleep(0.2)
+            assert text_of(app, "doc-state") == "Saved", text_of(app, "doc-state")
+            expected_bytes += b" Via Plan Edit."
+            assert spec_file.read_bytes() == expected_bytes, spec_file.read_bytes()
+            app.click_testid("spec-ticket-F03")
+            app.wait_for_testid("facet-inspector", timeout=20.0)
+            assert text_of(app, "inspector-ticket-id") == "F03", text_of(app, "inspector-ticket-id")
+
         after = json.loads(state_file.read_text(encoding="utf-8"))
         assert not after.get("human_requests"), after.get("human_requests")
         assert after["tickets"]["F03"]["status"] == "queued", after["tickets"]["F03"]["status"]
@@ -1474,7 +1521,7 @@ def run_uat_u09() -> dict[str, Any]:
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed; then docs/PRD.md opened in the document editor, its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept",
+            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed; then docs/PRD.md opened in the document editor (the Specification view), its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept; then Plan > Edit... selected Format, typed text saved to the file on disk, and a plan ticket clicked in the rail opened its Details",
         }
     finally:
         shutil.rmtree(ws_proj, ignore_errors=True)

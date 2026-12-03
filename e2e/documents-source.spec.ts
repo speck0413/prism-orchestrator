@@ -38,7 +38,9 @@ async function openDoc(page: Page, path: string) {
   const row = page.getByTestId(path === 'docs/PRD.md' ? 'explorer-file-prd' : `explorer-file-${path}`);
   if (path === 'docs/PRD.md') await row.dblclick();
   else await row.click();
-  await expect(page.getByTestId(`file-tab-${path}`)).toBeVisible();
+  // The specification is the Specification view's editor, not a file tab.
+  if (path === 'docs/PRD.md') await expect(page.getByTestId('view-prd')).toBeVisible();
+  else await expect(page.getByTestId(`file-tab-${path}`)).toBeVisible();
   const editor = page.locator(`[data-testid="doc-editor"][data-path="${path}"]`);
   await expect(editor).toBeVisible();
   await expect(editor.locator('.cm-content')).toBeFocused();
