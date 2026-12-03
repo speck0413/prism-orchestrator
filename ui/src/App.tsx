@@ -37,6 +37,8 @@ import {
   pauseExecutionRun,
   stopExecutionRun,
   getRunControlStatus,
+  getBudget,
+  previewPollMs,
   postBoardComment,
   overrideDecision,
   queueTicketFeedback,
@@ -55,6 +57,7 @@ import {
 } from './api/prismClient';
 import { createFacetTheme, FACET_TOKENS, resolveThemeMode } from './theme/facetTheme';
 import type {
+  BudgetView,
   AgentSpecFile,
   ControlResult,
   CreateProjectRequest,
@@ -111,11 +114,30 @@ import { SettingsView, SETTINGS_COMMAND_EVENT, SETTINGS_STATE_EVENT } from './co
 import { EngineeringDrawer } from './components/EngineeringDrawer';
 import { CodeEditorView, FILE_SAVE_EVENT } from './components/CodeEditorView';
 import { BoardView } from './components/BoardView';
-import { RunControls } from './components/RunControls';
+import { RunHeader, type RunHeaderCost } from './components/shell/RunHeader';
+import {
+  countRequests,
+  runHeadline,
+  type ParkedStep,
+  type PrimaryId,
+} from './components/shell/runHeadline';
+import {
+  activeUsageWaits,
+  computeAttention,
+  isSpendCapReached,
+} from './components/shell/runAttention';
 import { RunStatusBanner } from './components/RunStatusBanner';
 import { UsagePanel } from './components/UsagePanel';
 import { COST_TRACKING_EVENT } from './components/BudgetControls';
-import { costUsd, formatCost, formatTokens, sumUsage, totalTokens } from './utils/format';
+import {
+  costUsd,
+  formatCost,
+  formatResumeTime,
+  formatTokens,
+  sumUsage,
+  totalTokens,
+} from './utils/format';
+import { stepWords } from './utils/words';
 
 /** The model list is looked up again in the background when its cache is older than a day. */
 const MODEL_CACHE_MAX_AGE_SECS = 24 * 60 * 60;
@@ -199,7 +221,11 @@ export const App: React.FC = () => {
   const [showReplaced, setShowReplaced] = useState<boolean>(false);
   const [drawerRequest, setDrawerRequest] = useState<{ tab: 'git' | 'audit'; n: number } | null>(null);
   const [needsToken, setNeedsToken] = useState<number>(0);
-  const [needsCount, setNeedsCount] = useState<number>(0);
+  // Polls in a row that could not read the project; three of them make the header say so.
+  const [failedPolls, setFailedPolls] = useState<number>(0);
+  const [budget, setBudget] = useState<BudgetView | null>(null);
+  // Seconds since the epoch, moved on every 30 s so elapsed times stay current.
+  const [clockSecs, setClockSecs] = useState<number>(() => Math.floor(Date.now() / 1000));
   const [stopToken, setStopToken] = useState<number>(0);
   const [scrollRequest, setScrollRequest] = useState<{ testid: string; n: number } | null>(null);
   const [noteRequest, setNoteRequest] = useState<NoteDialogRequest | null>(null);
@@ -305,13 +331,15 @@ export const App: React.FC = () => {
   // DAG, run state and board are re-read on every tick instead of being cached.
   useEffect(() => {
     const root = snapshot?.workspace_root;
-    if (!root || !isDesktopRuntime()) return;
+    const previewMs = previewPollMs();
+    if (!root || !(isDesktopRuntime() || previewMs !== null)) return;
     let cancelled = false;
     // A tick that is still waiting for the backend is not stacked on by the next one.
     let inFlight = false;
     const tick = () => {
       if (inFlight) return;
       inFlight = true;
+      let failed = 0;
       const calls = [
         getWorkspaceActivity(root)
           .then((next) => {
@@ -321,19 +349,27 @@ export const App: React.FC = () => {
               setRequestNotice((prev) => (prev && next.active_run_pid === null ? null : prev));
             }
           })
-          .catch(() => undefined),
+          .catch(() => {
+            failed += 1;
+          }),
         getRunState(root)
           .then((next) => !cancelled && setRunState(next))
-          .catch(() => undefined),
+          .catch(() => {
+            failed += 1;
+          }),
         loadDagWorkspace(undefined, root)
           .then((snap) => !cancelled && setSnapshot(snap))
-          .catch(() => undefined),
+          .catch(() => {
+            failed += 1;
+          }),
       ];
       void Promise.all(calls).finally(() => {
         inFlight = false;
+        // A poll counts as failed when nothing could be read; one good read resets the count.
+        if (!cancelled) setFailedPolls((n) => (failed >= calls.length ? n + 1 : 0));
       });
     };
-    const timer = window.setInterval(tick, runActive ? 1500 : 4000);
+    const timer = window.setInterval(tick, previewMs ?? (runActive ? 1500 : 4000));
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -651,10 +687,18 @@ export const App: React.FC = () => {
     void getRunControlStatus(root)
       .then((next) => !cancelled && setControlStatus(next))
       .catch(() => undefined);
+    void getBudget(root)
+      .then((next) => !cancelled && setBudget(next))
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
   }, [snapshot?.workspace_root, runState, activity]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockSecs(Math.floor(Date.now() / 1000)), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const handlePauseRun = useCallback(async () => {
     try {
@@ -1037,6 +1081,130 @@ export const App: React.FC = () => {
     },
   };
 
+  // What waits for a person, worked out here (always mounted) so the header, the bell, the
+  // window title and the details list can never disagree, whatever view is open.
+  const attention = useMemo(
+    () =>
+      computeAttention(snapshot?.dag.tickets ?? [], snapshot?.dag.milestones ?? [], runState),
+    [snapshot, runState],
+  );
+  const spendCapReached = isSpendCapReached(runState, runActive, costEnabled);
+  const pendingBudgetRequests = useMemo(
+    () => (costEnabled ? (budget?.requests ?? []) : []),
+    [costEnabled, budget],
+  );
+  const needsCount = useMemo(
+    () =>
+      countRequests(
+        [
+          ...attention.needsYou.map((i) => i.subject),
+          ...attention.waiting.map((t) => t.id),
+          ...(spendCapReached ? ['spend-cap'] : []),
+          ...pendingBudgetRequests.map((r) => `budget:${r.id}`),
+        ],
+        controlStatus,
+      ),
+    [attention, spendCapReached, pendingBudgetRequests, controlStatus],
+  );
+
+  const headline = useMemo(() => {
+    const tickets = snapshot?.dag.tickets ?? [];
+    const first = attention.needsYou[0];
+    const firstWaiting = attention.waiting[0];
+    const firstRequest = first
+      ? `${first.label.split(' — ')[0]} ${first.reason}`
+      : firstWaiting
+        ? `${firstWaiting.id} is waiting for you: ${firstWaiting.title}`
+        : spendCapReached
+          ? `The spending cap was reached${budget ? `: $${budget.spent_usd.toFixed(2)} spent` : ''}.`
+          : pendingBudgetRequests[0]
+            ? `An agent asks for a higher spending cap: ${pendingBudgetRequests[0].reason}`
+            : null;
+    const waits = activeUsageWaits(runState);
+    const earliest = waits
+      .map((w) => w.resume_at_epoch_secs ?? null)
+      .filter((t): t is number => t !== null)
+      .sort((a, b) => a - b)[0];
+    const harness = waits[0]?.pair.harness;
+    const parked: ParkedStep[] = tickets
+      .filter((t) => t.status === 'in_progress' || t.status === 'in_qa')
+      .map((t) => ({ ticket_id: t.id, state_id: t.implementation_state }));
+    return runHeadline({
+      status: controlStatus,
+      requests: needsCount,
+      firstRequest,
+      usageWaiting:
+        waits.length > 0
+          ? {
+              who: harness === 'claude' || !harness ? 'Claude Code' : harness,
+              resumeText: formatResumeTime(earliest),
+            }
+          : null,
+      starting: runStarting,
+      failedPolls,
+      done: tickets.filter((t) => t.status === 'verified').length,
+      total: tickets.filter((t) => t.status !== 'superseded').length,
+      nowSecs: clockSecs,
+      parked,
+      checkedVersion: snapshot?.active_stable_tag
+        ? snapshot.active_stable_tag.replace(/^prism-stable-/, '')
+        : null,
+      lastKnown:
+        controlStatus && controlStatus.working.length > 0
+          ? controlStatus.working
+              .map((w) => `${w.ticket_id} ${stepWords(w.state_id)}`)
+              .join(' · ')
+          : null,
+    });
+  }, [
+    snapshot,
+    attention,
+    runState,
+    controlStatus,
+    needsCount,
+    runStarting,
+    failedPolls,
+    clockSecs,
+    spendCapReached,
+    pendingBudgetRequests,
+    budget,
+  ]);
+
+  // The window title carries the number of requests, so it shows in the taskbar.
+  const windowTitle = `${needsCount > 0 ? `(${needsCount}) Needs you — ` : ''}${
+    snapshot?.dag.project_name ? `${snapshot.dag.project_name} — ` : ''
+  }PRISM`;
+  useEffect(() => {
+    document.title = windowTitle;
+  }, [windowTitle]);
+
+  const headerCost: RunHeaderCost | null = snapshot
+    ? {
+        spentUsd: budget?.spent_usd ?? costUsd(sumUsage(activity?.usage_by_model)),
+        capUsd: budget?.cap_usd ?? null,
+        enabled: costEnabled,
+        tokensText: usageSummary,
+      }
+    : null;
+
+  /** The header's one primary button: what it does depends on the state it shows. */
+  const handleHeaderPrimary = async (id: PrimaryId) => {
+    if (id === 'pause') return handlePauseRun();
+    if (id === 'start' || id === 'resume') return handleStartOrResumeRun();
+    if (id === 'retry') {
+      setFailedPolls(0);
+      await refreshWorkspace();
+      return;
+    }
+    if (id === 'review') {
+      setNeedsToken((n) => n + 1);
+      return;
+    }
+    if (id === 'open-app') {
+      void handleLaunchApp(snapshot?.active_stable_tag ? 'stable' : 'experimental');
+    }
+  };
+
   const commandContext: CommandContext = {
     hasProject: snapshot !== null,
     activeView: activeTab,
@@ -1232,12 +1400,21 @@ export const App: React.FC = () => {
               )}
 
               {snapshot && !settingsOpen && !homeHubOpen && (
-                <RunControls
-                  tokens={tokens}
-                  status={controlStatus}
-                  onPause={handlePauseRun}
+                <RunHeader
+                  headline={headline}
+                  cost={headerCost}
+                  working={controlStatus?.working ?? []}
+                  onPrimary={handleHeaderPrimary}
+                  onSecondary={(id) => {
+                    if (id === 'pause') void handlePauseRun();
+                    else actions.openSettings('ai');
+                  }}
+                  onMenu={(id) => {
+                    if (id === 'usage') setUsageOpen(true);
+                    else if (id === 'cap') actions.openSettings('spending');
+                    else void handlePauseRun();
+                  }}
                   onStop={handleStopRun}
-                  onResume={handleStartOrResumeRun}
                   stopRequestToken={stopToken}
                 />
               )}
@@ -1258,7 +1435,6 @@ export const App: React.FC = () => {
                   onResolveMilestone={handleResolveMilestone}
                   onPermissionsChanged={() => void refreshWorkspace()}
                   openRequestToken={needsToken}
-                  onCountChange={setNeedsCount}
                 />
               )}
 

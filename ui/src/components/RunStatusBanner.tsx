@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
+import type { ControlResult, ReleaseMilestone, RunState, Ticket } from '../types/prism';
 import {
-  PLANNER_RESOLVABLE_KINDS,
-  type ControlResult,
-  type ReleaseMilestone,
-  type RunState,
-  type Ticket,
-} from '../types/prism';
+  activeUsageWaits,
+  computeAttention,
+  isSpendCapReached,
+  type AttentionItem,
+} from './shell/runAttention';
 import { allowAgentCommand, setAgentPermissionMode } from '../api/prismClient';
 import { formatResumeTime } from '../utils/format';
 import { SpendCapCard } from './BudgetControls';
@@ -36,17 +36,6 @@ interface RunStatusBannerProps {
   onPermissionsChanged?: () => void;
   /** Changes when the ribbon's "Needs you" command is used: the details open and scroll into view. */
   openRequestToken?: number;
-  /** How many requests wait for a person (needs you plus waiting on you), for the ribbon badge. */
-  onCountChange?: (count: number) => void;
-}
-
-interface AttentionItem {
-  /** Ticket ID or `milestone:<id>`. */
-  subject: string;
-  label: string;
-  reason: string;
-  /** The refused command of a permission card (one click allows it). */
-  permissionCommand?: string;
 }
 
 export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
@@ -64,7 +53,6 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
   onResolveMilestone,
   onPermissionsChanged,
   openRequestToken = 0,
-  onCountChange,
 }) => {
   const [open, setOpen] = useState(false);
   const bannerRef = useRef<HTMLDivElement | null>(null);
@@ -73,10 +61,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   // Agent pairs that are out of usage and still being waited for.
-  const usageWaits = useMemo(
-    () => (runState?.waiting_for_usage ?? []).filter((w) => !w.gave_up),
-    [runState],
-  );
+  const usageWaits = useMemo(() => activeUsageWaits(runState), [runState]);
   const usageWaitingTickets = useMemo(
     () =>
       tickets.filter(
@@ -91,10 +76,6 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
     (w.tickets ?? []).filter((t) => t === 'planner' || t.startsWith('milestone:')),
   );
   const usageWaitCount = usageWaitingTickets.length + otherWaiting.length;
-  const earliestResume = usageWaits
-    .map((w) => w.resume_at_epoch_secs ?? null)
-    .filter((t): t is number => t !== null)
-    .sort((a, b) => a - b)[0];
 
   // The run is idle because everything left waits for a person: PRISM's own notice says until
   // when it waits and how to answer.
@@ -108,66 +89,11 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
     return null;
   }, [runActive, runState]);
 
-  const { waiting, planner, needsYou } = useMemo(() => {
-    const waiting: Ticket[] = tickets.filter(
-      (t) => t.status === 'awaiting_human' && !runState?.tickets[t.id]?.awaiting_request,
-    );
-    const planner: AttentionItem[] = [];
-    const needsYou: AttentionItem[] = [];
-    const needsHuman = runState?.needs_human ?? {};
+  const { waiting, planner, needsYou } = useMemo(
+    () => computeAttention(tickets, milestones, runState),
+    [tickets, milestones, runState],
+  );
 
-    for (const ticket of tickets) {
-      if (ticket.status !== 'blocked') continue;
-      const escalation = runState?.tickets[ticket.id]?.escalation;
-      if (escalation?.resolved) continue;
-      const item: AttentionItem = {
-        subject: ticket.id,
-        label: `${ticket.id} — ${ticket.title}`,
-        reason:
-          needsHuman[ticket.id] ??
-          escalation?.reason ??
-          'This slice is blocked and waits for a decision.',
-      };
-      const plannerCanTry =
-        !(ticket.id in needsHuman) &&
-        escalation !== null &&
-        escalation !== undefined &&
-        PLANNER_RESOLVABLE_KINDS.includes(escalation.kind);
-      (plannerCanTry ? planner : needsYou).push(item);
-    }
-    // One entry per request for a person (an environment problem or a decision); answering it
-    // through its first ticket releases every ticket with the same cause.
-    for (const request of Object.values(runState?.human_requests ?? {})) {
-      const first = request.tickets[0];
-      if (!first) continue;
-      const more = request.tickets.length > 1 ? ` +${request.tickets.length - 1}` : '';
-      needsYou.push({
-        subject: first,
-        label: `${first}${more} — ${request.kind}`,
-        reason: request.title,
-        permissionCommand:
-          request.kind === 'permission' ? (request.command ?? request.title) : undefined,
-      });
-    }
-    for (const milestone of milestones) {
-      const subject = `milestone:${milestone.id}`;
-      const label = `Milestone ${milestone.version} — ${milestone.label}`;
-      if (subject in needsHuman) {
-        needsYou.push({ subject, label, reason: needsHuman[subject] });
-      } else {
-        const replan = runState?.pending_milestone_replans?.find(
-          (r) => r.milestone_id === milestone.id,
-        );
-        if (replan) planner.push({ subject, label, reason: replan.reason });
-      }
-    }
-    return { waiting, planner, needsYou };
-  }, [tickets, milestones, runState]);
-
-  const attentionCount = needsYou.length + waiting.length;
-  useEffect(() => {
-    onCountChange?.(attentionCount);
-  }, [attentionCount, onCountChange]);
   // Only a change after this mounted opens the details (a remount must not).
   const seenOpenToken = useRef(openRequestToken);
   useEffect(() => {
@@ -179,11 +105,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
 
   const usageWaiting = usageWaits.length > 0 && usageWaitCount > 0;
   // The run paused because the spending cap was reached (the last cap event after the last start).
-  const spendCapReached =
-    costEnabled &&
-    runState?.status === 'paused' &&
-    !runActive &&
-    (runState?.events ?? []).some((e) => e.event_type === 'spend_cap');
+  const spendCapReached = isSpendCapReached(runState, runActive, costEnabled);
   const nothing =
     !spendCapReached &&
     waiting.length === 0 &&
@@ -193,23 +115,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
     !requestNotice;
   if (nothing) return null;
 
-  const usageHeadline = `Waiting for usage — resumes at ${formatResumeTime(earliestResume)}`;
-  const headline =
-    spendCapReached && needsYou.length === 0
-      ? 'Paused: spending cap reached'
-      : needsYou.length > 0
-      ? 'Needs you'
-      : waiting.length > 0
-        ? runActive
-          ? 'Building — some slices are waiting on you'
-          : 'Paused: waiting on you'
-        : usageWaiting
-          ? usageHeadline
-          : planner.length > 0
-            ? runActive
-              ? 'The planner is working on it'
-              : 'The planner will pick this up when the build runs'
-            : 'Request sent';
+  // The one headline lives in the run header; this strip only holds the details behind it.
   const color =
     needsYou.length > 0
       ? 'var(--prism-status-error-fg)'
@@ -295,9 +201,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
       }}
     >
       <Box sx={{ px: 2, py: 0.5, display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-        <Typography data-testid="run-status-headline" sx={{ fontSize: '12px', fontWeight: 700, color }}>
-          {headline}
-        </Typography>
+        <Typography sx={{ fontSize: '12px', fontWeight: 600, color: tokens.textMuted }}>Details</Typography>
         {chip('Needs you', needsYou.length, 'var(--prism-status-error-fg)', 'run-status-count-needs')}
         {chip('Waiting on you', waiting.length, 'var(--prism-status-needs-you-fg)', 'run-status-count-waiting')}
         {chip('Planner is handling', planner.length, 'var(--prism-status-needs-you-fg)', 'run-status-count-planner')}

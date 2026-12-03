@@ -112,7 +112,8 @@ test.describe('PRISM spending cap', () => {
   }) => {
     await page.goto('/?preview=spendcap');
     await expect(page.getByTestId('facet-shell')).toBeVisible();
-    await expect(page.getByTestId('run-status-headline')).toContainText('spending cap reached');
+    await expect(page.getByTestId('run-state-word')).toHaveText('Waiting for you');
+    await expect(page.getByTestId('run-now')).toContainText('The spending cap was reached');
     await expect(page.getByTestId('run-spend-cap-text')).toContainText('spent $10.40 of $10');
     // The proposal's high end ($64) is larger than spent x 1.25 ($13).
     await expect(page.getByTestId('run-spend-cap-raise')).toHaveText('Raise cap to $64');
@@ -238,10 +239,9 @@ test.describe('PRISM spending cap', () => {
     await expect(page.getByTestId('budget-request-BR-1')).toBeVisible();
     await page.getByTestId('settings-cost-tracking').uncheck();
     await expect(page.getByTestId('budget-request-BR-1')).toHaveCount(0);
-    // Leave Settings for the board: no cap card, no "spending cap reached" headline.
+    // Leave Settings for the board: no cap card.
     await openProjects(page);
     await expect(page.getByTestId('run-spend-cap')).toHaveCount(0);
-    await expect(page.getByTestId('run-status-headline')).toHaveCount(0);
 
     // The wizard's review step has no proposal to approve.
     await page.getByTestId('home-new-project-btn').click();

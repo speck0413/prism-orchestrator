@@ -34,7 +34,8 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
 
     // T07 is blocked on a kind the planner resolves: it is not presented as "needs you".
     await expect(page.getByTestId('run-status-banner')).toBeVisible();
-    await expect(page.getByTestId('run-status-headline')).toContainText('planner');
+    await expect(page.getByTestId('run-state-word')).not.toHaveText('Waiting for you');
+    await expect(page.getByTestId('run-status-count-planner')).toContainText('Planner is handling: 1');
     await page.getByTestId('run-status-toggle').click();
     await expect(page.getByTestId('run-status-planner-T07')).toBeVisible();
     await expect(page.getByTestId('run-status-count-needs')).toHaveCount(0);

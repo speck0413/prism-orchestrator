@@ -61,7 +61,7 @@ test.describe('Workflow templates', () => {
 
   test('Apply is disabled while a run is active', async ({ page }) => {
     await page.getByTestId('run-control-resume').click();
-    await expect(page.getByTestId('run-control-status')).toContainText('Running');
+    await expect(page.getByTestId('run-state-word')).toHaveText('Building');
     await page.getByTestId('activity-settings-btn').click();
     await expect(page.getByTestId('workflow-run-active')).toBeVisible();
     await expect(page.getByTestId('workflow-apply-spec-driven')).toBeDisabled();

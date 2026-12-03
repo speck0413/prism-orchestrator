@@ -1,0 +1,111 @@
+// What waits for a person, worked out from the tickets and the run state. One function, used by
+// the always-mounted app shell (header, bell, window title, status bar) and by the details list,
+// so the counts can never disagree.
+import {
+  PLANNER_RESOLVABLE_KINDS,
+  type ReleaseMilestone,
+  type RunState,
+  type Ticket,
+} from '../../types/prism';
+
+export interface AttentionItem {
+  /** Ticket ID or `milestone:<id>`. */
+  subject: string;
+  label: string;
+  reason: string;
+  /** The refused command of a permission card (one click allows it). */
+  permissionCommand?: string;
+}
+
+export interface Attention {
+  /** Tickets waiting on a person to do the work (the "Open it" kind). */
+  waiting: Ticket[];
+  /** Blocked work the planner can resolve itself: not a request for a person. */
+  planner: AttentionItem[];
+  /** Decisions and problems only a person can answer. */
+  needsYou: AttentionItem[];
+}
+
+export function computeAttention(
+  tickets: Ticket[],
+  milestones: ReleaseMilestone[],
+  runState: RunState | null,
+): Attention {
+  const waiting: Ticket[] = tickets.filter(
+    (t) => t.status === 'awaiting_human' && !runState?.tickets[t.id]?.awaiting_request,
+  );
+  const planner: AttentionItem[] = [];
+  const needsYou: AttentionItem[] = [];
+  const needsHuman = runState?.needs_human ?? {};
+
+  for (const ticket of tickets) {
+    if (ticket.status !== 'blocked') continue;
+    const escalation = runState?.tickets[ticket.id]?.escalation;
+    if (escalation?.resolved) continue;
+    const item: AttentionItem = {
+      subject: ticket.id,
+      label: `${ticket.id} — ${ticket.title}`,
+      reason:
+        needsHuman[ticket.id] ??
+        escalation?.reason ??
+        'This ticket is stuck and waits for a decision.',
+    };
+    const plannerCanTry =
+      !(ticket.id in needsHuman) &&
+      escalation !== null &&
+      escalation !== undefined &&
+      PLANNER_RESOLVABLE_KINDS.includes(escalation.kind);
+    (plannerCanTry ? planner : needsYou).push(item);
+  }
+  // One entry per request for a person (an environment problem or a decision); answering it
+  // through its first ticket releases every ticket with the same cause.
+  for (const request of Object.values(runState?.human_requests ?? {})) {
+    const first = request.tickets[0];
+    if (!first) continue;
+    const more = request.tickets.length > 1 ? ` +${request.tickets.length - 1}` : '';
+    needsYou.push({
+      subject: first,
+      label: `${first}${more} — ${request.kind}`,
+      reason: request.title,
+      permissionCommand:
+        request.kind === 'permission' ? (request.command ?? request.title) : undefined,
+    });
+  }
+  for (const milestone of milestones) {
+    const subject = `milestone:${milestone.id}`;
+    const label = `Milestone ${milestone.version} — ${milestone.label}`;
+    if (subject in needsHuman) {
+      needsYou.push({ subject, label, reason: needsHuman[subject] });
+    } else {
+      const replan = runState?.pending_milestone_replans?.find(
+        (r) => r.milestone_id === milestone.id,
+      );
+      if (replan) planner.push({ subject, label, reason: replan.reason });
+    }
+  }
+  return { waiting, planner, needsYou };
+}
+
+/** Requests for a person: what the bell, the title prefix and the header count. */
+export function attentionCount(attention: Attention): number {
+  return attention.needsYou.length + attention.waiting.length;
+}
+
+/** Agent pairs out of usage and still waited for. */
+export function activeUsageWaits(runState: RunState | null) {
+  return (runState?.waiting_for_usage ?? []).filter((w) => !w.gave_up);
+}
+
+/** The run paused because the spending cap was reached (the cap event came after the last start). */
+export function isSpendCapReached(
+  runState: RunState | null,
+  runActive: boolean,
+  costEnabled: boolean,
+): boolean {
+  return (
+    costEnabled &&
+    runState?.status === 'paused' &&
+    !runActive &&
+    (runState?.events ?? []).some((e) => e.event_type === 'spend_cap')
+  );
+}

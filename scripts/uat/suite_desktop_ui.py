@@ -96,8 +96,8 @@ def _simple_dag(project_id: str, project_name: str, ticket_id: str, ticket_title
         "project_id": project_id,
         "project_name": project_name,
         "domain_profile": "cli_script",
-        "architectural_layers": ["Core"],
-        "output_layers": ["Core"],
+        "architectural_layers": ["Core", "CLI"],
+        "output_layers": ["CLI"],
         "tickets": [
             {
                 "id": ticket_id,
@@ -105,7 +105,7 @@ def _simple_dag(project_id: str, project_name: str, ticket_id: str, ticket_title
                 "description": f"Vertical slice for {project_name}",
                 "status": "verified",
                 "depends_on": [],
-                "layers_impacted": ["Core"],
+                "layers_impacted": ["Core", "CLI"],
                 "implementation_state": "perform_qa",
                 "model_assignment": {
                     "model": "inkling-2-mini",
@@ -488,7 +488,7 @@ export default defineConfig({
 
 
 def run_uat_u05() -> dict[str, Any]:
-    """Ctrl+P / Ctrl+K command palette and Light/Dark+ theme parity within <= 120 px chrome budget."""
+    """Ctrl+P / Ctrl+K command palette and Light/Dark+ theme parity within <= 122 px chrome budget (ribbon 100 + status 22)."""
     ws = make_temp_dir("uat-u05-palette-theme")
     try:
         git_init_workspace(
@@ -546,13 +546,19 @@ def run_uat_u05() -> dict[str, Any]:
             # 3. Measure the dark chrome budget (ribbon 100 + status bar 22)
             dark_metrics = measure_chrome()
             shot_dark = app.screenshot_png(write_evidence("UAT-U05", "theme-dark-plus.png", b""))
+            # Fixed chrome = ribbon (<=100) + status bar (22). The run header lives in the main content
+            # area (only while a run exists), so it is deliberately not counted.
+            assert dark_metrics["ribbon"] <= 100, f"Dark ribbon exceeded 100px: {dark_metrics}"
+            assert dark_metrics["status"] == 22, f"Dark status bar is not 22px: {dark_metrics}"
             assert dark_metrics["total"] <= 122, f"Dark chrome exceeded 122px: {dark_metrics}"
 
-            # 4. Toggle to Light theme, verify distinct surface bg and chrome budget <= 120px
+            # 4. Toggle to Light theme, verify distinct surface bg and chrome budget <= 122px
             app.click_testid("theme-toggle-btn")
             time.sleep(0.3)
             light_metrics = measure_chrome()
             shot_light = app.screenshot_png(write_evidence("UAT-U05", "theme-light.png", b""))
+            assert light_metrics["ribbon"] <= 100, f"Light ribbon exceeded 100px: {light_metrics}"
+            assert light_metrics["status"] == 22, f"Light status bar is not 22px: {light_metrics}"
             assert light_metrics["total"] <= 122, f"Light chrome exceeded 122px: {light_metrics}"
             assert dark_metrics["bg"] != light_metrics["bg"], (
                 f"Theme toggle did not change shell background: dark={dark_metrics['bg']} light={light_metrics['bg']}"
@@ -574,7 +580,7 @@ def run_uat_u05() -> dict[str, Any]:
             "evidence": str(ev_path),
             "summary": (
                 f"Ctrl+P & Ctrl+K palette verified; Dark+ ({dark_metrics['total']}px) and "
-                f"Light ({light_metrics['total']}px) within <=120px chrome budget"
+                f"Light ({light_metrics['total']}px) within <=122px chrome budget (ribbon <=100 + status 22; run header excluded)"
             ),
         }
     finally:

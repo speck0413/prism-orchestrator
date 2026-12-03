@@ -70,6 +70,24 @@ export function isDesktopRuntime(): boolean {
   return isTauriRuntime();
 }
 
+/**
+ * Browser preview only, for tests: `window.__PRISM_PREVIEW_POLL_MS = 200` makes the app poll the
+ * way the desktop app does; setting `window.__PRISM_PREVIEW_READS_FAIL = true` makes the reads
+ * fail, as when the project folder cannot be read.
+ */
+export function previewPollMs(): number | null {
+  if (typeof window === 'undefined' || isTauriRuntime()) return null;
+  const ms = (window as unknown as { __PRISM_PREVIEW_POLL_MS?: number }).__PRISM_PREVIEW_POLL_MS;
+  return typeof ms === 'number' && ms > 0 ? ms : null;
+}
+
+function previewReadsFail(): boolean {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      (window as unknown as { __PRISM_PREVIEW_READS_FAIL?: boolean }).__PRISM_PREVIEW_READS_FAIL,
+  );
+}
+
 function isTauriRuntime(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -806,6 +824,81 @@ if (!isTauriRuntime() && previewHas('phase4')) {
   }
 }
 
+/**
+ * Run-header scenarios (browser preview): `?preview=notstarted|starting|building|pausing|usage|paused|
+ * finished`. Each starts from a calm project (nothing stuck) and sets only what its state needs.
+ */
+const RUN_HEADER_SCENARIOS = [
+  'notstarted',
+  'starting',
+  'building',
+  'pausing',
+  'usage',
+  'paused',
+  'finished',
+];
+if (!isTauriRuntime() && RUN_HEADER_SCENARIOS.includes(previewScenario() ?? '')) {
+  const scenario = previewScenario();
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    const now = Math.floor(Date.now() / 1000);
+    for (const t of record.dag.tickets) {
+      if (t.status === 'blocked') t.status = 'queued';
+      const rs = record.run_state.tickets[t.id];
+      if (rs && rs.status === 'blocked') rs.status = 'queued';
+    }
+    record.config = {
+      ...record.config,
+      runner: { ...(record.config.runner ?? DEFAULT_PREVIEW_RUNNER), max_run_usd: 15 },
+    };
+    const spend = (usd: number) => {
+      record.run_state.usage_by_model = {
+        'claude-haiku-5-5': { ...emptyUsage(), cost_micro_usd: Math.round(usd * 1e6), dispatches: 12 },
+      };
+    };
+    if (scenario === 'notstarted' || scenario === 'starting') {
+      record.run_state.status = 'idle';
+    } else if (scenario === 'building' || scenario === 'pausing') {
+      record.run_state.status = 'running';
+      record.run_state.pause_requested = scenario === 'pausing';
+      record.run_state.updated_at_epoch_secs = now - 200;
+      spend(4.82);
+    } else if (scenario === 'usage') {
+      record.run_state.status = 'running';
+      for (const t of record.dag.tickets) {
+        if (t.status === 'in_progress' || t.status === 'in_qa') t.status = 'queued';
+      }
+      const pair = { harness: 'claude', model: 'claude-haiku-5-5' };
+      const resumeAt = now + 3600;
+      const waiting = record.run_state.tickets['T05'];
+      if (waiting) {
+        waiting.waiting_for_usage = { ...pair, since_epoch_secs: now - 600, resume_at_epoch_secs: resumeAt };
+      }
+      record.run_state.waiting_for_usage = [
+        {
+          pair,
+          since_epoch_secs: now - 600,
+          resume_at_epoch_secs: resumeAt,
+          next_probe_at_epoch_secs: resumeAt,
+          reason: "You've hit your 5-hour limit",
+          probes: 0,
+          gave_up: false,
+          tickets: ['T05'],
+        },
+      ];
+      spend(6.1);
+    } else if (scenario === 'paused') {
+      record.run_state.status = 'paused';
+      record.run_state.stopped = false;
+      spend(4.82);
+    } else if (scenario === 'finished') {
+      for (const t of record.dag.tickets) t.status = 'verified';
+      record.run_state.status = 'completed';
+      spend(11.37);
+    }
+  }
+}
+
 if (!isTauriRuntime() && previewAcceptance()) {
   const record = browserWorkspaces.get(primaryWorkspaceRoot);
   if (record) {
@@ -824,28 +917,36 @@ if (!isTauriRuntime() && previewAcceptance()) {
   }
 }
 
-/** `?preview=permission`: a slice stopped because an agent was refused `cargo test --quiet`. */
-if (!isTauriRuntime() && previewScenario() === 'permission') {
+/** A slice stopped because an agent was refused `cargo test --quiet` (preview). */
+function addPreviewPermissionRequest() {
   const record = browserWorkspaces.get(primaryWorkspaceRoot);
-  if (record) {
-    const key = 'permission:cargo test --quiet';
-    const ticket = record.dag.tickets.find((t) => t.id === 'T05');
-    const ticketState = record.run_state.tickets['T05'];
-    if (ticket && ticketState) {
-      ticket.status = 'awaiting_human';
-      ticketState.status = 'awaiting_human';
-      ticketState.awaiting_request = key;
-    }
-    record.run_state.human_requests = {
-      [key]: {
-        key,
-        kind: 'permission',
-        title: 'An agent was refused `cargo test --quiet`',
-        command: 'cargo test --quiet',
-        tickets: ['T05'],
-      },
-    };
+  if (!record) return;
+  const key = 'permission:cargo test --quiet';
+  const ticket = record.dag.tickets.find((t) => t.id === 'T05');
+  const ticketState = record.run_state.tickets['T05'];
+  if (ticket && ticketState) {
+    ticket.status = 'awaiting_human';
+    ticketState.status = 'awaiting_human';
+    ticketState.awaiting_request = key;
   }
+  record.run_state.human_requests = {
+    [key]: {
+      key,
+      kind: 'permission',
+      title: 'An agent was refused `cargo test --quiet`',
+      command: 'cargo test --quiet',
+      tickets: ['T05'],
+    },
+  };
+}
+
+/** `?preview=permission`: the request is there from the start. Tests can also add it later. */
+if (!isTauriRuntime() && previewScenario() === 'permission') {
+  addPreviewPermissionRequest();
+}
+if (!isTauriRuntime() && typeof window !== 'undefined') {
+  (window as unknown as { __PRISM_PREVIEW_ADD_REQUEST?: () => void }).__PRISM_PREVIEW_ADD_REQUEST =
+    addPreviewPermissionRequest;
 }
 
 /** `?preview=spendcap`: the run paused at its spending cap, with a proposal and an open request. */
@@ -1006,6 +1107,7 @@ export async function loadDagWorkspace(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  if (previewReadsFail()) throw new Error('The project folder cannot be read.');
   await previewDelay();
   return buildBrowserSnapshot(getBrowserWorkspace(workspaceRoot));
 }
@@ -1650,6 +1752,7 @@ export async function getRunState(workspaceRoot?: string): Promise<RunState> {
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  if (previewReadsFail()) throw new Error('The project folder cannot be read.');
   const record = getBrowserWorkspace(workspaceRoot);
   return structuredClone(record.run_state);
 }
@@ -1918,6 +2021,7 @@ export async function getWorkspaceActivity(workspaceRoot?: string): Promise<Work
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  if (previewReadsFail()) throw new Error('The project folder cannot be read.');
   if (previewHas('phase4')) {
     const now = Math.floor(Date.now() / 1000);
     const long =
@@ -1963,6 +2067,7 @@ export async function getWorkspaceActivity(workspaceRoot?: string): Promise<Work
   }
   return {
     active_run_pid: null,
+    starting: previewScenario() === 'starting' ? true : undefined,
     board: [],
     usage_by_model: {},
     usage_by_role: {},

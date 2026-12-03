@@ -27,9 +27,9 @@ test.describe('Quick wins', () => {
     await expect(page.getByTestId('wizard-just-create-checkbox')).not.toBeChecked();
     await page.getByTestId('wizard-create-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
-    await expect(page.getByTestId('run-control-status')).not.toHaveAttribute(
-      'data-phase',
-      'not_started',
+    await expect(page.getByTestId('run-state-word')).not.toHaveAttribute(
+      'data-state',
+      'notstarted',
     );
   });
 
@@ -39,11 +39,8 @@ test.describe('Quick wins', () => {
     await expect(page.getByTestId('wizard-create-btn')).toHaveText('Create project');
     await page.getByTestId('wizard-create-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
-    await expect(page.getByTestId('run-control-status')).toHaveAttribute(
-      'data-phase',
-      'not_started',
-    );
-    await expect(page.getByTestId('run-control-resume')).toHaveText('Start');
+    await expect(page.getByTestId('run-state-word')).toHaveAttribute('data-state', 'notstarted');
+    await expect(page.getByTestId('run-control-resume')).toHaveText('Start building');
   });
 
   test('Buttons show a spinner, are disabled and change their label while busy', async ({
