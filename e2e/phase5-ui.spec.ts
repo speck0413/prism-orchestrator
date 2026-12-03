@@ -153,8 +153,9 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
   test('Usage-wait banner also shows a waiting milestone check', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/?preview=phase5');
-    await expect(page.getByTestId('run-status-count-usage')).toContainText('Waiting for usage: 2');
-    await page.getByTestId('run-status-toggle').click();
+    await page.getByTestId('ribbon-bell').click();
+    await expect(page.getByTestId('needs-usage-toggle')).toContainText('Waiting for usage (');
+    await page.getByTestId('needs-usage-toggle').click();
     await expect(page.getByTestId('run-status-usage-claude')).toContainText(
       'the check of milestone m2-search',
     );

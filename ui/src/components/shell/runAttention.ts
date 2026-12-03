@@ -15,6 +15,10 @@ export interface AttentionItem {
   reason: string;
   /** The refused command of a permission card (one click allows it). */
   permissionCommand?: string;
+  /** What kind of request this is, so the Needs-you panel can build the right card. */
+  kind: 'permission' | 'environment' | 'decision' | 'stuck' | 'milestone';
+  /** Every ticket the answer releases (the first one is `subject`). */
+  tickets: string[];
 }
 
 export interface Attention {
@@ -49,6 +53,8 @@ export function computeAttention(
         needsHuman[ticket.id] ??
         escalation?.reason ??
         'This ticket is stuck and waits for a decision.',
+      kind: 'stuck',
+      tickets: [ticket.id],
     };
     const plannerCanTry =
       !(ticket.id in needsHuman) &&
@@ -69,18 +75,20 @@ export function computeAttention(
       reason: request.title,
       permissionCommand:
         request.kind === 'permission' ? (request.command ?? request.title) : undefined,
+      kind: request.kind,
+      tickets: request.tickets,
     });
   }
   for (const milestone of milestones) {
     const subject = `milestone:${milestone.id}`;
     const label = `Milestone ${milestone.version} — ${milestone.label}`;
     if (subject in needsHuman) {
-      needsYou.push({ subject, label, reason: needsHuman[subject] });
+      needsYou.push({ subject, label, reason: needsHuman[subject], kind: 'milestone', tickets: [] });
     } else {
       const replan = runState?.pending_milestone_replans?.find(
         (r) => r.milestone_id === milestone.id,
       );
-      if (replan) planner.push({ subject, label, reason: replan.reason });
+      if (replan) planner.push({ subject, label, reason: replan.reason, kind: 'milestone', tickets: [] });
     }
   }
   return { waiting, planner, needsYou };

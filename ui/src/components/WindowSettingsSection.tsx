@@ -4,6 +4,9 @@ import type { FacetTokens } from '../theme/facetTheme';
 import type { WindowPrefs } from '../types/prism';
 import { getWindowPrefs, setWindowPrefs } from '../api/prismClient';
 
+/** Fired after the Window settings are saved, so the shell reads them again. */
+export const WINDOW_PREFS_EVENT = 'prism-window-prefs';
+
 interface WindowSettingsSectionProps {
   tokens: FacetTokens;
   sectionSx: object;
@@ -28,7 +31,10 @@ export const WindowSettingsSection: React.FC<WindowSettingsSectionProps> = ({ to
     const next = { ...prefs, ...patch };
     setPrefs(next);
     setWindowPrefs(next)
-      .then(setPrefs)
+      .then((saved) => {
+        setPrefs(saved);
+        window.dispatchEvent(new CustomEvent(WINDOW_PREFS_EVENT, { detail: saved }));
+      })
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   };
 
@@ -50,7 +56,7 @@ export const WindowSettingsSection: React.FC<WindowSettingsSectionProps> = ({ to
       />
     </Box>
   );
-  const toggle = (testId: string, label: string, help: string, key: 'remember_geometry' | 'reopen_maximized' | 'skip_suggestions') => (
+  const toggle = (testId: string, label: string, help: string, key: 'remember_geometry' | 'reopen_maximized' | 'skip_suggestions' | 'attention_alerts') => (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
       <Typography sx={labelSx}>{label}</Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -100,6 +106,12 @@ export const WindowSettingsSection: React.FC<WindowSettingsSectionProps> = ({ to
           'Skip planning suggestions',
           'Turns off the questions, checks and sharper-wording cards when you describe a new project.',
           'skip_suggestions',
+        )}
+        {toggle(
+          'settings-attention-alerts',
+          'Alert me when PRISM needs me',
+          'Flashes the taskbar and shows a system notification when the build needs you or finishes while PRISM is in the background.',
+          'attention_alerts',
         )}
       </Box>
     </Box>

@@ -33,12 +33,12 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
     await expect(page.getByTestId('board-notice')).toContainText('desktop app');
 
     // T07 is blocked on a kind the planner resolves: it is not presented as "needs you".
-    await expect(page.getByTestId('run-status-banner')).toBeVisible();
     await expect(page.getByTestId('run-state-word')).not.toHaveText('Waiting for you');
-    await expect(page.getByTestId('run-status-count-planner')).toContainText('Planner is handling: 1');
-    await page.getByTestId('run-status-toggle').click();
+    await page.getByTestId('ribbon-bell').click();
+    await expect(page.getByTestId('needs-planner-toggle')).toContainText('The planner is dealing with 1 thing');
+    await page.getByTestId('needs-planner-toggle').click();
     await expect(page.getByTestId('run-status-planner-T07')).toBeVisible();
-    await expect(page.getByTestId('run-status-count-needs')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="run-status-needs-"]')).toHaveCount(0);
 
     // Kanban has a separate column for slices a person builds.
     await openView(page, 'kanban');

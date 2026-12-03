@@ -269,6 +269,18 @@
         "Adding with 'Add, I'll start later' puts the new tickets in To do, leaves the earlier ones Done and reads Not started with the new n of m",
         "The specification file ends with the new section and the change is committed"
       ]
+    },
+    {
+      "id": "UAT-U09",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: Answer a request in the Needs-you panel: a refused-command request opened from the header, allowed, and gone",
+      "target": "prism-desktop",
+      "assertions": [
+        "A project with a pending permission request reads Waiting for you in the header, with 'Review 1 request' and '1 needs you' in the status bar",
+        "Review opens the Needs-you panel with a Permission card that names the command",
+        "Allow answers the request through the real backend: the card and the panel disappear, the status-bar count goes and the header leaves Waiting for you",
+        "The ticket is queued again, the request is gone from the run state and the command is on the project's allowed list"
+      ]
     }
   ]
 }

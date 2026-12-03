@@ -235,9 +235,10 @@ test.describe('card menu', () => {
     await expect(page.getByTestId('kanban-feedback-dispatch-banner')).toBeVisible();
   });
 
-  test('"Answer" on a card that needs you selects it', async ({ page }) => {
+  test('"Answer" on a card that needs you opens the Needs-you panel at its request', async ({ page }) => {
     await open(page);
     await page.getByTestId('card-answer-T10').click();
-    await expect(page.getByTestId('kanban-card-T10')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('needs-panel')).toBeVisible();
+    await expect(page.getByTestId('run-status-needs-T10')).toHaveAttribute('data-highlighted', 'true');
   });
 });

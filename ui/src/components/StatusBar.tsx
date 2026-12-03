@@ -23,6 +23,9 @@ interface StatusBarProps {
   onOpenPlanning?: () => void;
   /** New tickets that wait for the build's next safe point. */
   waitingToJoin?: number;
+  /** Requests that wait for a person: "n need you" opens the Needs-you panel. */
+  needsCount?: number;
+  onOpenNeeds?: () => void;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -41,6 +44,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   planning = null,
   onOpenPlanning,
   waitingToJoin = 0,
+  needsCount = 0,
+  onOpenNeeds,
 }) => {
   const [clock, setClock] = React.useState(() => Date.now());
   React.useEffect(() => {
@@ -82,6 +87,18 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <Typography data-testid="status-waiting-to-join" sx={{ fontSize: '12px', color: 'inherit' }}>
             {waitingToJoin} {waitingToJoin === 1 ? 'ticket' : 'tickets'} waiting to join the build
           </Typography>
+        )}
+        {needsCount > 0 && onOpenNeeds && (
+          <Box
+            component="button"
+            type="button"
+            data-testid="status-needs-you"
+            title="Open the requests that wait for you"
+            onClick={onOpenNeeds}
+            sx={{ height: 20, px: 1, border: 'none', borderRadius: '2px', bgcolor: 'transparent', color: 'inherit', fontSize: '12px', fontWeight: 600, cursor: 'pointer', '&:hover': { bgcolor: 'rgba(255,255,255,0.16)' } }}
+          >
+            {needsCount} {needsCount === 1 ? 'needs' : 'need'} you
+          </Box>
         )}
         {planning && (
           <Box

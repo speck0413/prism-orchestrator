@@ -1044,6 +1044,94 @@ if (!isTauriRuntime() && typeof window !== 'undefined') {
     addPreviewPermissionRequest;
 }
 
+/**
+ * `?preview=needs`: one request of every kind at once, for the Needs-you panel (an approval, a
+ * turn to build, a decision, a missing prerequisite, a stuck ticket, a failed milestone and a
+ * refused command).
+ */
+if (!isTauriRuntime() && previewScenario() === 'needs') {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    const now = Math.floor(Date.now() / 1000);
+    const base = record.dag.tickets[0];
+    const extra = (id: string, title: string): Ticket => ({
+      ...structuredClone(base),
+      id,
+      title,
+      status: 'awaiting_human',
+      depends_on: [],
+      model_assignment: { ...base.model_assignment, user_override: false },
+      worktree_branch: null,
+      milestone_id: 'm1-core-viewer',
+    });
+    record.dag.tickets.push(
+      extra('T08', 'Remember the last page you read'),
+      extra('T09', 'Print a page range'),
+    );
+    for (const t of record.dag.tickets) {
+      if (!record.run_state.tickets[t.id]) {
+        record.run_state.tickets[t.id] = {
+          ticket_id: t.id,
+          status: t.status,
+          resolved_model: t.model_assignment.model,
+          worktree_branch: null,
+          worktree_path: null,
+          context_tokens: 0,
+          attempts: 0,
+          escalation: null,
+        };
+      }
+    }
+    const park = (id: string, request?: string) => {
+      const t = record.dag.tickets.find((x) => x.id === id);
+      if (t) t.status = 'awaiting_human';
+      const ts = record.run_state.tickets[id];
+      if (ts) {
+        ts.status = 'awaiting_human';
+        if (request) ts.awaiting_request = request;
+      }
+    };
+    // Approval gate on T03; T08 waits for you to build it.
+    park('T03');
+    record.run_state.tickets['T03'].awaiting_approval = 'review';
+    park('T08');
+    // A decision (T05), a missing prerequisite (T06) and a refused command (T09).
+    park('T05', 'decision:db');
+    park('T06', 'environment:tool');
+    park('T09', 'permission:cargo test --quiet');
+    record.run_state.human_requests = {
+      'decision:db': {
+        key: 'decision:db',
+        kind: 'decision',
+        title: 'Which database should the notes use?',
+        tickets: ['T05'],
+      },
+      'environment:tool': {
+        key: 'environment:tool',
+        kind: 'environment',
+        title: 'Tesseract is not installed on this computer',
+        tickets: ['T06'],
+      },
+      'permission:cargo test --quiet': {
+        key: 'permission:cargo test --quiet',
+        kind: 'permission',
+        title: 'An agent was refused `cargo test --quiet`',
+        command: 'cargo test --quiet',
+        tickets: ['T09'],
+      },
+    };
+    // T07 is stuck for a person; the second milestone failed its try-out.
+    const stuck = record.dag.tickets.find((x) => x.id === 'T07');
+    if (stuck) stuck.status = 'blocked';
+    record.run_state.needs_human = {
+      T07: 'Its checks failed 3 times in a row and the planner could not find the cause.',
+      'milestone:m2-navigation-search': 'The try-out found a page that does not open.',
+    };
+    record.run_state.status = 'running';
+    record.run_state.updated_at_epoch_secs = now - 100;
+  }
+}
+
 /** `?preview=spendcap`: the run paused at its spending cap, with a proposal and an open request. */
 if (!isTauriRuntime() && previewScenario() === 'spendcap') {
   const record = browserWorkspaces.get(primaryWorkspaceRoot);
@@ -2468,7 +2556,10 @@ export async function resolveMilestone(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
-  throw new Error(DESKTOP_ONLY);
+  // Browser preview: the failed check is released.
+  const record = getBrowserWorkspace(workspaceRoot);
+  if (record.run_state.needs_human) delete record.run_state.needs_human[`milestone:${milestoneId}`];
+  return browserControlResult(record, `Milestone ${milestoneId} will be checked again.`);
 }
 
 /** Subscribe to plan-generation progress; returns the unsubscribe function. */
@@ -2532,6 +2623,7 @@ export async function allowAgentCommand(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  await previewDelay();
   const key = workspaceRoot ?? activeBrowserWorkspaceRoot ?? '';
   previewUserCommands.set(key, [...(previewUserCommands.get(key) ?? []), command.trim()]);
   const record = getBrowserWorkspace(workspaceRoot);
@@ -2614,6 +2706,21 @@ export async function resolveEscalation(
   ticket.status = 'queued';
   if (resumeState?.trim()) {
     ticket.implementation_state = resumeState.trim();
+  }
+  // The answer also releases the open request this ticket belongs to.
+  if (record.run_state.needs_human) delete record.run_state.needs_human[ticketId];
+  for (const [name, request] of Object.entries(record.run_state.human_requests ?? {})) {
+    if (!request.tickets.includes(ticketId)) continue;
+    delete record.run_state.human_requests![name];
+    for (const id of request.tickets) {
+      const other = record.dag.tickets.find((t) => t.id === id);
+      if (other) other.status = 'queued';
+      const state = record.run_state.tickets[id];
+      if (state) {
+        state.status = 'queued';
+        state.awaiting_request = null;
+      }
+    }
   }
   const ts = record.run_state.tickets[ticketId];
   if (ts) {
@@ -2871,6 +2978,7 @@ const DEFAULT_WINDOW_PREFS: WindowPrefs = {
   remember_geometry: true,
   reopen_maximized: false,
   skip_suggestions: false,
+  attention_alerts: true,
   last: null,
 };
 let previewWindowPrefs: WindowPrefs = { ...DEFAULT_WINDOW_PREFS, skip_suggestions: previewSkipSuggestions() };
@@ -2887,6 +2995,20 @@ function previewSkipSuggestions(): boolean {
 export async function getWindowPrefs(): Promise<WindowPrefs> {
   if (isTauriRuntime()) return invoke<WindowPrefs>('get_window_prefs');
   return { ...previewWindowPrefs };
+}
+
+/**
+ * Ask for attention outside the window: the taskbar entry flashes and a system notification
+ * appears. The caller has already decided it is wanted (window not focused, switch on). In the
+ * browser preview the calls are recorded on `window.__PRISM_PREVIEW_ALERTS` for tests.
+ */
+export async function attentionAlert(title: string, body: string, notify = true): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('attention_alert', { title, body, notify });
+    return;
+  }
+  const w = window as unknown as { __PRISM_PREVIEW_ALERTS?: { title: string; body: string }[] };
+  (w.__PRISM_PREVIEW_ALERTS ??= []).push({ title, body });
 }
 
 export async function setWindowPrefs(prefs: WindowPrefs): Promise<WindowPrefs> {

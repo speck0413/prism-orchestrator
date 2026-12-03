@@ -1116,6 +1116,138 @@ def run_uat_u08() -> dict[str, Any]:
             shutil.rmtree(d, ignore_errors=True)
 
 
+def run_uat_u09() -> dict[str, Any]:
+    """Answer a request in the Needs-you panel, in the real app. A project whose last ticket is
+    held by a refused command (a pending permission request in the run state, as a build would
+    leave it): the header reads Waiting for you, its Review button opens the panel, Allow answers
+    the request through the real backend, the card and the panel disappear, the header leaves
+    Waiting for you, the status-bar count goes, and the command is on the project's allowed list."""
+    ws_proj = make_temp_dir("uat-u09-folio")
+    try:
+        git_init_workspace(
+            ws_proj,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(_folder_project_dag(), indent=2),
+            },
+        )
+        key = "permission:cargo test --quiet"
+        command = "cargo test --quiet"
+
+        def text_of(app: TauriDesktopSession, testid: str) -> str:
+            return app.execute_sync(
+                "const e = document.querySelector('[data-testid=\"' + arguments[0] + '\"]');"
+                " return e ? e.innerText.trim() : '';",
+                [testid],
+            )
+
+        def present(app: TauriDesktopSession, testid: str) -> bool:
+            return bool(
+                app.execute_sync(
+                    "return !!document.querySelector('[data-testid=\"' + arguments[0] + '\"]');",
+                    [testid],
+                )
+            )
+
+        def wait_gone(app: TauriDesktopSession, testid: str, timeout: float = 30.0) -> None:
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                if not present(app, testid):
+                    return
+                time.sleep(0.3)
+            raise AssertionError(f"{testid} is still on screen after {timeout}s")
+
+        state_file = ws_proj / ".prism" / "state" / "run-state.json"
+        with TauriDesktopSession(ws_proj, width=1280, height=900) as app:
+            app.wait_for_testid("kanban-card-F03", timeout=20.0)
+            assert text_of(app, "run-state-word") != "Waiting for you"
+
+            # Leave the request the way a build that was refused a command would.
+            state = app.invoke_tauri("get_run_state", {"workspaceRoot": str(ws_proj)})
+            state["status"] = "paused"
+            ticket_state = state["tickets"]["F03"]
+            ticket_state["status"] = "awaiting_human"
+            ticket_state["awaiting_request"] = key
+            state["human_requests"] = {
+                key: {
+                    "key": key,
+                    "kind": "permission",
+                    "title": f"An agent was refused `{command}`",
+                    "command": command,
+                    "tickets": ["F03"],
+                    "since_epoch_secs": int(time.time()),
+                }
+            }
+            state["updated_at_epoch_secs"] = int(time.time())
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+            dag_file = ws_proj / ".prism" / "tickets-dag.json"
+            dag = json.loads(dag_file.read_text(encoding="utf-8"))
+            for t in dag["tickets"]:
+                if t["id"] == "F03":
+                    t["status"] = "awaiting_human"
+            dag_file.write_text(json.dumps(dag, indent=2) + "\n", encoding="utf-8")
+
+            _run_word(app, "Waiting for you", timeout=30.0)
+            primary = text_of(app, "run-primary")
+            assert primary == "Review 1 request", f"The header's primary reads {primary!r}"
+            deadline = time.time() + 15.0
+            while time.time() < deadline and text_of(app, "status-needs-you") != "1 needs you":
+                time.sleep(0.25)
+            assert text_of(app, "status-needs-you") == "1 needs you", text_of(app, "facet-status-bar")
+            shot_waiting = app.screenshot_png(write_evidence("UAT-U09", "waiting.png", b""))
+
+            app.execute_sync(
+                "document.querySelector('[data-testid=\"run-primary\"] button').click(); return true;"
+            )
+            app.wait_for_testid("needs-panel", timeout=10.0)
+            title = text_of(app, "needs-title")
+            assert title == "Needs you (1)", title
+            card = text_of(app, "run-status-needs-F03")
+            assert "Permission" in card and command in card, card
+            shot_panel = app.screenshot_png(write_evidence("UAT-U09", "panel.png", b""))
+
+            app.click_testid("run-status-allow-F03")
+            wait_gone(app, "needs-panel")
+            word = text_of(app, "run-state-word")
+            deadline = time.time() + 20.0
+            while time.time() < deadline and word == "Waiting for you":
+                time.sleep(0.25)
+                word = text_of(app, "run-state-word")
+            assert word != "Waiting for you", f"The header still reads {word!r}"
+            assert not present(app, "status-needs-you"), "The status bar still counts a request"
+            assert not present(app, "run-status-needs-F03")
+            shot_after = app.screenshot_png(write_evidence("UAT-U09", "after.png", b""))
+
+        after = json.loads(state_file.read_text(encoding="utf-8"))
+        assert not after.get("human_requests"), after.get("human_requests")
+        assert after["tickets"]["F03"]["status"] == "queued", after["tickets"]["F03"]["status"]
+        allowed_files = [
+            str(f)
+            for f in (ws_proj / ".prism").rglob("*")
+            if f.is_file() and "cargo test" in f.read_text(encoding="utf-8", errors="ignore")
+            and f.name not in ("run-state.json", "tickets-dag.json", "events.jsonl")
+        ]
+        assert allowed_files, "The command is not on the project's allowed list"
+        ev_path = write_evidence(
+            "UAT-U09",
+            "evidence.json",
+            {
+                "header_after": word,
+                "ticket_after": after["tickets"]["F03"]["status"],
+                "allow_list_files": allowed_files,
+                "screenshots": [str(shot_waiting), str(shot_panel), str(shot_after)],
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list",
+        }
+    finally:
+        shutil.rmtree(ws_proj, ignore_errors=True)
+
+
 SCENARIOS = {
     "UAT-U01": run_uat_u01,
     "UAT-U02": run_uat_u02,
@@ -1125,4 +1257,5 @@ SCENARIOS = {
     "UAT-U06": run_uat_u06,
     "UAT-U07": run_uat_u07,
     "UAT-U08": run_uat_u08,
+    "UAT-U09": run_uat_u09,
 }

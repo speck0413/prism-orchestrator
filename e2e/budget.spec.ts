@@ -114,7 +114,8 @@ test.describe('PRISM spending cap', () => {
     await expect(page.getByTestId('facet-shell')).toBeVisible();
     await expect(page.getByTestId('run-state-word')).toHaveText('Waiting for you');
     await expect(page.getByTestId('run-now')).toContainText('The spending cap was reached');
-    await expect(page.getByTestId('run-spend-cap-text')).toContainText('spent $10.40 of $10');
+    await page.getByTestId('run-primary').getByRole('button').click();
+    await expect(page.getByTestId('run-spend-cap-text')).toContainText('Spent $10.40 of $10');
     // The proposal's high end ($64) is larger than spent x 1.25 ($13).
     await expect(page.getByTestId('run-spend-cap-raise')).toHaveText('Raise cap to $64');
     await page.getByTestId('run-spend-cap-raise').click();
@@ -234,6 +235,7 @@ test.describe('PRISM spending cap', () => {
     page,
   }) => {
     await page.goto('/?preview=spendcap');
+    await page.getByTestId('ribbon-bell').click();
     await expect(page.getByTestId('run-spend-cap-text')).toBeVisible();
     await openAutomationSettings(page);
     await expect(page.getByTestId('budget-request-BR-1')).toBeVisible();

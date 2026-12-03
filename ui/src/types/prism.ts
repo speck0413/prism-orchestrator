@@ -83,6 +83,8 @@ export interface WindowPrefs {
   reopen_maximized: boolean;
   /** Planning suggestions (sharper answers, edge-case questions, checks) are off. */
   skip_suggestions?: boolean;
+  /** Flash the taskbar and notify when the build needs you or finishes while PRISM is not focused. */
+  attention_alerts?: boolean;
   last?: { x: number; y: number; width: number; height: number; maximized: boolean } | null;
 }
 

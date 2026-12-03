@@ -40,7 +40,9 @@ import {
   pauseExecutionRun,
   stopExecutionRun,
   getRunControlStatus,
+  attentionAlert,
   getBudget,
+  getWindowPrefs,
   previewPollMs,
   postBoardComment,
   overrideDecision,
@@ -131,7 +133,10 @@ import {
   computeAttention,
   isSpendCapReached,
 } from './components/shell/runAttention';
-import { RunStatusBanner } from './components/RunStatusBanner';
+import { NeedsYouPanel } from './components/panels/NeedsYouPanel';
+import { buildNeedsRequests } from './components/panels/needsYouModel';
+import { AttentionGate } from './utils/attentionAlert';
+import { WINDOW_PREFS_EVENT } from './components/WindowSettingsSection';
 import { UsagePanel } from './components/UsagePanel';
 import { COST_TRACKING_EVENT } from './components/BudgetControls';
 import {
@@ -250,7 +255,11 @@ export const App: React.FC = () => {
   const [detailsOpen, setDetailsOpen] = useState<boolean>(true);
   const [showReplaced, setShowReplaced] = useState<boolean>(false);
   const [drawerRequest, setDrawerRequest] = useState<{ tab: 'git' | 'audit'; n: number } | null>(null);
-  const [needsToken, setNeedsToken] = useState<number>(0);
+  // The Needs-you panel: open or not, and the request a card's "Answer" asked to see.
+  const [needsOpen, setNeedsOpen] = useState<boolean>(false);
+  const [needsHighlight, setNeedsHighlight] = useState<{ key: string | null; ticketId: string | null; n: number } | null>(null);
+  const needsOpenerRef = useRef<HTMLElement | null>(null);
+  const needsPrevCount = useRef<number>(0);
   // Polls in a row that could not read the project; three of them make the header say so.
   const [failedPolls, setFailedPolls] = useState<number>(0);
   const [budget, setBudget] = useState<BudgetView | null>(null);
@@ -492,7 +501,28 @@ export const App: React.FC = () => {
   /** Select a ticket: its Details panel opens, and the Ticket tab appears (it never steals focus). */
   const selectTicket = useCallback((id: string | null) => {
     setSelectedTicketId(id);
-    if (id !== null) setDetailsOpen(true);
+    if (id !== null) {
+      setDetailsOpen(true);
+      // The ticket's Details take the right-hand slot from the Needs-you panel.
+      setNeedsOpen(false);
+    }
+  }, []);
+
+  /** Open the Needs-you panel (optionally at one ticket's request); it remembers who opened it. */
+  const openNeedsYou = useCallback((ticketId: string | null = null) => {
+    setSettingsOpen(false);
+    setHomeHubOpen(false);
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) needsOpenerRef.current = active;
+    setNeedsOpen(true);
+    setNeedsHighlight((prev) => (ticketId ? { key: null, ticketId, n: (prev?.n ?? 0) + 1 } : prev));
+  }, []);
+
+  const closeNeedsYou = useCallback(() => {
+    setNeedsOpen(false);
+    const opener = needsOpenerRef.current;
+    needsOpenerRef.current = null;
+    if (opener && document.contains(opener)) window.setTimeout(() => opener.focus(), 0);
   }, []);
 
   const handleToggleTheme = useCallback(() => {
@@ -1185,12 +1215,7 @@ export const App: React.FC = () => {
     toggleTheme: handleToggleTheme,
     toggleRibbon: () => setRibbonCollapsed((prev) => !prev),
     openPalette: () => setPaletteOpen(true),
-    showNeedsYou: () => {
-      setSettingsOpen(false);
-      setHomeHubOpen(false);
-      // The banner mounts first, then sees the changed token and opens its details.
-      window.setTimeout(() => setNeedsToken((n) => n + 1), 50);
-    },
+    showNeedsYou: () => openNeedsYou(),
     openUsage: () => setUsageOpen(true),
     addNote: (ticketId) => setNoteRequest({ kind: 'planner-note', ticketId }),
     sendNotes: () => {
@@ -1261,6 +1286,29 @@ export const App: React.FC = () => {
       ),
     [attention, spendCapReached, pendingBudgetRequests, controlStatus],
   );
+
+  // The Needs-you panel lists the same requests the header counts.
+  const needsRequests = useMemo(
+    () =>
+      buildNeedsRequests({
+        attention,
+        runState,
+        status: controlStatus,
+        spendCapReached,
+        spentText: budget
+          ? `Spent $${budget.spent_usd.toFixed(2)}${budget.cap_usd !== null ? ` of $${budget.cap_usd}` : ''}. Nothing new starts until the cap is raised.`
+          : 'Nothing new starts until the cap is raised.',
+        budgetRequests: pendingBudgetRequests,
+        tickets: snapshot?.dag.tickets ?? [],
+      }),
+    [attention, runState, controlStatus, spendCapReached, budget, pendingBudgetRequests, snapshot],
+  );
+
+  // When the last request is answered the panel closes and the header goes back to the build.
+  useEffect(() => {
+    if (needsPrevCount.current > 0 && needsCount === 0) closeNeedsYou();
+    needsPrevCount.current = needsCount;
+  }, [needsCount, closeNeedsYou]);
 
   // Added work that nobody has started yet: its tickets are all still waiting.
   const newWorkForHeader = useMemo(() => {
@@ -1336,6 +1384,38 @@ export const App: React.FC = () => {
     newWorkForHeader,
   ]);
 
+  // Attention outside the window: the taskbar flashes and a notification appears when the build
+  // needs the person or finishes while PRISM is not focused (the rules live in AttentionGate).
+  const alertGate = useRef(new AttentionGate());
+  const alertsEnabled = useRef(true);
+  useEffect(() => {
+    void getWindowPrefs()
+      .then((prefs) => {
+        alertsEnabled.current = prefs.attention_alerts !== false;
+      })
+      .catch(() => undefined);
+    const onPrefs = (e: Event) => {
+      alertsEnabled.current = (e as CustomEvent<{ attention_alerts?: boolean }>).detail?.attention_alerts !== false;
+    };
+    window.addEventListener(WINDOW_PREFS_EVENT, onPrefs);
+    return () => window.removeEventListener(WINDOW_PREFS_EVENT, onPrefs);
+  }, []);
+  useEffect(() => {
+    if (!snapshot) return;
+    const preview = (window as unknown as { __PRISM_PREVIEW_FOCUSED?: boolean }).__PRISM_PREVIEW_FOCUSED;
+    const alert = alertGate.current.observe(
+      {
+        state: headline.state,
+        requests: needsCount,
+        focused: preview ?? document.hasFocus(),
+        enabled: alertsEnabled.current,
+        now: Date.now(),
+      },
+      needsRequests[0]?.question ?? null,
+    );
+    if (alert) void attentionAlert(alert.title, alert.body, true).catch(() => undefined);
+  }, [snapshot, headline.state, needsCount, needsRequests]);
+
   // The window title carries the number of requests, so it shows in the taskbar.
   const windowTitle = `${needsCount > 0 ? `(${needsCount}) Needs you — ` : ''}${
     snapshot?.dag.project_name ? `${snapshot.dag.project_name} — ` : ''
@@ -1363,7 +1443,7 @@ export const App: React.FC = () => {
       return;
     }
     if (id === 'review') {
-      setNeedsToken((n) => n + 1);
+      openNeedsYou();
       return;
     }
     if (id === 'open-app') {
@@ -1593,25 +1673,6 @@ export const App: React.FC = () => {
                 />
               )}
 
-              {snapshot && !settingsOpen && !homeHubOpen && (
-                <RunStatusBanner
-                  tokens={tokens}
-                  runState={runState}
-                  runActive={runActive}
-                  pendingRequests={activity?.pending_requests ?? 0}
-                  tickets={snapshot.dag.tickets}
-                  milestones={snapshot.dag.milestones ?? []}
-                  costEnabled={costEnabled}
-                  requestNotice={requestNotice}
-                  onDismissNotice={() => setRequestNotice(null)}
-                  onSelectTicket={selectTicket}
-                  onResolveTicket={handleResolveEscalation}
-                  onResolveMilestone={handleResolveMilestone}
-                  onPermissionsChanged={() => void refreshWorkspace()}
-                  openRequestToken={needsToken}
-                />
-              )}
-
               {settingsOpen && fullConfig ? (
                 <SettingsView
                   tokens={tokens}
@@ -1702,10 +1763,7 @@ export const App: React.FC = () => {
                       showSuperseded={showReplaced}
                       onToggleSuperseded={() => setShowReplaced((prev) => !prev)}
                       onSelectTicket={selectTicket}
-                      onAnswer={(id) => {
-                        selectTicket(id);
-                        setNeedsToken((n) => n + 1);
-                      }}
+                      onAnswer={(id) => openNeedsYou(id)}
                       onShowInActivity={(id) => {
                         setActivitySubject({ subject: id, n: Date.now() });
                         handleSelectTab('board');
@@ -1798,8 +1856,32 @@ export const App: React.FC = () => {
             )}
           </Box>
 
+          {/* The Needs-you panel takes the right-hand slot while it is open. */}
+          {needsOpen && snapshot && !homeHubOpen && !settingsOpen && (
+            <NeedsYouPanel
+              tokens={tokens}
+              requests={needsRequests}
+              runState={runState}
+              runActive={runActive}
+              tickets={snapshot.dag.tickets}
+              milestones={snapshot.dag.milestones ?? []}
+              budget={budget}
+              highlight={needsHighlight}
+              onClose={closeNeedsYou}
+              onOpenTicket={selectTicket}
+              onResolveTicket={handleResolveEscalation}
+              onResolveMilestone={handleResolveMilestone}
+              onDecideGate={handleDecideGate}
+              onChanged={(next) => {
+                if (next) setBudget(next);
+                void refreshWorkspace();
+              }}
+              onOpenSpending={() => actions.openSettings('spending')}
+            />
+          )}
+
           {/* On-demand Right Inspector: strictly hidden when nothing is selected */}
-          {selectedTicket && detailsOpen && snapshot && !homeHubOpen && !settingsOpen && (
+          {!needsOpen && selectedTicket && detailsOpen && snapshot && !homeHubOpen && !settingsOpen && (
             <InspectorPanel
               tokens={tokens}
               ticket={selectedTicket}
@@ -1855,6 +1937,8 @@ export const App: React.FC = () => {
           }
           onOpenPlanning={openAddFeatures}
           waitingToJoin={queuedWork?.root === snapshot?.workspace_root ? (queuedWork?.tickets.length ?? 0) : 0}
+          needsCount={snapshot ? needsCount : 0}
+          onOpenNeeds={() => openNeedsYou()}
         />
 
         <UsagePanel
@@ -2022,6 +2106,28 @@ export const App: React.FC = () => {
             sx={{ fontSize: '13px', bgcolor: tokens.panelBg }}
           >
             {addNotice}
+          </Alert>
+        </Snackbar>
+        <Snackbar
+          open={requestNotice !== null}
+          autoHideDuration={10000}
+          onClose={(_, reason) => {
+            if (reason !== 'clickaway') setRequestNotice(null);
+          }}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        >
+          <Alert
+            severity="success"
+            variant="outlined"
+            onClose={() => setRequestNotice(null)}
+            data-testid="run-request-notice"
+            slotProps={{ closeButton: { 'data-testid': 'run-request-notice-dismiss' } as object }}
+            sx={{ fontSize: '13px', bgcolor: tokens.panelBg }}
+          >
+            {requestNotice}
+            {(activity?.pending_requests ?? 0) > 0
+              ? ` (${activity?.pending_requests} waiting to be applied)`
+              : ''}
           </Alert>
         </Snackbar>
         <Snackbar

@@ -59,17 +59,18 @@ test.describe('PRISM Phase 4 — agents, fallbacks, usage waits and human gates'
     await expect(page.getByTestId('facet-shell')).toBeVisible();
 
     // Banner: its own chip and its own detail line.
-    const banner = page.getByTestId('run-status-banner');
-    await expect(banner).toBeVisible();
-    await expect(page.getByTestId('run-status-count-usage')).toContainText('Waiting for usage: 1');
-    await expect(page.getByTestId('run-status-count-waiting')).toContainText('Waiting on you: 1');
-    await page.getByTestId('run-status-toggle').click();
+    await page.getByTestId('ribbon-bell').click();
+    await expect(page.getByTestId('needs-panel')).toBeVisible();
+    await expect(page.getByTestId('needs-usage-toggle')).toContainText('Waiting for usage (1)');
+    await expect(page.getByTestId('run-status-waiting-T06')).toBeVisible();
+    await page.getByTestId('needs-usage-toggle').click();
     const usageLine = page.getByTestId('run-status-usage-claude');
     await expect(usageLine).toContainText('Waiting for usage — resumes at');
     await expect(usageLine).toContainText('claude / claude-haiku-5-5');
     await expect(usageLine).toContainText('T05');
     await expect(usageLine).toContainText('5-hour limit');
     // T07 is blocked: still listed where blocked work goes, not as a usage wait.
+    await page.getByTestId('needs-planner-toggle').click();
     await expect(page.getByTestId('run-status-planner-T07')).toBeVisible();
 
     // Kanban: the waiting slice keeps its column and carries the usage badge; the blocked one

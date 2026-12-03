@@ -136,10 +136,9 @@ test.describe('What agents may run', () => {
     page,
   }) => {
     await page.goto('/?preview=permission');
-    await expect(page.getByTestId('run-status-banner')).toBeVisible();
-    await page.getByTestId('run-status-toggle').click();
+    await page.getByTestId('run-primary').getByRole('button').click();
     const card = page.getByTestId('run-status-needs-T05');
-    await expect(card).toContainText('permission');
+    await expect(card).toContainText('Permission');
     await expect(card).toContainText('cargo test --quiet');
     await expect(page.getByTestId('run-status-allow-T05')).toContainText(
       'Allow cargo test --quiet',

@@ -363,7 +363,7 @@ def main() -> int:
 
         # 2. Run status: needs you vs waiting on you, with a resolve action.
         check("Needs you" in text("run-status-headline"), "run status says it needs the user")
-        app.click_testid("run-status-toggle")
+        app.click_testid("ribbon-bell")
         check("tab" in text("run-status-needs-T04"), "T04 is listed with the reason it needs a human")
         check("T03" in text("run-status-waiting-T03"), "T03 is listed as waiting on the user")
         shot("02-run-status-needs-you.png")

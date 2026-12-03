@@ -4143,6 +4143,10 @@ pub struct WindowPrefs {
     /// are off for experts. An app-wide setting; kept with the window settings file.
     #[serde(default)]
     pub skip_suggestions: bool,
+    /// Flash the taskbar and show a system notification when the build needs the person or
+    /// finishes while the window is not focused.
+    #[serde(default = "yes")]
+    pub attention_alerts: bool,
 }
 
 pub const MIN_WINDOW_WIDTH: u32 = 1024;
@@ -4167,6 +4171,7 @@ impl Default for WindowPrefs {
             reopen_maximized: false,
             last: None,
             skip_suggestions: false,
+            attention_alerts: true,
         }
     }
 }
@@ -4281,6 +4286,32 @@ fn window_prefs_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .app_config_dir()
         .map(|dir| dir.join("window.json"))
         .map_err(|e| e.to_string())
+}
+
+/// Ask for the person's attention while the window is not focused: the taskbar entry flashes and,
+/// when `notify` is set, a system notification appears. The page decides when (never while the
+/// window is focused, once per burst) and whether the preference allows it.
+#[tauri::command]
+async fn attention_alert(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    title: String,
+    body: String,
+    notify: bool,
+) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    window
+        .request_user_attention(Some(tauri::UserAttentionType::Informational))
+        .map_err(|e| e.to_string())?;
+    if notify {
+        app.notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4572,8 +4603,10 @@ pub fn run() {
     let root = resolve_workspace_root();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::new(root))
         .invoke_handler(tauri::generate_handler![
+            attention_alert,
             load_dag_workspace,
             inspect_folder,
             default_projects_folder,
