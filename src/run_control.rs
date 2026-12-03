@@ -241,6 +241,11 @@ pub enum ControlRequest {
         #[serde(default)]
         model: Option<String>,
     },
+    /// "Add to this project": a new release milestone with its tickets, spec addendum and
+    /// decisions, merged into the plan under the runner's lock (see `increment::merge_increment`).
+    AppendIncrement {
+        increment: crate::increment::IncrementPatch,
+    },
 }
 
 /// Append one request as a single JSON line to the workspace inbox.

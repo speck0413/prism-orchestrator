@@ -278,7 +278,7 @@ pub struct PlanOutcome {
     pub setup_commands_added: Vec<String>,
 }
 
-fn valid_ticket_id(id: &str) -> bool {
+pub(crate) fn valid_ticket_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .chars()
@@ -396,7 +396,7 @@ fn rename_effects(renames: &[(String, String)]) -> Vec<PlanEffect> {
 }
 
 /// Next free `T<nn>` ID (continuing the DAG's numbering) for an added ticket.
-fn generate_added_id(dag: &TicketDag, reserved: &HashSet<String>) -> String {
+pub(crate) fn generate_added_id(dag: &TicketDag, reserved: &HashSet<String>) -> String {
     let numbered: Vec<(usize, usize)> = dag
         .tickets
         .iter()
@@ -541,7 +541,7 @@ fn build_ticket(
     })
 }
 
-fn insert_ticket(
+pub(crate) fn insert_ticket(
     rs: &mut RunState,
     dag: &mut TicketDag,
     ticket: Ticket,
@@ -661,7 +661,7 @@ fn depends_on_transitively(dag: &TicketDag, from: &str, target: &str) -> bool {
 /// Make the new tickets `new_ids` prerequisites of the existing tickets `targets`: their ids go
 /// into the targets' `depends_on`, so a target is not dispatched before they are verified. Rejects
 /// an unknown or finished target, a target created by the same action and a cycle.
-fn wire_prerequisites(
+pub(crate) fn wire_prerequisites(
     dag: &mut TicketDag,
     new_ids: &[String],
     targets: &[String],

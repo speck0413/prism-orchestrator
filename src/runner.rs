@@ -2633,6 +2633,38 @@ fn apply_inbox_requests(
                     rs.status = RunStatus::Running;
                 }
             }
+            Ok(ControlRequest::AppendIncrement { increment }) => {
+                match crate::increment::apply_to_state(workspace_root, config, rs, dag, &increment)
+                {
+                    Ok(new_ids) => {
+                        record_event(
+                            workspace_root,
+                            rs,
+                            info_event(
+                                None,
+                                "info",
+                                format!(
+                                    "Added the release \"{}\" to the plan: {}.",
+                                    increment.milestone_label.trim(),
+                                    new_ids.join(", ")
+                                ),
+                            ),
+                        )?;
+                        if rs.status != RunStatus::Running {
+                            rs.status = RunStatus::Running;
+                        }
+                    }
+                    Err(problem) => record_event(
+                        workspace_root,
+                        rs,
+                        info_event(
+                            None,
+                            "error",
+                            format!("Ignored an increment that does not fit the plan: {problem}"),
+                        ),
+                    )?,
+                }
+            }
             Err(raw) => record_event(
                 workspace_root,
                 rs,
