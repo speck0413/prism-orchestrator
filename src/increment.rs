@@ -552,6 +552,37 @@ pub fn plan_increment_with<A>(
 where
     A: HarnessAdapter + Sync,
 {
+    plan_increment_cancellable(
+        config,
+        adapter,
+        root,
+        dag,
+        req,
+        working_dir,
+        progress,
+        options,
+        &crate::clone::CancelFlag::new(),
+    )
+}
+
+/// [`plan_increment_with`] that stops when `cancel` is set: the flag is checked between the
+/// planner's stages (before each call), so a call already running finishes first. A cancelled
+/// planning returns [`PlanGenError::Cancelled`] and has written nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_increment_cancellable<A>(
+    config: &PrismConfig,
+    adapter: &A,
+    root: &Path,
+    dag: &TicketDag,
+    req: &IncrementRequest,
+    working_dir: &Path,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    options: &PlanOptions<'_>,
+    cancel: &crate::clone::CancelFlag,
+) -> Result<IncrementPlan, PlanGenError>
+where
+    A: HarnessAdapter + Sync,
+{
     crate::prompts::ensure_files(options.prompt_root);
     crate::prompts::with_root(options.prompt_root, || {
         crate::plan_gen::plan_increment_scoped(
@@ -563,6 +594,7 @@ where
             working_dir,
             progress,
             options,
+            cancel,
         )
     })
 }
@@ -603,6 +635,33 @@ pub fn plan_workspace_increment<A>(
 where
     A: HarnessAdapter + Sync,
 {
+    plan_workspace_increment_cancellable(
+        root,
+        config,
+        adapter,
+        req,
+        progress,
+        registry,
+        private_prompts,
+        &crate::clone::CancelFlag::new(),
+    )
+}
+
+/// [`plan_workspace_increment`] that stops when `cancel` is set (see [`plan_increment_cancellable`]).
+#[allow(clippy::too_many_arguments)]
+pub fn plan_workspace_increment_cancellable<A>(
+    root: &Path,
+    config: &PrismConfig,
+    adapter: &A,
+    req: &IncrementRequest,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    registry: Option<&dyn crate::agents::HarnessRegistry>,
+    private_prompts: bool,
+    cancel: &crate::clone::CancelFlag,
+) -> Result<IncrementPlan, String>
+where
+    A: HarnessAdapter + Sync,
+{
     let dag = TicketDag::load_from_file(default_dag_path(root)).map_err(|e| e.to_string())?;
     let scratch = crate::plan_gen::ScratchDir::create()
         .map_err(|e| format!("failed to create a scratch directory for the planner: {e}"))?;
@@ -613,7 +672,7 @@ where
     } else {
         root
     };
-    plan_increment_with(
+    plan_increment_cancellable(
         config,
         adapter,
         root,
@@ -627,6 +686,7 @@ where
             resume: false,
             registry,
         },
+        cancel,
     )
     .map_err(|e| e.to_string())
 }

@@ -76,6 +76,34 @@ fn a_fresh_copy_with_nothing_done_is_not_started() {
 }
 
 #[test]
+fn mid_build_tickets_of_a_fresh_copy_start_again_as_queued_and_the_plan_keeps_its_history() {
+    let repo = project("open-midbuild");
+    let path = repo.join(".prism/tickets-dag.json");
+    let mut dag = TicketDag::load_from_file(&path).unwrap();
+    dag.tickets[0].status = TicketStatus::Verified;
+    dag.tickets[1].status = TicketStatus::InProgress;
+    dag.tickets[1].worktree_branch = Some("prism/T02".into());
+    dag.tickets[2].status = TicketStatus::InQa;
+    dag.save_to_file(&path).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+
+    let config = PrismConfig::load_from_file(repo.join("prism.config.toml")).unwrap();
+    let dag = TicketDag::load_from_file(&path).unwrap();
+    let state = init_run_state_from_workspace(&repo, &dag, &path, &config, 2).unwrap();
+
+    assert_eq!(state.tickets["T01"].status, TicketStatus::Verified);
+    for id in ["T02", "T03"] {
+        assert_eq!(state.tickets[id].status, TicketStatus::Queued, "{id}");
+        assert_eq!(state.tickets[id].worktree_branch, None, "{id}");
+        assert_eq!(state.tickets[id].state_machine.current_index, 0, "{id}");
+    }
+    // One ticket is done, so Resume is what the header offers.
+    assert_eq!(state.status, RunStatus::Paused);
+    // The committed plan was not touched.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
 fn saving_a_plan_writes_the_format_number_and_it_reads_back() {
     let repo = project("format-write");
     set_plan(&repo, 0, false);

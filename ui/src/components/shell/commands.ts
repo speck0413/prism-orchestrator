@@ -6,6 +6,7 @@ import AddCircleOutlineIcon from '@mui/icons-material/AddCircleOutline';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
 import FolderCopyOutlinedIcon from '@mui/icons-material/FolderCopyOutlined';
 import GitHubIcon from '@mui/icons-material/GitHub';
+import PlaylistAddOutlinedIcon from '@mui/icons-material/PlaylistAddOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ViewKanbanOutlinedIcon from '@mui/icons-material/ViewKanbanOutlined';
 import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
@@ -133,6 +134,8 @@ export interface CommandActions {
   openWizard: (importMode: boolean) => void;
   /** Open the wizard on "Start from a GitHub repository". */
   openGithub: () => void;
+  /** Open "Add features" for the open project. */
+  addFeatures: () => void;
   openSettings: (section?: SettingsSection) => void;
   openFile: (relativePath: string) => void;
   closeFile: (relativePath: string) => void;
@@ -218,6 +221,8 @@ export interface CommandContext {
   settingsDirty: boolean;
   activeFile: string | null;
   runPhase: RunPhase | null;
+  /** Why "Add features" cannot open right now (planning another addition), if it cannot. */
+  addFeaturesBlocked?: string | null;
   a: CommandActions;
 }
 
@@ -322,6 +327,18 @@ export function buildCommands(ctx: CommandContext): Command[] {
     category: 'Project',
     places: [at('home', 'Project', 'low')],
     run: () => a.openGithub(),
+  });
+
+  add({
+    id: 'add-features',
+    label: 'Add features to this project',
+    icon: PlaylistAddOutlinedIcon,
+    help: 'Describe new work; PRISM plans it against what is already built',
+    category: 'Project',
+    places: [at('home', 'Project', 'low', 'Add features')],
+    enabled: ctx.hasProject && !ctx.addFeaturesBlocked,
+    disabledReason: ctx.addFeaturesBlocked ?? noProject,
+    run: a.addFeatures,
   });
 
   const viewCmd = (

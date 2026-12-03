@@ -42,7 +42,14 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     await expect(sidePanel).toBeVisible();
 
     // Views live under Home and View (Timeline and Coverage under "More views" on Home).
-    const homeCommands = await page.getByTestId('ribbon-command-row').textContent();
+    // Low-priority commands drop their visible label at narrower widths, so read the
+    // accessible names (always present) rather than the visible text.
+    const homeCommands = (
+      await page
+        .getByTestId('ribbon-command-row')
+        .locator('[aria-label]')
+        .evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
+    ).join(' | ');
     expect(homeCommands).toContain('Board');
     expect(homeCommands).toContain('Activity');
     expect(homeCommands).toContain('Specification');

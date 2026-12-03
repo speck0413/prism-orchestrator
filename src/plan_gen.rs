@@ -315,6 +315,8 @@ pub enum PlanGenError {
         #[source]
         source: std::io::Error,
     },
+    #[error("planning was cancelled; nothing was written")]
+    Cancelled,
     #[error("{0}")]
     Other(String),
 }

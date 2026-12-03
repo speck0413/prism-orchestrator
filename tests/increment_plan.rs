@@ -379,3 +379,44 @@ fn the_prompts_show_the_existing_plan_and_leave_no_placeholder_unfilled() {
     assert!(planner.prompt("spec").contains("Build index"));
     let _ = std::fs::remove_dir_all(&out.root);
 }
+
+#[test]
+fn cancelling_between_stages_stops_planning_and_writes_nothing() {
+    let planner = FakePlanner::new(happy);
+    let root = temp_dir("cancel-root");
+    let scratch = temp_dir("cancel-scratch");
+    let config = starter_config("claude", "planner-model", "exec-model");
+    let dag = existing_dag();
+    let req = IncrementRequest {
+        description: "Add a search command".into(),
+        ..IncrementRequest::default()
+    };
+    let cancel = prism_core::clone::CancelFlag::new();
+    let result = prism_core::increment::plan_increment_cancellable(
+        &config,
+        &planner,
+        &root,
+        &dag,
+        &req,
+        &scratch,
+        &|p| {
+            // The person presses Cancel as soon as the outline is in.
+            if matches!(p, PlanProgress::OutlineReady { .. }) {
+                cancel.cancel();
+            }
+        },
+        &PlanOptions {
+            prompt_root: &root,
+            stage_dir: None,
+            resume: false,
+            registry: None,
+        },
+        &cancel,
+    );
+    assert!(matches!(result, Err(PlanGenError::Cancelled)), "{result:?}");
+    // Only the outline call was made; no area or specification call, and no plan files.
+    assert_eq!(planner.steps(), ["outline"]);
+    assert!(!root.join(".prism/plan").exists());
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&scratch);
+}

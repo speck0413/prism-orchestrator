@@ -18,6 +18,11 @@ interface StatusBarProps {
   /** Short usage summary, e.g. "1.2M tokens · $3.20"; opens the usage panel. */
   usageSummary?: string | null;
   onOpenUsage?: () => void;
+  /** An addition is being planned while its dialog is closed. */
+  planning?: { startedAt: number; project: string } | null;
+  onOpenPlanning?: () => void;
+  /** New tickets that wait for the build's next safe point. */
+  waitingToJoin?: number;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -33,7 +38,17 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   onToggleDrawer,
   usageSummary = null,
   onOpenUsage,
+  planning = null,
+  onOpenPlanning,
+  waitingToJoin = 0,
 }) => {
+  const [clock, setClock] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    if (!planning) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [planning]);
+  const elapsed = planning ? Math.max(0, Math.floor((clock - planning.startedAt) / 1000)) : 0;
   return (
     <Box
       component="footer"
@@ -63,6 +78,22 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </Box>
 
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 2.5 }}>
+        {waitingToJoin > 0 && (
+          <Typography data-testid="status-waiting-to-join" sx={{ fontSize: '12px', color: 'inherit' }}>
+            {waitingToJoin} {waitingToJoin === 1 ? 'ticket' : 'tickets'} waiting to join the build
+          </Typography>
+        )}
+        {planning && (
+          <Box
+            component="button"
+            type="button"
+            data-testid="status-add-planning"
+            onClick={onOpenPlanning}
+            sx={{ height: 20, px: 1, border: 'none', bgcolor: 'transparent', color: 'inherit', fontSize: '12px', cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' } }}
+          >
+            Planning an addition to {planning.project}… {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')} — Open
+          </Box>
+        )}
         {onOpenUsage && (
           <Box
             component="button"

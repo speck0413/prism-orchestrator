@@ -3,10 +3,15 @@ import {
   Box,
   Button,
   Chip,
+  IconButton,
   LinearProgress,
+  ListItemText,
+  Menu,
+  MenuItem,
   TextField,
   Typography,
 } from '@mui/material';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
@@ -22,6 +27,10 @@ interface HomeHubViewProps {
   /** Bring an existing project folder into PRISM (a short wizard that reads the folder first). */
   onOpenImport?: () => void;
   onOpenWorkspace: (workspaceRoot: string) => void;
+  /** Open the project and then "Add features" for it. */
+  onAddFeatures?: (workspaceRoot: string) => void;
+  /** Why "Add features" cannot open now (another addition is being planned). */
+  addFeaturesBlocked?: string | null;
   /** Open the folder dialog and act on the folder chosen; without it only the path box shows. */
   onPickFolder?: () => Promise<void>;
   onCloseHome: () => void;
@@ -42,9 +51,12 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
   onOpenWizard,
   onOpenImport,
   onOpenWorkspace,
+  onAddFeatures,
+  addFeaturesBlocked = null,
   onPickFolder,
   onCloseHome,
 }) => {
+  const [cardMenu, setCardMenu] = useState<{ el: HTMLElement; root: string; id: string } | null>(null);
   const [folderPath, setFolderPath] = useState('');
   const [picking, setPicking] = useState(false);
 
@@ -337,6 +349,7 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                       />
                     </Box>
 
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                     <Button
                       size="small"
                       variant={ws.is_active ? 'outlined' : 'contained'}
@@ -350,6 +363,20 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
                     >
                       {ws.is_active ? 'Active' : 'Open workspace'}
                     </Button>
+                    {onAddFeatures && (
+                      <IconButton
+                        size="small"
+                        aria-label={`More actions for ${ws.project_name}`}
+                        aria-haspopup="menu"
+                        data-testid={`home-card-menu-${ws.project_id}`}
+                        onClick={(e) =>
+                          setCardMenu({ el: e.currentTarget, root: ws.workspace_root, id: ws.project_id })
+                        }
+                      >
+                        <MoreHorizIcon fontSize="small" />
+                      </IconButton>
+                    )}
+                    </Box>
                   </Box>
                 </Box>
               );
@@ -357,6 +384,35 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
           </Box>
         </Box>
       </Box>
+      <Menu
+        anchorEl={cardMenu?.el ?? null}
+        open={cardMenu !== null}
+        onClose={() => setCardMenu(null)}
+        slotProps={{ list: { 'aria-label': 'Project actions' } }}
+      >
+        <MenuItem
+          data-testid="home-card-menu-open"
+          onClick={() => {
+            const root = cardMenu?.root;
+            setCardMenu(null);
+            if (root) onOpenWorkspace(root);
+          }}
+        >
+          <ListItemText primary="Open" />
+        </MenuItem>
+        <MenuItem
+          data-testid="home-card-menu-add-features"
+          disabled={addFeaturesBlocked !== null}
+          title={addFeaturesBlocked ?? undefined}
+          onClick={() => {
+            const root = cardMenu?.root;
+            setCardMenu(null);
+            if (root) onAddFeatures?.(root);
+          }}
+        >
+          <ListItemText primary="Add features…" />
+        </MenuItem>
+      </Menu>
     </Box>
   );
 };

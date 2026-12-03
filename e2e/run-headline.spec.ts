@@ -132,9 +132,21 @@ test.describe('runHeadline', () => {
       input({ done: 12, status: status({ phase: 'completed' }), checkedVersion: 'v0.3.0' }),
     );
     expect(finished).toMatchObject({ state: 'finished', word: 'Finished', tone: 'ok' });
-    expect(finished.primary).toMatchObject({ id: 'open-app', label: 'Open the app' });
-    expect(finished.secondary).toMatchObject({ id: 'add-features', label: 'Add features' });
+    expect(finished.primary).toMatchObject({ id: 'add-features', label: 'Add features' });
+    expect(finished.secondary).toMatchObject({ id: 'open-app', label: 'Open the app' });
     expect(text(finished)).toBe('All 12 tickets are done. Checked version v0.3.0 is ready to try.');
+  });
+
+  test('new work that has not started reads Not started with "New work is ready"', () => {
+    const newWork = { count: 5, version: 'v0.4.0', earlier: 12 };
+    for (const phase of ['paused', 'not_started'] as const) {
+      const h = runHeadline(input({ done: 12, status: status({ phase }), newWork }));
+      expect(h).toMatchObject({ state: 'notstarted', word: 'Not started', sub: 'New work is ready' });
+      expect(h.primary).toMatchObject({ id: 'start', label: 'Start building' });
+      expect(text(h)).toBe('5 new tickets in v0.4.0 are waiting. The 12 earlier tickets stay done.');
+    }
+    // Once the build is running again, the plain headline wins.
+    expect(runHeadline(input({ status: status({ phase: 'running' }), newWork })).state).toBe('building');
   });
 
   test('blocked with nothing for a person is Paused, never "Blocked"', () => {
@@ -156,13 +168,14 @@ test.describe('runHeadline', () => {
     expect(text(lost)).toBe('T07 writing code');
   });
 
-  test('more menu: pause, stop, usage, cap; pause and stop follow the phase', () => {
+  test('more menu: pause, stop, usage, cap, add features; pause and stop follow the phase', () => {
     const idle = runHeadline(input());
     expect(idle.menu.map((m) => m.label)).toEqual([
       'Pause after the current steps',
       'Stop now…',
       'Usage and cost',
       'Spending cap…',
+      'Add features…',
     ]);
     expect(idle.menu.filter((m) => m.disabled).map((m) => m.id)).toEqual(['pause', 'stop']);
     const running = runHeadline(input({ status: status({ phase: 'running' }) }));

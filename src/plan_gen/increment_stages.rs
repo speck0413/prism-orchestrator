@@ -478,6 +478,7 @@ pub(crate) fn plan_increment_scoped<A>(
     working_dir: &Path,
     progress: &(dyn Fn(PlanProgress) + Sync),
     options: &PlanOptions<'_>,
+    cancel: &crate::clone::CancelFlag,
 ) -> Result<IncrementPlan, PlanGenError>
 where
     A: HarnessAdapter + Sync,
@@ -503,6 +504,9 @@ where
         options,
         |caller| -> Result<IncrementPlan, PlanGenError> {
             let mut warnings: Vec<LintFinding> = Vec::new();
+            if cancel.is_cancelled() {
+                return Err(PlanGenError::Cancelled);
+            }
 
             // Stage 1: one outline call that sees the existing plan.
             progress(PlanProgress::OutlineStarted {
@@ -511,7 +515,16 @@ where
             let prompt = context.outline_prompt(&source, None);
             let mut increment = caller
                 .call_parsed("outline", &prompt, parse_increment_outline)
-                .map_err(PlanGenError::Outline)?;
+                .map_err(|e| {
+                    if cancel.is_cancelled() {
+                        PlanGenError::Cancelled
+                    } else {
+                        PlanGenError::Outline(e)
+                    }
+                })?;
+            if cancel.is_cancelled() {
+                return Err(PlanGenError::Cancelled);
+            }
             let findings = lint_increment_outline(&increment);
             if !findings.is_empty() {
                 progress(PlanProgress::Repair {
@@ -574,7 +587,10 @@ where
                     scope.spawn(|| {
                         crate::prompts::with_root(options.prompt_root, || loop {
                             let idx = next.fetch_add(1, Ordering::SeqCst);
-                            if idx >= total || crate::process_util::shutdown_requested() {
+                            if idx >= total
+                                || cancel.is_cancelled()
+                                || crate::process_util::shutdown_requested()
+                            {
                                 break;
                             }
                             let epic = &outline.epics[idx];
@@ -599,6 +615,9 @@ where
                     });
                 }
             });
+            if cancel.is_cancelled() {
+                return Err(PlanGenError::Cancelled);
+            }
             let mut areas: Vec<Area> = Vec::with_capacity(total);
             let mut failed: Vec<String> = Vec::new();
             for (idx, result) in results
@@ -634,6 +653,7 @@ where
                 };
                 match merge_increment(dag, &patch) {
                     Ok(merged) => break (tickets, merged),
+                    Err(_) if cancel.is_cancelled() => return Err(PlanGenError::Cancelled),
                     Err(err) if round == 0 => {
                         round += 1;
                         let findings = merge_findings(&err);
@@ -676,6 +696,9 @@ where
                 }
             }
 
+            if cancel.is_cancelled() {
+                return Err(PlanGenError::Cancelled);
+            }
             // The specification section, from its own prompt.
             let spec_prompt = context.spec_prompt(&source, &label, &tickets);
             let spec_addendum = match caller.call_parsed("spec", &spec_prompt, |text| {

@@ -18,9 +18,17 @@ export type RunHeaderState =
 
 export type RunHeaderTone = 'error' | 'needsYou' | 'usage' | 'running' | 'waiting' | 'ok';
 
-export type PrimaryId = 'retry' | 'review' | 'pause' | 'busy' | 'resume' | 'open-app' | 'start';
-export type SecondaryId = 'pause' | 'models' | 'add-features';
-export type MenuId = 'pause' | 'stop' | 'usage' | 'cap';
+export type PrimaryId =
+  | 'retry'
+  | 'review'
+  | 'pause'
+  | 'busy'
+  | 'resume'
+  | 'open-app'
+  | 'start'
+  | 'add-features';
+export type SecondaryId = 'pause' | 'models' | 'open-app';
+export type MenuId = 'pause' | 'stop' | 'usage' | 'cap' | 'add-features';
 
 /** A piece of a Now line; `strong` is the ticket id, `muted` the supporting text. */
 export interface NowSegment {
@@ -75,6 +83,8 @@ export interface HeadlineInput {
   modelNames?: Record<string, string>;
   /** The last thing seen before contact was lost, for the Now line. */
   lastKnown?: string | null;
+  /** New work was added and has not started: how many tickets, which version, how many were done. */
+  newWork?: { count: number; version: string; earlier: number } | null;
 }
 
 /** Polls in a row that must fail before the header says "Lost contact". */
@@ -136,6 +146,7 @@ export function runHeadline(input: HeadlineInput): RunHeadline {
     { id: 'stop', label: 'Stop now…', disabled: !active },
     { id: 'usage', label: 'Usage and cost', disabled: false },
     { id: 'cap', label: 'Spending cap…', disabled: false },
+    { id: 'add-features', label: 'Add features…', disabled: false },
   ];
   const base = {
     done,
@@ -296,8 +307,32 @@ export function runHeadline(input: HeadlineInput): RunHeadline {
             : []),
         ],
       ],
-      primary: { id: 'open-app', label: 'Open the app' },
-      secondary: { id: 'add-features', label: 'Add features' },
+      primary: { id: 'add-features', label: 'Add features' },
+      secondary: { id: 'open-app', label: 'Open the app' },
+      menu: menu(false),
+    };
+  }
+
+  // 9b. New work was added after a finished run (or to a paused one) and nothing has started.
+  if (input.newWork && (phase === 'not_started' || phase === 'paused')) {
+    const { count, version, earlier } = input.newWork;
+    return {
+      ...base,
+      state: 'notstarted',
+      tone: 'waiting',
+      word: 'Not started',
+      sub: 'New work is ready',
+      nowLabel: 'Now',
+      now: [
+        [
+          { text: `${plural(count, 'new ticket', 'new tickets')} in ` },
+          { text: version, strong: true },
+          {
+            text: ` ${count === 1 ? 'is' : 'are'} waiting. The ${plural(earlier, 'earlier ticket', 'earlier tickets')} stay${earlier === 1 ? 's' : ''} done.`,
+          },
+        ],
+      ],
+      primary: { id: 'start', label: 'Start building', busyLabel: 'Starting…' },
       menu: menu(false),
     };
   }

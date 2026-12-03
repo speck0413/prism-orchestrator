@@ -35,7 +35,7 @@ const CASES: Case[] = [
   { scenario: 'permission', state: 'needs', word: 'Waiting for you', primary: 'Review 1 request', progress: '2 of 7', now: /T05 .*cargo test --quiet/ },
   { scenario: 'usage', state: 'usage', word: 'Waiting for usage', primary: 'Pause', progress: '2 of 7', now: /picks up again by itself at/ },
   { scenario: 'paused', state: 'paused', word: 'Paused', primary: 'Resume', progress: '2 of 7', now: /T03 running checks · T04 writing code/ },
-  { scenario: 'finished', state: 'finished', word: 'Finished', primary: 'Open the app', progress: '7 of 7', now: /All 7 tickets are done/ },
+  { scenario: 'finished', state: 'finished', word: 'Finished', primary: 'Add features', progress: '7 of 7', now: /All 7 tickets are done/ },
 ];
 
 test.describe('Run header states', () => {
@@ -153,7 +153,7 @@ test.describe('Stop now', () => {
     await expect(page.getByTestId('run-primary')).toHaveText('Resume');
   });
 
-  test('is disabled while nothing is running, and the menu has its four actions', async ({ page }) => {
+  test('is disabled while nothing is running, and the menu has its five actions', async ({ page }) => {
     await open(page, 'notstarted');
     await page.getByTestId('run-more').click();
     await expect(page.getByRole('menuitem')).toHaveText([
@@ -161,6 +161,7 @@ test.describe('Stop now', () => {
       'Stop now…',
       'Usage and cost',
       'Spending cap…',
+      'Add features…',
     ]);
     await expect(page.getByTestId('run-control-stop')).toHaveAttribute('aria-disabled', 'true');
     await page.getByTestId('run-menu-cap').click();

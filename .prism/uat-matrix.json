@@ -257,6 +257,18 @@
         "A cloned PRISM project opens with no import or planning, shows the found-project toast, verified tickets as Done and the queued one not",
         "A cloned plain repository opens the import flow with the folder filled in"
       ]
+    },
+    {
+      "id": "UAT-U08",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: Add features to a finished project (stub planner, no model): describe, plan, review and add with 'start later'",
+      "target": "prism-desktop",
+      "assertions": [
+        "A finished project's header shows Add features as the primary button and Open the app beside it",
+        "The dialog refuses an empty description, plans through a stub planner harness and reaches the review with the new milestone version and ticket count",
+        "Adding with 'Add, I'll start later' puts the new tickets in To do, leaves the earlier ones Done and reads Not started with the new n of m",
+        "The specification file ends with the new section and the change is committed"
+      ]
     }
   ]
 }

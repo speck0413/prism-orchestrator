@@ -119,6 +119,7 @@ import { EngineeringDrawer } from './components/EngineeringDrawer';
 import { CodeEditorView, FILE_SAVE_EVENT } from './components/CodeEditorView';
 import { BoardView } from './components/BoardView';
 import { RunHeader, type RunHeaderCost } from './components/shell/RunHeader';
+import { AddWizard, type AddedInfo } from './components/increment/AddWizard';
 import {
   countRequests,
   runHeadline,
@@ -190,6 +191,18 @@ export const App: React.FC = () => {
     message: string;
   } | null>(null);
   const [folderToast, setFolderToast] = useState<string | null>(null);
+  // "Add features": the dialog, planning that carries on while it is closed, and the work that was
+  // added but has not started (or waits for the build's next safe point).
+  const [addOpen, setAddOpen] = useState(false);
+  const [addPlanning, setAddPlanning] = useState<{ startedAt: number; root: string; project: string } | null>(null);
+  const [addNotice, setAddNotice] = useState<string | null>(null);
+  const [addedWork, setAddedWork] = useState<{
+    root: string;
+    version: string;
+    tickets: string[];
+    earlier: number;
+  } | null>(null);
+  const [queuedWork, setQueuedWork] = useState<{ root: string; tickets: string[] } | null>(null);
   const [wizardRoot, setWizardRoot] = useState<string | null>(null);
   // The wizard opened on a folder that was just copied: it reads the folder without being asked.
   const [wizardScan, setWizardScan] = useState(false);
@@ -1080,6 +1093,47 @@ export const App: React.FC = () => {
     setWizardRoot(null);
     setWizardOpen(true);
   }, []);
+  const openAddFeatures = useCallback(() => {
+    setHomeHubOpen(false);
+    setSettingsOpen(false);
+    setAddOpen(true);
+  }, []);
+  const openAddFeaturesFor = useCallback(
+    async (root: string) => {
+      if (root !== snapshot?.workspace_root) await handleSwitchWorkspace(root);
+      openAddFeatures();
+    },
+    [snapshot?.workspace_root, handleSwitchWorkspace, openAddFeatures],
+  );
+  const handleAdded = useCallback(
+    async (info: AddedInfo) => {
+      const root = snapshot?.workspace_root ?? '';
+      setAddOpen(false);
+      setHomeHubOpen(false);
+      setSettingsOpen(false);
+      setActiveTab('kanban');
+      setAddNotice(info.toast);
+      if (info.mode === 'queued') setQueuedWork({ root, tickets: info.tickets });
+      else if (!info.runStarted) {
+        setAddedWork({ root, version: info.version, tickets: info.tickets, earlier: info.earlier });
+      } else {
+        setAddedWork(null);
+      }
+      await refreshWorkspace();
+      void getBudget(root)
+        .then(setBudget)
+        .catch(() => undefined);
+    },
+    [snapshot?.workspace_root, refreshWorkspace],
+  );
+  // Work waiting for the build's next safe point is no longer waiting once its tickets are in the plan.
+  useEffect(() => {
+    if (!queuedWork) return;
+    const ids = new Set((snapshot?.dag.tickets ?? []).map((t) => t.id));
+    if (queuedWork.root !== snapshot?.workspace_root || queuedWork.tickets.every((id) => ids.has(id))) {
+      setQueuedWork(null);
+    }
+  }, [queuedWork, snapshot]);
   const openSettings = useCallback(
     (section?: SettingsSection) => {
       setHomeHubOpen(false);
@@ -1101,6 +1155,7 @@ export const App: React.FC = () => {
     pickFolder: () => void pickAndOpenFolder(openProjects),
     openWizard,
     openGithub: openGithubWizard,
+    addFeatures: openAddFeatures,
     openSettings,
     openFile: (path) => void handleOpenFileInEditor(path),
     closeFile: handleCloseFileTab,
@@ -1207,6 +1262,15 @@ export const App: React.FC = () => {
     [attention, spendCapReached, pendingBudgetRequests, controlStatus],
   );
 
+  // Added work that nobody has started yet: its tickets are all still waiting.
+  const newWorkForHeader = useMemo(() => {
+    if (!addedWork || addedWork.root !== snapshot?.workspace_root) return null;
+    const live = snapshot?.dag.tickets ?? [];
+    const mine = live.filter((t) => addedWork.tickets.includes(t.id));
+    if (mine.length === 0 || mine.some((t) => t.status !== 'queued')) return null;
+    return { count: mine.length, version: addedWork.version, earlier: addedWork.earlier };
+  }, [addedWork, snapshot]);
+
   const headline = useMemo(() => {
     const tickets = snapshot?.dag.tickets ?? [];
     const first = attention.needsYou[0];
@@ -1249,6 +1313,7 @@ export const App: React.FC = () => {
       checkedVersion: snapshot?.active_stable_tag
         ? snapshot.active_stable_tag.replace(/^prism-stable-/, '')
         : null,
+      newWork: newWorkForHeader,
       lastKnown:
         controlStatus && controlStatus.working.length > 0
           ? controlStatus.working
@@ -1268,6 +1333,7 @@ export const App: React.FC = () => {
     spendCapReached,
     pendingBudgetRequests,
     budget,
+    newWorkForHeader,
   ]);
 
   // The window title carries the number of requests, so it shows in the taskbar.
@@ -1303,6 +1369,7 @@ export const App: React.FC = () => {
     if (id === 'open-app') {
       void handleLaunchApp(snapshot?.active_stable_tag ? 'stable' : 'experimental');
     }
+    if (id === 'add-features') openAddFeatures();
   };
 
   const commandContext: CommandContext = {
@@ -1332,6 +1399,10 @@ export const App: React.FC = () => {
     settingsDirty,
     activeFile: activeFilePath,
     runPhase: controlStatus?.phase ?? null,
+    addFeaturesBlocked:
+      addPlanning && addPlanning.root !== snapshot?.workspace_root
+        ? 'PRISM is already planning an addition to another project. Open it first.'
+        : null,
     a: actions,
   };
   const commands = buildCommands(commandContext);
@@ -1507,13 +1578,14 @@ export const App: React.FC = () => {
                   onPrimary={handleHeaderPrimary}
                   onSecondary={(id) => {
                     if (id === 'pause') void handlePauseRun();
-                    else if (id === 'add-features')
-                      setRequestNotice('Adding features to a finished project is coming in the next update.');
+                    else if (id === 'open-app')
+                      void handleLaunchApp(snapshot?.active_stable_tag ? 'stable' : 'experimental');
                     else actions.openSettings('ai');
                   }}
                   onMenu={(id) => {
                     if (id === 'usage') setUsageOpen(true);
                     else if (id === 'cap') actions.openSettings('spending');
+                    else if (id === 'add-features') openAddFeatures();
                     else void handlePauseRun();
                   }}
                   onStop={handleStopRun}
@@ -1571,6 +1643,12 @@ export const App: React.FC = () => {
                     setWizardOpen(true);
                   }}
                   onOpenWorkspace={(root) => void handleSwitchWorkspace(root)}
+                  onAddFeatures={(root) => void openAddFeaturesFor(root)}
+                  addFeaturesBlocked={
+                    addPlanning && addPlanning.root !== snapshot?.workspace_root
+                      ? 'PRISM is already planning an addition to another project.'
+                      : null
+                  }
                   onPickFolder={canPickFolder() ? () => pickAndOpenFolder() : undefined}
                   onCloseHome={() => setHomeHubOpen(false)}
                 />
@@ -1770,6 +1848,13 @@ export const App: React.FC = () => {
           onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
           usageSummary={usageSummary}
           onOpenUsage={() => setUsageOpen(true)}
+          planning={
+            addPlanning && !addOpen
+              ? { startedAt: addPlanning.startedAt, project: addPlanning.project }
+              : null
+          }
+          onOpenPlanning={openAddFeatures}
+          waitingToJoin={queuedWork?.root === snapshot?.workspace_root ? (queuedWork?.tickets.length ?? 0) : 0}
         />
 
         <UsagePanel
@@ -1889,6 +1974,56 @@ export const App: React.FC = () => {
             )}
           </DialogActions>
         </Dialog>
+        {snapshot && (
+          <AddWizard
+            open={addOpen}
+            onClose={() => setAddOpen(false)}
+            root={snapshot.workspace_root}
+            project={snapshot.dag.project_name}
+            dag={snapshot.dag}
+            phase={controlStatus?.phase ?? null}
+            checkedVersion={
+              snapshot.active_stable_tag ? snapshot.active_stable_tag.replace(/^prism-stable-/, '') : null
+            }
+            feedbackQueue={snapshot.feedback_queue}
+            models={snapshot.config.available_models}
+            defaultPlanning={snapshot.config.default_planning_model}
+            defaultExecution={snapshot.config.default_execution_model}
+            budget={budget}
+            specPath={fullConfig?.planning.spec_path ?? 'docs/PRD.md'}
+            onApplied={(info) => void handleAdded(info)}
+            onPlanningChange={(planning) =>
+              setAddPlanning(
+                planning
+                  ? { startedAt: planning.startedAt, root: snapshot.workspace_root, project: snapshot.dag.project_name }
+                  : null,
+              )
+            }
+            onNotice={setAddNotice}
+            onOpenSpending={() => {
+              setAddOpen(false);
+              openSettings('spending');
+            }}
+          />
+        )}
+        <Snackbar
+          open={addNotice !== null}
+          autoHideDuration={8000}
+          onClose={(_, reason) => {
+            if (reason !== 'clickaway') setAddNotice(null);
+          }}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        >
+          <Alert
+            severity="success"
+            variant="outlined"
+            onClose={() => setAddNotice(null)}
+            data-testid="add-toast"
+            sx={{ fontSize: '13px', bgcolor: tokens.panelBg }}
+          >
+            {addNotice}
+          </Alert>
+        </Snackbar>
         <Snackbar
           open={folderToast !== null}
           autoHideDuration={8000}

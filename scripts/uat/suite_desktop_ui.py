@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Category 4: Live prism-desktop UI & Tauri IPC Seams (UAT-U01..U06)."""
+"""Category 4: Live prism-desktop UI & Tauri IPC Seams (UAT-U01..U08)."""
 
 from __future__ import annotations
 
@@ -744,8 +744,10 @@ def run_uat_u06() -> dict[str, Any]:
             assert done_info["prism_summary"]["tickets_done"] == 3, done_info
             _open_folder_with_pick(app, ws_done)
             _run_word(app, "Finished")
-            add_features = app.wait_for_testid("run-secondary", timeout=10.0)
+            add_features = app.wait_for_testid("run-primary", timeout=10.0)
             assert "Add features" in add_features, add_features
+            open_app = app.wait_for_testid("run-secondary", timeout=10.0)
+            assert "Open the app" in open_app, open_app
             shot_done = app.screenshot_png(write_evidence("UAT-U06", "opened-finished-project.png", b""))
 
             # Third: a project made by a newer PRISM is refused and nothing is written to it.
@@ -908,6 +910,212 @@ def run_uat_u07() -> dict[str, Any]:
             shutil.rmtree(d, ignore_errors=True)
 
 
+# A planner that never calls a model: it answers each planning step with canned JSON, chosen by the
+# step PRISM names in PRISM_PLAN_STEP. One area, two new tickets that build on finished work.
+_STUB_PLANNER = r"""#!/usr/bin/env bash
+step="${PRISM_PLAN_STEP:-}"
+emit() { echo '```json'; cat; echo '```'; echo '{"signal": "advance", "summary": "planned"}'; }
+case "$step" in
+  outline*) emit <<'JSON'
+{"milestone_label": "Sign documents",
+ "verification_checks": [{"text": "A signed file opens in another PDF reader", "why": "proves the signature is in the file"}],
+ "edge_case_questions": [],
+ "epics": [{"id": "N1", "title": "Signing", "scope": "Draw a signature and place it on a page.", "depends_on": []}]}
+JSON
+  ;;
+  epic:*) emit <<'JSON'
+{"epic_id": "N1", "slices": [
+ {"key": "draw", "title": "Draw a signature", "description": "Draw a signature with the mouse and keep it.",
+  "acceptance_criteria": ["A drawn signature is still there after reopening the app"],
+  "owned_paths": ["src/sign_draw.rs"], "layers_impacted": ["Core", "CLI"], "kind": "vertical",
+  "integrates": [], "depends_on": ["F02"]},
+ {"key": "place", "title": "Place a signature on a page", "description": "Place the signature on a page and save it into the file.",
+  "acceptance_criteria": ["A saved file shows the signature in another reader"],
+  "owned_paths": ["src/sign_place.rs"], "layers_impacted": ["Core", "CLI"], "kind": "vertical",
+  "integrates": [], "depends_on": ["draw"]}
+]}
+JSON
+  ;;
+  spec*) emit <<'JSON'
+{"spec_addendum": "People can sign a PDF without printing it.\n\n- Draw a signature once and keep it.\n- Place it on any page and save it into the file."}
+JSON
+  ;;
+  *) echo "unexpected planner step: $step" >&2; exit 2 ;;
+esac
+"""
+
+
+def run_uat_u08() -> dict[str, Any]:
+    """Add features to a finished project, in the real app, with a stub planner (no model is ever
+    called): describe, plan, review, "Add, I'll start later". The board shows the new tickets in To do
+    with the old ones still Done, the header reads Not started with the new count, the specification
+    file has the new section and the change is committed."""
+    ws_proj = make_temp_dir("uat-u08-folio")
+    stub_dir = make_temp_dir("uat-u08-planner")
+    cache_dir = make_temp_dir("uat-u08-cache")
+    saved_env = {k: os.environ.get(k) for k in ("PRISM_PRICING_OFFLINE", "PRISM_CACHE_DIR")}
+    try:
+        stub = stub_dir / "stub-planner.sh"
+        stub.write_text(_STUB_PLANNER, encoding="utf-8")
+        stub.chmod(0o755)
+        config = _base_config().replace(
+            '[harness]\nactive = "opencode"',
+            f'[harness]\nactive = "custom"\nbinary_path = "{stub}"',
+            1,
+        )
+        assert str(stub) in config
+        spec_rel = "docs/PRD.md"
+        git_init_workspace(
+            ws_proj,
+            {
+                "prism.config.toml": config,
+                ".prism/tickets-dag.json": json.dumps(_folder_project_dag(finished=True), indent=2),
+                spec_rel: "# Folio\n\nRead and annotate PDFs.\n",
+            },
+        )
+        # No price lookups on the network while planning.
+        os.environ["PRISM_PRICING_OFFLINE"] = "1"
+        os.environ["PRISM_CACHE_DIR"] = str(cache_dir)
+        old_ids = {"F01", "F02", "F03"}
+
+        def board_cards(app: TauriDesktopSession) -> dict[str, list[str]]:
+            """Ticket id -> [column id, data-state] for every card on the board."""
+            return app.execute_sync(
+                "const out = {};"
+                " document.querySelectorAll('[data-testid^=\"kanban-card-\"]').forEach((c) => {"
+                "  if (c.getAttribute('data-testid').startsWith('kanban-card-menu-')) return;"
+                "  const col = c.closest('[data-testid^=\"kanban-column-\"]');"
+                "  out[c.getAttribute('data-testid').replace('kanban-card-', '')] ="
+                "   [col ? col.getAttribute('data-testid').replace('kanban-column-', '') : '', c.getAttribute('data-state')];"
+                " });"
+                " return out;"
+            )
+
+        def text_of(app: TauriDesktopSession, testid: str) -> str:
+            return app.execute_sync(
+                "const e = document.querySelector('[data-testid=\"' + arguments[0] + '\"]');"
+                " return e ? e.innerText.trim() : '';",
+                [testid],
+            )
+
+        with TauriDesktopSession(ws_proj, width=1280, height=900) as app:
+            app.wait_for_testid("kanban-card-F01", timeout=20.0)
+            _run_word(app, "Finished")
+            primary = text_of(app, "run-primary")
+            assert primary == "Add features", f"The finished header's primary reads {primary!r}"
+            assert "Open the app" in text_of(app, "run-secondary")
+            shot_finished = app.screenshot_png(write_evidence("UAT-U08", "finished.png", b""))
+
+            app.execute_sync(
+                "document.querySelector('[data-testid=\"run-primary\"] button').click(); return true;"
+            )
+            app.wait_for_testid("add-wizard", timeout=10.0)
+            banner = text_of(app, "add-state-banner")
+            assert "is finished" in banner and "3 tickets done" in banner, banner
+
+            # An empty description is refused where it is typed.
+            app.click_testid("add-plan-btn")
+            err = app.wait_for_testid("add-describe-error", timeout=5.0)
+            assert "Say what you want to add or change first." in err, err
+
+            app.set_input_value(
+                "add-describe-text",
+                "Let people sign a PDF: draw a signature, place it on a page and save it into the file.",
+            )
+            app.click_testid("add-plan-btn")
+            app.wait_for_testid("plan-progress", timeout=10.0)
+            # The stub answers at once; the real stages and Review become available.
+            deadline = time.time() + 90.0
+            while time.time() < deadline:
+                ready = app.execute_sync(
+                    "const b = document.querySelector('[data-testid=\"add-review-btn\"]');"
+                    " return !!b && !b.disabled;"
+                )
+                if ready:
+                    break
+                failed = text_of(app, "add-plan-failed")
+                assert not failed, f"Planning failed: {failed}"
+                time.sleep(0.4)
+            else:
+                raise AssertionError("Planning did not finish: " + text_of(app, "plan-progress"))
+            app.click_testid("add-review-btn")
+            app.wait_for_testid("add-review-stats", timeout=10.0)
+            assert text_of(app, "add-stat-tickets") == "2", text_of(app, "add-review-stats")
+            assert text_of(app, "add-stat-version") == "v0.2.0", text_of(app, "add-review-stats")
+            milestone = text_of(app, "add-milestone-title")
+            assert "Sign documents" in milestone, milestone
+            spec_text = text_of(app, "add-spec")
+            assert "People can sign a PDF" in spec_text and "**" not in spec_text, spec_text
+            chips = app.execute_sync(
+                "return Array.from(document.querySelectorAll('[data-testid^=\"add-builds-on-\"]'))"
+                ".map((c) => c.getAttribute('data-testid').replace('add-builds-on-', ''));"
+            )
+            assert "F02" in chips, chips
+            shot_review = app.screenshot_png(write_evidence("UAT-U08", "review.png", b""))
+
+            # Adding without starting: nothing runs, the new work waits in To do.
+            app.click_testid("add-later-btn")
+            deadline = time.time() + 30.0
+            while time.time() < deadline:
+                if not app.execute_sync(
+                    "return !!document.querySelector('[data-testid=\"add-wizard\"]');"
+                ):
+                    break
+                time.sleep(0.3)
+            else:
+                raise AssertionError("The dialog stayed open after adding: " + text_of(app, "add-error"))
+            toast = app.wait_for_testid("add-toast", timeout=10.0)
+            assert "2 tickets were added as v0.2.0" in toast, toast
+
+            _run_word(app, "Not started", timeout=20.0)
+            assert text_of(app, "run-state-sub") == "New work is ready", text_of(app, "run-state-sub")
+            progress = text_of(app, "run-progress-text")
+            assert progress.startswith("3 of 5"), progress
+            cards = board_cards(app)
+            new_ids = sorted(set(cards) - old_ids)
+            assert len(new_ids) == 2, cards
+            for tid in new_ids:
+                assert cards[tid][0] == "queued", f"{tid} is not in To do: {cards[tid]}"
+            for tid in sorted(old_ids):
+                assert cards[tid][0] == "verified", f"{tid} is not Done: {cards[tid]}"
+            shot_after = app.screenshot_png(write_evidence("UAT-U08", "after.png", b""))
+
+        spec_file = (ws_proj / spec_rel).read_text(encoding="utf-8")
+        assert "Read and annotate PDFs." in spec_file, spec_file
+        assert "Sign documents" in spec_file and "People can sign a PDF without printing it." in spec_file, spec_file
+        dag = json.loads((ws_proj / ".prism" / "tickets-dag.json").read_text(encoding="utf-8"))
+        assert len(dag["tickets"]) == 5 and len(dag["milestones"]) == 2, dag["milestones"]
+        log = run_cmd(["git", "log", "--format=%s", "-n", "3"], cwd=ws_proj)
+        assert "plan: add increment" in log.stdout, log.stdout
+        status = run_cmd(["git", "status", "--porcelain"], cwd=ws_proj)
+        assert status.stdout.strip() == "", f"Uncommitted changes after adding: {status.stdout}"
+
+        ev_path = write_evidence(
+            "UAT-U08",
+            "evidence.json",
+            {
+                "cards": cards,
+                "progress": progress,
+                "commit_log": log.stdout.splitlines(),
+                "spec_tail": spec_file[-300:],
+                "screenshots": [str(shot_finished), str(shot_review), str(shot_after)],
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "Add features on a finished project with a stub planner: dialog opened from the header, planned, reviewed and added with 'start later'; 2 new tickets in To do, the 3 old ones still Done, header Not started (3 of 5), specification section written and committed",
+        }
+    finally:
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        for d in (ws_proj, stub_dir, cache_dir):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 SCENARIOS = {
     "UAT-U01": run_uat_u01,
     "UAT-U02": run_uat_u02,
@@ -916,4 +1124,5 @@ SCENARIOS = {
     "UAT-U05": run_uat_u05,
     "UAT-U06": run_uat_u06,
     "UAT-U07": run_uat_u07,
+    "UAT-U08": run_uat_u08,
 }

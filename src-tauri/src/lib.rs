@@ -3416,9 +3416,31 @@ pub fn plan_workspace_increment_with<A>(
 where
     A: prism_core::HarnessAdapter + Sync,
 {
+    plan_workspace_increment_cancellable_with(
+        workspace_root,
+        req,
+        adapter,
+        registry,
+        progress,
+        &prism_core::clone::CancelFlag::new(),
+    )
+}
+
+/// [`plan_workspace_increment_with`] that stops between planner stages once `cancel` is set.
+pub fn plan_workspace_increment_cancellable_with<A>(
+    workspace_root: &Path,
+    req: &prism_core::increment::IncrementRequest,
+    adapter: &A,
+    registry: Option<&dyn prism_core::agents::HarnessRegistry>,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    cancel: &prism_core::clone::CancelFlag,
+) -> Result<prism_core::increment::IncrementPlan, String>
+where
+    A: prism_core::HarnessAdapter + Sync,
+{
     let cfg =
         prism_core::increment::config_for_request(load_full_prism_config(workspace_root)?, req);
-    prism_core::increment::plan_workspace_increment(
+    prism_core::increment::plan_workspace_increment_cancellable(
         workspace_root,
         &cfg,
         adapter,
@@ -3426,6 +3448,7 @@ where
         progress,
         registry,
         false,
+        cancel,
     )
 }
 
@@ -3434,6 +3457,7 @@ pub fn plan_workspace_increment(
     workspace_root: &Path,
     req: &prism_core::increment::IncrementRequest,
     progress: &(dyn Fn(PlanProgress) + Sync),
+    cancel: &prism_core::clone::CancelFlag,
 ) -> Result<prism_core::increment::IncrementPlan, String> {
     let cfg =
         prism_core::increment::config_for_request(load_full_prism_config(workspace_root)?, req);
@@ -3455,12 +3479,13 @@ pub fn plan_workspace_increment(
         planner.pair.harness.clone()
     };
     let adapter = registry.cli_adapter(&harness).map_err(|e| e.to_string())?;
-    plan_workspace_increment_with(
+    plan_workspace_increment_cancellable_with(
         workspace_root,
         req,
         adapter.as_ref(),
         Some(&registry),
         progress,
+        cancel,
     )
 }
 
@@ -3519,7 +3544,17 @@ async fn plan_project_increment(
     workspace_root: Option<String>,
 ) -> Result<prism_core::increment::IncrementPlan, String> {
     let root = state.resolve_root(workspace_root)?;
-    blocking(move || {
+    let cancel = prism_core::clone::CancelFlag::new();
+    {
+        let mut slot = ACTIVE_INCREMENT_PLAN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err("PRISM is already planning an addition.".to_string());
+        }
+        *slot = Some(cancel.clone());
+    }
+    let result = blocking(move || {
         let emit = |progress: PlanProgress| {
             let _ = app.emit(
                 PLAN_PROGRESS_EVENT,
@@ -3529,9 +3564,31 @@ async fn plan_project_increment(
                 },
             );
         };
-        plan_workspace_increment(&root, &request, &emit)
+        plan_workspace_increment(&root, &request, &emit, &cancel)
     })
-    .await
+    .await;
+    *ACTIVE_INCREMENT_PLAN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+/// The cancel flag of the addition being planned, if any (one at a time).
+static ACTIVE_INCREMENT_PLAN: std::sync::Mutex<Option<prism_core::clone::CancelFlag>> =
+    std::sync::Mutex::new(None);
+
+/// Stop planning an addition: it ends before its next planner call and nothing is written (no
+/// effect when none is being planned). A planner call already running finishes first.
+#[tauri::command]
+async fn cancel_project_increment() -> Result<(), String> {
+    if let Some(flag) = ACTIVE_INCREMENT_PLAN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        flag.cancel();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -3541,6 +3598,7 @@ async fn apply_project_increment(
     decisions: Option<prism_core::decisions::PlanDecisions>,
     start_run: bool,
     workspace_root: Option<String>,
+    consumed_feedback_ids: Option<Vec<String>>,
 ) -> Result<ApplyIncrementResult, String> {
     let state = state.inner().clone();
     blocking(move || {
@@ -3551,6 +3609,18 @@ async fn apply_project_increment(
             let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             apply_workspace_increment(&root, plan, decisions)?
         };
+        // Notes that were planned as part of this work leave the waiting list now that it is in.
+        if let Some(ids) = consumed_feedback_ids.filter(|ids| !ids.is_empty()) {
+            if let Ok(mut map) = state.runtime_by_workspace.lock() {
+                if let Some(runtime) = map.get_mut(&root) {
+                    for item in &mut runtime.feedback_queue {
+                        if ids.contains(&item.id) {
+                            item.status = "dispatched".into();
+                        }
+                    }
+                }
+            }
+        }
         if start_run && result.mode == "written" {
             let pause_flag = {
                 let mut flags = state
@@ -4522,6 +4592,7 @@ pub fn run() {
             create_project_workspace,
             generate_project_plan,
             plan_project_increment,
+            cancel_project_increment,
             apply_project_increment,
             apply_plan_decisions,
             suggest_rewrites,

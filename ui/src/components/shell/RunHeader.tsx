@@ -26,6 +26,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import AddIcon from '@mui/icons-material/Add';
 import { STATUS_VAR } from '../../theme/tokens';
 import type { ActiveStep } from '../../types/prism';
 import { BusyButton } from '../BusyButton';
@@ -85,6 +86,7 @@ const PRIMARY_ICON: Partial<Record<PrimaryId, React.ElementType>> = {
   resume: PlayArrowIcon,
   start: PlayArrowIcon,
   'open-app': OpenInNewIcon,
+  'add-features': AddIcon,
 };
 
 /** The testid the old controls carried, kept on the matching new control. */
@@ -142,7 +144,7 @@ export const RunHeader: React.FC<RunHeaderProps> = ({
       setBusyId(null);
     }
     // A press that changes nothing (Review, Open the app) must not stay busy.
-    if (id === 'review' || id === 'open-app') setBusyId(null);
+    if (id === 'review' || id === 'open-app' || id === 'add-features') setBusyId(null);
   };
 
   const confirmStop = async () => {
@@ -389,6 +391,7 @@ export const RunHeader: React.FC<RunHeaderProps> = ({
           <Button
             size="small"
             data-testid={headline.secondary.id === 'pause' ? 'run-control-pause' : 'run-secondary'}
+            data-secondary={headline.secondary.id}
             onClick={() => onSecondary(headline.secondary!.id)}
             sx={{ textTransform: 'none' }}
           >

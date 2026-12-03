@@ -861,6 +861,14 @@ if (!isTauriRuntime() && RUN_HEADER_SCENARIOS.includes(previewScenario() ?? ''))
       ...record.config,
       runner: { ...(record.config.runner ?? DEFAULT_PREVIEW_RUNNER), max_run_usd: 15 },
     };
+    // Notes left for the planner, waiting for "Add features" to include them.
+    record.feedback_queue.push({
+      id: 'fb-2',
+      ticket_id: 'T05',
+      message: 'Let people pick a page range before exporting.',
+      source: 'planning_chat',
+      status: 'queued',
+    });
     const spend = (usd: number) => {
       record.run_state.usage_by_model = {
         'claude-haiku-5-5': { ...emptyUsage(), cost_micro_usd: Math.round(usd * 1e6), dispatches: 12 },
@@ -2470,7 +2478,10 @@ export async function onPlanProgress(
   if (isTauriRuntime()) {
     return listen<PlanProgressEvent>('plan-progress', (event) => handler(event.payload));
   }
-  return () => undefined;
+  previewIncrement.listeners.add(handler);
+  return () => {
+    previewIncrement.listeners.delete(handler);
+  };
 }
 
 /** Browser preview: the commands a project's plan and config would allow, with their sources. */
@@ -3188,9 +3199,161 @@ export async function suggestRewrites(
 }
 
 /**
+ * Browser preview of "Add features". Planning replays the real stages' events on a timer; with
+ * `?inc=manual` a test drives them by hand through `window.__PRISM_PREVIEW_INCREMENT`, and with
+ * `?inc=fail` planning stops part-way. The calls it receives are kept there for the tests.
+ */
+interface PreviewIncrementState {
+  listeners: Set<(event: PlanProgressEvent) => void>;
+  requests: IncrementRequest[];
+  applies: {
+    plan: IncrementPlan;
+    decisions: PlanDecisions | null;
+    startRun: boolean;
+    consumed: string[];
+  }[];
+  cancelCalls: number;
+  pending: {
+    resolve: (plan: IncrementPlan) => void;
+    reject: (err: Error) => void;
+    request: IncrementRequest;
+  } | null;
+}
+const previewIncrement: PreviewIncrementState = {
+  listeners: new Set(),
+  requests: [],
+  applies: [],
+  cancelCalls: 0,
+  pending: null,
+};
+
+function previewIncrementMode(): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get('inc');
+  } catch {
+    return null;
+  }
+}
+
+function emitPreviewProgress(progress: PlanProgressEvent['progress'], message = '') {
+  for (const handler of [...previewIncrement.listeners]) handler({ message, progress });
+}
+
+/** The plan the preview "planner" returns for `request` against the open project. */
+function previewIncrementPlan(
+  request: IncrementRequest,
+  workspaceRoot: string | undefined,
+  overrides: Partial<IncrementPlan> = {},
+): IncrementPlan {
+  const record = getBrowserWorkspace(workspaceRoot);
+  const last = record.dag.tickets
+    .map((t) => Number(/^T(\d+)$/.exec(t.id)?.[1] ?? 0))
+    .reduce((a, b) => Math.max(a, b), 0);
+  const id = (n: number) => `T${String(last + n).padStart(2, '0')}`;
+  const model = request.execution_model || 'claude-haiku-5-5';
+  const verified = record.dag.tickets.filter((t) => t.status === 'verified').map((t) => t.id);
+  const ticket = (n: number, title: string, deps: string[], criteria: string[]): Ticket => ({
+    id: id(n),
+    title,
+    description: `${title}: ${request.description.trim()}`,
+    status: 'queued',
+    depends_on: deps,
+    layers_impacted: record.dag.architectural_layers.slice(0, 2),
+    implementation_state: 'make_it_red',
+    model_assignment: { model, rationale: 'Preview slice.', user_override: false, context_tokens: 0 },
+    worktree_branch: null,
+    milestone_id: null,
+    acceptance_criteria: criteria,
+  });
+  const fromNote = /Also do these, from earlier notes:/.test(request.description);
+  const tickets = [
+    ticket(1, 'Draw a signature and keep it', verified.slice(0, 1), [
+      'A drawn signature is still there after closing and reopening the app',
+    ]),
+    ticket(2, 'Place a signature on a page', [id(1), ...verified.slice(2, 3)], [
+      'A signature can be moved and resized on any page',
+    ]),
+    ...(fromNote
+      ? [ticket(3, 'Check tile sharpness at 200% zoom', verified.slice(2, 3), ['Tiles stay sharp at 200% zoom'])]
+      : []),
+  ];
+  return {
+    milestone_label: 'Sign documents',
+    tickets,
+    prerequisite_for: [],
+    spec_addendum:
+      'People can sign a PDF without printing it. A signature is **drawn once** with the mouse or a pen, kept, and placed on any page.\n\n' +
+      '- Draw a signature, or pick a saved one.\n- Place it on a page, then move and resize it.\n\n' +
+      '### Done when\n\n- A signed file opens in another PDF reader with the signature in place.\n' +
+      `\n${request.description.trim()}\n`,
+    decisions: { checks: [], decisions: [] },
+    proposals:
+      previewScenario() === 'suggestions'
+        ? previewProposals()
+        : {
+            checks: [],
+            questions: [
+              {
+                question: 'What should happen when the PDF is locked against changes?',
+                why: 'Some files cannot be edited.',
+                options: ['Say why it cannot be signed', 'Offer to save a signed copy'],
+              },
+            ],
+          },
+    budget_estimate: {
+      lines: [{ item: 'vertical', count: tickets.length, each_usd: 0.41, usd: 0.82 }],
+      total_usd: 5,
+      low_usd: 4,
+      high_usd: 6,
+      proposed_usd: 6,
+      confidence: 0.35,
+      source: 'defaults',
+      history_tickets: 0,
+      price_basis: null,
+    },
+    warnings: [
+      {
+        code: 'touches_finished_work',
+        subject: id(2),
+        message: `${id(2)} changes how pages are drawn, which a finished ticket already built.`,
+      },
+    ],
+    planning_calls: [],
+    ...overrides,
+  };
+}
+
+if (!isTauriRuntime() && typeof window !== 'undefined') {
+  (window as unknown as { __PRISM_PREVIEW_INCREMENT?: unknown }).__PRISM_PREVIEW_INCREMENT = {
+    get requests() {
+      return previewIncrement.requests;
+    },
+    get applies() {
+      return previewIncrement.applies;
+    },
+    get cancelCalls() {
+      return previewIncrement.cancelCalls;
+    },
+    emit: (progress: PlanProgressEvent['progress']) => emitPreviewProgress(progress),
+    finish: (overrides?: Partial<IncrementPlan>) => {
+      const pending = previewIncrement.pending;
+      if (!pending) return;
+      previewIncrement.pending = null;
+      pending.resolve(previewIncrementPlan(pending.request, undefined, overrides));
+    },
+    fail: (message: string) => {
+      const pending = previewIncrement.pending;
+      if (!pending) return;
+      previewIncrement.pending = null;
+      pending.reject(new Error(message));
+    },
+  };
+}
+
+/**
  * "Add to this project": plan a new release against the open project's plan. Emits the same
  * `plan-progress` events as the wizard's planning. Nothing is written until `applyProjectIncrement`.
- * (Cancelling a planning run is not supported yet.)
+ * `cancelProjectIncrement` stops it before its next planner call.
  */
 export async function planProjectIncrement(
   request: IncrementRequest,
@@ -3202,63 +3365,84 @@ export async function planProjectIncrement(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
-  const record = getBrowserWorkspace(workspaceRoot);
   if (request.description.trim() === '') {
     throw new Error('Say what you want to add.');
   }
-  const last = record.dag.tickets
-    .map((t) => Number(/^T(\d+)$/.exec(t.id)?.[1] ?? 0))
-    .reduce((a, b) => Math.max(a, b), 0);
-  const id = (n: number) => `T${String(last + n).padStart(2, '0')}`;
-  const model = request.execution_model || 'inkling-2-mini';
-  const ticket = (n: number, title: string, deps: string[]): Ticket => ({
-    id: id(n),
-    title,
-    description: `${title}: ${request.description.trim()}`,
-    status: 'queued',
-    depends_on: deps,
-    layers_impacted: record.dag.architectural_layers.slice(0, 2),
-    implementation_state: 'make_it_red',
-    model_assignment: { model, rationale: 'Preview slice.', user_override: false, context_tokens: 0 },
-    worktree_branch: null,
-    milestone_id: null,
+  previewIncrement.requests.push(structuredClone(request));
+  const mode = previewIncrementMode();
+  if (mode === 'manual') {
+    return new Promise<IncrementPlan>((resolve, reject) => {
+      previewIncrement.pending = { resolve, reject, request };
+    });
+  }
+  const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+  const cancelled = () => previewIncrement.pending === null;
+  const gate = new Promise<never>((_, reject) => {
+    previewIncrement.pending = { resolve: () => undefined, reject, request };
   });
-  const verified = record.dag.tickets.filter((t) => t.status === 'verified').map((t) => t.id);
-  return {
-    milestone_label: request.description.trim().slice(0, 40),
-    tickets: [
-      ticket(1, 'Core of the new feature', verified.slice(-1)),
-      ticket(2, 'Screen for the new feature', [id(1)]),
-    ],
-    prerequisite_for: [],
-    spec_addendum: `${request.description.trim()}\n`,
-    decisions: { checks: [], decisions: [] },
-    proposals: previewScenario() === 'suggestions' ? previewProposals() : { checks: [], questions: [] },
-    budget_estimate: {
-      lines: [{ item: 'vertical', count: 2, each_usd: 0.41, usd: 0.82 }],
-      total_usd: 2.7,
-      low_usd: 1.9,
-      high_usd: 4.3,
-      proposed_usd: 3.5,
-      confidence: 0.35,
-      source: 'defaults',
-      history_tickets: 0,
-      price_basis: null,
-    },
-    warnings: [],
-    planning_calls: [],
-  };
+  const run = (async () => {
+    const steps: PlanProgressEvent['progress'][] = [
+      { stage: 'outline_started', model: 'claude-sonnet-5-5' },
+      { stage: 'outline_ready', epics: 2, milestones: 1 },
+      { stage: 'epic_started', index: 1, total: 2, epic_id: 'N1', title: 'Signing' },
+      { stage: 'epic_done', completed: 1, total: 2, epic_id: 'N1', slices: 1 },
+      { stage: 'epic_started', index: 2, total: 2, epic_id: 'N2', title: 'Saved signatures' },
+      { stage: 'epic_done', completed: 2, total: 2, epic_id: 'N2', slices: 1 },
+    ];
+    for (const step of steps) {
+      await wait(120);
+      if (cancelled()) throw new Error('Planning was cancelled.');
+      emitPreviewProgress(step);
+      if (mode === 'fail' && step.stage === 'epic_started') {
+        throw new Error('Claude Code ran out of usage while breaking the new work into tickets.');
+      }
+    }
+    await wait(120);
+    emitPreviewProgress({ stage: 'merged', slices: 2, milestones: 1, warnings: 1 });
+    return previewIncrementPlan(request, workspaceRoot);
+  })();
+  try {
+    return await Promise.race([run, gate]);
+  } finally {
+    previewIncrement.pending = null;
+  }
+}
+
+/** Stop planning an addition: it ends before its next planner call and nothing is written. */
+export async function cancelProjectIncrement(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('cancel_project_increment');
+    return;
+  }
+  previewIncrement.cancelCalls += 1;
+  const pending = previewIncrement.pending;
+  previewIncrement.pending = null;
+  pending?.reject(new Error('Planning was cancelled.'));
+}
+
+/** The version the next milestone gets: the next minor release after the highest one. */
+export function nextMilestoneVersion(milestones: { version: string }[]): string {
+  let best: [number, number] | null = null;
+  for (const m of milestones) {
+    const match = /^v?(\d+)(?:\.(\d+))?/i.exec(m.version.trim());
+    if (!match) continue;
+    const cur: [number, number] = [Number(match[1]), Number(match[2] ?? 0)];
+    if (!best || cur[0] > best[0] || (cur[0] === best[0] && cur[1] > best[1])) best = cur;
+  }
+  return best ? `v${best[0]}.${best[1] + 1}.0` : `v0.${milestones.length + 1}.0`;
 }
 
 /**
  * Add a planned increment to the project. `decisions` (the person's checks and answers) replace the
  * plan's; with `startRun` a run starts when none is active (an active run queues it instead).
+ * `consumedFeedbackIds` are waiting notes that were planned as part of it: they leave the queue.
  */
 export async function applyProjectIncrement(
   plan: IncrementPlan,
   decisions: PlanDecisions | null,
   startRun: boolean,
   workspaceRoot?: string,
+  consumedFeedbackIds: string[] = [],
 ): Promise<ApplyIncrementResult> {
   if (isTauriRuntime()) {
     return invoke<ApplyIncrementResult>('apply_project_increment', {
@@ -3266,25 +3450,62 @@ export async function applyProjectIncrement(
       decisions,
       startRun,
       workspaceRoot: workspaceRoot ?? null,
+      consumedFeedbackIds,
     });
   }
+  previewIncrement.applies.push({
+    plan: structuredClone(plan),
+    decisions: decisions ? structuredClone(decisions) : null,
+    startRun,
+    consumed: [...consumedFeedbackIds],
+  });
   const record = getBrowserWorkspace(workspaceRoot);
   const milestoneId = `M${record.dag.milestones.length + 1}`;
-  record.dag.milestones.push({
-    id: milestoneId,
-    version: `v0.${record.dag.milestones.length + 1}.0`,
-    label: plan.milestone_label,
-    required_tickets: plan.tickets.map((t) => t.id),
-    vision_e2e_passed: false,
-    stable_git_tag: null,
-    standup_review_artifact: null,
-  });
-  record.dag.tickets.push(...plan.tickets.map((t) => ({ ...t, milestone_id: milestoneId })));
+  const running = record.run_state.status === 'running';
+  const version = nextMilestoneVersion(record.dag.milestones);
+  record.feedback_queue = record.feedback_queue.map((item) =>
+    consumedFeedbackIds.includes(item.id) ? { ...item, status: 'dispatched' } : item,
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const newTickets = plan.tickets.map((t) => ({ ...t, milestone_id: milestoneId }));
+  // A running build adds the work at its next safe point: the plan is left as it is until then.
+  if (!running) {
+    record.dag.milestones.push({
+      id: milestoneId,
+      version,
+      label: plan.milestone_label,
+      required_tickets: plan.tickets.map((t) => t.id),
+      vision_e2e_passed: false,
+      stable_git_tag: null,
+      standup_review_artifact: null,
+    });
+    record.dag.tickets.push(...newTickets);
+    for (const t of newTickets) {
+      record.run_state.tickets[t.id] = {
+        ticket_id: t.id,
+        status: 'queued',
+        resolved_model: t.model_assignment.model,
+        worktree_branch: null,
+        worktree_path: null,
+        context_tokens: 0,
+        attempts: 0,
+        escalation: null,
+      };
+    }
+    if (record.run_state.status === 'completed') record.run_state.status = 'paused';
+    if (startRun) record.run_state.status = 'running';
+  }
+  record.run_state.updated_at_epoch_secs = now;
+  const mode: ApplyIncrementResult['mode'] = running ? 'queued' : 'written';
   return {
-    mode: 'written',
-    commit: 'abc1234',
-    run_started: startRun,
-    message: startRun ? 'Run started.' : 'Added to the plan.',
+    mode,
+    commit: mode === 'written' ? 'abc1234' : null,
+    run_started: !running && startRun,
+    message: running
+      ? 'A run is active; it adds the new work at its next safe point.'
+      : startRun
+        ? 'Run started.'
+        : 'Added to the plan.',
   };
 }
 
