@@ -1,0 +1,444 @@
+import React, { useState } from 'react';
+import { Box, Button, TextField, Typography } from '@mui/material';
+import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
+import TaskAltIcon from '@mui/icons-material/TaskAlt';
+import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
+import type { FacetTokens } from '../../theme/facetTheme';
+import { STATUS_VAR } from '../../theme/tokens';
+import type { BudgetView, ControlResult } from '../../types/prism';
+import {
+  allowAgentCommand,
+  decideBudgetRequest,
+  raiseRunCap,
+  setAgentPermissionMode,
+} from '../../api/prismClient';
+import { formatUsd, parseAmount } from '../BudgetControls';
+import { BusyButton } from '../BusyButton';
+import type { NeedsRequest, RequestKind } from './needsYouModel';
+
+const KIND_ICON: Record<RequestKind, React.ElementType> = {
+  permission: LockOutlinedIcon,
+  environment: ErrorOutlineIcon,
+  decision: PersonOutlineIcon,
+  stuck: ErrorOutlineIcon,
+  milestone: ErrorOutlineIcon,
+  approval: TaskAltIcon,
+  'your-turn': PersonOutlineIcon,
+  'spend-cap': PaidOutlinedIcon,
+  budget: PaidOutlinedIcon,
+  other: PersonOutlineIcon,
+};
+
+const errMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** Test ids a host can put on the parts of a card (the Details panel keeps the inspector's own). */
+export interface RequestCardIds {
+  card?: string;
+  note?: string;
+  approve?: string;
+  reject?: string;
+  resolve?: string;
+  detail?: string;
+  error?: string;
+}
+
+export type AnswerKind = 'resolve' | 'approve' | 'reject';
+
+export interface RequestCardProps {
+  tokens: FacetTokens;
+  request: NeedsRequest;
+  budget: BudgetView | null;
+  /** The card is marked for a moment (an "Answer" on a board card asked to see it). */
+  marked?: boolean;
+  /** Adds an "Open T07" button; leave out where the ticket is already open. */
+  onOpenTicket?: (ticketId: string) => void;
+  onResolveTicket: (ticketId: string, note: string) => Promise<ControlResult | void>;
+  onResolveMilestone: (milestoneId: string, note: string) => Promise<ControlResult | void>;
+  onDecideGate: (ticketId: string, approved: boolean, note: string) => Promise<ControlResult>;
+  /** Permissions or the budget changed: read the run again. */
+  onChanged: (budget?: BudgetView) => void;
+  onOpenSpending: () => void;
+  ids?: RequestCardIds;
+  /** The answer went through, with what the run said back. */
+  onAnswered?: (kind: AnswerKind, result: ControlResult | void) => void;
+  cardRef?: (el: HTMLElement | null) => void;
+}
+
+/**
+ * One request for a person, with the buttons that answer it. The Needs-you panel lists them;
+ * the Details panel shows the one that belongs to its ticket. Same handlers in both places.
+ */
+export const RequestCard: React.FC<RequestCardProps> = ({
+  tokens,
+  request: req0,
+  budget,
+  marked = false,
+  onOpenTicket,
+  onResolveTicket,
+  onResolveMilestone,
+  onDecideGate,
+  onChanged,
+  onOpenSpending,
+  ids = {},
+  onAnswered,
+  cardRef,
+}) => {
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [raised, setRaised] = useState<number | null>(null);
+
+  const run = async (key: string, work: () => Promise<unknown>, after?: () => void) => {
+    setBusy(key);
+    setErrors((prev) => ({ ...prev, [key]: '' }));
+    try {
+      await work();
+      after?.();
+    } catch (err) {
+      setErrors((prev) => ({ ...prev, [key]: errMessage(err) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const noteOf = (key: string) => (notes[key] ?? '').trim();
+  const noteField = (key: string, placeholder: string, testId: string) => (
+    <TextField
+      size="small"
+      fullWidth
+      placeholder={placeholder}
+      value={notes[key] ?? ''}
+      onChange={(e) => setNotes((prev) => ({ ...prev, [key]: e.target.value }))}
+      inputProps={{ 'data-testid': testId, 'aria-label': placeholder }}
+      sx={{ '& .MuiInputBase-root': { fontSize: '13px' } }}
+    />
+  );
+
+  const resolve = (r: NeedsRequest) =>
+    run(
+      r.key,
+      async () => {
+        const note = noteOf(r.key) || 'Reviewed by a person; continue.';
+        let result: ControlResult | void = undefined;
+        if (r.subject?.startsWith('milestone:')) {
+          result = await onResolveMilestone(r.subject.slice('milestone:'.length), note);
+        } else if (r.subject) {
+          result = await onResolveTicket(r.subject, note);
+        }
+        onAnswered?.('resolve', result);
+      },
+      () => setNotes((prev) => ({ ...prev, [r.key]: '' })),
+    );
+
+  const renderActions = (r: NeedsRequest) => {
+    const isBusy = busy === r.key;
+    const sub = r.subject ?? r.key;
+    const open = r.ticketId && onOpenTicket ? (
+      <Button
+        size="small"
+        data-testid={`run-status-open-${r.ticketId}`}
+        onClick={() => onOpenTicket(r.ticketId as string)}
+      >
+        Open {r.ticketId}
+      </Button>
+    ) : null;
+    switch (r.kind) {
+      case 'permission':
+        return (
+          <>
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+              <BusyButton
+                size="small"
+                variant="contained"
+                busy={isBusy}
+                busyLabel="Allowing…"
+                data-testid={`run-status-allow-${sub}`}
+                onClick={() =>
+                  void run(r.key, async () => {
+                    await allowAgentCommand(r.command ?? '');
+                    onChanged();
+                  })
+                }
+              >
+                Allow {r.command}
+              </BusyButton>
+              <Button
+                size="small"
+                disabled={isBusy}
+                data-testid={`run-status-allow-everything-${sub}`}
+                onClick={() =>
+                  void run(r.key, async () => {
+                    await setAgentPermissionMode('allow_everything');
+                    onChanged();
+                  })
+                }
+              >
+                Allow everything instead
+              </Button>
+            </Box>
+            <Typography variant="caption" sx={{ color: tokens.textMuted }}>
+              Allow everything lets agents run any command without asking; only for a sandbox,
+              container or VM.
+            </Typography>
+            {noteField(r.key, 'What should happen next? (optional)', ids.note ?? `run-status-note-${sub}`)}
+            <Box sx={{ display: 'flex', gap: 1 }}>
+              <BusyButton
+                size="small"
+                busy={isBusy}
+                busyLabel="Retrying…"
+                data-testid={ids.resolve ?? `run-status-resolve-${sub}`}
+                onClick={() => void resolve(r)}
+              >
+                Unblock and retry
+              </BusyButton>
+              {open}
+            </Box>
+          </>
+        );
+      case 'approval':
+        return (
+          <>
+            {noteField(r.key, 'Note (needed when you send it back)', ids.note ?? `needs-gate-note-${sub}`)}
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+              <BusyButton
+                size="small"
+                variant="contained"
+                busy={isBusy}
+                busyLabel="Approving…"
+                data-testid={ids.approve ?? `needs-gate-approve-${sub}`}
+                onClick={() =>
+                  void run(r.key, async () => {
+                    const result = await onDecideGate(sub, true, noteOf(r.key));
+                    onAnswered?.('approve', result);
+                  })
+                }
+              >
+                Approve
+              </BusyButton>
+              <Button
+                size="small"
+                color="error"
+                disabled={isBusy}
+                data-testid={ids.reject ?? `needs-gate-reject-${sub}`}
+                onClick={() => {
+                  if (!noteOf(r.key)) {
+                    setErrors((prev) => ({
+                      ...prev,
+                      [r.key]: 'Say what should change, so the work can be corrected.',
+                    }));
+                    return;
+                  }
+                  void run(r.key, async () => {
+                    const result = await onDecideGate(sub, false, noteOf(r.key));
+                    onAnswered?.('reject', result);
+                  });
+                }}
+              >
+                Send back…
+              </Button>
+              {open}
+            </Box>
+          </>
+        );
+      case 'your-turn':
+        return <Box sx={{ display: 'flex', gap: 1 }}>{open}</Box>;
+      case 'spend-cap':
+        return (
+          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+            {raised === null ? (
+              <BusyButton
+                size="small"
+                variant="contained"
+                busy={isBusy}
+                busyLabel="Raising…"
+                disabled={!budget?.paused_at_cap}
+                data-testid="run-spend-cap-raise"
+                onClick={() =>
+                  void run(r.key, async () => {
+                    const next = await raiseRunCap();
+                    setRaised(next.cap_usd);
+                    onChanged(next);
+                  })
+                }
+              >
+                Raise cap to {formatUsd(budget?.raise_to_usd ?? 0)}
+              </BusyButton>
+            ) : (
+              <Typography
+                data-testid="run-spend-cap-raised"
+                variant="caption"
+                sx={{ color: 'var(--prism-status-ok-fg)' }}
+              >
+                Cap raised to {formatUsd(raised)}. Resume the build to continue.
+              </Typography>
+            )}
+            <Button size="small" data-testid="run-spend-cap-change" onClick={onOpenSpending}>
+              Change the amount…
+            </Button>
+          </Box>
+        );
+      case 'budget': {
+        const req = r.budgetRequest;
+        if (!req) return null;
+        const typed = amounts[req.id] ?? String(req.proposed_usd);
+        const parsed = typed.trim() === '-1' ? -1 : parseAmount(typed);
+        return (
+          <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+            <Typography variant="caption" sx={{ color: tokens.textMuted, flexBasis: '100%' }}>
+              Nothing changes until you approve.
+            </Typography>
+            <TextField
+              size="small"
+              value={typed}
+              onChange={(e) => setAmounts((prev) => ({ ...prev, [req.id]: e.target.value }))}
+              inputProps={{
+                'data-testid': `budget-request-amount-${req.id}`,
+                inputMode: 'decimal',
+                'aria-label': 'Amount to approve',
+              }}
+              sx={{ width: 96, '& .MuiInputBase-root': { fontSize: '13px' } }}
+            />
+            <BusyButton
+              size="small"
+              variant="contained"
+              busy={isBusy}
+              busyLabel="Approving…"
+              disabled={parsed === null}
+              data-testid={`budget-request-approve-${req.id}`}
+              onClick={() =>
+                void run(r.key, async () => {
+                  const next = await decideBudgetRequest(req.id, true, parsed);
+                  onChanged(next);
+                })
+              }
+            >
+              Approve
+            </BusyButton>
+            <Button
+              size="small"
+              disabled={isBusy}
+              data-testid={`budget-request-decline-${req.id}`}
+              onClick={() =>
+                void run(r.key, async () => {
+                  const next = await decideBudgetRequest(req.id, false);
+                  onChanged(next);
+                })
+              }
+            >
+              Decline
+            </Button>
+          </Box>
+        );
+      }
+      case 'other':
+        return <Box sx={{ display: 'flex', gap: 1 }}>{open}</Box>;
+      default:
+        // stuck, milestone, environment, decision: a note and one button, plus Open.
+        return (
+          <>
+            {noteField(r.key, 'What should happen next? (optional)', ids.note ?? `run-status-note-${sub}`)}
+            <Box sx={{ display: 'flex', gap: 1 }}>
+              <BusyButton
+                size="small"
+                variant="contained"
+                busy={isBusy}
+                busyLabel={r.kind === 'milestone' ? 'Checking…' : 'Retrying…'}
+                data-testid={ids.resolve ?? `run-status-resolve-${sub}`}
+                onClick={() => void resolve(r)}
+              >
+                {r.kind === 'milestone' ? 'Check again' : 'Unblock and retry'}
+              </BusyButton>
+              {open}
+            </Box>
+          </>
+        );
+    }
+  };
+
+  const card = (r: NeedsRequest) => {
+    const tone = r.kind === 'stuck' || r.kind === 'milestone' ? STATUS_VAR.error : STATUS_VAR.needsYou;
+    const Icon = KIND_ICON[r.kind];
+    const testId =
+      r.kind === 'budget' && r.budgetRequest
+        ? `budget-request-${r.budgetRequest.id}`
+        : r.kind === 'spend-cap'
+          ? 'run-spend-cap'
+          : r.kind === 'approval' || r.kind === 'your-turn'
+            ? `run-status-waiting-${r.subject}`
+            : `run-status-needs-${r.subject ?? r.key}`;
+    return (
+      <Box
+        ref={cardRef}
+        data-testid={ids.card ?? testId}
+        data-request-kind={r.kind}
+        data-highlighted={marked ? 'true' : undefined}
+        sx={{
+          p: 1.5,
+          borderRadius: '6px',
+          border: `1px solid ${marked ? tone.solid : tokens.border}`,
+          borderLeft: `3px solid ${tone.solid}`,
+          bgcolor: marked ? tone.bg : tokens.panelBg,
+          boxShadow: marked ? `0 0 0 2px ${tone.border}` : 'none',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 1,
+          transition: 'background-color 200ms, box-shadow 200ms',
+        }}
+      >
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, color: tone.fg }}>
+          <Icon sx={{ fontSize: 16 }} />
+          <Typography
+            data-testid={`needs-kind-${r.key}`}
+            variant="caption"
+            sx={{ fontWeight: 600, color: 'inherit' }}
+          >
+            {r.label}
+          </Typography>
+        </Box>
+        <Typography data-testid={`needs-question-${r.key}`} variant="subtitle1">
+          {r.question}
+        </Typography>
+        {r.command && (
+          <Box
+            component="code"
+            data-testid={`needs-command-${r.key}`}
+            sx={(t) => ({
+              ...t.prism.mono,
+              p: 0.75,
+              borderRadius: '4px',
+              bgcolor: tokens.cardBg,
+              border: `1px solid ${tokens.border}`,
+              wordBreak: 'break-all',
+            })}
+          >
+            {r.command}
+          </Box>
+        )}
+        {r.detail && (
+          <Typography
+            variant="body2"
+            data-testid={ids.detail ?? (r.kind === 'spend-cap' ? 'run-spend-cap-text' : `needs-detail-${r.key}`)}
+            sx={{ color: tokens.textMuted, whiteSpace: 'pre-wrap' }}
+          >
+            {r.detail}
+          </Typography>
+        )}
+        {renderActions(r)}
+        {errors[r.key] && (
+          <Typography
+            role="alert"
+            data-testid={ids.error ?? `needs-error-${r.key}`}
+            variant="caption"
+            sx={{ color: 'var(--prism-status-error-fg)' }}
+          >
+            {errors[r.key]}
+          </Typography>
+        )}
+      </Box>
+    );
+  };
+  return card(req0);
+};

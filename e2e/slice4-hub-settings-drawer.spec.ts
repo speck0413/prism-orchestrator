@@ -32,6 +32,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await expect(page.getByTestId('home-hub-view')).toHaveCount(0);
 
     // Both open workspaces live simultaneously in left Explorer
+    await page.getByTestId('side-tab-files').click();
     const explorer = page.getByTestId('side-panel-explorer');
     await expect(explorer).toContainText('Acrobat Reader Clone');
     await expect(explorer).toContainText('PRISM Telemetry CLI');
@@ -96,6 +97,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     // Create & open workspace
     await page.getByTestId('wizard-create-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
+    await page.getByTestId('side-tab-files').click();
     await expect(page.getByTestId('side-panel-explorer')).toContainText('Vector Notes');
     await expect(page.getByTestId('kanban-card-S01')).toBeVisible();
     await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: claude');
@@ -184,6 +186,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await expect(page.getByTestId('audit-logs-panel')).toContainText('cargo clippy');
 
     // Double-click workspace file in Explorer -> opens in embedded Monaco Editor as a top file tab
+    await page.getByTestId('side-tab-files').click();
     await page.getByTestId('explorer-file-src/lib.rs').dblclick();
     await expect(page.getByTestId('file-tab-src/lib.rs')).toBeVisible();
     await expect(page.getByTestId('monaco-code-editor-view')).toBeVisible();

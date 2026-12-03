@@ -143,3 +143,18 @@ export function modelVia(id: string, entries: ModelNameSource[] = []): string {
 export function sentence(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
+
+/** A ticket's status as a person says it (the Project panel's rows and their icons). */
+export const TICKET_STATUS_WORD: Record<string, string> = {
+  queued: 'To do',
+  in_progress: 'In progress',
+  in_qa: 'Final checks',
+  verified: 'Done',
+  blocked: 'Stuck',
+  awaiting_human: 'Waiting for you',
+  superseded: 'Replaced',
+};
+
+export function ticketStatusWord(status: string): string {
+  return TICKET_STATUS_WORD[status] ?? sentence(spaced(status));
+}

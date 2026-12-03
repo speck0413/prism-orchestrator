@@ -103,6 +103,7 @@ import {
 import { SidePanel } from './components/SidePanel';
 import { CommandPalette } from './components/CommandPalette';
 import { KanbanBoard } from './components/board/KanbanBoard';
+import { cardView } from './components/board/cardState';
 import { GanttView } from './components/GanttView';
 import { MatrixView } from './components/MatrixView';
 import { PrdView } from './components/PrdView';
@@ -1048,6 +1049,23 @@ export const App: React.FC = () => {
     return snapshot.dag.tickets.find((t) => t.id === selectedTicketId) ?? null;
   }, [snapshot, selectedTicketId]);
 
+  // What the selected ticket is doing, in the words its board card uses.
+  const selectedNow = useMemo(
+    () =>
+      selectedTicket && snapshot
+        ? cardView({
+            ticket: selectedTicket,
+            tickets: snapshot.dag.tickets,
+            runState,
+            working: controlStatus?.working ?? [],
+            phase: controlStatus?.phase ?? null,
+            ready: snapshot.ready_ticket_ids.includes(selectedTicket.id),
+            nowSecs: clockSecs,
+          })
+        : null,
+    [selectedTicket, snapshot, runState, controlStatus, clockSecs],
+  );
+
   const usageSummary = useMemo(() => {
     const total = sumUsage(activity?.usage_by_model);
     const tokensUsed = totalTokens(total);
@@ -1566,7 +1584,6 @@ export const App: React.FC = () => {
             <SidePanel
               tokens={tokens}
               dag={snapshot.dag}
-              waves={snapshot.waves}
               openWorkspaces={openWorkspaces}
               activeWorkspaceRoot={snapshot.workspace_root}
               workspaceFiles={workspaceFiles}
@@ -1881,7 +1898,7 @@ export const App: React.FC = () => {
           )}
 
           {/* On-demand Right Inspector: strictly hidden when nothing is selected */}
-          {!needsOpen && selectedTicket && detailsOpen && snapshot && !homeHubOpen && !settingsOpen && (
+          {!needsOpen && selectedTicket && selectedNow && detailsOpen && snapshot && !homeHubOpen && !settingsOpen && (
             <InspectorPanel
               tokens={tokens}
               ticket={selectedTicket}
@@ -1901,6 +1918,16 @@ export const App: React.FC = () => {
                 void handleQueueFeedback(id, msg, src)
               }
               onResolveEscalation={handleResolveEscalation}
+              onResolveMilestone={handleResolveMilestone}
+              now={selectedNow}
+              requests={needsRequests}
+              budget={budget}
+              reveal={scrollRequest}
+              onRequestsChanged={(next) => {
+                if (next) setBudget(next);
+                void refreshWorkspace();
+              }}
+              onOpenSpending={() => actions.openSettings('spending')}
               onDispatchPlanningChat={handleDispatchPlanningChat}
               boardEntries={activity?.board ?? []}
               ticketUsage={activity?.by_ticket[selectedTicket.id] ?? null}

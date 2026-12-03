@@ -40,6 +40,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
         .click();
       await expect(page.getByTestId('home-hub-view')).toHaveCount(0);
 
+      await page.getByTestId('side-tab-files').click();
       const explorer = page.getByTestId('side-panel-explorer');
       await expect(explorer).toContainText('Acrobat Reader Clone');
       await expect(explorer).toContainText('PRISM Telemetry CLI');
@@ -60,6 +61,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await pause(page, 700);
 
       // Switch back to Acrobat Reader Clone via left Explorer
+      await page.getByTestId('side-tab-files').click();
       await page
         .getByTestId('explorer-workspace-acrobat-reader-clone')
         .click();
@@ -119,6 +121,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
 
       await page.getByTestId('wizard-create-btn').click();
       await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
+      await page.getByTestId('side-tab-files').click();
       await expect(page.getByTestId('side-panel-explorer')).toContainText(
         'Pulse Audio Studio',
       );
@@ -126,6 +129,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await pause(page, 650);
 
       // Return to Acrobat Reader Clone to showcase the full 7-ticket / 3-milestone DAG
+      await page.getByTestId('side-tab-files').click();
       await page
         .getByTestId('explorer-workspace-acrobat-reader-clone')
         .click();
@@ -227,8 +231,8 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await expect(inspector).toBeVisible();
       const box = await inspector.boundingBox();
       expect(box).not.toBeNull();
-      expect(box!.width).toBeGreaterThanOrEqual(250);
-      expect(box!.width).toBeLessThanOrEqual(272);
+      expect(box!.width).toBeGreaterThanOrEqual(300);
+      expect(box!.width).toBeLessThanOrEqual(340);
       await pause(page, 500);
 
       // Refresh discovered models & select from [models] policy-filtered dropdown
@@ -431,6 +435,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await expect(page.getByTestId('engineering-drawer')).toHaveCount(0);
 
       // Double-click workspace file in Explorer -> opens embedded Monaco Editor top tab
+      await page.getByTestId('side-tab-files').click();
       await page.getByTestId('explorer-file-src/lib.rs').dblclick();
       await expect(page.getByTestId('file-tab-src/lib.rs')).toBeVisible();
       await expect(page.getByTestId('monaco-code-editor-view')).toBeVisible();

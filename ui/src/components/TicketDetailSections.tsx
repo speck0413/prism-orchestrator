@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Box, Button, TextField, Typography } from '@mui/material';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import type { FacetTokens } from '../theme/facetTheme';
+import { STATUS_VAR } from '../theme/tokens';
 import type {
   BoardEntry,
   ControlResult,
@@ -8,255 +10,383 @@ import type {
   TicketRunState,
   TicketUsage,
 } from '../types/prism';
+import { MarkdownView } from '../markdown/MarkdownView';
 import { authorLabel, formatClock, formatUsage, kindLabel } from '../utils/format';
+import { modelDisplayName } from '../utils/words';
 
-interface TicketDetailSectionsProps {
+/** A titled block of the Details panel. */
+export const DetailsSection: React.FC<{
+  tokens: FacetTokens;
+  title: string;
+  testId?: string;
+  children: React.ReactNode;
+  /** Tone of the frame: a section that asks something of the person gets the needs-you edge. */
+  tone?: 'needsYou';
+}> = ({ tokens, title, testId, children, tone }) => (
+  <Box
+    component="section"
+    data-testid={testId}
+    sx={{
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 0.75,
+      ...(tone
+        ? {
+            p: 1.5,
+            borderRadius: '6px',
+            border: `1px solid ${tokens.border}`,
+            borderLeft: `3px solid ${STATUS_VAR.needsYou.solid}`,
+          }
+        : {}),
+    }}
+  >
+    <Typography component="h3" variant="subtitle2">
+      {title}
+    </Typography>
+    {children}
+  </Box>
+);
+
+const mono = (t: { prism: { mono: Record<string, string> } }) => ({ ...t.prism.mono });
+
+interface DoneWhenProps {
   tokens: FacetTokens;
   ticket: Ticket;
-  boardEntries: BoardEntry[];
+}
+
+/** The acceptance criteria, each one formatted text. */
+export const DoneWhenSection: React.FC<DoneWhenProps> = ({ tokens, ticket }) => {
+  const criteria = ticket.acceptance_criteria ?? [];
+  return (
+    <DetailsSection tokens={tokens} title="Done when" testId="inspector-acceptance-criteria">
+      {criteria.length === 0 ? (
+        <Typography variant="body2" sx={{ color: tokens.textMuted }}>
+          No checks were written down for this ticket.
+        </Typography>
+      ) : (
+        <Box component="ol" sx={{ m: 0, pl: 2.5, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+          {criteria.map((criterion, idx) => (
+            <li key={idx} data-testid={`inspector-criterion-${idx}`}>
+              <MarkdownView source={criterion} variant="message" compact />
+            </li>
+          ))}
+        </Box>
+      )}
+    </DetailsSection>
+  );
+};
+
+interface CostProps {
+  tokens: FacetTokens;
   ticketUsage: TicketUsage | null;
+  ticketRunState: TicketRunState | null;
+}
+
+/** What this ticket has cost so far, and how many agent runs it took. */
+export const CostSection: React.FC<CostProps> = ({ tokens, ticketUsage, ticketRunState }) => {
+  const sessions = Object.entries(ticketRunState?.sessions ?? {});
+  const muted = { color: tokens.textMuted };
+  return (
+    <DetailsSection tokens={tokens} title="Cost so far" testId="inspector-usage">
+      <Typography variant="body2" data-testid="inspector-usage-total">
+        <strong>{ticketUsage ? formatUsage(ticketUsage.usage) : 'Nothing yet'}</strong>
+      </Typography>
+      <Typography variant="caption" sx={muted} data-testid="inspector-sessions">
+        Agent runs: {ticketUsage?.fresh_dispatches ?? 0} new, {ticketUsage?.resumed_dispatches ?? 0}{' '}
+        continued
+        {typeof ticketRunState?.qa_rounds === 'number' && ticketRunState.qa_rounds > 0
+          ? ` · sent back by the checks ${ticketRunState.qa_rounds}×`
+          : ''}
+      </Typography>
+      {sessions.map(([role, session]) => (
+        <Typography key={role} variant="caption" sx={muted}>
+          {authorLabel(role)} used {modelDisplayName(session.model) || 'an unknown model'}:{' '}
+          {session.dispatches} run{session.dispatches === 1 ? '' : 's'}, last at{' '}
+          {formatClock(session.last_used_epoch_secs)}
+        </Typography>
+      ))}
+    </DetailsSection>
+  );
+};
+
+interface YourWorkProps {
+  tokens: FacetTokens;
+  ticket: Ticket;
   ticketRunState: TicketRunState | null;
   workspaceRoot: string;
   onSubmitTicket?: (ticketId: string, summary: string) => Promise<ControlResult>;
 }
 
-/** Acceptance criteria, owned paths, the human hand-in, cost, parent handoffs and the thread. */
-export const TicketDetailSections: React.FC<TicketDetailSectionsProps> = ({
+/** Only for a ticket the person builds: where to work, and the hand-in. */
+export const YourWorkSection: React.FC<YourWorkProps> = ({
   tokens,
   ticket,
-  boardEntries,
-  ticketUsage,
   ticketRunState,
   workspaceRoot,
   onSubmitTicket,
 }) => {
   const [summary, setSummary] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [submitNotice, setSubmitNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const worktreePath = workFolder(ticketRunState, workspaceRoot);
 
-  const cardSx = {
-    p: 1.5,
-    borderRadius: '3px',
-    bgcolor: tokens.contentBg,
-    border: `1px solid ${tokens.border}`,
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 0.75,
-  };
-  const titleSx = { fontSize: '12px', fontWeight: 600 };
-  const mutedSx = { fontSize: '12px', color: tokens.textMuted };
-
-  const thread = useMemo(
-    () => boardEntries.filter((e) => e.subject === ticket.id),
-    [boardEntries, ticket.id],
-  );
-  // What each finished parent handed over: its latest `handoff` entry.
-  const parentHandoffs = useMemo(
-    () =>
-      ticket.depends_on.map((parentId) => ({
-        parentId,
-        entry:
-          [...boardEntries]
-            .reverse()
-            .find((e) => e.subject === parentId && e.kind === 'handoff') ?? null,
-      })),
-    [boardEntries, ticket.depends_on],
-  );
-
-  const criteria = ticket.acceptance_criteria ?? [];
-  const ownedPaths = ticket.owned_paths ?? [];
-  const isHuman = ticket.assignee === 'human';
-  const sessions = Object.entries(ticketRunState?.sessions ?? {});
-  const worktreePath = ticketRunState?.worktree_path
-    ? ticketRunState.worktree_path.startsWith('/')
-      ? ticketRunState.worktree_path
-      : `${workspaceRoot}/${ticketRunState.worktree_path}`
-    : null;
-
-  const handleSubmit = async () => {
+  const submit = async () => {
     if (!onSubmitTicket || !summary.trim()) return;
     setSubmitting(true);
-    setSubmitNotice(null);
+    setNotice(null);
     try {
       const result = await onSubmitTicket(ticket.id, summary.trim());
       setSummary('');
-      setSubmitNotice({ text: result.message, error: false });
+      setNotice({ text: result.message, error: false });
     } catch (err) {
-      setSubmitNotice({ text: err instanceof Error ? err.message : String(err), error: true });
+      setNotice({ text: err instanceof Error ? err.message : String(err), error: true });
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <>
-      <Box sx={cardSx} data-testid="inspector-acceptance-criteria">
-        <Typography sx={titleSx}>Done when</Typography>
-        {criteria.length === 0 ? (
-          <Typography sx={mutedSx}>No acceptance criteria were recorded for this slice.</Typography>
-        ) : (
-          <Box component="ol" sx={{ m: 0, pl: 2.5, fontSize: '12px' }}>
-            {criteria.map((criterion, idx) => (
-              <li key={idx} data-testid={`inspector-criterion-${idx}`}>
-                {criterion}
-              </li>
+    <DetailsSection tokens={tokens} title="Your work" testId="inspector-human-work" tone="needsYou">
+      <Typography variant="body2" sx={{ color: tokens.textMuted }}>
+        {worktreePath
+          ? 'Make your changes in this folder. When you are done, say what you did and submit: review, checks and merging happen by themselves.'
+          : 'Its work folder is prepared when the build reaches this ticket. Start the build, then come back here.'}
+      </Typography>
+      {worktreePath && (
+        <Typography
+          data-testid="inspector-worktree-path"
+          sx={(t) => ({ ...mono(t), wordBreak: 'break-all', userSelect: 'all' })}
+        >
+          {worktreePath}
+        </Typography>
+      )}
+      <TextField
+        size="small"
+        multiline
+        minRows={2}
+        placeholder="What did you change?"
+        value={summary}
+        onChange={(e) => setSummary(e.target.value)}
+        inputProps={{ 'data-testid': 'inspector-submit-summary', 'aria-label': 'What did you change?' }}
+      />
+      <Button
+        variant="contained"
+        size="small"
+        data-testid="inspector-submit-for-qa-btn"
+        disabled={submitting || !summary.trim() || !onSubmitTicket || ticket.status !== 'awaiting_human'}
+        onClick={() => void submit()}
+        sx={{ alignSelf: 'flex-end' }}
+      >
+        {submitting ? 'Submitting…' : 'Submit for checks'}
+      </Button>
+      {ticket.status !== 'awaiting_human' && (
+        <Typography variant="caption" sx={{ color: tokens.textMuted }}>
+          You can submit once this ticket shows &ldquo;Waiting for you&rdquo;.
+        </Typography>
+      )}
+      {notice && (
+        <Typography
+          data-testid="inspector-submit-notice"
+          variant="caption"
+          role={notice.error ? 'alert' : 'status'}
+          sx={{ color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
+        >
+          {notice.text}
+        </Typography>
+      )}
+    </DetailsSection>
+  );
+};
+
+/** The work folder of a ticket, as an absolute path, or null before the build has made it. */
+export function workFolder(ticketRunState: TicketRunState | null, workspaceRoot: string): string | null {
+  const path = ticketRunState?.worktree_path;
+  if (!path) return null;
+  return path.startsWith('/') ? path : `${workspaceRoot}/${path}`;
+}
+
+interface ConversationProps {
+  tokens: FacetTokens;
+  ticket: Ticket;
+  boardEntries: BoardEntry[];
+}
+
+/** Everything said about this ticket in the Activity feed. */
+export const ConversationSection: React.FC<ConversationProps> = ({ tokens, ticket, boardEntries }) => {
+  const thread = useMemo(
+    () => boardEntries.filter((e) => e.subject === ticket.id),
+    [boardEntries, ticket.id],
+  );
+  return (
+    <DetailsSection tokens={tokens} title={`Conversation (${thread.length})`} testId="inspector-thread">
+      {thread.length === 0 ? (
+        <Typography variant="body2" sx={{ color: tokens.textMuted }}>
+          Nothing has been said about this ticket yet. Add a note for the planner above.
+        </Typography>
+      ) : (
+        thread.slice(-30).map((entry) => (
+          <Box
+            key={entry.id}
+            data-testid={`inspector-thread-entry-${entry.id}`}
+            sx={{ borderTop: `1px solid ${tokens.border}`, pt: 0.5 }}
+          >
+            <Typography variant="caption" sx={{ color: tokens.textMuted, display: 'block' }}>
+              <strong style={{ color: tokens.textPrimary }}>{authorLabel(entry.author_role)}</strong> ·{' '}
+              {kindLabel(entry.kind)} · {formatClock(entry.timestamp_epoch_secs)}
+            </Typography>
+            <Box sx={{ maxHeight: 140, overflowY: 'auto' }}>
+              <MarkdownView source={entry.body} variant="message" compact />
+            </Box>
+          </Box>
+        ))
+      )}
+    </DetailsSection>
+  );
+};
+
+interface InternalsProps {
+  tokens: FacetTokens;
+  ticket: Ticket;
+  boardEntries: BoardEntry[];
+  ticketRunState: TicketRunState | null;
+  workspaceRoot: string;
+  contextCeiling: number;
+  open: boolean;
+  onToggle: () => void;
+}
+
+const Row: React.FC<{ label: string; children: React.ReactNode; code?: boolean }> = ({
+  label,
+  children,
+  code,
+}) => (
+  <>
+    <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+      {label}
+    </Typography>
+    <Typography
+      variant="caption"
+      component="div"
+      sx={(t) => ({ ...(code ? mono(t) : {}), wordBreak: 'break-all', minWidth: 0 })}
+    >
+      {children}
+    </Typography>
+  </>
+);
+
+/**
+ * The closed "Details" disclosure: step id, work folder, what it builds on, the files it owns
+ * and every other internal field. Always in the page (hidden while closed) so a command can
+ * scroll to it and a test can read it.
+ */
+export const InternalsDisclosure: React.FC<InternalsProps> = ({
+  tokens,
+  ticket,
+  boardEntries,
+  ticketRunState,
+  workspaceRoot,
+  contextCeiling,
+  open,
+  onToggle,
+}) => {
+  const ownedPaths = ticket.owned_paths ?? [];
+  const folder = workFolder(ticketRunState, workspaceRoot);
+  // What each finished parent handed over: its latest `handoff` entry.
+  const parentHandoffs = useMemo(
+    () =>
+      ticket.depends_on.map((parentId) => ({
+        parentId,
+        entry:
+          [...boardEntries].reverse().find((e) => e.subject === parentId && e.kind === 'handoff') ?? null,
+      })),
+    [boardEntries, ticket.depends_on],
+  );
+  return (
+    <Box component="section" data-testid="inspector-details">
+      <Button
+        size="small"
+        data-testid="inspector-details-toggle"
+        aria-expanded={open}
+        aria-controls="inspector-internals"
+        onClick={onToggle}
+        endIcon={
+          <ExpandMoreIcon
+            sx={{ transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 120ms' }}
+          />
+        }
+        sx={{ color: tokens.textMuted, px: 0 }}
+      >
+        Details
+      </Button>
+      <Box
+        id="inspector-internals"
+        data-testid="inspector-internals"
+        hidden={!open}
+        sx={{ display: open ? 'flex' : 'none', flexDirection: 'column', gap: 1.5, pt: 0.5 }}
+      >
+        <Box sx={{ display: 'grid', gridTemplateColumns: '96px minmax(0, 1fr)', gap: 0.75 }}>
+          <Row label="Step id" code>
+            {ticket.implementation_state}
+          </Row>
+          <Row label="Status id" code>
+            {ticket.status}
+          </Row>
+          <Row label="Work folder" code>
+            {folder ?? ticket.worktree_branch ?? 'not made yet'}
+          </Row>
+          {ticket.worktree_branch && (
+            <Row label="Branch" code>
+              {ticket.worktree_branch}
+            </Row>
+          )}
+          <Row label="Builds on">{ticket.depends_on.length > 0 ? ticket.depends_on.join(', ') : 'nothing'}</Row>
+          <Row label="Layers">{ticket.layers_impacted.join(', ') || 'none'}</Row>
+          <Row label="Model id" code>
+            {ticket.model_assignment.model}
+          </Row>
+          <Row label="Context budget">
+            {ticket.model_assignment.context_tokens.toLocaleString()} / {contextCeiling.toLocaleString()}{' '}
+            tokens
+          </Row>
+        </Box>
+
+        <Box data-testid="inspector-owned-paths" sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+          <Typography variant="caption" sx={{ color: tokens.textMuted }}>
+            Files it owns
+          </Typography>
+          {ownedPaths.length === 0 ? (
+            <Typography variant="caption">None listed.</Typography>
+          ) : (
+            ownedPaths.map((path) => (
+              <Typography key={path} sx={(t) => ({ ...mono(t), wordBreak: 'break-all' })}>
+                {path}
+              </Typography>
+            ))
+          )}
+        </Box>
+
+        {parentHandoffs.length > 0 && (
+          <Box data-testid="inspector-parent-handoffs" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+            <Typography variant="caption" sx={{ color: tokens.textMuted }}>
+              What it builds on
+            </Typography>
+            {parentHandoffs.map(({ parentId, entry }) => (
+              <Box key={parentId} data-testid={`inspector-handoff-${parentId}`}>
+                <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                  {parentId}
+                </Typography>
+                {entry ? (
+                  <MarkdownView source={entry.body} variant="message" compact />
+                ) : (
+                  <Typography variant="caption" sx={{ color: tokens.textMuted, display: 'block' }}>
+                    Not finished yet: nothing handed over.
+                  </Typography>
+                )}
+              </Box>
             ))}
           </Box>
         )}
       </Box>
-
-      <Box sx={cardSx} data-testid="inspector-owned-paths">
-        <Typography sx={titleSx}>Files this slice owns</Typography>
-        {ownedPaths.length === 0 ? (
-          <Typography sx={mutedSx}>None listed.</Typography>
-        ) : (
-          ownedPaths.map((path) => (
-            <Typography
-              key={path}
-              sx={{ fontSize: '12px', fontFamily: 'ui-monospace, Menlo, monospace', wordBreak: 'break-all' }}
-            >
-              {path}
-            </Typography>
-          ))
-        )}
-      </Box>
-
-      {isHuman && (
-        <Box
-          sx={{ ...cardSx, border: '1px solid var(--prism-status-needs-you-fg)' }}
-          data-testid="inspector-human-work"
-        >
-          <Typography sx={{ ...titleSx, color: 'var(--prism-status-needs-you-fg)' }}>This slice is yours</Typography>
-          <Typography sx={mutedSx}>
-            {worktreePath
-              ? 'Make your changes in this folder. When you are done, describe what you did and submit: review, checks and merging happen automatically.'
-              : 'Its work folder is prepared when the build reaches this slice. Start the build, then come back here.'}
-          </Typography>
-          {worktreePath && (
-            <Typography
-              data-testid="inspector-worktree-path"
-              sx={{
-                fontSize: '12px',
-                fontFamily: 'ui-monospace, Menlo, monospace',
-                wordBreak: 'break-all',
-                userSelect: 'all',
-              }}
-            >
-              {worktreePath}
-            </Typography>
-          )}
-          <TextField
-            size="small"
-            multiline
-            minRows={2}
-            placeholder="What did you change?"
-            value={summary}
-            onChange={(e) => setSummary(e.target.value)}
-            inputProps={{ 'data-testid': 'inspector-submit-summary' }}
-            sx={{ '& .MuiInputBase-root': { fontSize: '12px', bgcolor: tokens.panelBg, p: 1 } }}
-          />
-          <Button
-            variant="contained"
-            size="small"
-            data-testid="inspector-submit-for-qa-btn"
-            disabled={
-              submitting || !summary.trim() || !onSubmitTicket || ticket.status !== 'awaiting_human'
-            }
-            onClick={() => void handleSubmit()}
-            sx={{ height: 28, alignSelf: 'flex-end' }}
-          >
-            {submitting ? 'Submitting…' : 'Submit for QA'}
-          </Button>
-          {ticket.status !== 'awaiting_human' && (
-            <Typography sx={{ ...mutedSx, fontSize: '12px' }}>
-              You can submit once this slice shows &ldquo;Waiting for you&rdquo;.
-            </Typography>
-          )}
-          {submitNotice && (
-            <Typography
-              data-testid="inspector-submit-notice"
-              sx={{ fontSize: '12px', color: submitNotice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
-            >
-              {submitNotice.text}
-            </Typography>
-          )}
-        </Box>
-      )}
-
-      <Box sx={cardSx} data-testid="inspector-usage">
-        <Typography sx={titleSx}>Effort so far</Typography>
-        <Typography sx={mutedSx} data-testid="inspector-usage-total">
-          Tokens and cost:{' '}
-          <strong style={{ color: tokens.textPrimary }}>
-            {ticketUsage ? formatUsage(ticketUsage.usage) : 'nothing yet'}
-          </strong>
-        </Typography>
-        <Typography sx={mutedSx} data-testid="inspector-sessions">
-          Agent runs:{' '}
-          <strong style={{ color: tokens.textPrimary }}>
-            {ticketUsage?.fresh_dispatches ?? 0} new, {ticketUsage?.resumed_dispatches ?? 0} continued
-          </strong>
-          {typeof ticketRunState?.qa_rounds === 'number' && ticketRunState.qa_rounds > 0
-            ? ` · sent back by QA ${ticketRunState.qa_rounds}×`
-            : ''}
-        </Typography>
-        {sessions.map(([role, session]) => (
-          <Typography key={role} sx={{ ...mutedSx, fontSize: '12px' }}>
-            {authorLabel(role)} session on {session.model || 'unknown model'}: {session.dispatches}{' '}
-            run{session.dispatches === 1 ? '' : 's'}, last used{' '}
-            {formatClock(session.last_used_epoch_secs)}
-          </Typography>
-        ))}
-      </Box>
-
-      {parentHandoffs.length > 0 && (
-        <Box sx={cardSx} data-testid="inspector-parent-handoffs">
-          <Typography sx={titleSx}>What it builds on</Typography>
-          {parentHandoffs.map(({ parentId, entry }) => (
-            <Box key={parentId} data-testid={`inspector-handoff-${parentId}`}>
-              <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>{parentId}</Typography>
-              <Typography sx={{ ...mutedSx, whiteSpace: 'pre-wrap' }}>
-                {entry ? entry.body : 'Not finished yet: nothing handed over.'}
-              </Typography>
-            </Box>
-          ))}
-        </Box>
-      )}
-
-      <Box sx={cardSx} data-testid="inspector-thread">
-        <Typography sx={titleSx}>Thread ({thread.length})</Typography>
-        {thread.length === 0 ? (
-          <Typography sx={mutedSx}>
-            Nothing has been said about this slice yet. Use the Agent Chat tab to leave a note.
-          </Typography>
-        ) : (
-          thread.slice(-30).map((entry) => (
-            <Box
-              key={entry.id}
-              data-testid={`inspector-thread-entry-${entry.id}`}
-              sx={{ borderTop: `1px solid ${tokens.border}`, pt: 0.5 }}
-            >
-              <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                <strong style={{ color: tokens.textPrimary }}>{authorLabel(entry.author_role)}</strong>{' '}
-                · {kindLabel(entry.kind)} · {formatClock(entry.timestamp_epoch_secs)}
-              </Typography>
-              <Typography
-                sx={{
-                  fontSize: '12px',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  display: '-webkit-box',
-                  WebkitLineClamp: 6,
-                  WebkitBoxOrient: 'vertical',
-                  overflow: 'hidden',
-                }}
-              >
-                {entry.body}
-              </Typography>
-            </Box>
-          ))
-        )}
-      </Box>
-    </>
+    </Box>
   );
 };

@@ -433,12 +433,10 @@ def main() -> int:
         check("Merged T01" in text("inspector-handoff-T01"), "inspector shows the parent handoff")
         shot("07-inspector-human-ticket.png")
         app.click_testid("kanban-card-T02")
-        wait_until(lambda: "INSPECTOR — T02" in app.execute_sync(
-            "return document.querySelector('[data-testid=\"facet-inspector\"]').innerText;"),
-            "inspector switched to T02")
+        wait_until(lambda: "T02" == text("inspector-ticket-id").strip(), "inspector switched to T02")
         check("2 new, 1 continued" in text("inspector-sessions"), "inspector counts new and continued runs")
         check("tokens" in text("inspector-usage-total"), "inspector shows tokens and cost")
-        check("Thread (3)" in text("inspector-thread"), "inspector shows the ticket's thread")
+        check("Conversation (3)" in text("inspector-thread"), "inspector shows the ticket's conversation")
         shot("08-inspector-thread-usage.png")
         app.click_testid("inspector-close-btn")
 

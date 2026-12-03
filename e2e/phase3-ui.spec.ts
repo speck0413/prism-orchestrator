@@ -70,6 +70,9 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
   test('Inspector shows criteria, owned paths, effort and thread sections', async ({ page }) => {
     await page.getByTestId('kanban-card-T03').click();
     await expect(page.getByTestId('facet-inspector')).toBeVisible();
+    // Owned paths and what it builds on sit under the closed "Details".
+    await expect(page.getByTestId('inspector-owned-paths')).toBeHidden();
+    await page.getByTestId('inspector-details-toggle').click();
     for (const id of [
       'inspector-acceptance-criteria',
       'inspector-owned-paths',

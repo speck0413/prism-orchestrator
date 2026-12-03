@@ -94,7 +94,7 @@ test.describe('PRISM Phase 4 — agents, fallbacks, usage waits and human gates'
     await page.goto('/?preview=phase4');
     await page.getByTestId('kanban-card-T06').click();
     const gate = page.getByTestId('inspector-gate');
-    await expect(gate).toContainText('Waiting for your approval');
+    await expect(gate).toContainText('Your approval');
     await expect(page.getByTestId('inspector-gate-step')).toContainText('review');
 
     await page.getByTestId('inspector-gate-reject').click();

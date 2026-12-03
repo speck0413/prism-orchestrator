@@ -1219,6 +1219,41 @@ def run_uat_u09() -> dict[str, Any]:
             assert not present(app, "run-status-needs-F03")
             shot_after = app.screenshot_png(write_evidence("UAT-U09", "after.png", b""))
 
+            # Details of the ticket, from the Project panel's plan: the order and the words.
+            app.click_testid("outline-ticket-F03")
+            app.wait_for_testid("facet-inspector", timeout=10.0)
+            row = text_of(app, "outline-ticket-F03")
+            assert "F03" in row and "Annotate a page" in row, row
+            assert text_of(app, "inspector-ticket-id") == "F03"
+            assert text_of(app, "inspector-title") == "Annotate a page"
+            headings = app.execute_sync(
+                "return Array.from(document.querySelectorAll("
+                "'[data-testid=\"facet-inspector\"] h3')).map(h => h.textContent.trim());"
+            )
+            assert headings[:4] == [
+                "What is happening now",
+                "Done when",
+                "Who builds it",
+                "Cost so far",
+            ], headings
+            assert headings[-2].startswith("Note for the planner"), headings
+            now_words = text_of(app, "inspector-status")
+            assert now_words and "make_it_red" not in now_words, now_words
+            shown = text_of(app, "facet-inspector")
+            for raw in ("Step id", "Work folder", "awaiting_human"):
+                assert raw not in shown, f"{raw!r} is on screen in Details by default: {shown!r}"
+            internals = app.execute_sync(
+                "const e = document.querySelector('[data-testid=\"inspector-internals\"]');"
+                " return e ? e.textContent : '';"
+            )
+            assert "Step id" in internals and "make_it_red" in internals, internals
+            toggle = app.execute_sync(
+                "return document.querySelector('[data-testid=\"inspector-details-toggle\"]')"
+                ".getAttribute('aria-expanded');"
+            )
+            assert toggle == "false", toggle
+            shot_details = app.screenshot_png(write_evidence("UAT-U09", "details.png", b""))
+
         after = json.loads(state_file.read_text(encoding="utf-8"))
         assert not after.get("human_requests"), after.get("human_requests")
         assert after["tickets"]["F03"]["status"] == "queued", after["tickets"]["F03"]["status"]
@@ -1236,13 +1271,15 @@ def run_uat_u09() -> dict[str, Any]:
                 "header_after": word,
                 "ticket_after": after["tickets"]["F03"]["status"],
                 "allow_list_files": allowed_files,
-                "screenshots": [str(shot_waiting), str(shot_panel), str(shot_after)],
+                "details_headings": headings,
+                "details_now": now_words,
+                "screenshots": [str(shot_waiting), str(shot_panel), str(shot_after), str(shot_details)],
             },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list",
+            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed",
         }
     finally:
         shutil.rmtree(ws_proj, ignore_errors=True)

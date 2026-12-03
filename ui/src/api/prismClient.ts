@@ -958,6 +958,22 @@ if (!isTauriRuntime() && (previewScenario() === 'cards' || previewScenario() ===
         };
       }
     }
+    // `&human=T08` hands one ticket to the person (the Details panel's "Your work").
+    try {
+      const human = new URLSearchParams(window.location.search).get('human');
+      const mine = human ? record.dag.tickets.find((t) => t.id === human) : undefined;
+      if (mine) mine.assignee = 'human';
+    } catch {
+      /* no URL, nothing to hand over */
+    }
+    const t04 = record.dag.tickets.find((t) => t.id === 'T04');
+    if (t04) {
+      t04.description = 'Drag a **thumbnail** to move through the pages, and jump with the page box.';
+      t04.acceptance_criteria = [
+        '**Text selection** keeps working after a zoom',
+        'Zooming to `200%` does not blur the page',
+      ];
+    }
     const t05 = record.run_state.tickets['T05'];
     t05.waiting_for_usage = {
       harness: 'claude',

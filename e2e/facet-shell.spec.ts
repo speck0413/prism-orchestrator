@@ -31,10 +31,14 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     // Side panel Explorer + Outline toggled by Ctrl+B
     const sidePanel = page.getByTestId('facet-side-panel');
     await expect(sidePanel).toBeVisible();
+    // The Plan tab is shown first: tickets under their milestone.
+    await expect(page.getByTestId('side-panel-outline')).toContainText('v0.1.0');
+    await expect(page.getByTestId('outline-ticket-T01')).toBeVisible();
+    await page.getByTestId('side-tab-files').click();
     await expect(page.getByTestId('side-panel-explorer')).toContainText(
       'Acrobat Reader Clone',
     );
-    await expect(page.getByTestId('side-panel-outline')).toContainText('Wave 0');
+    await page.getByTestId('side-tab-plan').click();
 
     await page.keyboard.press('Control+b');
     await expect(sidePanel).toHaveCount(0);
@@ -117,13 +121,13 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     // Hidden when nothing is selected
     await expect(inspector).toHaveCount(0);
 
-    // Select ticket T03 -> Inspector opens within 250-272px width
+    // Select ticket T03 -> Details opens at its fixed width
     await page.getByTestId('kanban-card-T03').click();
     await expect(inspector).toBeVisible();
     const box = await inspector.boundingBox();
     expect(box).not.toBeNull();
-    expect(box!.width).toBeGreaterThanOrEqual(250);
-    expect(box!.width).toBeLessThanOrEqual(272);
+    expect(box!.width).toBeGreaterThanOrEqual(300);
+    expect(box!.width).toBeLessThanOrEqual(340);
 
     // Shows rationale and allows manual model override
     await expect(page.getByTestId('inspector-model-rationale')).toContainText(
