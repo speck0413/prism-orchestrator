@@ -5,13 +5,14 @@
 //! the finished work; [`apply_increment`] writes it, either straight to the workspace (no active
 //! run) or through the run's inbox (the runner stays the single writer while it works).
 //!
-//! This module holds no prompts: planning an increment with a model comes later and reads its
-//! wording from `.prism/prompts`.
+//! This module holds no prompts: planning an increment with a model ([`plan_increment_with`])
+//! reads its wording from `.prism/prompts/plan/increment-*.md`.
 
 use crate::config::PrismConfig;
 use crate::dag::{DagError, ReleaseMilestone, Ticket, TicketDag, TicketStatus};
 use crate::decisions::{PlanDecisions, Proposals, SpecRecord};
-use crate::plan_gen::{LintFinding, PlanningCall};
+use crate::harness::HarnessAdapter;
+use crate::plan_gen::{LintFinding, PlanGenError, PlanOptions, PlanProgress, PlanningCall};
 use crate::run_control::{active_run_pid, append_inbox_request, ControlRequest};
 use crate::runner::{default_dag_path, load_run_state, save_run_state, RunState, RunStatus};
 use serde::{Deserialize, Serialize};
@@ -150,7 +151,7 @@ fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// The version after the highest one in the plan: the next minor release (`v0.1.0` -> `v0.2.0`).
-fn next_version(milestones: &[ReleaseMilestone]) -> String {
+pub(crate) fn next_version(milestones: &[ReleaseMilestone]) -> String {
     let highest = milestones
         .iter()
         .filter_map(|m| parse_version(&m.version))
@@ -529,6 +530,41 @@ pub fn apply_increment(root: &Path, inc: &IncrementPlan) -> Result<ApplyMode, St
     );
     let commit = crate::import::commit_prism_files_as(root, &config.planning.spec_path, &message)?;
     Ok(ApplyMode::Written { commit })
+}
+
+/// Plan an increment for the project whose plan is `dag` (workspace `root`): one outline call that
+/// sees the existing plan, one call per new capability area, a test merge into `dag` (what is
+/// fatal there is repaired once, else rejected with the reason), the specification section and a
+/// budget estimate for the new tickets only. Nothing is written; review the result and pass it to
+/// [`apply_increment`]. `working_dir` is where the planner CLI runs; `options` as for
+/// [`crate::plan_gen::generate_plan_with`] (stage results are not kept).
+#[allow(clippy::too_many_arguments)]
+pub fn plan_increment_with<A>(
+    config: &PrismConfig,
+    adapter: &A,
+    root: &Path,
+    dag: &TicketDag,
+    req: &IncrementRequest,
+    working_dir: &Path,
+    progress: &(dyn Fn(PlanProgress) + Sync),
+    options: &PlanOptions<'_>,
+) -> Result<IncrementPlan, PlanGenError>
+where
+    A: HarnessAdapter + Sync,
+{
+    crate::prompts::ensure_files(options.prompt_root);
+    crate::prompts::with_root(options.prompt_root, || {
+        crate::plan_gen::plan_increment_scoped(
+            config,
+            adapter,
+            root,
+            dag,
+            req,
+            working_dir,
+            progress,
+            options,
+        )
+    })
 }
 
 #[cfg(test)]

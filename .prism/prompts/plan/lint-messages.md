@@ -50,3 +50,6 @@ scaffold_dropped: the planner's scaffold could not be used and was left out, so 
 decisions_not_sliced: the planner could not carry the confirmed checks and decisions into the slices' acceptance criteria ({{err}}); they are kept in the specification and listed for the release walkthrough.
 import_missing_harness: the project has no end-to-end test that drives the real app, so nothing could verify a change the way a user would. The FIRST epic must build that harness (one thin end-to-end test through an existing flow of the real app); the requested changes follow it.
 scaffold_test_conflict: its text asks for behaviour about an `{{word}}` command or argument, but the scaffold's own test `{{test}}` in `{{file}}` asserts that as an error. Either keep the scaffold's behaviour (change the text), or put `{{file}}` in this slice's owned_paths and say in a criterion that the test is changed.
+unknown_dependency.4: depends on `{{dep}}`, which is neither the key of another slice in this answer nor the id of an existing ticket; use an id exactly as it appears in the existing plan, or leave the dependency out.
+increment_merge_failed: the increment does not fit the existing plan: {{err}}
+increment_spec_fallback: the planner's specification section could not be used ({{err}}); the change request was recorded in its place.

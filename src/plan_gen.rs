@@ -39,6 +39,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use thiserror::Error;
 
+mod increment_stages;
+pub(crate) use increment_stages::plan_increment_scoped;
+
 /// Most acceptance criteria one slice may carry.
 pub const MAX_ACCEPTANCE_CRITERIA: usize = 3;
 

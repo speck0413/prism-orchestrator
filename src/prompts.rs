@@ -195,6 +195,24 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "plan",
+        "plan/increment-outline",
+        "Adding to an existing project, step 1: outline the new capability areas",
+        true
+    ),
+    prompt!(
+        "plan",
+        "plan/increment-area",
+        "Adding to an existing project, step 2: slices of one new capability area",
+        true
+    ),
+    prompt!(
+        "plan",
+        "plan/increment-spec",
+        "Adding to an existing project, step 3: the specification section of the increment",
+        true
+    ),
+    prompt!(
+        "plan",
         "plan/merge-repair",
         "Plan generation: repair the merged plan",
         true
