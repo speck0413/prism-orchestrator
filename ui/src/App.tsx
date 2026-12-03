@@ -1,6 +1,6 @@
 import { OpenFileContext } from './markdown/openFileContext';
 import { plainText } from './markdown/plainText';
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Box,
   Button,
@@ -124,6 +124,7 @@ import { SettingsView, SETTINGS_COMMAND_EVENT, SETTINGS_STATE_EVENT } from './co
 import { EngineeringDrawer } from './components/EngineeringDrawer';
 import { FILE_SAVE_EVENT, isDocumentFile } from './editor/events';
 import { shellShouldIgnore } from './editor/scope';
+import { getActiveDoc, runDocOp, subscribeActiveDoc } from './editor/activeEditor';
 import { saveFileEditor } from './editor/fileEditors';
 import type { DocStatus } from './editor/MarkdownFileEditor';
 
@@ -175,6 +176,13 @@ const VIEW_LABEL: Record<string, string> = {
 /** The git report is several git processes; while its view is open it is read this often. */
 const GIT_REPORT_INTERVAL_MS = 10_000;
 
+/** The full path of a project file on this computer, written with the separators the project folder uses. */
+function absoluteFilePath(root: string | undefined, relativePath: string): string | undefined {
+  if (!root) return undefined;
+  const sep = root.includes('\\') ? '\\' : '/';
+  return `${root.replace(/[\\/]+$/, '')}${sep}${relativePath.split('/').join(sep)}`;
+}
+
 export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [fullConfig, setFullConfig] = useState<PrismConfig | null>(null);
@@ -203,6 +211,10 @@ export const App: React.FC = () => {
   const dirtyPathsRef = useRef<string[]>([]);
   dirtyPathsRef.current = dirtyPaths;
   const [docStatus, setDocStatus] = useState<DocStatus | null>(null);
+  /** The document editor the File and Format tabs act on (null when no document is showing). */
+  const activeDoc = useSyncExternalStore(subscribeActiveDoc, getActiveDoc);
+  /** Files the person chose to see in the code editor instead of the document editor. */
+  const [codeFiles, setCodeFiles] = useState<string[]>([]);
   const stayResolvers = useRef<Array<() => void>>([]);
   const [leaveRequest, setLeaveRequest] = useState<{
     paths: string[];
@@ -785,6 +797,7 @@ export const App: React.FC = () => {
 
   const closeFileTabNow = useCallback((relativePath: string) => {
     setOpenFileTabs((prev) => prev.filter((p) => p !== relativePath));
+    setCodeFiles((prev) => prev.filter((p) => p !== relativePath));
     setActiveTab((prev) => (prev === `file:${relativePath}` ? lastViewRef.current : prev));
   }, []);
   /** Closing a tab with unsaved edits asks first. */
@@ -1177,13 +1190,19 @@ export const App: React.FC = () => {
     ? 'No project open'
     : (snapshot?.dag.project_name ?? (error ? 'No project open' : 'PRISM'));
   const activeFilePath = activeTab.startsWith('file:') ? activeTab.slice('file:'.length) : null;
+  // The Format tab shows while a document can be edited: its tab is showing, and it is in Source or Live preview.
+  const formatAvailable = !settingsOpen && !homeHubOpen && activeDoc !== null && activeDoc.path === activeFilePath && activeDoc.mode !== 'read';
   const effectiveRibbonTab: RibbonTabId = settingsOpen
     ? 'settings'
     : ribbonTab === 'ticket' && !selectedTicket
       ? 'home'
       : ribbonTab === 'file' && !activeFilePath
         ? 'home'
-        : ribbonTab;
+        : ribbonTab === 'format' && !formatAvailable
+          ? activeFilePath
+            ? 'file'
+            : 'home'
+          : ribbonTab;
   const recentProjects = useMemo(
     () => [...allWorkspaces].sort((a, b) => b.last_modified_epoch_secs - a.last_modified_epoch_secs),
     [allWorkspaces],
@@ -1299,6 +1318,7 @@ export const App: React.FC = () => {
     openFile: (path) => void handleOpenFileInEditor(path),
     closeFile: handleCloseFileTab,
     saveFile: () => window.dispatchEvent(new CustomEvent(FILE_SAVE_EVENT)),
+    doc: (op) => void runDocOp(op),
     switchProject: (root) => void handleSwitchWorkspace(root),
     reloadPlan: () => void refreshWorkspace(),
     refreshModels: () => void handleRefreshModels(),
@@ -1588,6 +1608,7 @@ export const App: React.FC = () => {
     settingsDirty,
     activeFile: activeFilePath,
     runPhase: controlStatus?.phase ?? null,
+    doc: !settingsOpen && !homeHubOpen && activeDoc !== null && activeDoc.path === activeFilePath ? activeDoc : null,
     addFeaturesBlocked:
       addPlanning && addPlanning.root !== snapshot?.workspace_root
         ? 'PRISM is already planning an addition to another project. Open it first.'
@@ -1602,10 +1623,21 @@ export const App: React.FC = () => {
     // Shortcuts come from the registry. Ctrl+K / Ctrl+P and Esc are handled above; Ctrl+S belongs
     // to the editor itself.
     const skip = new Set(['open-palette', 'clear-selection', 'file-save']);
+    // Format and File commands have their shortcuts inside the editor (it takes the key first); their labels only show the keys.
     const onKeyDown = (e: KeyboardEvent) => {
       if (shellShouldIgnore(e)) return;
+      // The Project panel is always on Ctrl+Alt+B (Ctrl+B is Bold inside a document).
+      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.code === 'KeyB') {
+        const panel = commandsRef.current.find((c) => c.id === 'toggle-sidebar');
+        if (panel?.enabled) {
+          e.preventDefault();
+          panel.run();
+        }
+        return;
+      }
       for (const c of commandsRef.current) {
         if (!c.shortcut || skip.has(c.id) || !c.enabled) continue;
+        if (c.category === 'Format' || c.id.startsWith('doc-')) continue;
         if (matchesShortcut(e, c.shortcut)) {
           e.preventDefault();
           c.run();
@@ -1656,6 +1688,8 @@ export const App: React.FC = () => {
           tab={effectiveRibbonTab}
           ticketId={selectedTicket?.id ?? null}
           hasFile={activeFileContent !== null}
+          hasFormat={formatAvailable}
+          editorFocused={formatAvailable && activeDoc.focused}
           collapsed={ribbonCollapsed}
           projectName={projectName}
           recentProjects={recentProjects}
@@ -1938,7 +1972,7 @@ export const App: React.FC = () => {
                     />
                   )}
 
-                  {activeFileContent && !isDocumentFile(activeFileContent) && (
+                  {activeFileContent && !(isDocumentFile(activeFileContent) && !codeFiles.includes(activeFileContent.relative_path)) && (
                     <Suspense fallback={null}>
                       <CodeEditorView
                         tokens={tokens}
@@ -1954,7 +1988,7 @@ export const App: React.FC = () => {
               {/* Documents stay mounted while another tab or Settings shows, so their unsaved edits survive. */}
               {openFileTabs.map((relPath) => {
                 const file = openFileContents[relPath];
-                if (!file || !isDocumentFile(file)) return null;
+                if (!file || !isDocumentFile(file) || codeFiles.includes(relPath)) return null;
                 return (
                   <Suspense key={relPath} fallback={null}>
                     <MarkdownFileEditor
@@ -1963,6 +1997,9 @@ export const App: React.FC = () => {
                       onSave={handleSaveWorkspaceFile}
                       readDisk={handleReadDisk}
                       readImage={handleReadImage}
+                      projectFiles={workspaceFiles.map((f) => f.relative_path)}
+                      absolutePath={absoluteFilePath(snapshot?.workspace_root, relPath)}
+                      onOpenAsCode={(path) => setCodeFiles((prev) => (prev.includes(path) ? prev : [...prev, path]))}
                       onDirtyChange={handleDirtyChange}
                       onStatus={setDocStatus}
                     />

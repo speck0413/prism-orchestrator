@@ -48,11 +48,31 @@ import StopIcon from '@mui/icons-material/Stop';
 import SearchIcon from '@mui/icons-material/Search';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import FormatBoldIcon from '@mui/icons-material/FormatBold';
+import FormatItalicIcon from '@mui/icons-material/FormatItalic';
+import FormatStrikethroughIcon from '@mui/icons-material/FormatStrikethrough';
+import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
+import TitleIcon from '@mui/icons-material/Title';
+import FormatListBulletedIcon from '@mui/icons-material/FormatListBulleted';
+import FormatListNumberedIcon from '@mui/icons-material/FormatListNumbered';
+import ChecklistIcon from '@mui/icons-material/Checklist';
+import FormatQuoteIcon from '@mui/icons-material/FormatQuote';
+import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import DataObjectIcon from '@mui/icons-material/DataObject';
+import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
+import HorizontalRuleIcon from '@mui/icons-material/HorizontalRule';
+import TaskAltIcon from '@mui/icons-material/TaskAlt';
+import FormatClearIcon from '@mui/icons-material/FormatClear';
+import TableRowsOutlinedIcon from '@mui/icons-material/TableRowsOutlined';
+import FindReplaceIcon from '@mui/icons-material/FindReplace';
+import NotesOutlinedIcon from '@mui/icons-material/NotesOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import BuildOutlinedIcon from '@mui/icons-material/BuildOutlined';
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
 import SettingsBrightnessOutlinedIcon from '@mui/icons-material/SettingsBrightnessOutlined';
+import type { ActiveDoc, DocOp } from '../../editor/activeEditor';
 import type {
   ReleaseMilestone,
   RunPhase,
@@ -63,8 +83,8 @@ import type {
   WorkspaceSummary,
 } from '../../types/prism';
 
-export type RibbonTabId = 'home' | 'plan' | 'review' | 'view' | 'settings' | 'ticket' | 'file';
-export type CorePanelTabId = Exclude<RibbonTabId, 'ticket' | 'file'>;
+export type RibbonTabId = 'home' | 'plan' | 'review' | 'view' | 'settings' | 'ticket' | 'file' | 'format';
+export type CorePanelTabId = Exclude<RibbonTabId, 'ticket' | 'file' | 'format'>;
 
 export const RIBBON_TABS: { id: RibbonTabId; label: string; contextual?: boolean }[] = [
   { id: 'home', label: 'Home' },
@@ -74,6 +94,7 @@ export const RIBBON_TABS: { id: RibbonTabId; label: string; contextual?: boolean
   { id: 'settings', label: 'Settings' },
   { id: 'ticket', label: 'Ticket', contextual: true },
   { id: 'file', label: 'File', contextual: true },
+  { id: 'format', label: 'Format', contextual: true },
 ];
 
 /** `keep` keeps its label at every width, `low` loses it first, `overflow` lives under the "…". */
@@ -117,6 +138,8 @@ export interface Command {
   disabledReason?: string;
   pressed?: boolean;
   badge?: number;
+  /** Shown as an icon only at every width (Bold, Italic, Strikethrough, Code). */
+  iconOnly?: boolean;
   /** Primary fill (Settings › Save while there are unsaved changes). */
   primary?: boolean;
   children?: MenuEntry[];
@@ -170,6 +193,8 @@ export interface CommandActions {
   startRun: () => void;
   pauseRun: () => void;
   stopRun: () => void;
+  /** A Format or File command on the document editor whose tab is showing. */
+  doc: (op: DocOp) => void;
 }
 
 export type SettingsSection =
@@ -221,6 +246,8 @@ export interface CommandContext {
   settingsDirty: boolean;
   activeFile: string | null;
   runPhase: RunPhase | null;
+  /** The document editor the File and Format tabs act on (null when the open file is not a document). */
+  doc: ActiveDoc | null;
   /** Why "Add features" cannot open right now (planning another addition), if it cannot. */
   addFeaturesBlocked?: string | null;
   a: CommandActions;
@@ -913,6 +940,243 @@ export function buildCommands(ctx: CommandContext): Command[] {
     run: () => ctx.activeFile && a.closeFile(ctx.activeFile),
   });
 
+  // ---- File tab: the document commands (design spec M) ----
+  const doc = ctx.doc;
+  if (doc) {
+    const reading = doc.mode === 'read';
+    const edit = (op: DocOp) => () => a.doc(op);
+    const mode = (m: 'source' | 'live' | 'read', label: string, icon: SvgIconComponent, shortcut?: string): void => {
+      add({
+        id: `doc-mode-${m}`,
+        label,
+        icon,
+        shortcut,
+        help: m === 'source' ? 'Every character as typed' : m === 'live' ? 'Formatted as you type. The marks show where you are editing' : 'Formatted. Cannot be changed by accident',
+        category: 'File',
+        kind: 'toggle',
+        pressed: doc.mode === m,
+        testid: `ribbon-doc-mode-${m}`,
+        places: [at('file', 'Show as', 'normal')],
+        run: edit(`mode-${m}` as DocOp),
+      });
+    };
+    mode('source', 'Source', CodeOutlinedIcon, 'Ctrl+Shift+E');
+    mode('live', 'Live preview', NotesOutlinedIcon, 'Ctrl+Shift+E');
+    mode('read', 'Reading', VisibilityOutlinedIcon, 'Ctrl+E');
+    add({
+      id: 'doc-find',
+      label: 'Find',
+      icon: SearchIcon,
+      shortcut: 'Ctrl+F',
+      help: 'Search this document',
+      category: 'File',
+      enabled: !reading,
+      disabledReason: 'Show the document as Source or Live preview to search it',
+      places: [at('file', 'Find', 'low')],
+      run: edit('find'),
+    });
+    add({
+      id: 'doc-replace',
+      label: 'Replace',
+      icon: FindReplaceIcon,
+      shortcut: 'Ctrl+H',
+      help: 'Find and replace in this document',
+      category: 'File',
+      enabled: !reading,
+      disabledReason: 'Show the document as Source or Live preview to change it',
+      places: [at('file', 'Find', 'low')],
+      run: edit('replace'),
+    });
+    add({
+      id: 'doc-copy-path',
+      label: 'Copy the file path',
+      icon: ContentCopyOutlinedIcon,
+      category: 'File',
+      places: [at('file', 'File', 'overflow')],
+      run: edit('copy-path'),
+    });
+    add({
+      id: 'doc-reload',
+      label: 'Load the file from disk again',
+      icon: RefreshOutlinedIcon,
+      help: 'Read the file again; asks first when you have unsaved changes',
+      category: 'File',
+      places: [at('file', 'File', 'overflow')],
+      run: edit('reload'),
+    });
+    add({
+      id: 'doc-open-as-code',
+      label: 'Open in the code editor instead',
+      icon: CodeOutlinedIcon,
+      category: 'File',
+      places: [at('file', 'File', 'overflow')],
+      run: edit('open-as-code'),
+    });
+
+    // ---- Format tab: only while a document can be edited ----
+    if (!reading) {
+      const m = doc.marks;
+      const toggle = (
+        id: string,
+        label: string,
+        icon: SvgIconComponent,
+        op: DocOp,
+        pressed: boolean,
+        shortcut: string,
+        group: 'Text' | 'Paragraph',
+        priority: CommandPriority,
+        help?: string,
+        iconOnly = false,
+      ) =>
+        add({
+          id,
+          label,
+          icon,
+          shortcut,
+          help,
+          category: 'Format',
+          kind: 'toggle',
+          pressed,
+          iconOnly,
+          places: [at('format', group, priority)],
+          run: edit(op),
+        });
+      toggle('fmt-bold', 'Bold', FormatBoldIcon, 'bold', m.bold, 'Ctrl+B', 'Text', 'normal', undefined, true);
+      toggle('fmt-italic', 'Italic', FormatItalicIcon, 'italic', m.italic, 'Ctrl+I', 'Text', 'normal', undefined, true);
+      toggle('fmt-strike', 'Strikethrough', FormatStrikethroughIcon, 'strike', m.strike, 'Ctrl+Shift+X', 'Text', 'normal', undefined, true);
+      toggle('fmt-code', 'Code', DataObjectIcon, 'code', m.code, 'Ctrl+`', 'Text', 'normal', 'Show the selection as code', true);
+      toggle('fmt-link', 'Link…', LinkOutlinedIcon, 'link', m.link, 'Ctrl+K', 'Text', 'normal', 'Add or change a link');
+
+      const heading = (level: 0 | 1 | 2 | 3): MenuEntry => ({
+        id: `fmt-heading-${level}`,
+        label: level === 0 ? 'Normal text' : `Heading ${level}`,
+        shortcut: `Ctrl+Alt+${level}`,
+        pressed: m.heading === level,
+        testid: `fmt-heading-${level}`,
+        run: edit(`heading-${level}` as DocOp),
+      });
+      add({
+        id: 'fmt-heading',
+        label: 'Heading',
+        icon: TitleIcon,
+        help: 'Make the lines a heading, or normal text',
+        category: 'Format',
+        places: [at('format', 'Paragraph', 'normal')],
+        children: [heading(0), heading(1), heading(2), heading(3)],
+        run: () => undefined,
+      });
+      toggle('fmt-bullets', 'Bullets', FormatListBulletedIcon, 'bullets', m.bullets, 'Ctrl+Shift+8', 'Paragraph', 'low');
+      toggle('fmt-numbers', 'Numbers', FormatListNumberedIcon, 'numbers', m.numbers, 'Ctrl+Shift+7', 'Paragraph', 'low');
+      toggle('fmt-tasks', 'Tasks', ChecklistIcon, 'tasks', m.tasks, 'Ctrl+Shift+9', 'Paragraph', 'low');
+      toggle('fmt-quote', 'Quote', FormatQuoteIcon, 'quote', m.quote, 'Ctrl+Shift+.', 'Paragraph', 'low');
+
+      add({
+        id: 'ins-table',
+        label: 'Table',
+        icon: TableChartOutlinedIcon,
+        help: 'Insert a table with three columns',
+        category: 'Format',
+        places: [at('format', 'Insert', 'low')],
+        run: edit('table'),
+      });
+      const diagram = (kind: string, label: string): MenuEntry => ({
+        id: `ins-diagram-${kind}`,
+        label,
+        testid: `ins-diagram-${kind}`,
+        run: edit(`diagram-${kind}` as DocOp),
+      });
+      add({
+        id: 'ins-diagram',
+        label: 'Diagram',
+        icon: AccountTreeOutlinedIcon,
+        help: 'Insert a diagram that is drawn from a few lines of text',
+        category: 'Format',
+        places: [at('format', 'Insert', 'keep')],
+        children: [
+          diagram('flowchart', 'Flowchart'),
+          diagram('sequence', 'Sequence'),
+          diagram('timeline', 'Timeline'),
+          diagram('empty', 'Empty diagram block'),
+        ],
+        run: () => undefined,
+      });
+      const callout = (kind: string, label: string): MenuEntry => ({
+        id: `ins-callout-${kind}`,
+        label,
+        testid: `ins-callout-${kind}`,
+        run: edit(`callout-${kind}` as DocOp),
+      });
+      add({
+        id: 'ins-callout',
+        label: 'Callout',
+        icon: InfoOutlinedIcon,
+        help: 'A coloured box for a note, a tip or a warning',
+        category: 'Format',
+        places: [at('format', 'Insert', 'low')],
+        children: [callout('note', 'Note'), callout('tip', 'Tip'), callout('warning', 'Warning')],
+        run: () => undefined,
+      });
+      add({
+        id: 'ins-code',
+        label: 'Code block',
+        icon: DataObjectIcon,
+        help: 'Insert a block of code',
+        category: 'Format',
+        places: [at('format', 'Insert', 'low')],
+        run: edit('code-block'),
+      });
+      add({
+        id: 'ins-image',
+        label: 'Picture…',
+        icon: ImageOutlinedIcon,
+        help: 'Insert a picture from this project',
+        category: 'Format',
+        places: [at('format', 'Insert', 'low')],
+        run: edit('picture'),
+      });
+      add({
+        id: 'ins-rule',
+        label: 'Divider',
+        icon: HorizontalRuleIcon,
+        help: 'Insert a line across the page',
+        category: 'Format',
+        places: [at('format', 'Insert', 'low')],
+        run: edit('rule'),
+      });
+      add({
+        id: 'fmt-task-toggle',
+        label: 'Tick or untick the task',
+        icon: TaskAltIcon,
+        shortcut: 'Ctrl+L',
+        category: 'Format',
+        enabled: m.taskLine,
+        disabledReason: 'The line the caret is on is not a task',
+        places: [at('format', 'Insert', 'overflow')],
+        run: edit('task-toggle'),
+      });
+      add({
+        id: 'fmt-clear',
+        label: 'Remove formatting',
+        icon: FormatClearIcon,
+        help: 'Take the formatting marks off the selected lines',
+        category: 'Format',
+        places: [at('format', 'Insert', 'overflow')],
+        run: edit('clear'),
+      });
+      add({
+        id: 'fmt-table-tidy',
+        label: 'Tidy the table',
+        icon: TableRowsOutlinedIcon,
+        help: 'Line up the columns of the table the caret is in',
+        category: 'Format',
+        enabled: m.inTable,
+        disabledReason: 'The caret is not in a table',
+        places: [at('format', 'Insert', 'overflow')],
+        run: edit('table-tidy'),
+      });
+    }
+  }
+
   // ---- Palette only (the run header takes these over in batch 1c) ----
   const phase = ctx.runPhase ?? 'not_started';
   const active = phase === 'running' || phase === 'pausing';
@@ -972,7 +1236,8 @@ const GROUP_ORDER: Record<RibbonTabId, string[]> = {
   view: ['Views', 'Panels', 'Board', 'Appearance'],
   settings: ['Changes', 'Go to', 'Check'],
   ticket: ['Ticket', 'Decide', 'Who builds it', 'Tell the planner'],
-  file: ['File'],
+  file: ['File', 'Show as', 'Find'],
+  format: ['Text', 'Paragraph', 'Insert'],
 };
 
 export function commandsForTab(commands: Command[], tab: RibbonTabId): PlacedCommand[] {

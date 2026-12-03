@@ -1415,6 +1415,32 @@ def run_uat_u09() -> dict[str, Any]:
             assert spec_file.read_bytes() == expected_bytes, spec_file.read_bytes()
             shot_saved = app.screenshot_png(write_evidence("UAT-U09", "saved.png", b""))
 
+            # Format > Bold from the ribbon on a selected word, then Save: the marks are in the file.
+            app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content'); c.focus();"
+                " const lines = document.querySelectorAll('[data-testid=\"doc-editor\"] .cm-line');"
+                " const t = document.createTreeWalker(lines[lines.length - 1], NodeFilter.SHOW_TEXT).nextNode();"
+                " document.getSelection().setBaseAndExtent(t, 0, t, 4); return true;"
+            )
+            time.sleep(0.5)
+            app.click_testid("ribbon-tab-format")
+            app.execute_sync("document.querySelector('[data-cmd=\"fmt-bold\"]').click(); return true;")
+            deadline = time.time() + 10.0
+            while time.time() < deadline and not text_of(app, "doc-state").startswith("Edited"):
+                time.sleep(0.2)
+            assert text_of(app, "doc-state").startswith("Edited"), text_of(app, "doc-state")
+            app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"doc-editor\"] .cm-content');"
+                " c.dispatchEvent(new KeyboardEvent('keydown', {key: 's', code: 'KeyS', ctrlKey: true,"
+                " bubbles: true, cancelable: true})); return true;"
+            )
+            deadline = time.time() + 10.0
+            while time.time() < deadline and text_of(app, "doc-state") != "Saved":
+                time.sleep(0.2)
+            assert text_of(app, "doc-state") == "Saved", text_of(app, "doc-state")
+            expected_bytes = expected_bytes.replace(b"\r\nLast line", b"\r\n**Last** line")
+            assert spec_file.read_bytes() == expected_bytes, spec_file.read_bytes()
+
         after = json.loads(state_file.read_text(encoding="utf-8"))
         assert not after.get("human_requests"), after.get("human_requests")
         assert after["tickets"]["F03"]["status"] == "queued", after["tickets"]["F03"]["status"]

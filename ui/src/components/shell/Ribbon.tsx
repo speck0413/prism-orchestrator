@@ -11,6 +11,7 @@ import {
   type PlacedCommand,
   type RibbonTabId,
 } from './commands';
+import { runDocOp } from '../../editor/activeEditor';
 import { RibbonTabs } from './RibbonTabs';
 import type { WorkspaceSummary } from '../../types/prism';
 
@@ -19,6 +20,9 @@ interface RibbonProps {
   tab: RibbonTabId;
   ticketId: string | null;
   hasFile: boolean;
+  /** A document is open in Source or Live preview, so the Format tab shows. */
+  hasFormat: boolean;
+  editorFocused?: boolean;
   collapsed: boolean;
   projectName: string;
   recentProjects: WorkspaceSummary[];
@@ -60,6 +64,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
   tab,
   ticketId,
   hasFile,
+  hasFormat,
   collapsed,
   onSelectTab,
   ...projectProps
@@ -158,7 +163,9 @@ export const Ribbon: React.FC<RibbonProps> = ({
 
   const afterRun = useCallback(() => {
     if (collapsed) setPeek(false);
-  }, [collapsed]);
+    // A closing menu hands the focus back to its button; on these tabs the caret belongs in the text.
+    if (tab === 'file' || tab === 'format') window.setTimeout(() => runDocOp('focus'), 0);
+  }, [collapsed, tab]);
 
   const runCommand = (c: Command, el: HTMLElement) => {
     if (c.kind === 'menu' && c.children) {
@@ -196,7 +203,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
 
   const renderCommand = (p: PlacedCommand) => {
     const c = p.command;
-    const hideLabel = (level >= 1 && p.place.priority === 'low') || (level >= 2 && p.place.priority !== 'keep');
+    const hideLabel = c.iconOnly === true || (level >= 1 && p.place.priority === 'low') || (level >= 2 && p.place.priority !== 'keep');
     const isMenu = c.kind === 'menu';
     const pressed = c.pressed === true;
     const Icon = c.icon;
@@ -220,6 +227,10 @@ export const Ribbon: React.FC<RibbonProps> = ({
           aria-expanded={isMenu ? menu?.cmdId === c.id : undefined}
           tabIndex={roving === c.id ? 0 : -1}
           onFocus={() => setRovingId(c.id)}
+          // On the File and Format tabs a click leaves the caret where it was, so the marks stay revealed.
+          onMouseDown={(e: React.MouseEvent) => {
+            if (tab === 'file' || tab === 'format') e.preventDefault();
+          }}
           onClick={(e: React.MouseEvent<HTMLElement>) => {
             if (!c.enabled) return;
             runCommand(c, e.currentTarget);
@@ -363,6 +374,9 @@ export const Ribbon: React.FC<RibbonProps> = ({
               type="button"
               data-testid="ribbon-overflow"
               data-roving
+              onMouseDown={(e: React.MouseEvent) => {
+                if (tab === 'file' || tab === 'format') e.preventDefault();
+              }}
               aria-label="More commands"
               aria-haspopup="menu"
               aria-expanded={Boolean(overflowAnchor)}
@@ -436,6 +450,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
         tab={tab}
         ticketId={ticketId}
         hasFile={hasFile}
+        hasFormat={hasFormat}
         collapsed={collapsed}
         onSelectTab={selectTab}
         {...projectProps}
@@ -445,6 +460,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
       <Menu
         anchorEl={menu?.anchor ?? null}
         open={menu !== null}
+        transitionDuration={0}
         onClose={() => setMenu(null)}
         slotProps={{ list: { 'aria-label': 'Menu', dense: false } as object }}
       >
@@ -453,6 +469,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
       <Menu
         anchorEl={overflowAnchor}
         open={Boolean(overflowAnchor)}
+        transitionDuration={0}
         onClose={() => setOverflowAnchor(null)}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
         transformOrigin={{ vertical: 'top', horizontal: 'right' }}

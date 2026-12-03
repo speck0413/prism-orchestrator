@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import type { FacetTokens } from '../theme/facetTheme';
@@ -45,14 +45,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   useEffect(() => {
     // Reset when the palette closes, not when it opens: a reset on open runs after the first paint
     // and can wipe text typed into the freshly shown input (Enter then ran the unfiltered first item).
-    if (open) {
-      const t = setTimeout(() => inputRef.current?.focus(), 0);
-      return () => clearTimeout(t);
-    }
+    if (open) return undefined;
     setQuery('');
     setActiveIndex(0);
     return undefined;
   }, [open]);
+
+  // The input takes the focus in the same commit that shows the palette, so no key can land elsewhere first.
+  useLayoutEffect(() => {
+    if (open) inputRef.current?.focus();
+  }, [open]);
+
+  // An open palette owns Escape wherever the focus still is (an editor, the ribbon), before anything else sees it.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const commandItems: PaletteItem[] = paletteEntries(commands).map((e) => ({

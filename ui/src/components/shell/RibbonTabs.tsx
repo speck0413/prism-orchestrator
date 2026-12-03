@@ -14,6 +14,9 @@ interface RibbonTabsProps {
   tab: RibbonTabId;
   ticketId: string | null;
   hasFile: boolean;
+  hasFormat: boolean;
+  /** A document editor has keyboard focus: Ctrl+K is Link there, so the search box says Ctrl P. */
+  editorFocused?: boolean;
   collapsed: boolean;
   projectName: string;
   recentProjects: WorkspaceSummary[];
@@ -40,6 +43,8 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
   tab,
   ticketId,
   hasFile,
+  hasFormat,
+  editorFocused = false,
   collapsed,
   projectName,
   recentProjects,
@@ -56,7 +61,7 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
   const theme = byId('toggle-theme');
   const collapse = byId('toggle-ribbon');
   const visibleTabs = RIBBON_TABS.filter(
-    (t) => !t.contextual || (t.id === 'ticket' && ticketId) || (t.id === 'file' && hasFile),
+    (t) => !t.contextual || (t.id === 'ticket' && ticketId) || (t.id === 'file' && hasFile) || (t.id === 'format' && hasFormat),
   );
   // A contextual tab that went away must not stay selected.
   const value = visibleTabs.some((t) => t.id === tab) ? tab : 'home';
@@ -176,7 +181,7 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
         {visibleTabs.map((t) => {
           const contextual = Boolean(t.contextual);
           const label =
-            t.id === 'ticket' && ticketId ? `Ticket · ${ticketId}` : t.id === 'file' ? 'File' : t.label;
+            t.id === 'ticket' && ticketId ? `Ticket · ${ticketId}` : t.id === 'file' ? 'File' : t.id === 'format' ? 'Format' : t.label;
           const selected = value === t.id;
           return (
             <Tab
@@ -187,7 +192,7 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
               data-tab={t.id}
               data-testid={t.id === 'settings' ? 'activity-settings-btn' : `ribbon-tab-${t.id}`}
               aria-label={
-                t.id === 'ticket' && ticketId ? `Ticket ${ticketId} tab, contextual` : t.id === 'file' ? 'File tab, contextual' : undefined
+                t.id === 'ticket' && ticketId ? `Ticket ${ticketId} tab, contextual` : t.id === 'file' ? 'File tab, contextual' : t.id === 'format' ? 'Format tab, contextual' : undefined
               }
               onClick={() => onSelectTab(t.id)}
               onDoubleClick={() => collapse?.run()}
@@ -234,7 +239,7 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
           component="button"
           type="button"
           data-testid="command-palette-trigger"
-          aria-label="Search commands and tickets (Ctrl+K)"
+          aria-label={`Search commands and tickets (${editorFocused ? 'Ctrl+P' : 'Ctrl+K'})`}
           onClick={palette.run}
           sx={(t) => ({
             alignSelf: 'center',
@@ -272,7 +277,7 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
               px: 1,
             })}
           >
-            Ctrl K
+            {editorFocused ? 'Ctrl P' : 'Ctrl K'}
           </Box>
         </Box>
       )}

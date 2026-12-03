@@ -4,8 +4,8 @@
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { Extension, Range } from '@codemirror/state';
 
-const TAG = /\{\{[^{}\n]*\}\}/g;
-const BLOCK_TAG_LINE = /^\s*\{\{\s*(?:#(?:if|each|unless|with)\b[^{}]*|\/(?:if|each|unless|with)|else)\s*\}\}\s*$/;
+export const TAG = /\{\{[^{}\n]*\}\}/g;
+export const BLOCK_TAG_LINE = /^\s*\{\{\s*(?:#(?:if|each|unless|with)\b[^{}]*|\/(?:if|each|unless|with)|else)\s*\}\}\s*$/;
 
 const chip = Decoration.mark({ class: 'cm-lp-tag' });
 const dim = Decoration.line({ class: 'cm-lp-tagline' });
