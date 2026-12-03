@@ -1265,6 +1265,43 @@ export interface HarnessInfo {
   experimental: boolean;
 }
 
+/** What the new-project wizard's "This computer is ready" card shows (the backend's `check_computer`). */
+export interface ComputerCheck {
+  claude: {
+    found: boolean;
+    version: string | null;
+    path: string | null;
+    /** `null`: the installed tool cannot say without a model call, so only "Installed" is shown. */
+    signed_in: boolean | null;
+  };
+  git: { found: boolean; version: string | null; signed_in: null };
+  gh: { found: boolean; version: string | null; signed_in: boolean | null };
+  others: HarnessInfo[];
+}
+
+/** The answers and choices the wizard keeps between closing and reopening (a JSON document). */
+export interface WizardDraft {
+  version: 1;
+  updated_at: string;
+  source: 'new' | 'import' | 'github';
+  step_key: string;
+  project_name: string;
+  workspace_root: string;
+  workspace_root_touched: boolean;
+  target_user: string;
+  core_workflows: string;
+  constraints: string;
+  run_how: string;
+  planning_model: string;
+  execution_model: string;
+  harness: string;
+  workflow_id: string;
+  test_strategy: string;
+  run_without_asking: boolean;
+  ask_every_time: boolean;
+  generic_due_diligence: boolean;
+}
+
 export interface RecentProject {
   path: string;
   name: string;

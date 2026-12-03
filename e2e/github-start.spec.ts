@@ -39,18 +39,23 @@ test.describe('Start from a GitHub repository', () => {
     await mock(page, { gh: { installed: false, signed_in: false } });
   });
 
-  test('the first step offers three choices', async ({ page }) => {
+  test('the first step offers three choices, and the stepper follows the choice', async ({ page }) => {
     await openTab(page, 'home');
     await page.locator('[data-cmd="new-project"]').click();
-    await expect(page.getByTestId('wizard-source-new')).toHaveAttribute('aria-checked', 'true');
-    await expect(page.getByTestId('wizard-source-folder')).toContainText('Bring in a folder on this computer');
-    await page.getByTestId('wizard-source-github').click();
+    await expect(page.getByTestId('wizard-start-new')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('wizard-start-import')).toContainText('Bring in a folder on this computer');
+    await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 1 of 5');
+    await page.getByTestId('wizard-start-github').click();
+    await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 1 of 6');
+    await expect(page.getByTestId('setup-wizard-stepper')).toContainText('Get the repository');
+    await page.getByTestId('wizard-start-new').click();
+    await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 1 of 5');
+    await page.getByTestId('wizard-start-import').click();
+    await expect(page.getByTestId('setup-wizard-stepper')).toContainText('What to do next');
+    await page.getByTestId('wizard-start-github').click();
+    await page.getByTestId('wizard-next-btn').click();
     await expect(page.getByTestId('github-start-panel')).toBeVisible();
-    await expect(page.getByTestId('setup-wizard-modal')).toContainText('Start from a GitHub repository');
-    await page.getByTestId('wizard-source-new').click();
-    await expect(page.getByTestId('github-start-panel')).toHaveCount(0);
-    await page.getByTestId('wizard-source-folder').click();
-    await expect(page.getByTestId('setup-wizard-modal')).toContainText('Import an existing project');
+    await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 2 of 6');
   });
 
   test('the ribbon and the palette have the command', async ({ page }) => {
@@ -143,7 +148,8 @@ test.describe('Start from a GitHub repository', () => {
     await openGithub(page);
     await page.getByTestId('github-url').fill('https://github.com/me/notes');
     await page.getByTestId('github-clone-btn').click();
-    await expect(page.getByTestId('setup-wizard-modal')).toContainText('Import an existing project');
+    await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 3 of 6');
+    await expect(page.getByTestId('setup-wizard-stepper')).toContainText('What to do next');
     await expect(page.getByTestId('wizard-workspace-root')).toHaveValue('/home/me/Documents/git-repo-notes');
     // The scan starts by itself: no "Look at the project" press.
     await expect(page.getByTestId('wizard-import-found')).toBeVisible();

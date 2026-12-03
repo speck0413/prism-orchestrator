@@ -30,6 +30,9 @@ export interface GithubStartPanelProps {
   onOpenExisting: (path: string) => void;
   /** The copy is not a PRISM project: carry on with the import flow on it. */
   onImport: (path: string) => void;
+  /** The wizard's footer button starts the copy: the panel keeps its own button out of sight. */
+  submitRef?: React.MutableRefObject<(() => void) | null>;
+  onState?: (state: { canClone: boolean; cloning: boolean }) => void;
 }
 
 /** The sentence shown for each way a copy can fail. */
@@ -58,6 +61,8 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
   tokens,
   onOpenExisting,
   onImport,
+  submitRef,
+  onState,
 }) => {
   const [url, setUrl] = useState('');
   const [repo, setRepo] = useState<RepoUrlInfo | null>(null);
@@ -186,6 +191,12 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
       }
     }
   };
+
+  if (submitRef) submitRef.current = () => void startClone();
+  useEffect(() => {
+    onState?.({ canClone, cloning });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canClone, cloning]);
 
   const shown = (repos ?? []).filter((r) => {
     const q = search.trim().toLowerCase();
@@ -379,7 +390,7 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
       )}
 
       <Box sx={{ display: 'flex', gap: 1 }}>
-        <BusyButton
+        {!submitRef && <BusyButton
           size="small"
           variant="contained"
           data-testid="github-clone-btn"
@@ -389,7 +400,7 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
           onClick={() => void startClone()}
         >
           Copy it and continue
-        </BusyButton>
+        </BusyButton>}
         {cloning && (
           <Button size="small" data-testid="github-cancel-btn" onClick={() => void cancelClone()}>
             Cancel

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
+import { passStart, toReview } from './wizard-nav';
 
 // Importing an existing project (browser preview: `scanImportFolder` and the planner are stood in
 // for; the real scan, the plan pipeline and the files written are covered by the Rust tests).
@@ -13,7 +14,8 @@ test.describe('Import an existing project', () => {
     await page.goto('/');
     await openProjects(page);
     await page.getByTestId('home-import-project-btn').click();
-    await expect(page.getByTestId('setup-wizard-modal')).toContainText('Import an existing project');
+    await expect(page.getByTestId('setup-wizard-stepper')).toContainText('What to do next');
+    await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 2 of 5');
   }
 
   async function lastCreate(page: Page) {
@@ -62,6 +64,8 @@ test.describe('Import an existing project', () => {
     await expect(page.getByTestId('wizard-step-3')).toBeVisible();
     await expect(page.getByTestId('wizard-import-gates-card')).toHaveCount(0);
     await page.getByTestId('wizard-generate-spec-btn').click();
+    await expect(page.getByTestId('wizard-plan-stats')).toContainText('3 slices');
+    await toReview(page);
 
     // The first change builds the harness the project lacks; no stack change is offered.
     await expect(page.getByTestId('wizard-plan-stats')).toContainText('3 slices');
@@ -128,11 +132,12 @@ test.describe('Import an existing project', () => {
     await expect(page.getByTestId('wizard-plan-stats')).toContainText('1 slice ');
   });
 
-  test('the new-project wizard is unchanged', async ({ page }) => {
+  test('the new-project path is unchanged', async ({ page }) => {
     await page.goto('/');
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
-    await expect(page.getByTestId('setup-wizard-modal')).toContainText('Start a new project');
+    await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 1 of 5');
+    await passStart(page);
     await expect(page.getByTestId('wizard-q1-user')).toBeVisible();
     await expect(page.getByTestId('wizard-import-scan-btn')).toHaveCount(0);
   });

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { gotoSection } from './settings-nav';
+import { next, openSection, passStart, toPlanning } from './wizard-nav';
 
 // The wizard must never swap the intended model for another one, and must say which models will
 // plan/review and which will build before the project is created.
@@ -24,8 +25,10 @@ test.describe('Wizard model pickers keep the intended model', () => {
     await page.getByTestId('command-palette-input').fill('New project');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
-    await page.getByTestId('wizard-next-btn').click();
+    await next(page);
+    await openSection(page, 'wizard-who-toggle');
 
     const faster = page.getByTestId('wizard-execution-model-select');
     await expect(faster).toHaveAttribute('data-model', 'claude-haiku-5-5');
@@ -36,10 +39,7 @@ test.describe('Wizard model pickers keep the intended model', () => {
     await expect(faster).toHaveAttribute('data-model', 'claude-haiku-5-5');
 
     // Walk to the review step.
-    for (let i = 0; i < 6; i++) {
-      if ((await page.getByTestId('wizard-model-summary').count()) > 0) break;
-      await page.getByTestId('wizard-next-btn').click();
-    }
+    await toPlanning(page);
     const summary = page.getByTestId('wizard-model-summary');
     await expect(summary).toContainText('Planned and reviewed by');
     await expect(summary).toContainText('Built by claude-haiku-5-5');

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects, openTab } from './ribbon-nav';
+import { passStart } from './wizard-nav';
 
 // The native folder dialog is stood in for by `window.__PRISM_PICK_FOLDER`; what the app does with
 // the folder chosen (`inspect_folder` in the desktop app, path-word rules in the preview) is
@@ -21,6 +22,7 @@ async function openWizard(page: Page, importMode: boolean) {
   await openTab(page, 'home');
   await page.locator(`[data-cmd="${importMode ? 'import-project' : 'new-project'}"]`).click();
   await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
+  if (!importMode) await passStart(page);
 }
 
 test.describe('Folder picker', () => {
@@ -47,7 +49,7 @@ test.describe('Folder picker', () => {
     await openAnotherFolder(page);
     await expect(page.getByTestId('folder-offer-message')).toContainText('not a PRISM project yet');
     await page.getByTestId('folder-offer-accept').click();
-    await expect(page.getByTestId('setup-wizard-modal')).toContainText('Import an existing project');
+    await expect(page.getByTestId('setup-wizard-stepper')).toContainText('What to do next');
     await expect(page.getByTestId('wizard-workspace-root')).toHaveValue('/home/me/Documents/git-repo-notes');
   });
 
@@ -117,7 +119,7 @@ test.describe('Folder picker', () => {
     await pickNext(page, '/home/me/Documents/non-empty-stuff');
     await page.getByTestId('wizard-choose-folder-btn').click();
     await page.getByTestId('wizard-folder-import-instead').click();
-    await expect(page.getByTestId('setup-wizard-modal')).toContainText('Import an existing project');
+    await expect(page.getByTestId('setup-wizard-stepper')).toContainText('What to do next');
     await expect(page.getByTestId('wizard-workspace-root')).toHaveValue(
       '/home/me/Documents/non-empty-stuff',
     );

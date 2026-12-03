@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { chooseModel, openPicker, optionIds } from './model-picker';
 import { openView, openProjects } from './ribbon-nav';
 import { gotoSection } from './settings-nav';
+import { passStart, toReview } from './wizard-nav';
 
 // Phase 5 UI in the browser preview: prompt files, the Window group, the step editor, model
 // pickers, the wizard's stack change and prerequisites, and layout at large window sizes.
@@ -120,6 +121,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     await page.goto('/');
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Ledger');
     await page.getByTestId('wizard-q1-user').fill('Bookkeepers');
     await page.getByTestId('wizard-q2-workflows').fill('Enter invoices, Print a report');
@@ -128,6 +130,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     await page.getByTestId('wizard-next-btn').click();
     await expect(page.getByTestId('wizard-step-3')).toBeVisible();
     await page.getByTestId('wizard-generate-spec-btn').click();
+    await toReview(page);
     await expect(page.getByTestId('wizard-plan-stats')).toContainText('built with Rust with Tauri');
 
     // Prerequisites and what is missing, before "Create project".

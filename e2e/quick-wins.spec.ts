@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
 import { gotoSection } from './settings-nav';
+import { passStart, toReview } from './wizard-nav';
 
 // Create starts the build by default, the checkbox skips it, long actions show a busy button, the
 // first paint shows a loader, and the preview's model list is Claude only.
@@ -9,11 +10,13 @@ async function reachReview(page: Page) {
   await expect(page.getByTestId('facet-shell')).toBeVisible();
   await openProjects(page);
   await page.getByTestId('home-new-project-btn').click();
+  await passStart(page);
   await page.getByTestId('wizard-project-name').fill('Recipe Box');
   await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
   await page.getByTestId('wizard-next-btn').click();
   await page.getByTestId('wizard-next-btn').click();
   await page.getByTestId('wizard-generate-spec-btn').click();
+  await toReview(page);
   await expect(page.getByTestId('wizard-create-btn')).toBeEnabled();
 }
 
@@ -79,11 +82,13 @@ test.describe('Quick wins', () => {
     // Plan generation and Create.
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-generate-spec-btn').click();
+    await toReview(page);
     const create = page.getByTestId('wizard-create-btn');
     await expect(create).toBeEnabled();
     await create.click();

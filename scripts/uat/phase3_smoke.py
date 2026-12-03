@@ -488,6 +488,11 @@ def main() -> int:
         app.click_testid("activity-home-btn")
         app.click_testid("home-new-project-btn")
         text("setup-wizard-modal")
+        wait_until(lambda: not app.execute_sync(
+            "return document.querySelector('[data-testid=\"wizard-next-btn\"]').disabled;"),
+            "the computer check finishes")
+        app.click_testid("wizard-next-btn")  # Start -> Describe it
+        text("wizard-step-1")
         app.set_input_value("wizard-project-name", "Recipe Box")
         app.set_input_value("wizard-q1-user", "Home cooks who lose track of family recipes")
         app.set_input_value("wizard-q2-workflows", "Save a recipe, search by ingredient, print a shopping list")
@@ -499,12 +504,11 @@ def main() -> int:
         shot("13-wizard-describe.png")
         app.click_testid("wizard-next-btn")
         text("wizard-step-2")
-        check("cannot run commands" in text("wizard-permission-explanation"),
-              "permission toggle is off by default and says what that means")
-        app.click_testid("wizard-run-without-asking-toggle")
+        check("run its tests, build, format and lint" in text("wizard-permission-card"),
+              "the project's own commands is the default and says what that means")
+        app.click_testid("wizard-permission-everything")
         wait_until(lambda: "any command" in text("wizard-permission-explanation"),
-                   "turning the toggle on explains what it allows")
-        check("bypassPermissions" in text("wizard-permission-card"), "the toggle maps to bypassPermissions")
+                   "choosing everything explains what it allows")
         shot("14-wizard-who-builds.png")
         app.click_testid("wizard-next-btn")
         text("wizard-step-3")

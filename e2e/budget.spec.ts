@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
 import { gotoSection } from './settings-nav';
+import { passStart, toReview } from './wizard-nav';
 
 // The run's spending cap in the browser preview: Settings field and Unlimited switch, the
 // planner's proposal on the wizard's review step (approve, edit, unlimited) and the one-click raise
@@ -69,11 +70,13 @@ test.describe('PRISM spending cap', () => {
     await page.goto('/');
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-generate-spec-btn').click();
+    await toReview(page);
     await expect(page.getByTestId('plan-budget-proposal')).toBeVisible();
   }
 
@@ -271,11 +274,13 @@ test.describe('PRISM spending cap', () => {
 
     // The wizard's review step has no proposal to approve.
     await page.getByTestId('home-new-project-btn').click();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-generate-spec-btn').click();
+    await toReview(page);
     await expect(page.getByTestId('wizard-create-btn')).toBeVisible();
     await expect(page.getByTestId('plan-budget-proposal')).toHaveCount(0);
   });

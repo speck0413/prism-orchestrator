@@ -2,6 +2,7 @@ import { gotoSection } from './settings-nav';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { plainText } from '../ui/src/markdown/plainText';
 import { openProjects, openView } from './ribbon-nav';
+import { passStart, toReview } from './wizard-nav';
 
 // Formatted text in every read-only place (design spec markdown, M2). `&md=1` in the browser preview puts the
 // same sample in each place: bold, a list, a code block, a diagram and hostile HTML. Full-size places must draw
@@ -147,11 +148,13 @@ test.describe('formatted text in every read-only place', () => {
     await page.goto('/?md=1');
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-generate-spec-btn').click();
+    await toReview(page);
     await expect(page.getByTestId('wizard-prd-preview')).toBeVisible();
     await expectFullFormatted(page, page.getByTestId('wizard-prd-preview-text'));
     await expectOneLine(page, page.getByTestId('wizard-plan-warning-0'));

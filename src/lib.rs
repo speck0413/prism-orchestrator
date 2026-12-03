@@ -3,6 +3,7 @@ pub mod board;
 pub mod budget;
 pub mod cli;
 pub mod clone;
+pub mod computer_check;
 pub mod cmdspec;
 pub mod config;
 pub mod dag;
@@ -79,6 +80,7 @@ pub use harness::{
     ModelCheckReport, ModelPolicyError, PermissionDenial, SessionSupport, TokenUsage,
     MODELS_CACHE_REL_PATH, PRISM_CLI_SKILL_NAME,
 };
+pub use computer_check::{check_computer, ClaudeCheck, ComputerCheck, ToolCheck};
 pub use harness_detect::{detect_harnesses, detect_harnesses_for, HarnessInfo};
 pub use launcher::{
     latest_stable_tag, launch_workspace_app, LaunchConfig, LaunchMode, LaunchResult,

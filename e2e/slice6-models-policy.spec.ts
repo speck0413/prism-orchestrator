@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { assertChromeBudget } from './ribbon-nav';
 import { gotoSection } from './settings-nav';
+import { openSection, passStart } from './wizard-nav';
 
 test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases & Endpoint Probes', () => {
   test.beforeEach(async ({ page }) => {
@@ -164,6 +165,10 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     await page.getByTestId('command-palette-input').fill('New project');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
+    await passStart(page);
+    await page.getByTestId('wizard-project-name').fill('Recipe Box');
+    await page.getByTestId('wizard-next-btn').click();
+    await openSection(page, 'wizard-who-toggle');
     await page.getByTestId('wizard-planning-model-select').click();
     await expect(
       page.getByTestId('model-picker-option-claude-sonnet-5-5'),
@@ -176,6 +181,8 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     ).toHaveCount(0);
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByTestId('wizard-guard-discard').click();
+    await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
 
     // Final <= 120px vertical chrome budget assertion at 1280x800
     await assertChromeBudget(page);

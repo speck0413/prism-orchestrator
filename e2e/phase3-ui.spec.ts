@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { openTab, openView, openProjects } from './ribbon-nav';
 import { gotoSection } from './settings-nav';
+import { openSection, passStart, toReview } from './wizard-nav';
 
 // Phase 3 UI in the browser preview. The preview has no workspace behind it, so the board is
 // empty and write actions report that they need the desktop app; the real flows are exercised
@@ -94,39 +95,41 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
     const wizard = page.getByTestId('setup-wizard-modal');
     await expect(wizard).toBeVisible();
     await expect(wizard).not.toContainText('Grill me');
+    await expect(page.getByTestId('setup-wizard-stepper')).toContainText('Describe it');
+    await passStart(page);
     await expect(wizard).toContainText('What should people be able to do with it?');
-    await expect(page.getByTestId('setup-wizard-stepper')).toContainText('Describe your app');
 
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
 
-    // Who builds what, in plain words; end-to-end tests are the default.
+    // Who builds what, in plain words; real-app checks are the default.
     const step2 = page.getByTestId('wizard-step-2');
-    await expect(step2).toContainText('Stronger model: plans the work and reviews every step');
-    await expect(step2).toContainText('Faster model: writes the code');
+    await expect(step2).toContainText('plans and reviews');
+    await expect(step2).toContainText('writes the code');
+    await openSection(page, 'wizard-advanced-toggle');
     await expect(page.getByTestId('wizard-test-strategy-e2e_only')).toBeChecked();
     await expect(page.getByTestId('wizard-test-strategy-tdd')).not.toBeChecked();
 
-    // Permission: off by default, with what each position means.
-    const toggle = page.getByTestId('wizard-run-without-asking-toggle');
-    await expect(toggle).not.toBeChecked();
-    await expect(step2).toContainText('Run without asking me for permission');
-    await expect(page.getByTestId('wizard-permission-explanation')).toContainText(
-      'run the project’s own commands',
-    );
-    await expect(page.getByTestId('wizard-permission-card')).toContainText('project_commands');
-    await toggle.check();
+    // Permission: the project's own commands by default, with what each position means.
+    const project = page.getByTestId('wizard-permission-project');
+    const everything = page.getByTestId('wizard-permission-everything');
+    await expect(project).toBeChecked();
+    await expect(everything).not.toBeChecked();
+    await expect(step2).toContainText('May the agents run commands without asking you?');
+    await expect(page.getByTestId('wizard-permission-card')).toContainText('run its tests, build, format and lint');
+    await expect(page.getByTestId('wizard-permission-explanation')).toContainText('Never waits for you');
+    await everything.check();
     await expect(page.getByTestId('wizard-permission-explanation')).toContainText(
       'may run any command and change any file',
     );
-    await expect(page.getByTestId('wizard-permission-card')).toContainText('allow_everything');
     await page.getByTestId('wizard-next-btn').click();
 
-    // Review: build the plan, see counts, open a slice.
+    // Planning, then review: build the plan, see counts, open a slice.
     await expect(page.getByTestId('wizard-plan-pending')).toBeVisible();
     await page.getByTestId('wizard-generate-spec-btn').click();
     await expect(page.getByTestId('wizard-plan-stats')).toContainText('1 milestone');
+    await toReview(page);
     await expect(page.getByTestId('wizard-plan-stats')).toContainText('2 slices');
     await expect(page.getByTestId('wizard-plan-stats')).toContainText('0 warnings');
     await page.getByTestId('wizard-slice-toggle-T01').click();

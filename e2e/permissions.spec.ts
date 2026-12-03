@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
 import { gotoSection } from './settings-nav';
+import { passStart, toReview } from './wizard-nav';
 
 // What agents may run (browser preview: the effective list and the commands behind the buttons
 // are stood in for; the real allowlist, the argv each mode gives Claude Code, the one-card stop
@@ -106,11 +107,13 @@ test.describe('What agents may run', () => {
     await page.goto('/');
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-generate-spec-btn').click();
+    await toReview(page);
     const line = page.getByTestId('wizard-agents-may-run');
     await expect(line).toBeVisible();
     await expect(line).toHaveText(/^Agents may run: \d+ project commands \(change in Settings\)$/);
@@ -129,6 +132,7 @@ test.describe('What agents may run', () => {
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-generate-spec-btn').click();
+    await toReview(page);
     await expect(page.getByTestId('wizard-agents-may-run')).toContainText(
       'project commands (change in Settings)',
     );

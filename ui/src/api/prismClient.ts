@@ -67,6 +67,8 @@ import type {
   CloneErrorKind,
   CloneProgressEvent,
   GhStatus,
+  ComputerCheck,
+  WizardDraft,
   GhRepo,
   PromptFileStatus,
   PromptFileContent,
@@ -3322,6 +3324,54 @@ export async function detectHarnesses(fresh = false, workspaceRoot?: string): Pr
     tool('codex', 'Codex', false, null, true),
     tool('pi', 'Pi', false, null, true),
   ];
+}
+
+/** Is this computer ready for a new project: Claude Code, Git, the GitHub CLI, other AI tools. Never calls a model. */
+export async function checkComputer(fresh = false, workspaceRoot?: string): Promise<ComputerCheck> {
+  if (isTauriRuntime()) {
+    return invoke<ComputerCheck>('check_computer', { fresh, workspaceRoot: workspaceRoot ?? null });
+  }
+  // The browser preview: `window.__PRISM_PREVIEW_COMPUTER` (a partial ComputerCheck) stands in for the machine.
+  const set = (window as unknown as { __PRISM_PREVIEW_COMPUTER?: Partial<ComputerCheck> }).__PRISM_PREVIEW_COMPUTER ?? {};
+  const tools = await detectHarnesses(fresh, workspaceRoot);
+  const claude = tools.find((t) => t.name === STARTER_HARNESS);
+  return {
+    claude: set.claude ?? {
+      found: Boolean(claude?.found),
+      version: claude?.version ?? null,
+      path: claude?.path ?? null,
+      signed_in: claude?.found ? true : null,
+    },
+    git: set.git ?? { found: true, version: '2.47.0', signed_in: null },
+    gh: set.gh ?? {
+      found: Boolean(previewGithub().gh?.installed),
+      version: previewGithub().gh?.installed ? '2.62.0' : null,
+      signed_in: previewGithub().gh?.installed ? Boolean(previewGithub().gh?.signed_in) : null,
+    },
+    others: set.others ?? tools.filter((t) => t.name !== STARTER_HARNESS),
+  };
+}
+
+// The wizard's draft. The desktop app keeps it in a file in its configuration folder; the browser
+// preview keeps it in memory for the life of the page (never in localStorage).
+let previewWizardDraft: WizardDraft | null = null;
+
+export async function saveWizardDraft(draft: WizardDraft): Promise<void> {
+  if (isTauriRuntime()) return invoke<void>('save_wizard_draft', { draft });
+  previewWizardDraft = JSON.parse(JSON.stringify(draft)) as WizardDraft;
+}
+
+export async function loadWizardDraft(): Promise<WizardDraft | null> {
+  if (isTauriRuntime()) {
+    const found = await invoke<WizardDraft | null>('load_wizard_draft');
+    return found && found.version === 1 ? found : null;
+  }
+  return previewWizardDraft;
+}
+
+export async function clearWizardDraft(): Promise<void> {
+  if (isTauriRuntime()) return invoke<void>('clear_wizard_draft');
+  previewWizardDraft = null;
 }
 
 /** The recent projects and the last-opened one. */

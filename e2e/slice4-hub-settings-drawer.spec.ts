@@ -2,6 +2,7 @@ import { gotoSection } from './settings-nav';
 import { docEditorFill, docEditorValue } from './doc-field';
 import { expect, test } from '@playwright/test';
 import { openProjects, assertChromeBudget } from './ribbon-nav';
+import { openSection, passStart, toReview } from './wizard-nav';
 
 test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Engineering Drawer', () => {
   test.beforeEach(async ({ page }) => {
@@ -74,26 +75,29 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
     await expect(page.getByTestId('setup-wizard-stepper')).toBeVisible();
 
-    // Step 1: Discovery ("Grill me") + Generic Prompt Due Diligence notice + Planning model
+    // Step 1 is the choice, step 2 the description.
+    await expect(page.getByTestId('wizard-step-start')).toBeVisible();
+    await passStart(page);
     await expect(page.getByTestId('wizard-step-1')).toBeVisible();
-    await expect(page.getByTestId('wizard-due-diligence-notice')).toContainText(
-      'Generic Prompt Due Diligence',
-    );
     await page.getByTestId('wizard-project-name').fill('Vector Notes');
-    await page.getByTestId('wizard-planning-model-select').click();
-    await page.getByRole('option', { name: 'inkling-2-mini' }).click();
     await page.getByTestId('wizard-next-btn').click();
 
-    // Step 2: Harness / Skills / MCP quick check
+    // How it's built: the models and the AI tool, in the collapsed sections.
     await expect(page.getByTestId('wizard-step-2')).toBeVisible();
+    await openSection(page, 'wizard-who-toggle');
+    await page.getByTestId('wizard-planning-model-select').click();
+    await page.getByRole('option', { name: /inkling-2-mini/ }).first().click();
+    await openSection(page, 'wizard-advanced-toggle');
+    await expect(page.getByTestId('wizard-due-diligence-notice')).toContainText('split into its parts');
     await page.getByTestId('wizard-harness-select').click();
-    await page.getByRole('option', { name: 'claude' }).click();
+    await page.getByRole('option', { name: /Claude Code/ }).click();
     await page.getByTestId('wizard-next-btn').click();
 
-    // Step 3: Spec & PRD preview (with top AI summary block) + Slice confirmation
+    // Planning: the summary block; Review: the specification and the slices.
     await expect(page.getByTestId('wizard-step-3')).toBeVisible();
     await expect(page.getByTestId('wizard-ai-summary')).toContainText('Vector Notes');
     await expect(page.getByTestId('wizard-ai-summary')).toContainText('inkling-2-mini');
+    await toReview(page);
     await expect(page.getByTestId('wizard-prd-preview')).toContainText('PRD — Vector Notes');
 
     // Create & open workspace

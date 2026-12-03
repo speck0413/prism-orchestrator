@@ -2330,12 +2330,6 @@ export const App: React.FC = () => {
             setWizardRoot(null);
             void openChosenFolder(root);
           }}
-          onImportInstead={(root, options) => {
-            setWizardImport(true);
-            setWizardSource(undefined);
-            setWizardScan(Boolean(options?.scan));
-            setWizardRoot(root);
-          }}
           onCreateProject={handleCreateProject}
           onDispatchPlanningChat={handleDispatchPlanningChat}
           onGenerateProjectPlan={handleGenerateProjectPlan}

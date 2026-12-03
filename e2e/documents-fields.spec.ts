@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { docEditorFill, docEditorValue, expectFieldValue, fieldValue, previewPrompt } from './doc-field';
 import { openProjects, openTab, openView } from './ribbon-nav';
 import { gotoSection } from './settings-nav';
+import { passStart } from './wizard-nav';
 
 // Batch M8: the Prompts and role-file editors (template tags kept, placeholders beside the text, unknown tags
 // underlined, compare and restore) and MarkdownField in every note box (type, format, send, Ctrl+Enter).
@@ -329,6 +330,7 @@ test.describe('MarkdownField in every note box', () => {
     await page.goto('/');
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Ledger');
     await typeAndFormat(page, 'wizard-q1-user');
     await typeAndFormat(page, 'wizard-q2-workflows');

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
+import { openSection, toSetup } from './wizard-nav';
 
 // First-run experience in the browser preview: a folder with no project, a damaged project, and the
 // size of the setup wizard on a big screen and at the smallest window.
@@ -32,8 +33,9 @@ test.describe('First run: empty folder, damaged project, wizard size', () => {
     await expect(page.getByTestId('wizard-workspace-root')).toHaveValue('/home/demo/no-project');
 
     const box = await page.getByTestId('setup-wizard-modal').boundingBox();
-    expect(box!.width).toBeGreaterThanOrEqual(900);
-    expect(box!.width).toBeLessThanOrEqual(1100);
+    // 860 px wide (4.1), as tall as the window allows.
+    expect(box!.width).toBeGreaterThanOrEqual(840);
+    expect(box!.width).toBeLessThanOrEqual(860);
     expect(box!.height).toBeGreaterThanOrEqual(700);
   });
 
@@ -41,12 +43,15 @@ test.describe('First run: empty folder, damaged project, wizard size', () => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await openFolder(page, '/home/demo/no-project');
     await page.getByTestId('empty-workspace-new-project-btn').click();
+    await page.getByTestId('wizard-project-name').fill('Recipe Box');
+    await toSetup(page);
+    await expect(page.getByTestId('wizard-setup-sentence')).toContainText('Sonnet 5.5 plans and reviews, Haiku 5.5 writes the code, using Claude Code');
+    await openSection(page, 'wizard-who-toggle');
     await expect(page.getByTestId('wizard-planning-model-select')).toHaveAttribute('data-model', 'claude-sonnet-5-5');
     await expect(page.getByTestId('wizard-planning-model-select')).toContainText('Sonnet 5.5 · via Claude Code');
-    await page.getByTestId('wizard-project-name').fill('Recipe Box');
-    await page.getByTestId('wizard-next-btn').click();
-    await expect(page.getByTestId('wizard-harness-select')).toContainText('claude');
     await expect(page.getByTestId('wizard-execution-model-select')).toHaveAttribute('data-model', 'claude-haiku-5-5');
+    await openSection(page, 'wizard-advanced-toggle');
+    await expect(page.getByTestId('wizard-harness-select')).toContainText('Claude Code');
   });
 
   test('"Open another folder" leads to the folder picker', async ({ page }) => {

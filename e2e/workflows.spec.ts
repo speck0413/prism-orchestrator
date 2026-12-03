@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { gotoSection } from './settings-nav';
+import { openSection, passStart } from './wizard-nav';
 
 // Workflow templates: the Settings section (browser preview, minimal stubs) and the wizard picker.
 test.describe('Workflow templates', () => {
@@ -78,8 +79,10 @@ test.describe('Workflow templates', () => {
     await page.getByTestId('command-palette-input').fill('New project');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
+    await passStart(page);
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-next-btn').click();
+    await openSection(page, 'wizard-advanced-toggle');
 
     const select = page.getByTestId('wizard-workflow-select');
     await expect(select).toContainText('PRISM end-to-end');

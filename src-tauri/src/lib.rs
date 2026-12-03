@@ -4672,6 +4672,89 @@ async fn forget_recent_project(
     .await
 }
 
+// ---------------------------------------------------------------------------------------------
+// The new-project wizard: the computer check and the draft
+// ---------------------------------------------------------------------------------------------
+
+/// Where the wizard's draft lives: `wizard-draft.json` in the app's configuration folder, next to
+/// the recent projects (`PRISM_WIZARD_DRAFT_DIR` moves it, for the desktop tests).
+fn wizard_draft_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("PRISM_WIZARD_DRAFT_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("wizard-draft.json"));
+    }
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("wizard-draft.json"))
+        .map_err(|e| e.to_string())
+}
+
+/// Largest draft kept (the answers are text; this only guards against a runaway value).
+const MAX_WIZARD_DRAFT_BYTES: usize = 1024 * 1024;
+
+/// Is this computer ready: Claude Code (installed, signed in when the tool can say), Git, the
+/// GitHub CLI and the other AI tools. Never calls a model.
+#[tauri::command]
+async fn check_computer(
+    state: State<'_, AppState>,
+    fresh: Option<bool>,
+    workspace_root: Option<String>,
+) -> Result<prism_core::ComputerCheck, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let config = state
+            .resolve_root(workspace_root)
+            .ok()
+            .and_then(|root| PrismConfig::load_from_file(root.join("prism.config.toml")).ok());
+        Ok(prism_core::check_computer(fresh.unwrap_or(false), &|name| {
+            config.as_ref().and_then(|c| c.harness_binary_path(name))
+        }))
+    })
+    .await
+}
+
+/// Keeps the wizard's draft (a JSON document the window owns) for the next time New project opens.
+#[tauri::command]
+async fn save_wizard_draft(app: tauri::AppHandle, draft: serde_json::Value) -> Result<(), String> {
+    blocking(move || {
+        let body = serde_json::to_string(&draft).map_err(|e| e.to_string())?;
+        if body.len() > MAX_WIZARD_DRAFT_BYTES {
+            return Err("The draft is too large to keep.".to_string());
+        }
+        let path = wizard_draft_path(&app)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        prism_core::fs_util::atomic_write(&path, body.as_bytes()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The kept draft, or `None` when there is none (or it cannot be read).
+#[tauri::command]
+async fn load_wizard_draft(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
+    blocking(move || {
+        let path = wizard_draft_path(&app)?;
+        Ok(std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok()))
+    })
+    .await
+}
+
+/// Deletes the kept draft.
+#[tauri::command]
+async fn clear_wizard_draft(app: tauri::AppHandle) -> Result<(), String> {
+    blocking(move || {
+        let path = wizard_draft_path(&app)?;
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+}
+
 /// Opens the project that was open last, when its folder still exists; `None` otherwise.
 #[tauri::command]
 async fn reopen_last_project(
@@ -4844,6 +4927,10 @@ pub fn run() {
             forget_recent_project,
             reopen_last_project,
             detect_harnesses,
+            check_computer,
+            save_wizard_draft,
+            load_wizard_draft,
+            clear_wizard_draft,
             list_model_entries,
             create_project_workspace,
             generate_project_plan,

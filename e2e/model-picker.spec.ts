@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PRISM_TOKENS, type ResolvedThemeMode } from '../ui/src/theme/tokens';
 import { chooseModel, openPicker, optionIds, refreshList } from './model-picker';
+import { openSection, passStart } from './wizard-nav';
 
 // One model picker everywhere (design spec C5): rows grouped by the tool that runs them, the
 // tools that were not found tucked away, ids that were typed, "Same as ..." and the keyboard.
@@ -200,12 +201,14 @@ test.describe('Model picker', () => {
     await page.getByTestId('command-palette-input').fill('New project');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
+    await passStart(page);
+    await page.getByTestId('wizard-project-name').fill('Recipe Box');
+    await page.getByTestId('wizard-next-btn').click();
+    await openSection(page, 'wizard-who-toggle');
     await openPicker(page, 'wizard-planning-model-select');
     expect(await optionIds(page)).toEqual(details);
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
-    await page.getByTestId('wizard-project-name').fill('Recipe Box');
-    await page.getByTestId('wizard-next-btn').click();
     await openPicker(page, 'wizard-execution-model-select');
     expect(await optionIds(page)).toEqual(details);
     await page.keyboard.press('Escape');

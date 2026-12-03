@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { openProjects, launchApp, assertChromeBudget, openTab } from './ribbon-nav';
+import { passStart } from './wizard-nav';
 
 test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution, Planning Chat & launch.json', () => {
   test.beforeEach(async ({ page }) => {
@@ -67,6 +68,7 @@ test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution,
     await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
+    await passStart(page);
     await page.getByTestId('wizard-dispatch-planning-btn').click();
     await expect(page.getByTestId('wizard-planning-response')).toContainText(
       'claude-agent/claude-sonnet-5',

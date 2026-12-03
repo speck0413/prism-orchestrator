@@ -2,6 +2,7 @@ import { gotoSection } from './settings-nav';
 import { docEditorFill } from './doc-field';
 import { expect, test, type Page } from '@playwright/test';
 import { openTab, openView, openProjects, launchApp, assertChromeBudget } from './ribbon-nav';
+import { openSection, passStart, toReview } from './wizard-nav';
 
 /**
  * Human-watchable pacing helper so key UI states, tooltips, modals, drawers,
@@ -78,7 +79,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
     // -------------------------------------------------------------------------
     // 2. Unified 3-step Setup Wizard modal
     // -------------------------------------------------------------------------
-    await test.step('demo:V1-02 — Unified 3-step Setup Wizard modal', async () => {
+    await test.step('demo:V1-02 — the five-step new-project wizard', async () => {
       await openProjects(page);
       await expect(page.getByTestId('home-hub-view')).toBeVisible();
       await pause(page, 450);
@@ -86,13 +87,14 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await page.getByTestId('home-new-project-btn').click();
       await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
       await expect(page.getByTestId('setup-wizard-stepper')).toBeVisible();
-      await expect(page.getByTestId('wizard-step-1')).toBeVisible();
-      await expect(page.getByTestId('wizard-due-diligence-notice')).toContainText(
-        'Generic Prompt Due Diligence',
-      );
+      // Step 1: how to start, with the computer check folded in.
+      await expect(page.getByTestId('wizard-step-start')).toBeVisible();
+      await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 1 of 5');
+      await expect(page.getByTestId('wizard-computer-summary-text')).toContainText('This computer is ready');
       await pause(page, 600);
+      await passStart(page);
 
-      // Step 1: Discovery Q&A + Ask Planning Agent
+      // Step 2: describe it + Ask Planning Agent
       await page.getByTestId('wizard-project-name').fill('Pulse Audio Studio');
       await pause(page, 450);
       await page.getByTestId('wizard-dispatch-planning-btn').click();
@@ -103,19 +105,23 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await pause(page, 750);
       await page.getByTestId('wizard-next-btn').click();
 
-      // Step 2: Harness / Skills / MCP quick check
+      // Step 3: how it's built
       await expect(page.getByTestId('wizard-step-2')).toBeVisible();
+      await expect(page.getByTestId('wizard-setup-sentence')).toContainText('Claude Code');
+      await openSection(page, 'wizard-advanced-toggle');
+      await expect(page.getByTestId('wizard-due-diligence-notice')).toContainText('split into its parts');
       await page.getByTestId('wizard-harness-select').click();
       await pause(page, 400);
-      await page.getByRole('option', { name: 'claude' }).click();
+      await page.getByRole('option', { name: /Claude Code/ }).click();
       await pause(page, 650);
       await page.getByTestId('wizard-next-btn').click();
 
-      // Step 3: WYSIWYG PRD preview + slice confirmation
+      // Steps 4 and 5: planning, then the plan and the slice confirmation
       await expect(page.getByTestId('wizard-step-3')).toBeVisible();
       await expect(page.getByTestId('wizard-ai-summary')).toContainText(
         'Pulse Audio Studio',
       );
+      await toReview(page);
       await expect(page.getByTestId('wizard-prd-preview')).toContainText(
         'PRD — Pulse Audio Studio',
       );

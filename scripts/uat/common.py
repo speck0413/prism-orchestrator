@@ -133,6 +133,8 @@ class TauriDesktopSession:
         self.native_port = find_free_port()
         self._proc: subprocess.Popen[str] | None = None
         self.session_id: str | None = None
+        # Where the new-project wizard keeps its draft, so a run never touches the person's own.
+        self.draft_dir = Path(tempfile.mkdtemp(prefix="prism-uat-draft-"))
 
     def _wd_req(
         self, method: str, path: str, body: dict[str, Any] | None = None, timeout: int = 30
@@ -162,6 +164,7 @@ class TauriDesktopSession:
         env["PRISM_WORKSPACE"] = str(self.workspace_root)
         # Off in the real app; the UAT clones from local bare repositories (no network).
         env["PRISM_ALLOW_LOCAL_CLONE"] = "1"
+        env["PRISM_WIZARD_DRAFT_DIR"] = str(self.draft_dir)
 
         cmd = [
             "xvfb-run",
@@ -249,6 +252,7 @@ class TauriDesktopSession:
                 except Exception:
                     pass
             self._proc = None
+        shutil.rmtree(self.draft_dir, ignore_errors=True)
 
     def execute_sync(self, script: str, args: list[Any] | None = None) -> Any:
         assert self.session_id

@@ -1,26 +1,8 @@
 import { MarkdownView } from '../markdown/MarkdownView';
 import { PlanBudgetProposal } from './BudgetControls';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Alert,
-  Box,
-  Button,
-  Checkbox,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  FormControlLabel,
-  MenuItem,
-  Select,
-  Step,
-  StepLabel,
-  Stepper,
-  Switch,
-  TextField,
-  Typography,
-} from '@mui/material';
-import { MarkdownField } from '../markdown/MarkdownField';
+import { Alert, Box, Button, Checkbox, FormControlLabel, Typography, TextField } from '@mui/material';
+import { MarkdownField, focusField } from '../markdown/MarkdownField';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import {
   STARTER_EXECUTION_MODEL,
@@ -50,28 +32,41 @@ import type {
 } from '../types/prism';
 import {
   applyPlanDecisions,
+  clearWizardDraft,
   defaultProjectsFolder,
   getWindowPrefs,
   inspectFolder,
   listWorkflows,
+  loadWizardDraft,
   previewAgentPermissions,
+  saveWizardDraft,
   scanImportFolder,
   setWindowPrefs,
   suggestRewrites,
 } from '../api/prismClient';
 import { canPickFolder, pickFolder } from '../api/folderPicker';
 import { BusyButton } from './BusyButton';
-import { ModelPicker } from './models/ModelPicker';
 import { GithubStartPanel } from './GithubStartPanel';
-import { WorkflowDiagram } from './WorkflowSettingsSection';
 import {
   ChecksCard,
   EdgeCaseCard,
   ITEMS_PER_CARD,
   RewriteCard,
-  SkipSuggestionsToggle,
   type CheckRow,
 } from './PlanSuggestionCards';
+import { CloseGuard } from './wizard/CloseGuard';
+import { StartStep } from './wizard/StartStep';
+import { StepSetup } from './wizard/StepSetup';
+import { WizardFrame } from './wizard/WizardFrame';
+import {
+  WIZARD_PATHS,
+  isAnswersStep,
+  makeDraft,
+  resumeKey,
+  type StepKey,
+  type WizardSource,
+} from './wizard/wizardModel';
+import type { ComputerStatus } from './wizard/ComputerCheckCard';
 
 interface SetupWizardModalProps {
   open: boolean;
@@ -96,8 +91,6 @@ interface SetupWizardModalProps {
   onClose: () => void;
   /** The folder chosen is already a PRISM project: close the wizard and open it as it is. */
   onOpenExistingProject?: (workspaceRoot: string) => void;
-  /** The folder chosen for a new project already has files: switch to importing it. */
-  onImportInstead?: (workspaceRoot: string, options?: { scan?: boolean }) => void;
   /** Read the folder as soon as the wizard opens on it (a repository that was just copied). */
   scanInitialFolder?: boolean;
   /** Open the wizard on the "Start from a GitHub repository" choice. */
@@ -125,28 +118,6 @@ interface SetupWizardModalProps {
   ) => Promise<() => void>;
 }
 
-const HARNESS_OPTIONS = [
-  'claude',
-  'opencode',
-  'pi',
-  'antigravity',
-  'codex',
-  'custom',
-];
-
-const KNOWN_SKILLS = [
-  'prism-orchestrator-cli',
-  'grill-me',
-  'to-spec',
-  'to-tickets',
-  'facet-ui-audit',
-];
-
-const KNOWN_MCPS = ['filesystem', 'git-audit', 'playwright-e2e', 'sqlite'];
-
-const STEP_LABELS = ['Describe your app', 'Who builds it', 'Review the plan'];
-const IMPORT_STEP_LABELS = ['Your project', 'Who builds it', 'Review the plan'];
-
 function slugify(name: string): string {
   return (
     name
@@ -165,7 +136,7 @@ function parentFolder(path: string | undefined): string {
 
 export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   open,
-  importMode = false,
+  importMode: importProp = false,
   tokens,
   initialConfig,
   currentWorkspaceRoot,
@@ -173,7 +144,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   requireGeneratedPlan = false,
   onClose,
   onOpenExistingProject,
-  onImportInstead,
   scanInitialFolder,
   initialSource,
   onCreateProject,
@@ -187,7 +157,16 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   );
   const [step, setStep] = useState(0);
   /** Where a new project comes from: written from scratch, or copied from a GitHub repository. */
-  const [source, setSource] = useState<'new' | 'github'>(initialSource ?? 'new');
+  const [source, setSource] = useState<WizardSource>(importProp ? 'import' : (initialSource ?? 'new'));
+  const importMode = source !== 'new';
+  const steps = WIZARD_PATHS[source];
+  const stepKey: StepKey = steps[Math.min(step, steps.length - 1)];
+  const [computerStatus, setComputerStatus] = useState<ComputerStatus>({ checking: true, blocked: false });
+  const [guardOpen, setGuardOpen] = useState(false);
+  const [draftBanner, setDraftBanner] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; target?: string; workflows?: string }>({});
+  const githubSubmit = useRef<(() => void) | null>(null);
+  const [githubState, setGithubState] = useState({ canClone: false, cloning: false });
   const [planningDispatching, setPlanningDispatching] = useState(false);
   const [planningError, setPlanningError] = useState<string | null>(null);
   const [wizardPlanningResponse, setWizardPlanningResponse] =
@@ -243,7 +222,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [runWithoutAsking, setRunWithoutAsking] = useState(false);
   const [permissionPreview, setPermissionPreview] = useState<PermissionPreview | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [skills, setSkills] = useState<string[]>([
     'prism-orchestrator-cli',
     'grill-me',
@@ -266,7 +244,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [scanError, setScanError] = useState<string | null>(null);
   const [runHow, setRunHow] = useState('');
   const [gateText, setGateText] = useState('');
-  const stepLabels = importMode ? IMPORT_STEP_LABELS : STEP_LABELS;
 
   const chooseFolder = async () => {
     setPickingFolder(true);
@@ -345,11 +322,11 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           </Button>
         ) : folderNote.kind === 'nonempty' ? (
           <Box sx={{ display: 'flex', gap: 0.5 }}>
-            {onImportInstead && (
+            {(
               <Button
                 size="small"
                 data-testid="wizard-folder-import-instead"
-                onClick={() => onImportInstead(folderNote.path)}
+                onClick={() => switchToImport(folderNote.path)}
               >
                 Import it
               </Button>
@@ -476,66 +453,122 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     setWorkflowId(value === 'tdd' ? 'prism-tdd' : 'prism-e2e');
   };
 
-  useEffect(() => {
-    if (open && initialConfig) {
-      setStep(0);
-      setLivePlan(null);
-      setPlanError(null);
-      setCreateError(null);
-      setPlanProgress([]);
-      setOpenSlices({});
-      setPlanningError(null);
-      setWizardPlanningResponse(null);
-      setRewriteQueue([]);
-      setRewriteIndex(0);
-      setRewritesShown(0);
-      setHandledAnswers([]);
-      setClarifications([]);
-      setReviewPhase('idle');
-      setApplyNote(null);
-      setDossier(null);
-      setScanError(null);
-      setRunHow('');
-      setGateText('');
-      setSource(initialSource ?? 'new');
-      if (importMode) {
-        setWorkspaceRoot(initialWorkspaceRoot ?? '');
-        setWorkspaceRootTouched(true);
-        if (scanInitialFolder && initialWorkspaceRoot) void scanFolder(initialWorkspaceRoot);
-      } else if (initialWorkspaceRoot) {
-        setWorkspaceRoot(initialWorkspaceRoot);
-        setWorkspaceRootTouched(true);
-      } else {
-        setWorkspaceRootTouched(false);
-      }
-      setShowAdvanced(false);
-      setPlanningModel(
-        initialConfig.models?.aliases?.planning ||
-          initialConfig.planning.default_model ||
-          STARTER_PLANNING_MODEL,
-      );
-      setExecutionModel(
-        initialConfig.models?.aliases?.fast ||
-          initialConfig.planning.default_execution_model ||
-          STARTER_EXECUTION_MODEL,
-      );
-      setGenericDueDiligence(initialConfig.planning.generic_prompt_due_diligence);
-      setHarness(initialConfig.harness.active || STARTER_HARNESS);
-      // Defaults for a new project, whatever the open workspace uses.
-      setTestStrategy('e2e_only');
-      setRunWithoutAsking(false);
-      setSkills(
-        initialConfig.harness.skills.length > 0
-          ? [...initialConfig.harness.skills]
-          : ['prism-orchestrator-cli', 'grill-me'],
-      );
-      setMcpServers(
-        initialConfig.harness.mcp_servers.length > 0
-          ? [...initialConfig.harness.mcp_servers]
-          : ['filesystem', 'git-audit'],
-      );
+  /** Every answer back to what a new project starts with. */
+  const resetForm = (config: PrismConfig, from: { source: WizardSource; root?: string }) => {
+    setLivePlan(null);
+    setPlanError(null);
+    setCreateError(null);
+    setPlanProgress([]);
+    setOpenSlices({});
+    setPlanningError(null);
+    setWizardPlanningResponse(null);
+    setRewriteQueue([]);
+    setRewriteIndex(0);
+    setRewritesShown(0);
+    setHandledAnswers([]);
+    setClarifications([]);
+    setReviewPhase('idle');
+    setApplyNote(null);
+    setDossier(null);
+    setScanError(null);
+    setRunHow('');
+    setGateText('');
+    setProjectName('');
+    setTargetUser('');
+    setCoreWorkflows('');
+    setConstraints('');
+    setFolderNote(null);
+    setFieldErrors({});
+    setGuardOpen(false);
+    setSource(from.source);
+    if (from.source !== 'new') {
+      setWorkspaceRoot(from.root ?? '');
+      setWorkspaceRootTouched(true);
+    } else if (from.root) {
+      setWorkspaceRoot(from.root);
+      setWorkspaceRootTouched(true);
+    } else {
+      setWorkspaceRoot(`${baseFolder}/new-project`);
+      setWorkspaceRootTouched(false);
     }
-  }, [open, importMode, initialConfig, initialWorkspaceRoot, initialSource]);
+    setPlanningModel(config.models?.aliases?.planning || config.planning.default_model || STARTER_PLANNING_MODEL);
+    setExecutionModel(config.models?.aliases?.fast || config.planning.default_execution_model || STARTER_EXECUTION_MODEL);
+    setGenericDueDiligence(config.planning.generic_prompt_due_diligence);
+    setHarness(config.harness.active || STARTER_HARNESS);
+    // Defaults for a new project, whatever the open workspace uses.
+    setTestStrategy('e2e_only');
+    setWorkflowId('prism-e2e');
+    setRunWithoutAsking(false);
+    setSkills(config.harness.skills.length > 0 ? [...config.harness.skills] : ['prism-orchestrator-cli', 'grill-me']);
+    setMcpServers(config.harness.mcp_servers.length > 0 ? [...config.harness.mcp_servers] : ['filesystem', 'git-audit']);
+  };
+
+  /** What the person has typed or chosen, as the draft keeps it. */
+  const currentDraft = () =>
+    makeDraft({
+      source,
+      step_key: stepKey,
+      project_name: projectName,
+      workspace_root: workspaceRoot,
+      workspace_root_touched: workspaceRootTouched,
+      target_user: targetUser,
+      core_workflows: coreWorkflows,
+      constraints,
+      run_how: runHow,
+      planning_model: planningModel,
+      execution_model: executionModel,
+      harness,
+      workflow_id: workflowId,
+      test_strategy: testStrategy,
+      run_without_asking: runWithoutAsking,
+      ask_every_time: false,
+      generic_due_diligence: genericDueDiligence,
+    });
+
+  useEffect(() => {
+    if (!(open && initialConfig)) return;
+    const startSource: WizardSource = importProp ? 'import' : (initialSource ?? 'new');
+    resetForm(initialConfig, {
+      source: startSource,
+      root: startSource === 'import' ? (initialWorkspaceRoot ?? '') : initialWorkspaceRoot,
+    });
+    setDraftBanner(false);
+    setComputerStatus({ checking: true, blocked: false });
+    // The shortcuts skip the choice: a folder or a repository was already picked.
+    setStep(startSource !== 'new' ? 1 : initialWorkspaceRoot ? 1 : 0);
+    if (importProp && scanInitialFolder && initialWorkspaceRoot) void scanFolder(initialWorkspaceRoot);
+    if (importProp || initialSource || initialWorkspaceRoot) return;
+    // Plain "New project": pick up the draft that was kept, if there is one.
+    let cancelled = false;
+    void loadWizardDraft()
+      .then((draft) => {
+        if (cancelled || !draft) return;
+        setSource(draft.source);
+        setProjectName(draft.project_name);
+        setWorkspaceRoot(draft.workspace_root);
+        setWorkspaceRootTouched(draft.workspace_root_touched);
+        setTargetUser(draft.target_user);
+        setCoreWorkflows(draft.core_workflows);
+        setConstraints(draft.constraints);
+        setRunHow(draft.run_how);
+        setPlanningModel(draft.planning_model);
+        setExecutionModel(draft.execution_model);
+        setHarness(draft.harness);
+        setWorkflowId(draft.workflow_id);
+        setTestStrategy(draft.test_strategy as TestStrategy);
+        setRunWithoutAsking(draft.run_without_asking);
+        setGenericDueDiligence(draft.generic_due_diligence);
+        const key = resumeKey(draft.source, draft.step_key);
+        setStep(Math.max(0, WIZARD_PATHS[draft.source].indexOf(key)));
+        setDraftBanner(true);
+        if (draft.source !== 'new' && draft.workspace_root) void scanFolder(draft.workspace_root);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, importProp, initialConfig, initialWorkspaceRoot, initialSource]);
 
   const workflowItems = useMemo(
     () =>
@@ -643,7 +676,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const previewGateKey = previewGateCommands.join('\n');
   // The review step's "Agents may run" line: how many project commands the plan allows.
   useEffect(() => {
-    if (!open || step !== 2) return;
+    if (!open || (stepKey !== 'planning' && stepKey !== 'review')) return;
     let cancelled = false;
     void previewAgentPermissions(
       activeDag,
@@ -662,7 +695,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, step, activeDag, previewGateKey, runWithoutAsking, harness, workflowId]);
+  }, [open, stepKey, activeDag, previewGateKey, runWithoutAsking, harness, workflowId]);
   const activePrdMarkdown = livePlan?.prd_markdown ?? placeholderPrdMarkdown;
   const warnings = livePlan?.warnings ?? [];
   const briefReady = importMode ? dossier !== null : coreWorkflows.trim().length > 0;
@@ -689,11 +722,11 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     constraints: { value: constraints, set: setConstraints },
   };
   const answerKey = (field: string, text: string) => `${field}:${text.trim()}`;
-  const rewriteActive = step === 0 && rewriteIndex < rewriteQueue.length;
+  const rewriteActive = isAnswersStep(stepKey) && rewriteIndex < rewriteQueue.length;
 
   /** Next on the first step: vague answers get a card each (at most 3 per session), then on. */
   const handleNext = async () => {
-    if (step !== 0 || skipSuggestions || rewritesShown >= 3) {
+    if (!isAnswersStep(stepKey) || skipSuggestions || rewritesShown >= 3) {
       setStep((s) => s + 1);
       return;
     }
@@ -938,6 +971,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         run_cap_usd: approvedCap,
         spec_record: livePlan?.spec_record ?? null,
       }, { startBuilding: startAfterCreate });
+      void clearWizardDraft().catch(() => undefined);
       onClose();
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : String(err));
@@ -948,171 +982,333 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 
   const helpSx = { fontSize: '12px', color: tokens.textMuted, mt: 0.25 };
   const cardSx = {
-    p: 1.5,
+    p: 2,
     border: `1px solid ${tokens.border}`,
     borderRadius: '3px',
   };
 
-  const modelSelect = (
-    testId: string,
-    value: string,
-    onChange: (value: string) => void,
-    label: string,
-  ) => (
-    <ModelPicker
-      testId={testId}
-      label={label}
-      value={value}
-      harness={harness}
-      workspaceRoot={currentWorkspaceRoot}
-      defaultHarness={harness}
-      minWidth={260}
-      onChange={(choice) => {
-        onChange(choice.model);
-        if (choice.harness && choice.harness !== harness) setHarness(choice.harness);
+  /** Ctrl+Enter in an answer: the same as Next, when Next is available. */
+  const submitDescribe = () => {
+    if (checkingAnswers || rewriteActive) return;
+    void goOn();
+  };
+
+  const dirty = Boolean(
+    projectName.trim() ||
+      targetUser.trim() ||
+      coreWorkflows.trim() ||
+      constraints.trim() ||
+      runHow.trim() ||
+      livePlan ||
+      (importMode && dossier),
+  );
+
+  /** A click on the choice cards: the stepper follows at once; what belongs to the old choice is dropped. */
+  const chooseSource = (next: WizardSource) => {
+    if (next === source) return;
+    setSource(next);
+    setDossier(null);
+    setScanError(null);
+    setFolderNote(null);
+    if (next === 'new') {
+      setWorkspaceRoot(`${baseFolder}/${projectName.trim() ? slugify(projectName) : 'new-project'}`);
+      setWorkspaceRootTouched(false);
+    } else {
+      setWorkspaceRoot('');
+      setWorkspaceRootTouched(true);
+    }
+  };
+
+  /** "Already have code?" on Describe, and the choice cards' shortcuts: carry on with another way of starting. */
+  const startAnotherWay = (next: WizardSource) => {
+    chooseSource(next);
+    setStep(1);
+  };
+
+  /** A folder that already has files, chosen for a new project: read it as an existing project instead. */
+  function switchToImport(path: string) {
+    setSource('import');
+    setWorkspaceRoot(path);
+    setWorkspaceRootTouched(true);
+    setFolderNote(null);
+    setDossier(null);
+    setStep(1);
+    void scanFolder(path);
+  }
+
+  /** The repository was copied and is not a PRISM project: read it like a folder that was brought in. */
+  const repositoryCopied = (path: string) => {
+    setWorkspaceRoot(path);
+    setWorkspaceRootTouched(true);
+    setDossier(null);
+    setStep(steps.indexOf('found'));
+    void scanFolder(path);
+  };
+
+  /** The one primary action of the step the person is on. */
+  const goOn = async () => {
+    if (stepKey === 'describe' || stepKey === 'found') {
+      const errors: { name?: string; target?: string; workflows?: string } = {};
+      if (!projectName.trim()) errors.name = 'Give it a name.';
+      else if (stepKey === 'describe' && requireGeneratedPlan && !targetUser.trim()) errors.target = 'Say who it is for.';
+      else if (stepKey === 'describe' && requireGeneratedPlan && !coreWorkflows.trim()) errors.workflows = 'Say what people can do with it.';
+      setFieldErrors(errors);
+      if (errors.name) {
+        document.querySelector<HTMLElement>('[data-testid="wizard-project-name"]')?.focus();
+        return;
+      }
+      if (errors.target) return void focusField('wizard-q1-user');
+      if (errors.workflows) return void focusField('wizard-q2-workflows');
+    }
+    await handleNext();
+  };
+
+  const requestClose = () => {
+    if (dirty) setGuardOpen(true);
+    else onClose();
+  };
+  const keepAndClose = async () => {
+    try {
+      await saveWizardDraft(currentDraft());
+    } catch {
+      // A draft that cannot be written is simply not kept.
+    }
+    setGuardOpen(false);
+    onClose();
+  };
+  const discardAndClose = async () => {
+    await clearWizardDraft().catch(() => undefined);
+    setGuardOpen(false);
+    onClose();
+  };
+  const startFresh = async () => {
+    await clearWizardDraft().catch(() => undefined);
+    if (initialConfig) resetForm(initialConfig, { source: 'new' });
+    setStep(0);
+    setDraftBanner(false);
+  };
+
+  const draftStrip = draftBanner && (
+    <Box
+      data-testid="wizard-draft-strip"
+      sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, py: 1, borderRadius: 1, bgcolor: tokens.selectionBg, border: `1px solid ${tokens.accent}` }}
+    >
+      <Typography sx={{ fontSize: '14px' }}>Continuing where you left off ·</Typography>
+      <Button size="small" data-testid="wizard-start-fresh" onClick={() => void startFresh()}>
+        Start fresh instead
+      </Button>
+    </Box>
+  );
+
+  const nameField = (
+    <TextField
+      label="What should we call it?"
+      size="small"
+      placeholder="e.g. Recipe Box"
+      value={projectName}
+      error={Boolean(fieldErrors.name)}
+      helperText={fieldErrors.name}
+      FormHelperTextProps={{ 'data-testid': 'wizard-project-name-error' } as object}
+      onChange={(e) => {
+        const val = e.target.value;
+        setProjectName(val);
+        setFieldErrors((f) => ({ ...f, name: undefined }));
+        if (!importMode && !workspaceRootTouched) setWorkspaceRoot(`${baseFolder}/${slugify(val)}`);
       }}
+      InputLabelProps={{ shrink: true }}
+      inputProps={{ 'data-testid': 'wizard-project-name' }}
     />
   );
 
-  /** Ctrl+Enter in an answer: the same as Next, when Next is available. */
-  const submitDescribe = () => {
-    if (!projectName.trim() || checkingAnswers || rewriteActive || (importMode && dossier === null)) return;
-    if (step < stepLabels.length - 1 && !(step === 0 && !importMode && source === 'github')) void handleNext();
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      maxWidth={false}
-      PaperProps={{
-        'data-testid': 'setup-wizard-modal',
-        sx: {
-          // Roomy on a 1920x1080 screen, still inside the 1024x640 minimum window.
-          width: 'min(1040px, calc(100vw - 48px))',
-          height: 'min(880px, calc(100vh - 32px))',
-          maxHeight: 'calc(100vh - 32px)',
-          m: 0,
-          '& .MuiInputBase-root': { fontSize: '14px' },
-          '& .MuiInputLabel-root': { fontSize: '14px' },
-          '& .MuiFormHelperText-root': { fontSize: '12px' },
-        },
-      } as object}
-    >
-      <DialogTitle>
-        {importMode
-          ? 'Import an existing project'
-          : source === 'github'
-            ? 'Start from a GitHub repository'
-            : 'Start a new project'}
-      </DialogTitle>
-
-      <Box
-        data-testid="setup-wizard-stepper"
-        sx={{
-          px: 3,
-          py: 1.5,
-          borderBottom: `1px solid ${tokens.border}`,
+  const answerFieldsView = (
+    <>
+      {!importMode && (
+        <MarkdownField
+          label="Who is it for, and what problem does it solve?"
+          placeholder="e.g. Home cooks who lose track of family recipes scattered across notes and screenshots"
+          value={targetUser}
+          onChange={(v) => {
+            setTargetUser(v);
+            setFieldErrors((f) => ({ ...f, target: undefined }));
+          }}
+          error={Boolean(fieldErrors.target)}
+          helperText={fieldErrors.target}
+          onSubmit={submitDescribe}
+          testId="wizard-q1-user"
+        />
+      )}
+      <MarkdownField
+        label={importMode ? 'What do you want to change or add next?' : 'What should people be able to do with it?'}
+        placeholder={
+          importMode
+            ? 'e.g. Let notes be tagged, and filter the list by tag'
+            : 'e.g. Save a recipe, search recipes by ingredient, print a shopping list'
+        }
+        helperText={
+          fieldErrors.workflows ??
+          (importMode
+            ? 'Only these changes are planned; what already works is left alone. Leave it empty and the planner proposes the next steps it can see in your documents.'
+            : 'List the main things, separated by commas. Small or large: the plan is sized to match.')
+        }
+        error={Boolean(fieldErrors.workflows)}
+        value={coreWorkflows}
+        onChange={(v) => {
+          setCoreWorkflows(v);
+          setFieldErrors((f) => ({ ...f, workflows: undefined }));
         }}
-      >
-        <Stepper activeStep={step} alternativeLabel={false}>
-          {stepLabels.map((label) => (
-            <Step key={label}>
-              <StepLabel
-                sx={{
-                  '& .MuiStepLabel-label': {
-                    fontSize: '13px',
-                    color: tokens.textPrimary,
-                  },
-                }}
-              >
-                {label}
-              </StepLabel>
-            </Step>
-          ))}
-        </Stepper>
-      </Box>
-
-      <DialogContent sx={{ flex: 1, minHeight: 0, overflowY: 'auto', py: 2.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
-        {rewriteActive && (
-          <Box data-testid="wizard-step-1-card" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <RewriteCard
-              key={`${rewriteIndex}-${rewriteQueue[rewriteIndex].field}`}
-              tokens={tokens}
-              suggestion={rewriteQueue[rewriteIndex]}
-              index={rewriteIndex}
-              total={rewriteQueue.length}
-              skipSuggestions={skipSuggestions}
-              onSkipChange={changeSkipSuggestions}
-              onChoose={(text) => chooseRewrite(rewriteQueue[rewriteIndex], text)}
-              onKeep={() => nextRewrite(false)}
-            />
-          </Box>
-        )}
-        {step === 0 && !rewriteActive && (
-          <Box data-testid="wizard-step-1" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            {!importMode && (
-              <Box
-                role="radiogroup"
-                aria-label="Where the project comes from"
-                data-testid="wizard-source-cards"
-                sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, 1fr)' }, gap: 1 }}
-              >
-                {(
-                  [
-                    ['new', 'Start something new', 'Describe an app and PRISM plans and builds it.'],
-                    ['folder', 'Bring in a folder on this computer', 'Import a project you already have.'],
-                    ['github', 'Start from a GitHub repository', 'Copy a repository here and carry on from it.'],
-                  ] as const
-                ).map(([id, title, hint]) => {
-                  const selected = id === source;
-                  return (
-                    <Box
-                      key={id}
-                      role="radio"
-                      aria-checked={selected}
-                      tabIndex={0}
-                      data-testid={`wizard-source-${id}`}
-                      onClick={() => {
-                        if (id === 'folder') onImportInstead?.('');
-                        else setSource(id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          (e.currentTarget as HTMLElement).click();
-                        }
-                      }}
-                      sx={{
-                        p: 1.5,
-                        cursor: 'pointer',
-                        border: `1px solid ${selected ? tokens.accent : tokens.border}`,
-                        bgcolor: selected ? tokens.selectionBg : 'transparent',
-                        borderRadius: '3px',
-                        '&:hover': { bgcolor: tokens.hoverBg },
-                        '&:focus-visible': { outline: `2px solid ${tokens.focusRing}`, outlineOffset: 1 },
-                      }}
-                    >
-                      <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>{title}</Typography>
-                      <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>{hint}</Typography>
+        onSubmit={submitDescribe}
+        testId="wizard-q2-workflows"
+      />
+      <MarkdownField
+        label={importMode ? 'What must not break? (optional)' : 'Anything it must or must not do? (optional)'}
+        minLines={2}
+        placeholder={
+          importMode ? 'e.g. Existing notes keep opening; saving stays instant' : 'e.g. Works without internet; no accounts or sign-in'
+        }
+        value={constraints}
+        onChange={setConstraints}
+        onSubmit={submitDescribe}
+        testId="wizard-q3-constraints"
+      />
+      {importMode && (
+        <TextField
+          label="How do you run it and check that it works? (optional)"
+          size="small"
+          fullWidth
+          placeholder={
+            dossier?.commands.find((c) => c.role === 'launch')
+              ? `e.g. ${dossier.commands.find((c) => c.role === 'launch')?.command}, then open the home page`
+              : 'e.g. Start it, open the home page and add a note'
+          }
+          helperText="Skip it if the documents already say."
+          value={runHow}
+          onChange={(e) => setRunHow(e.target.value)}
+          InputLabelProps={{ shrink: true }}
+          FormHelperTextProps={{ sx: { fontSize: '12px', ml: 0 } }}
+          inputProps={{ 'data-testid': 'wizard-import-run' }}
+        />
+      )}
+            {onDispatchPlanningChat && (
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
+                    Optional: let the planner read your description and say what it understood.
+                  </Typography>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    data-testid="wizard-dispatch-planning-btn"
+                    disabled={planningDispatching}
+                    onClick={async () => {
+                      setPlanningDispatching(true);
+                      setPlanningError(null);
+                      try {
+                        const res = await onDispatchPlanningChat(
+                          importMode
+                            ? `Import discovery for ${projectName}: wants=${coreWorkflows}; must not break=${constraints}; how to run and verify=${runHow}`
+                            : `Discovery scoping for ${projectName}: user=${targetUser}; workflows=${coreWorkflows}; constraints=${constraints}`,
+                          [],
+                          'setup_wizard',
+                          importMode ? workspaceRoot.trim() : undefined,
+                        );
+                        setWizardPlanningResponse(res);
+                      } catch (err) {
+                        setPlanningError(
+                          err instanceof Error ? err.message : String(err),
+                        );
+                      } finally {
+                        setPlanningDispatching(false);
+                      }
+                    }}
+                    sx={{ height: 28, flexShrink: 0 }}
+                  >
+                    {planningDispatching ? 'Asking…' : 'Check my description'}
+                  </Button>
+                </Box>
+                {planningError && (
+                  <Alert severity="error" sx={{ py: 0.5, fontSize: '13px' }}>
+                    {planningError}
+                  </Alert>
+                )}
+                {wizardPlanningResponse && (
+                  <Box
+                    data-testid="wizard-planning-response"
+                    sx={{
+                      p: 1.5,
+                      borderRadius: '3px',
+                      bgcolor: 'transparent',
+                      border: `1px solid ${tokens.accent}`,
+                    }}
+                  >
+                    <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.focusRing }}>
+                      What the planner understood ({wizardPlanningResponse.model} via{' '}
+                      {wizardPlanningResponse.harness})
+                    </Typography>
+                    <Box sx={{ fontSize: '13px', mt: 0.5 }}>
+                      <MarkdownView source={wizardPlanningResponse.summary} variant="message" compact testId="wizard-planning-response-text" />
                     </Box>
-                  );
-                })}
+                  </Box>
+                )}
               </Box>
             )}
-            {!importMode && source === 'github' ? (
-              <GithubStartPanel
-                tokens={tokens}
-                onOpenExisting={(path) => onOpenExistingProject?.(path)}
-                onImport={(path) => onImportInstead?.(path, { scan: true })}
-              />
-            ) : importMode ? (
-              <>
-                <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
-                  Point PRISM at a project you already have. It reads the folder first (the
-                  documents, the build files, the tests) and only asks what it could not work out
-                  by itself. Nothing in your project is changed until you create it.
-                </Typography>
+    </>
+  );
+
+  const describeView = (
+    <Box data-testid="wizard-step-1" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {draftStrip}
+      {nameField}
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+        <Typography component="span" sx={{ fontSize: '14px', fontWeight: 600 }}>
+          Where it will live
+        </Typography>
+        <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+          <TextField
+            size="small"
+            fullWidth
+            value={workspaceRoot}
+            helperText="A new folder is created here for the project."
+            onChange={(e) => {
+              setWorkspaceRootTouched(true);
+              setWorkspaceRoot(e.target.value);
+              setFolderNote(null);
+            }}
+            FormHelperTextProps={{ sx: { fontSize: '12px', ml: 0 } }}
+            inputProps={{ 'data-testid': 'wizard-workspace-root', 'aria-label': 'Where it will live' }}
+          />
+          {chooseFolderButton}
+        </Box>
+      </Box>
+      {folderNoteView}
+      {answerFieldsView}
+      <Typography data-testid="wizard-bring-in-line" sx={{ fontSize: '12px', color: tokens.textMuted }}>
+        Already have code?{' '}
+        <Box
+          component="button"
+          type="button"
+          data-testid="wizard-link-import"
+          onClick={() => startAnotherWay('import')}
+          sx={{ border: 'none', bgcolor: 'transparent', color: tokens.focusRing, cursor: 'pointer', p: 0, font: 'inherit', textDecoration: 'underline' }}
+        >
+          Bring in a folder
+        </Box>{' '}
+        or{' '}
+        <Box
+          component="button"
+          type="button"
+          data-testid="wizard-link-github"
+          onClick={() => startAnotherWay('github')}
+          sx={{ border: 'none', bgcolor: 'transparent', color: tokens.focusRing, cursor: 'pointer', p: 0, font: 'inherit', textDecoration: 'underline' }}
+        >
+          start from GitHub
+        </Box>
+      </Typography>
+    </Box>
+  );
+
+  const foundView = (
+    <Box data-testid="wizard-step-1" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {draftStrip}
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
                   <TextField
                     label="Project folder"
@@ -1202,456 +1398,13 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   InputLabelProps={{ shrink: true }}
                   inputProps={{ 'data-testid': 'wizard-project-name' }}
                 />
-              </>
-            ) : (
-              <>
-            <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
-              Describe what you want in your own words. You do not need to know how it will be built:
-              the planner chooses the technology and explains its choice before anything starts.
-            </Typography>
+      {answerFieldsView}
+    </Box>
+  );
 
-            <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
-              <TextField
-                label="What should we call it?"
-                size="small"
-                placeholder="e.g. Recipe Box"
-                value={projectName}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setProjectName(val);
-                  if (!workspaceRootTouched) {
-                    setWorkspaceRoot(`${baseFolder}/${slugify(val)}`);
-                  }
-                }}
-                InputLabelProps={{ shrink: true }}
-                inputProps={{ 'data-testid': 'wizard-project-name' }}
-              />
-              <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
-                <TextField
-                  label="Folder on this computer"
-                  size="small"
-                  fullWidth
-                  value={workspaceRoot}
-                  helperText="A new folder is created here for the project."
-                  onChange={(e) => {
-                    setWorkspaceRootTouched(true);
-                    setWorkspaceRoot(e.target.value);
-                    setFolderNote(null);
-                  }}
-                  InputLabelProps={{ shrink: true }}
-                  FormHelperTextProps={{ sx: { fontSize: '12px', ml: 0 } }}
-                  inputProps={{ 'data-testid': 'wizard-workspace-root' }}
-                />
-                {chooseFolderButton}
-              </Box>
-            </Box>
-            {folderNoteView}
-
-              </>
-            )}
-
-            {!importMode && (
-            <MarkdownField
-              label="Who is it for, and what problem does it solve?"
-              placeholder="e.g. Home cooks who lose track of family recipes scattered across notes and screenshots"
-              value={targetUser}
-              onChange={setTargetUser}
-              onSubmit={submitDescribe}
-              testId="wizard-q1-user"
-            />
-            )}
-
-            <MarkdownField
-              label={importMode ? 'What do you want to change or add next?' : 'What should people be able to do with it?'}
-              placeholder={
-                importMode
-                  ? 'e.g. Let notes be tagged, and filter the list by tag'
-                  : 'e.g. Save a recipe, search recipes by ingredient, print a shopping list'
-              }
-              helperText={
-                importMode
-                  ? 'Only these changes are planned; what already works is left alone. Leave it empty and the planner proposes the next steps it can see in your documents.'
-                  : 'List the main things, separated by commas. Small or large: the plan is sized to match.'
-              }
-              value={coreWorkflows}
-              onChange={setCoreWorkflows}
-              onSubmit={submitDescribe}
-              testId="wizard-q2-workflows"
-            />
-
-            <MarkdownField
-              label={importMode ? 'What must not break? (optional)' : 'Anything it must or must not do? (optional)'}
-              minLines={2}
-              placeholder={
-                importMode
-                  ? 'e.g. Existing notes keep opening; saving stays instant'
-                  : 'e.g. Works without internet; no accounts or sign-in'
-              }
-              value={constraints}
-              onChange={setConstraints}
-              onSubmit={submitDescribe}
-              testId="wizard-q3-constraints"
-            />
-
-            {importMode && (
-              <TextField
-                label="How do you run it and check that it works? (optional)"
-                size="small"
-                fullWidth
-                placeholder={
-                  dossier?.commands.find((c) => c.role === 'launch')
-                    ? `e.g. ${dossier.commands.find((c) => c.role === 'launch')?.command}, then open the home page`
-                    : 'e.g. Start it, open the home page and add a note'
-                }
-                helperText="Skip it if the documents already say."
-                value={runHow}
-                onChange={(e) => setRunHow(e.target.value)}
-                InputLabelProps={{ shrink: true }}
-                FormHelperTextProps={{ sx: { fontSize: '12px', ml: 0 } }}
-                inputProps={{ 'data-testid': 'wizard-import-run' }}
-              />
-            )}
-
-            <Box sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 1 }}>
-              <FormControlLabel
-                control={
-                  <Switch
-                    size="small"
-                    checked={genericDueDiligence}
-                    onChange={(e) => setGenericDueDiligence(e.target.checked)}
-                    inputProps={{ 'data-testid': 'wizard-due-diligence-toggle' } as React.InputHTMLAttributes<HTMLInputElement>}
-                  />
-                }
-                label={
-                  <Typography sx={{ fontSize: '13px' }}>
-                    Break big ideas into small steps before starting
-                  </Typography>
-                }
-              />
-              <Typography data-testid="wizard-due-diligence-notice" sx={helpSx}>
-                A broad request (for example &ldquo;build an office suite&rdquo;) is first split into
-                its parts, so every step stays small and checkable. Technical name: Generic Prompt
-                Due Diligence.
-              </Typography>
-
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                <Typography sx={{ fontSize: '13px' }}>Planned by</Typography>
-                {modelSelect('wizard-planning-model-select', planningModel, setPlanningModel, 'Planned by')}
-                <Typography sx={helpSx}>
-                  The stronger AI model. You can change it on the next step.
-                </Typography>
-              </Box>
-            </Box>
-
-            {onDispatchPlanningChat && (
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
-                    Optional: let the planner read your description and say what it understood.
-                  </Typography>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    data-testid="wizard-dispatch-planning-btn"
-                    disabled={planningDispatching}
-                    onClick={async () => {
-                      setPlanningDispatching(true);
-                      setPlanningError(null);
-                      try {
-                        const res = await onDispatchPlanningChat(
-                          importMode
-                            ? `Import discovery for ${projectName}: wants=${coreWorkflows}; must not break=${constraints}; how to run and verify=${runHow}`
-                            : `Discovery scoping for ${projectName}: user=${targetUser}; workflows=${coreWorkflows}; constraints=${constraints}`,
-                          [],
-                          'setup_wizard',
-                          importMode ? workspaceRoot.trim() : undefined,
-                        );
-                        setWizardPlanningResponse(res);
-                      } catch (err) {
-                        setPlanningError(
-                          err instanceof Error ? err.message : String(err),
-                        );
-                      } finally {
-                        setPlanningDispatching(false);
-                      }
-                    }}
-                    sx={{ height: 28, flexShrink: 0 }}
-                  >
-                    {planningDispatching ? 'Asking…' : 'Check my description'}
-                  </Button>
-                </Box>
-                {planningError && (
-                  <Alert severity="error" sx={{ py: 0.5, fontSize: '13px' }}>
-                    {planningError}
-                  </Alert>
-                )}
-                {wizardPlanningResponse && (
-                  <Box
-                    data-testid="wizard-planning-response"
-                    sx={{
-                      p: 1.5,
-                      borderRadius: '3px',
-                      bgcolor: 'transparent',
-                      border: `1px solid ${tokens.accent}`,
-                    }}
-                  >
-                    <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.focusRing }}>
-                      What the planner understood ({wizardPlanningResponse.model} via{' '}
-                      {wizardPlanningResponse.harness})
-                    </Typography>
-                    <Box sx={{ fontSize: '13px', mt: 0.5 }}>
-                      <MarkdownView source={wizardPlanningResponse.summary} variant="message" compact testId="wizard-planning-response-text" />
-                    </Box>
-                  </Box>
-                )}
-              </Box>
-            )}
-
-            <SkipSuggestionsToggle
-              tokens={tokens}
-              value={skipSuggestions}
-              onChange={changeSkipSuggestions}
-            />
-          </Box>
-        )}
-
-        {step === 1 && (
-          <Box data-testid="wizard-step-2" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
-              Two AI models share the work. The stronger one plans and checks; the faster one does
-              the building. The defaults are fine if you are not sure.
-            </Typography>
-
-            <Box sx={{ ...cardSx, display: 'grid', gridTemplateColumns: '1fr auto', gap: 1.5, alignItems: 'center' }}>
-              <Box>
-                <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
-                  Stronger model: plans the work and reviews every step
-                </Typography>
-                <Typography sx={helpSx}>
-                  Used less often, so it can be a more capable (and more expensive) model.
-                </Typography>
-              </Box>
-              {modelSelect('wizard-strong-model-select', planningModel, setPlanningModel, 'Stronger model')}
-
-              <Box>
-                <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
-                  Faster model: writes the code
-                </Typography>
-                <Typography sx={helpSx}>
-                  Does most of the work, one small step at a time. A fast, inexpensive model fits.
-                </Typography>
-              </Box>
-              {modelSelect('wizard-execution-model-select', executionModel, setExecutionModel, 'Faster model')}
-
-              <Box>
-                <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
-                  AI coding tool on this computer
-                </Typography>
-                <Typography sx={helpSx}>
-                  The installed command-line assistant the models work through (technical name:
-                  harness).
-                </Typography>
-              </Box>
-              <Select
-                size="small"
-                value={harness}
-                onChange={(e) => setHarness(String(e.target.value))}
-                data-testid="wizard-harness-select"
-                sx={{ minWidth: 220, height: 30, fontSize: '13px' }}
-              >
-                {HARNESS_OPTIONS.map((h) => (
-                  <MenuItem key={h} value={h} sx={{ fontSize: '13px' }}>
-                    {h}
-                  </MenuItem>
-                ))}
-              </Select>
-            </Box>
-
-            <Box sx={cardSx} data-testid="wizard-workflow-card">
-              <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
-                How the work flows
-              </Typography>
-              <Typography sx={helpSx}>
-                The steps each piece of work goes through before it is accepted. You can change this
-                later in Settings.
-              </Typography>
-              <Select
-                size="small"
-                value={workflowId}
-                onChange={(e) => chooseWorkflow(String(e.target.value))}
-                data-testid="wizard-workflow-select"
-                sx={{ minWidth: 320, height: 30, fontSize: '13px', mt: 1 }}
-              >
-                {(workflows.length > 0
-                  ? workflows
-                  : [{ id: 'prism-e2e', name: 'PRISM end-to-end' } as WorkflowSummary]
-                ).map((w) => (
-                  <MenuItem
-                    key={w.id}
-                    value={w.id}
-                    data-testid={`wizard-workflow-option-${w.id}`}
-                    sx={{ fontSize: '13px' }}
-                  >
-                    {w.name}
-                    {w.id === 'prism-e2e' ? ' (default)' : ''}
-                  </MenuItem>
-                ))}
-              </Select>
-              {workflows.find((w) => w.id === workflowId) && (
-                <Box sx={{ mt: 1 }}>
-                  <Typography data-testid="wizard-workflow-description" sx={{ fontSize: '12px' }}>
-                    {workflows.find((w) => w.id === workflowId)?.description}
-                  </Typography>
-                  <Typography sx={helpSx}>
-                    Best for: {workflows.find((w) => w.id === workflowId)?.best_for}
-                  </Typography>
-                  <Box sx={{ mt: 1, maxWidth: 420 }}>
-                    <WorkflowDiagram
-                      workflow={workflows.find((w) => w.id === workflowId) as WorkflowSummary}
-                      tokens={tokens}
-                      testIdPrefix="wizard-workflow-diagram"
-                    />
-                  </Box>
-                </Box>
-              )}
-            </Box>
-
-            {(workflowId === 'prism-e2e' || workflowId === 'prism-tdd') && (
-            <Box sx={cardSx} data-testid="wizard-test-strategy">
-              <Typography sx={{ fontSize: '13px', fontWeight: 600, mb: 0.5 }}>
-                How should the work be checked?
-              </Typography>
-              {(
-                [
-                  {
-                    value: 'e2e_only' as TestStrategy,
-                    label: 'Try each finished feature the way a person would use it (recommended)',
-                    help: 'Technical name: end-to-end tests only.',
-                  },
-                  {
-                    value: 'tdd' as TestStrategy,
-                    label: 'Also write the checks before the code',
-                    help: 'Slower and more thorough. Technical name: test-driven development.',
-                  },
-                ]
-              ).map((option) => (
-                <label
-                  key={option.value}
-                  style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 4, cursor: 'pointer' }}
-                >
-                  <input
-                    type="radio"
-                    name="wizard-test-strategy"
-                    data-testid={`wizard-test-strategy-${option.value}`}
-                    checked={testStrategy === option.value}
-                    onChange={() => chooseStrategy(option.value)}
-                    style={{ marginTop: 3 }}
-                  />
-                  <span>
-                    <Typography component="span" sx={{ fontSize: '13px', display: 'block' }}>
-                      {option.label}
-                    </Typography>
-                    <Typography component="span" sx={{ ...helpSx, display: 'block' }}>
-                      {option.help}
-                    </Typography>
-                  </span>
-                </label>
-              ))}
-            </Box>
-            )}
-
-            <Box
-              sx={{ ...cardSx, borderColor: runWithoutAsking ? 'var(--prism-status-needs-you-fg)' : tokens.border }}
-              data-testid="wizard-permission-card"
-            >
-              <FormControlLabel
-                control={
-                  <Switch
-                    size="small"
-                    checked={runWithoutAsking}
-                    onChange={(e) => setRunWithoutAsking(e.target.checked)}
-                    inputProps={{ 'data-testid': 'wizard-run-without-asking-toggle' } as React.InputHTMLAttributes<HTMLInputElement>}
-                  />
-                }
-                label={
-                  <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
-                    Run without asking me for permission
-                  </Typography>
-                }
-              />
-              <Typography data-testid="wizard-permission-explanation" sx={{ fontSize: '13px', mt: 0.5 }}>
-                {runWithoutAsking
-                  ? 'On: the AI agents may run any command and change any file that you can on this computer, without stopping to ask. This is what lets the build run on its own. Only keep it on if that is acceptable for this computer, and never where passwords or work systems are within reach.'
-                  : 'Off: the AI agents edit the project’s files and run the project’s own commands (its tests, build, format and lint, read-only git and local git commits). Any other command is refused and the build stops and asks you.'}
-              </Typography>
-              <Typography sx={helpSx}>
-                Technical: sets <code>[permissions] mode</code> to{' '}
-                <code>{runWithoutAsking ? 'allow_everything' : 'project_commands'}</code>. You can
-                change it later in Settings (“What agents may run”).
-              </Typography>
-            </Box>
-
-            <Box>
-              <Button
-                size="small"
-                data-testid="wizard-advanced-toggle"
-                aria-expanded={showAdvanced}
-                onClick={() => setShowAdvanced((prev) => !prev)}
-                sx={{ fontSize: '12px', height: 24 }}
-              >
-                {showAdvanced ? 'Hide advanced options' : 'Advanced options'}
-              </Button>
-              {showAdvanced && (
-                <Box
-                  data-testid="wizard-advanced"
-                  sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2, mt: 1 }}
-                >
-                  <Box sx={cardSx}>
-                    <Typography sx={{ fontSize: '13px', fontWeight: 700, mb: 1 }}>
-                      Extra instructions for the agents (skills)
-                    </Typography>
-                    {KNOWN_SKILLS.map((skill) => (
-                      <FormControlLabel
-                        key={skill}
-                        sx={{ display: 'flex', m: 0 }}
-                        control={
-                          <Checkbox
-                            size="small"
-                            checked={skills.includes(skill)}
-                            onChange={() => toggleItem(skills, setSkills, skill)}
-                          />
-                        }
-                        label={<Typography sx={{ fontSize: '13px' }}>{skill}</Typography>}
-                      />
-                    ))}
-                  </Box>
-                  <Box sx={cardSx}>
-                    <Typography sx={{ fontSize: '13px', fontWeight: 700, mb: 1 }}>
-                      Extra tools for the agents (MCP servers)
-                    </Typography>
-                    {KNOWN_MCPS.map((mcp) => (
-                      <FormControlLabel
-                        key={mcp}
-                        sx={{ display: 'flex', m: 0 }}
-                        control={
-                          <Checkbox
-                            size="small"
-                            checked={mcpServers.includes(mcp)}
-                            onChange={() => toggleItem(mcpServers, setMcpServers, mcp)}
-                          />
-                        }
-                        label={<Typography sx={{ fontSize: '13px' }}>{mcp}</Typography>}
-                      />
-                    ))}
-                  </Box>
-                </Box>
-              )}
-            </Box>
-          </Box>
-        )}
-
-        {step === 2 && (
-          <Box data-testid="wizard-step-3" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+  const reviewOnly = stepKey === 'review';
+  const planView = (
+    <Box data-testid="wizard-step-3" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <Box
               data-testid="wizard-ai-summary"
               sx={{
@@ -1759,8 +1512,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </Typography>
               )}
             </Box>
-
-            {importMode && livePlan && (
+            {reviewOnly && importMode && livePlan && (
               <Box data-testid="wizard-import-gates-card" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
                 <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
                   Checks that run before a change is merged
@@ -1780,7 +1532,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 />
               </Box>
             )}
-
             {reviewPhase === 'questions' && livePlan?.proposals?.questions[questionIndex] && (
               <EdgeCaseCard
                 key={`q-${questionIndex}`}
@@ -1817,9 +1568,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 Your answers are kept, but the planner could not write them into the steps: {applyNote}
               </Alert>
             )}
-
-            {!reviewing && (
-              <>
+      {reviewOnly && !reviewing && (
+        <>
             {livePlan?.budget && (
               <PlanBudgetProposal
                 tokens={tokens}
@@ -1828,7 +1578,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 onApprove={setApprovedCap}
               />
             )}
-
             {stackChangeOpen && livePlan && (
               <Box data-testid="wizard-stack-change" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 1 }}>
                 <Typography sx={{ fontSize: '13px' }}>
@@ -1858,7 +1607,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </Box>
               </Box>
             )}
-
             {livePlan && prerequisites && prerequisites.length > 0 && (
               <Box data-testid="wizard-prerequisites" sx={cardSx}>
                 <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
@@ -1882,7 +1630,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 )}
               </Box>
             )}
-
+        </>
+      )}
+      {!reviewing && (
+        <>
             {generatingPlan && (
               <Box data-testid="wizard-plan-progress" sx={cardSx}>
                 {planProgress.map((line, idx) => (
@@ -1900,7 +1651,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 ))}
               </Box>
             )}
-
             {planError && (
               <Alert severity="error" data-testid="wizard-plan-error" sx={{ py: 0.5, fontSize: '13px' }}>
                 The plan could not be built: {planError}{' '}
@@ -1915,7 +1665,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </Button>
               </Alert>
             )}
-
+        </>
+      )}
+      {reviewOnly && !reviewing && (
+        <>
             {warnings.length > 0 && (
               <Alert
                 severity="warning"
@@ -1933,7 +1686,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </Box>
               </Alert>
             )}
-
             <Box
               data-testid="wizard-prd-preview"
               sx={{
@@ -1946,7 +1698,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             >
               <MarkdownView source={activePrdMarkdown} variant="document" compact testId="wizard-prd-preview-text" />
             </Box>
-
             <Box>
               <Typography sx={{ fontSize: '13px', fontWeight: 700, mb: 0.5 }}>
                 The steps ({activeDag.tickets.length} slice{activeDag.tickets.length === 1 ? '' : 's'})
@@ -2056,83 +1807,178 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 ))}
               </Box>
             </Box>
-
             {createError && (
               <Alert severity="error" data-testid="wizard-create-error" sx={{ py: 0.5, fontSize: '13px' }}>
                 The project could not be created: {createError}
               </Alert>
             )}
-              </>
+        </>
+      )}
+    </Box>
+  );
+
+  const busyNext = checkingAnswers || scanning;
+  const primary = (() => {
+    switch (stepKey) {
+      case 'start':
+        return { label: 'Continue', disabled: computerStatus.checking || computerStatus.blocked, busy: false, testId: 'wizard-next-btn', run: () => void goOn() };
+      case 'describe':
+        return { label: checkingAnswers ? 'Checking…' : 'Continue', disabled: checkingAnswers || rewriteActive, busy: false, testId: 'wizard-next-btn', run: () => void goOn() };
+      case 'repo':
+        return {
+          label: githubState.cloning ? 'Copying…' : 'Copy it and continue',
+          disabled: !githubState.canClone,
+          busy: githubState.cloning,
+          testId: 'github-clone-btn',
+          run: () => githubSubmit.current?.(),
+        };
+      case 'found':
+        return { label: checkingAnswers ? 'Checking…' : 'Continue', disabled: busyNext || rewriteActive || dossier === null, busy: false, testId: 'wizard-next-btn', run: () => void goOn() };
+      case 'setup':
+        return { label: 'Write the plan', disabled: false, busy: false, testId: 'wizard-next-btn', run: () => void goOn() };
+      case 'planning':
+        return {
+          label: 'Review the plan',
+          disabled: generatingPlan || reviewing || (requireGeneratedPlan && livePlan === null),
+          busy: false,
+          testId: 'wizard-next-btn',
+          run: () => void goOn(),
+        };
+      default:
+        return { label: startAfterCreate ? 'Create and start building' : 'Create project', disabled: generatingPlan || reviewing || !projectName.trim() || !canCreate, busy: submitting, testId: 'wizard-create-btn', run: () => void handleConfirmCreate() };
+    }
+  })();
+
+  return (
+    <>
+      <WizardFrame
+        open={open}
+        tokens={tokens}
+        steps={steps}
+        step={step}
+        stepperLocked={githubState.cloning}
+        onGoTo={setStep}
+        onRequestClose={requestClose}
+        footer={
+          <>
+            {stepKey === 'planning' && !canCreate && (
+              <Typography data-testid="wizard-create-hint" sx={{ fontSize: '12px', color: tokens.textMuted }}>
+                Build the plan first.
+              </Typography>
             )}
+            {stepKey === 'review' && (
+              <FormControlLabel
+                sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: '12px' } }}
+                control={
+                  <Checkbox
+                    size="small"
+                    checked={!startAfterCreate}
+                    disabled={submitting}
+                    onChange={(e) => setStartAfterCreate(!e.target.checked)}
+                    inputProps={{ 'data-testid': 'wizard-just-create-checkbox' } as React.InputHTMLAttributes<HTMLInputElement>}
+                  />
+                }
+                label="Just create it, I'll start later"
+              />
+            )}
+            {step > 0 && (
+              <Button
+                size="small"
+                variant="outlined"
+                data-testid="wizard-back-btn"
+                disabled={githubState.cloning || submitting}
+                onClick={() => setStep((s) => s - 1)}
+              >
+                Back
+              </Button>
+            )}
+            <BusyButton
+              variant="contained"
+              data-testid={primary.testId}
+              busy={primary.busy || (stepKey === 'review' && submitting)}
+              busyLabel={stepKey === 'review' ? (startAfterCreate ? 'Creating and starting…' : 'Creating…') : primary.label}
+              disabled={primary.disabled}
+              onClick={primary.run}
+            >
+              {primary.label}
+            </BusyButton>
+          </>
+        }
+      >
+        {rewriteActive && (
+          <Box data-testid="wizard-step-1-card" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <RewriteCard
+              key={`${rewriteIndex}-${rewriteQueue[rewriteIndex].field}`}
+              tokens={tokens}
+              suggestion={rewriteQueue[rewriteIndex]}
+              index={rewriteIndex}
+              total={rewriteQueue.length}
+              skipSuggestions={skipSuggestions}
+              onSkipChange={changeSkipSuggestions}
+              onChoose={(text) => chooseRewrite(rewriteQueue[rewriteIndex], text)}
+              onKeep={() => nextRewrite(false)}
+            />
           </Box>
         )}
-      </DialogContent>
-
-      <DialogActions sx={{ justifyContent: 'space-between' }}>
-        <Button onClick={onClose} size="small">
-          Cancel
-        </Button>
-        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-          {step === stepLabels.length - 1 && !canCreate && (
-            <Typography data-testid="wizard-create-hint" sx={{ fontSize: '12px', color: tokens.textMuted }}>
-              Build the plan first.
-            </Typography>
-          )}
-          {step === stepLabels.length - 1 && (
-            <FormControlLabel
-              sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: '12px' } }}
-              control={
-                <Checkbox
-                  size="small"
-                  checked={!startAfterCreate}
-                  disabled={submitting}
-                  onChange={(e) => setStartAfterCreate(!e.target.checked)}
-                  inputProps={{ 'data-testid': 'wizard-just-create-checkbox' } as React.InputHTMLAttributes<HTMLInputElement>}
-                />
-              }
-              label="Just create it, I'll start later"
+        {stepKey === 'start' && (
+          <>
+            {draftStrip}
+            <StartStep
+              tokens={tokens}
+              source={source}
+              onChoose={chooseSource}
+              onContinue={() => !computerStatus.checking && !computerStatus.blocked && void goOn()}
+              workspaceRoot={currentWorkspaceRoot}
+              onComputerStatus={setComputerStatus}
             />
-          )}
-          {step > 0 && (
-            <Button
-              size="small"
-              variant="outlined"
-              data-testid="wizard-back-btn"
-              onClick={() => setStep((s) => s - 1)}
-            >
-              Back
-            </Button>
-          )}
-          {step === 0 && !importMode && source === 'github' ? null : step < stepLabels.length - 1 ? (
-            <Button
-              size="small"
-              variant="contained"
-              data-testid="wizard-next-btn"
-              disabled={
-                !projectName.trim() ||
-                checkingAnswers ||
-                rewriteActive ||
-                (importMode && dossier === null)
-              }
-              onClick={() => void handleNext()}
-            >
-              {checkingAnswers ? 'Checking…' : 'Next'}
-            </Button>
-          ) : (
-            <BusyButton
-              size="small"
-              variant="contained"
-              data-testid="wizard-create-btn"
-              busy={submitting}
-              busyLabel={startAfterCreate ? 'Creating and starting…' : 'Creating…'}
-              disabled={generatingPlan || reviewing || !projectName.trim() || !canCreate}
-              onClick={() => void handleConfirmCreate()}
-            >
-              {startAfterCreate ? 'Create and start building' : 'Create project'}
-            </BusyButton>
-          )}
-        </Box>
-      </DialogActions>
-    </Dialog>
+          </>
+        )}
+        {stepKey === 'describe' && !rewriteActive && describeView}
+        {stepKey === 'repo' && (
+          <GithubStartPanel
+            tokens={tokens}
+            submitRef={githubSubmit}
+            onState={setGithubState}
+            onOpenExisting={(path) => onOpenExistingProject?.(path)}
+            onImport={repositoryCopied}
+          />
+        )}
+        {stepKey === 'found' && !rewriteActive && foundView}
+        {stepKey === 'setup' && (
+          <StepSetup
+            tokens={tokens}
+            currentWorkspaceRoot={currentWorkspaceRoot}
+            planningModel={planningModel}
+            executionModel={executionModel}
+            harness={harness}
+            onPlanningModel={setPlanningModel}
+            onExecutionModel={setExecutionModel}
+            onHarness={setHarness}
+            runWithoutAsking={runWithoutAsking}
+            onRunWithoutAsking={setRunWithoutAsking}
+            workflows={workflows}
+            workflowId={workflowId}
+            onWorkflow={chooseWorkflow}
+            testStrategy={testStrategy}
+            onStrategy={chooseStrategy}
+            skipSuggestions={skipSuggestions}
+            onSkipSuggestions={changeSkipSuggestions}
+            genericDueDiligence={genericDueDiligence}
+            onDueDiligence={setGenericDueDiligence}
+            skills={skills}
+            mcpServers={mcpServers}
+            onToggleSkill={(id) => toggleItem(skills, setSkills, id)}
+            onToggleMcp={(id) => toggleItem(mcpServers, setMcpServers, id)}
+          />
+        )}
+        {(stepKey === 'planning' || stepKey === 'review') && planView}
+      </WizardFrame>
+      <CloseGuard
+        open={open && guardOpen}
+        onKeep={() => void keepAndClose()}
+        onDiscard={() => void discardAndClose()}
+        onBack={() => setGuardOpen(false)}
+      />
+    </>
   );
 };

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { passStart } from './wizard-nav';
 
 // Dialogs follow the theme: no MUI elevation overlay, the panel colour, the border colour.
 const PANEL = { dark: 'rgb(28, 31, 37)', light: 'rgb(255, 255, 255)' } as const;
@@ -27,7 +28,7 @@ test.describe('Dialogs match the theme', () => {
       await expect(wizard).toHaveCSS('background-color', PANEL[mode]);
       await expect(wizard).toHaveCSS('border-top-width', '1px');
       // Groups inside the dialog share the surface: no darker or lighter inset fill.
-      await expect(page.getByTestId('wizard-step-1').locator('> div').nth(1)).toBeVisible();
+      await expect(page.getByTestId('wizard-step-start').locator('> div').nth(1)).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(wizard).toHaveCount(0);
 
@@ -82,6 +83,9 @@ test.describe('Screenshots for the visual check', () => {
       await page.goto('/?preview=phase4');
       if (mode === 'light') await page.getByTestId('theme-toggle-btn').click();
       await openWizard(page);
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `${dir}/wizard-start-${tag}.png` });
+      await passStart(page);
       await page.getByTestId('wizard-project-name').fill('Recipe Box');
       await page.waitForTimeout(500);
       await page.screenshot({ path: `${dir}/wizard-step1-${tag}.png` });

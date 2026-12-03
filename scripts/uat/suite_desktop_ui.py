@@ -133,6 +133,65 @@ def _simple_dag(project_id: str, project_name: str, ticket_id: str, ticket_title
     }
 
 
+def _wizard_draft_roundtrip(app: TauriDesktopSession) -> dict[str, Any]:
+    """The new-project wizard in the real app: the Start step (with the computer check), Describe,
+    close with Keep draft (the draft file is written), reopen and find the answers again, then
+    Start fresh instead (the file is removed)."""
+    draft_file = app.draft_dir / "wizard-draft.json"
+    app.click_testid("activity-home-btn")
+    app.wait_for_testid("home-new-project-btn", timeout=10.0)
+    app.click_testid("home-new-project-btn")
+    app.wait_for_testid("wizard-start-cards", timeout=15.0)
+    summary = app.wait_for_testid("wizard-computer-summary-text", timeout=15.0)
+    # The check never calls a model; this machine has Claude Code and Git, so Continue turns on.
+    deadline = time.time() + 30.0
+    while time.time() < deadline:
+        if app.execute_sync(
+            "const b = document.querySelector('[data-testid=\"wizard-next-btn\"]'); return !!b && !b.disabled;"
+        ):
+            break
+        time.sleep(0.3)
+    else:
+        raise AssertionError(f"Continue stayed off on the Start step: {summary!r}")
+    summary = app.execute_sync(
+        "return document.querySelector('[data-testid=\"wizard-computer-summary-text\"]').innerText;"
+    )
+    assert summary.startswith("This computer is ready"), summary
+    app.click_testid("wizard-next-btn")
+    app.wait_for_testid("wizard-project-name", timeout=10.0)
+    name, who, what = "Draft Check", "People who lose recipes", "Save a recipe, search recipes"
+    app.set_input_value("wizard-project-name", name)
+    app.set_input_value("wizard-q1-user", who)
+    app.set_input_value("wizard-q2-workflows", what)
+    time.sleep(0.5)
+    app.click_testid("wizard-cancel-btn")
+    app.wait_for_testid("wizard-close-guard", timeout=10.0)
+    app.click_testid("wizard-guard-keep")
+    deadline = time.time() + 10.0
+    while time.time() < deadline and not draft_file.exists():
+        time.sleep(0.2)
+    assert draft_file.exists(), "Keep draft and close did not write the draft file"
+    saved = json.loads(draft_file.read_text(encoding="utf-8"))
+    assert saved["project_name"] == name and saved["target_user"] == who and saved["core_workflows"] == what, saved
+    app.click_testid("home-new-project-btn")
+    app.wait_for_testid("wizard-draft-strip", timeout=15.0)
+    got = app.execute_sync(
+        """
+        const f = (id) => { const r = window.__prismFields && window.__prismFields[id];
+          if (r) return r.value(); const e = document.querySelector(`[data-testid="${id}"]`); return e ? e.value : null; };
+        return [f('wizard-project-name'), f('wizard-q1-user'), f('wizard-q2-workflows')];
+        """
+    )
+    assert got == [name, who, what], f"The draft did not come back: {got}"
+    app.click_testid("wizard-start-fresh")
+    deadline = time.time() + 10.0
+    while time.time() < deadline and draft_file.exists():
+        time.sleep(0.2)
+    assert not draft_file.exists(), "Start fresh instead left the draft file behind"
+    app.click_testid("wizard-cancel-btn")
+    return {"summary": summary, "restored": got}
+
+
 def run_uat_u01() -> dict[str, Any]:
     """Multi-workspace switching & isolation (zero feedback/state bleed)."""
     ws_a = make_temp_dir("uat-u01-alpha")
@@ -199,6 +258,11 @@ def run_uat_u01() -> dict[str, Any]:
             assert len(snap_a_again["feedback_queue"]) == 1
             assert snap_a_again["feedback_queue"][0]["message"] == "ALPHA_ONLY_FEEDBACK_ISOLATION_TOKEN"
 
+            # The new-project wizard keeps a draft between closing and reopening.
+            wizard = _wizard_draft_roundtrip(app)
+            app.click_testid("home-open-workspace-ws-alpha")
+            app.wait_for_testid("kanban-card-A01", timeout=10.0)
+
             # The board shows the ticket as a card that says its state in words.
             app.wait_for_testid("kanban-card-A01", timeout=10.0)
             card = app.execute_sync(
@@ -215,13 +279,14 @@ def run_uat_u01() -> dict[str, Any]:
                 "ws_a_feedback_count": len(snap_a_again["feedback_queue"]),
                 "ws_b_feedback_count": len(snap_b["feedback_queue"]),
                 "ws_b_tickets": [t["id"] for t in snap_b["dag"]["tickets"]],
+                "wizard_draft": wizard,
                 "screenshot": str(shot_hub),
             },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Multi-workspace switching verified with zero feedback or ticket state bleed",
+            "summary": "Multi-workspace switching verified with zero feedback or ticket state bleed; then New project in the real app: the computer check read Claude Code and Git, a draft kept with Keep draft and close was written to its file and came back on reopening, and Start fresh instead removed it",
         }
     finally:
         shutil.rmtree(ws_a, ignore_errors=True)
@@ -950,7 +1015,7 @@ def run_uat_u07() -> dict[str, Any]:
             modal = app.execute_sync(
                 "return document.querySelector('[data-testid=\"setup-wizard-modal\"]').innerText;"
             )
-            assert "Import an existing project" in modal, modal[:300]
+            assert "What to do next" in modal, modal[:300]
             assert (parent / "plain-notes" / "notes.txt").is_file(), "the plain clone is not on disk"
             # The scan starts by itself: the findings show without pressing "Look at the project".
             app.wait_for_testid("wizard-import-found", timeout=30.0)
