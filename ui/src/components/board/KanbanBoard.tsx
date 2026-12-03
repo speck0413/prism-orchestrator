@@ -1,4 +1,5 @@
 import { MarkdownView } from '../../markdown/MarkdownView';
+import { MarkdownField } from '../../markdown/MarkdownField';
 import { plainText } from '../../markdown/plainText';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -8,7 +9,6 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  TextField,
   Typography,
 } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
@@ -452,16 +452,13 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
           <Typography sx={{ fontSize: '12px', color: 'text.secondary', mb: 1.5 }}>
             {feedbackDialogTicket?.title}
           </Typography>
-          <TextField
+          <MarkdownField
             autoFocus
-            fullWidth
-            multiline
-            minRows={2}
-            size="small"
-            inputProps={{ 'data-testid': 'kanban-feedback-input' }}
+            testId="kanban-feedback-input"
             placeholder="What should the planner know about this ticket?"
             value={feedbackDraft}
-            onChange={(e) => setFeedbackDraft(e.target.value)}
+            onChange={setFeedbackDraft}
+            onSubmit={submitFeedback}
           />
         </DialogContent>
         <DialogActions>

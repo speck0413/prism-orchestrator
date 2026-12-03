@@ -252,6 +252,7 @@ export function editorTheme(t: PrismTokens, dark: boolean): Extension {
       // Template tags in prompt and role files.
       '.cm-lp-tag': { fontFamily: t.font.mono, fontSize: '12px', color: s.usage.fg, backgroundColor: s.usage.bg, borderRadius: `${t.radius.control}px`, padding: '0 2px' },
       '.cm-lp-tagline': { opacity: 0.75 },
+      '.cm-lp-tag-unknown': { textDecoration: `underline wavy ${s.error.solid}`, textUnderlineOffset: '3px' },
       // Code colours (the same mapping as the renderer).
       '.tok-keyword, .tok-operator': { color: s.usage.fg },
       '.tok-typeName, .tok-className, .tok-namespace, .tok-number, .tok-atom, .tok-bool': { color: s.needsYou.fg },

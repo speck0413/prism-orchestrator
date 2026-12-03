@@ -6,7 +6,6 @@ import {
   Button,
   Chip,
   Collapse,
-  TextField,
   Typography,
 } from '@mui/material';
 import CheckIcon from '@mui/icons-material/Check';
@@ -14,6 +13,7 @@ import AddIcon from '@mui/icons-material/Add';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
+import { MarkdownField } from '../../markdown/MarkdownField';
 import { ModelPicker } from '../models/ModelPicker';
 import { STATUS_VAR } from '../../theme/tokens';
 import type { QueuedFeedbackItem } from '../../types/prism';
@@ -35,8 +35,9 @@ interface StepDescribeProps {
   executionModel: string;
   defaultPlanning: string;
   defaultExecution: string;
-  descriptionRef: React.RefObject<HTMLTextAreaElement>;
   onDescription: (v: string) => void;
+  /** Ctrl+Enter in the description: plan it. */
+  onSubmit?: () => void;
   onConstraints: (v: string) => void;
   onToggleNote: (id: string) => void;
   onToggleAll: () => void;
@@ -92,30 +93,25 @@ export const StepDescribe: React.FC<StepDescribeProps> = (p) => {
       </Box>
 
       <Box>
-        <TextField
-          label="What do you want to add or change?"
-          required
-          multiline
-          minRows={4}
-          fullWidth
+        <MarkdownField
+          label="What do you want to add or change? *"
+          minLines={4}
           value={p.description}
-          onChange={(e) => p.onDescription(e.target.value)}
-          inputRef={p.descriptionRef}
+          onChange={p.onDescription}
+          onSubmit={p.onSubmit}
           error={p.error !== null}
           helperText={p.error ?? 'Plain sentences are enough. One piece of work at a time plans best.'}
-          inputProps={{ 'data-testid': 'add-describe-text', 'aria-describedby': 'add-describe-help' }}
-          FormHelperTextProps={{ id: 'add-describe-help', role: p.error ? 'alert' : undefined, ...({ 'data-testid': 'add-describe-error' } as object) }}
+          testId="add-describe-text"
+          helperTestId="add-describe-error"
         />
       </Box>
 
-      <TextField
+      <MarkdownField
         label="Anything it must or must not do? (optional)"
-        multiline
-        minRows={2}
-        fullWidth
+        minLines={2}
         value={p.constraints}
-        onChange={(e) => p.onConstraints(e.target.value)}
-        inputProps={{ 'data-testid': 'add-describe-constraints' }}
+        onChange={p.onConstraints}
+        testId="add-describe-constraints"
       />
 
       <Box data-testid="add-notes" sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>

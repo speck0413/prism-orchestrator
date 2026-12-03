@@ -1848,6 +1848,9 @@ export async function readWorkspaceFile(
     if (previewPromptFiles[relativePath] !== undefined) {
       return { relative_path: relativePath, language: 'markdown', content: previewPromptFiles[relativePath] };
     }
+    if (relativePath === '.prism/prompts/README.md') {
+      return { relative_path: relativePath, language: 'markdown', content: PREVIEW_PROMPT_README };
+    }
     throw new Error(`File not found: ${relativePath}`);
   }
   return structuredClone(file);
@@ -2973,6 +2976,15 @@ const PREVIEW_PROMPT_DEFAULTS: Record<string, { group: string; purpose: string; 
     text: '# Planner guidance\n- One slice is ONE user-visible capability.\n',
   },
 };
+// The role files the preview project lists are prompt files too (the Prompts and Advanced editors open them).
+for (const spec of defaultAgentSpecs()) {
+  PREVIEW_PROMPT_DEFAULTS[spec.relative_path] ??= { group: 'agents', purpose: spec.name.replace(/\.md$/, ''), text: spec.content };
+}
+/** Browser preview: the documentation table the Prompts editor reads its placeholders from. */
+const PREVIEW_PROMPT_README =
+  '# PRISM prompt templates\n\n## Files and their placeholders\n\n| File | Used for | Placeholders |\n| --- | --- | --- |\n' +
+  '| `slice/frame.md` | prompt of a fresh agent step | `ticket.id`, `ticket.title`, `state.id`, `criteria` (list) |\n' +
+  '| `shared/rules.md` | included by the frames | `scratch` |\n';
 const previewPromptFiles: Record<string, string> = Object.fromEntries(
   Object.entries(PREVIEW_PROMPT_DEFAULTS).map(([path, def]) => [path, def.text]),
 );
@@ -2985,6 +2997,9 @@ if (typeof window !== 'undefined') {
   ) => {
     if (path in previewPromptFiles) previewPromptFiles[path] = text;
   };
+  // ...and reads what the app saved: `window.__PRISM_PREVIEW_READ_PROMPT(path)`.
+  (window as unknown as { __PRISM_PREVIEW_READ_PROMPT?: (path: string) => string | undefined }).__PRISM_PREVIEW_READ_PROMPT = (path) =>
+    previewPromptFiles[path];
 }
 
 function previewDiff(before: string, after: string): string {

@@ -1,6 +1,7 @@
 import { MarkdownView } from '../markdown/MarkdownView';
+import { MarkdownField } from '../markdown/MarkdownField';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, TextField, Typography } from '@mui/material';
+import { Box, Button, Typography } from '@mui/material';
 import SendOutlinedIcon from '@mui/icons-material/SendOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -535,22 +536,17 @@ className="prism-select"
               ))}
             </select>
           </label>
-          <TextField
-            size="small"
-            fullWidth
-            multiline
-            maxRows={4}
+          <MarkdownField
+            minLines={2}
+            maxLines={8}
             placeholder="Leave a note for the agents working on this…"
             value={commentBody}
-            onChange={(e) => setCommentBody(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                e.preventDefault();
-                void handleSend();
-              }
+            onChange={setCommentBody}
+            onSubmit={() => {
+              if (!sending) void handleSend();
             }}
-            inputProps={{ 'data-testid': 'board-comment-input', 'aria-label': 'Comment' }}
-            sx={{ '& .MuiInputBase-root': { fontSize: '12px' } }}
+            testId="board-comment-input"
+            ariaLabel="Comment"
           />
           <Button
             variant="contained"

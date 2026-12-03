@@ -1,4 +1,5 @@
 import { gotoSection } from './settings-nav';
+import { docEditorFill, docEditorValue } from './doc-field';
 import { expect, test } from '@playwright/test';
 import { openProjects, assertChromeBudget } from './ribbon-nav';
 
@@ -135,9 +136,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
 
     // 4. Inline .prism/agents/*.md editor
     await page.getByTestId('settings-agent-spec-implementer.md').click();
-    await page
-      .getByTestId('settings-agent-spec-editor')
-      .fill('# Implementer\nStrict TDD vertical slice spec updated in E2E.\n');
+    await docEditorFill(page, 'settings-agent-spec-editor', '# Implementer\nStrict TDD vertical slice spec updated in E2E.\n');
     // The role file is part of the page's one Save, not a button of its own.
     await expect(page.getByTestId('settings-agent-spec-save-btn')).toHaveCount(0);
 
@@ -160,9 +159,9 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await page.getByTestId('sm-machine-implementation').click();
     await expect(page.getByTestId('sm-policy-select')).toContainText('Next / previous only');
     await page.getByTestId('settings-agent-spec-implementer.md').click();
-    await expect(page.getByTestId('settings-agent-spec-editor')).toHaveValue(
-      /# Implementer\nStrict TDD vertical slice spec updated in E2E\./,
-    );
+    await expect
+      .poll(() => docEditorValue(page, '.prism/agents/implementer.md'))
+      .toMatch(/# Implementer\nStrict TDD vertical slice spec updated in E2E\./);
     await assertChromeBudget(page);
   });
 

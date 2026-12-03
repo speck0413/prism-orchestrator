@@ -1,3 +1,4 @@
+import { docEditorFill, docEditorValue } from './doc-field';
 import { expect, test, type Page } from '@playwright/test';
 import { PRISM_TOKENS, type ResolvedThemeMode } from '../ui/src/theme/tokens';
 import { openTab } from './ribbon-nav';
@@ -409,7 +410,7 @@ test.describe('Settings: the sections', () => {
     await openSettings(page);
     await gotoSection(page, 'advanced');
     await page.getByTestId('settings-agent-spec-implementer.md').click();
-    await page.getByTestId('settings-agent-spec-editor').fill('# Implementer\nChanged on the page.\n');
+    await docEditorFill(page, 'settings-agent-spec-editor', '# Implementer\nChanged on the page.\n');
     await expect(bar(page)).toBeVisible();
     await expect(page.getByTestId('settings-nav-dot-advanced')).toBeVisible();
     await save(page);
@@ -417,7 +418,7 @@ test.describe('Settings: the sections', () => {
     await page.getByTestId('activity-settings-btn').click();
     await gotoSection(page, 'advanced');
     await page.getByTestId('settings-agent-spec-implementer.md').click();
-    await expect(page.getByTestId('settings-agent-spec-editor')).toHaveValue(/Changed on the page/);
+    await expect.poll(() => docEditorValue(page, '.prism/agents/implementer.md')).toMatch(/Changed on the page/);
   });
 });
 

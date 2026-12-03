@@ -1,4 +1,5 @@
 import { gotoSection } from './settings-nav';
+import { docEditorFill } from './doc-field';
 import { expect, test, type Page } from '@playwright/test';
 import { openTab, openView, openProjects, launchApp, assertChromeBudget } from './ribbon-nav';
 
@@ -382,9 +383,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       const agentSection = page.getByTestId('settings-section-agent-specs');
       await agentSection.scrollIntoViewIfNeeded();
       await page.getByTestId('settings-agent-spec-implementer.md').click();
-      await page
-        .getByTestId('settings-agent-spec-editor')
-        .fill('# Implementer\nStrict vertical-slice TDD implementation agent spec.\n');
+      await docEditorFill(page, 'settings-agent-spec-editor', '# Implementer\nStrict vertical-slice TDD implementation agent spec.\n');
       // The role file is written by the page's one Save, below.
       await pause(page, 650);
 

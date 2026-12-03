@@ -46,6 +46,8 @@ import { Disclosure } from './settings/SettingsParts';
 import { SpendingSection } from './settings/SpendingSection';
 import { configChanged, dirtySections } from './settings/settingsDirty';
 import { registerSettingsSaver } from './settings/settingsSave';
+import { saveFileEditor } from '../editor/fileEditors';
+import { PromptEditorPanel } from './PromptEditorPanel';
 import { SETTINGS_NAV, SettingsNav } from './settings/SettingsNav';
 import {
   SETTINGS_SECTION_EVENT,
@@ -80,12 +82,9 @@ interface SettingsViewProps {
   milestones?: ReleaseMilestone[];
   onSaveFullConfig: (config: PrismConfig) => Promise<void>;
   onGenerateStandupReview?: (milestoneId: string) => Promise<ReviewGenerationReport>;
-  onSaveAgentSpec: (relativePath: string, content: string) => Promise<void>;
   onRefreshModels: (harnessOverride?: string) => Promise<ModelCatalog | null>;
   onCheckModelEndpoint: (model: string) => Promise<ModelCheckReport>;
   onSetTheme: (mode: ThemeMode) => void;
-  /** Open a project file in the app's markdown editor (Prompts › Edit). */
-  onOpenFile: (relativePath: string) => void;
   onClose: () => void;
 }
 
@@ -161,11 +160,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   milestones = [],
   onSaveFullConfig,
   onGenerateStandupReview,
-  onSaveAgentSpec,
   onRefreshModels,
   onCheckModelEndpoint,
   onSetTheme,
-  onOpenFile,
   onClose,
 }) => {
   // What was last saved, and the draft every field edits. Nothing is written until Save.
@@ -185,7 +182,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [winDraft, setWinDraft] = useState<WindowPrefs | null>(null);
   const [winError, setWinError] = useState<string | null>(null);
   const [themeDraft, setThemeDraft] = useState<ThemeMode>(themeSetting);
-  const [specEdits, setSpecEdits] = useState<Record<string, string>>({});
+  // Prompt and role files open in the document editor on this page. Each is a file of its own, but a change
+  // in one counts as an unsaved change of the page, and the page's one Save writes it too.
+  const [embedded, setEmbedded] = useState<Record<string, SettingsSectionId>>({});
+  const [embeddedReset, setEmbeddedReset] = useState(0);
+  const seen = useRef(new Set<SettingsSectionId>());
+  const trackEmbedded = (id: SettingsSectionId) => (path: string, isDirty: boolean) =>
+    setEmbedded((prev) => {
+      if (isDirty === (path in prev)) return prev;
+      const next = { ...prev };
+      if (isDirty) next[path] = id;
+      else delete next[path];
+      return next;
+    });
+  const [specNotice, setSpecNotice] = useState<string | null>(null);
   const [extras, setExtras] = useState<DetectedExtras>({ skills: [], mcp_servers: [] });
   const [saveErrors, setSaveErrors] = useState<Partial<Record<SettingsSectionId, string>>>({});
   const [savedTick, setSavedTick] = useState(0);
@@ -221,12 +231,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     null,
   );
 
-  // Agent spec editor controls (the edits are part of the draft: `specEdits`)
+  // Agent role file chosen in Advanced
   const [selectedSpecPath, setSelectedSpecPath] = useState<string>(
     agentSpecs[0]?.relative_path ?? '',
   );
-  const selectedSpec = agentSpecs.find((s) => s.relative_path === selectedSpecPath) ?? null;
-  const specDraftContent = specEdits[selectedSpecPath] ?? selectedSpec?.content ?? '';
 
   const resetDrafts = useCallback(
     (from: PrismConfig) => {
@@ -235,7 +243,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setAllowedInput((from.models?.allowed ?? []).join(', '));
       setDeniedInput((from.models?.denied ?? []).join(', '));
       setListCmdInput((from.models?.list_models_command ?? []).join(' '));
-      setSpecEdits({});
       setSaveErrors({});
     },
     [],
@@ -290,6 +297,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     window.addEventListener(SETTINGS_SECTION_EVENT, onSection);
     return () => window.removeEventListener(SETTINGS_SECTION_EVENT, onSection);
   }, []);
+  seen.current.add(section);
   const sectionInfo = SETTINGS_NAV.find((n) => n.id === section) ?? SETTINGS_NAV[0];
 
   /** Every section edits the one draft; an edit clears the "saved" mark. */
@@ -440,18 +448,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleSelectSpec = (spec: AgentSpecFile) => {
+    if (spec.relative_path === selectedSpecPath) return;
+    if (selectedSpecPath in embedded) {
+      setSpecNotice(`Save ${selectedSpecPath.split('/').pop()} first (Ctrl+S, or Save below), then pick another file.`);
+      return;
+    }
+    setSpecNotice(null);
     setSelectedSpecPath(spec.relative_path);
-  };
-
-  const editSpec = (content: string) => {
-    if (!selectedSpec) return;
-    setSavedBanner(false);
-    setSpecEdits((prev) => {
-      const next = { ...prev };
-      if (content === selectedSpec.content) delete next[selectedSpecPath];
-      else next[selectedSpecPath] = content;
-      return next;
-    });
   };
 
   // An action that wrote the cap at once (approving a proposal or a request): the saved copy and
@@ -500,10 +503,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     winDraft !== null &&
     WINDOW_KEYS.some((k) => (winSaved[k] ?? false) !== (winDraft[k] ?? false));
   const themeDirty = themeDraft !== themeSetting;
+  const embeddedIn = (id: SettingsSectionId) => Object.values(embedded).includes(id);
   const dirtyIds = dirtySections(draft, baseline, {
     window: windowDirty || themeDirty,
-    agentFiles: Object.keys(specEdits).length > 0,
+    agentFiles: embeddedIn('advanced'),
   });
+  if (embeddedIn('prompts')) dirtyIds.add('prompts');
   const dirty = dirtyIds.size > 0;
   const errorText = Object.values(saveErrors).filter(Boolean).join(' ');
 
@@ -536,17 +541,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           errors[home] = text;
         }
       }
-      for (const [path, content] of Object.entries(specEdits)) {
-        try {
-          await onSaveAgentSpec(path, content);
-          setSpecEdits((prev) => {
-            const next = { ...prev };
-            delete next[path];
-            return next;
-          });
-        } catch (err) {
-          errors.advanced = message(err);
-        }
+      for (const [path, id] of Object.entries(embedded)) {
+        if (!(await saveFileEditor(path))) errors[id] = `${path.split('/').pop()} was not saved. The editor says why.`;
       }
       if (windowDirty && winDraft) {
         try {
@@ -576,6 +572,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     resetDrafts(baseline);
     setWinDraft(winSaved);
     setThemeDraft(themeSetting);
+    setEmbeddedReset((n) => n + 1);
+    setSpecNotice(null);
     setSavedBanner(false);
   };
 
@@ -855,8 +853,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </>
             )}
 
-            {section === 'prompts' && (
-              <PromptFilesSection tokens={tokens} workspaceRoot={workspaceRoot} onOpenFile={onOpenFile} />
+            {(section === 'prompts' || seen.current.has('prompts')) && (
+              // Stays mounted once opened, so an unsaved prompt survives a look at another section.
+              <Box sx={{ display: section === 'prompts' ? 'contents' : 'none' }}>
+                <PromptFilesSection
+                  key={embeddedReset}
+                  tokens={tokens}
+                  workspaceRoot={workspaceRoot}
+                  onDirtyChange={trackEmbedded('prompts')}
+                />
+              </Box>
             )}
 
             {section === 'window' && (
@@ -876,8 +882,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             )}
 
-            {section === 'advanced' && (
-              <>
+            {(section === 'advanced' || seen.current.has('advanced')) && (
+              <Box sx={{ display: section === 'advanced' ? 'contents' : 'none' }}>
                 <Disclosure id="models" title="Model list rules" summary="Allowed and blocked models, a custom list command" keyName="models.allowed, models.denied">
 <Box data-testid="settings-section-models" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                   <Box>
@@ -1634,27 +1640,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               })}
             </Box>
 
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-              <TextField
-                multiline
-                minRows={6}
-                maxRows={10}
-                fullWidth
-                value={specDraftContent}
-                onChange={(e) => editSpec(e.target.value)}
-                inputProps={{
-                  'data-testid': 'settings-agent-spec-editor',
-                  style: {
-                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                    fontSize: '12px',
-                  },
-                }}
-              />
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                  {selectedSpecPath}
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+              {specNotice && (
+                <Typography data-testid="settings-agent-spec-notice" role="status" sx={{ fontSize: '12px', color: tokens.textMuted }}>
+                  {specNotice}
                 </Typography>
-              </Box>
+              )}
+              {selectedSpecPath && (
+                <PromptEditorPanel
+                  key={`${selectedSpecPath}:${embeddedReset}`}
+                  workspaceRoot={workspaceRoot}
+                  path={selectedSpecPath}
+                  editorTestId="settings-agent-spec-editor"
+                  onDirtyChange={trackEmbedded('advanced')}
+                />
+              )}
             </Box>
           </Box>
         </Box>
@@ -1804,7 +1804,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
         </Box>
 </Disclosure>
-              </>
+              </Box>
             )}
           </Box>
         </Box>

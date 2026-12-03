@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Box, Button, TextField, Typography } from '@mui/material';
+import { Box, Button, Typography } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import type { FacetTokens } from '../theme/facetTheme';
 import { STATUS_VAR } from '../theme/tokens';
@@ -11,6 +11,7 @@ import type {
   TicketUsage,
 } from '../types/prism';
 import { MarkdownView } from '../markdown/MarkdownView';
+import { MarkdownField } from '../markdown/MarkdownField';
 import { authorLabel, formatClock, formatUsage, kindLabel } from '../utils/format';
 import { modelDisplayName } from '../utils/words';
 
@@ -160,14 +161,15 @@ export const YourWorkSection: React.FC<YourWorkProps> = ({
           {worktreePath}
         </Typography>
       )}
-      <TextField
-        size="small"
-        multiline
-        minRows={2}
+      <MarkdownField
         placeholder="What did you change?"
         value={summary}
-        onChange={(e) => setSummary(e.target.value)}
-        inputProps={{ 'data-testid': 'inspector-submit-summary', 'aria-label': 'What did you change?' }}
+        onChange={setSummary}
+        onSubmit={() => {
+          if (!submitting && summary.trim() && onSubmitTicket && ticket.status === 'awaiting_human') void submit();
+        }}
+        testId="inspector-submit-summary"
+        ariaLabel="What did you change?"
       />
       <Button
         variant="contained"

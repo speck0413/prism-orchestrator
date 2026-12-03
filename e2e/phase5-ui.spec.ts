@@ -22,11 +22,12 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     await expect(page.getByTestId('prompt-group-slice')).toContainText('Agent prompts');
     await expect(page.getByTestId('prompt-status-slice/frame.md')).toHaveText('Built-in');
     await expect(page.getByTestId('prompt-file-slice/frame.md')).toContainText('frame.md');
-    // No editor on the page itself: Edit opens the file in the app's markdown editor.
+    // The editor opens on the page when Edit is pressed (the document editor, template tags as chips).
     await expect(page.getByTestId('prompt-editor')).toHaveCount(0);
     await page.getByTestId('prompt-edit-slice/frame.md').click();
-    await expect(page.getByTestId('settings-view')).toHaveCount(0);
-    await expect(page.getByTestId('file-tab-.prism/prompts/slice/frame.md')).toBeVisible();
+    await expect(page.getByTestId('settings-view')).toBeVisible();
+    await expect(page.getByTestId('prompt-editor')).toBeVisible();
+    await expect(page.locator('[data-testid="doc-editor"][data-path=".prism/prompts/slice/frame.md"]')).toBeVisible();
   });
 
   test('Settings: a changed file says so, and Restore puts the built-in version back', async ({ page }) => {

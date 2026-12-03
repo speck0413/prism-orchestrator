@@ -1,16 +1,17 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Typography } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { PromptFileStatus } from '../types/prism';
 import { listPromptFiles, restorePromptFiles } from '../api/prismClient';
 import { SettingsCard } from './settings/SettingsParts';
+import { PromptEditorPanel } from './PromptEditorPanel';
 
 interface PromptFilesSectionProps {
   tokens: FacetTokens;
   workspaceRoot: string;
-  /** Open a project file in the app's markdown editor. */
-  onOpenFile: (relativePath: string) => void;
+  /** A file open in the editor on this page has (or no longer has) unsaved changes. */
+  onDirtyChange: (path: string, dirty: boolean) => void;
 }
 
 const GROUP_LABELS: Record<string, string> = {
@@ -50,10 +51,27 @@ export function promptState(status: string): { label: string; tone: 'quiet' | 'o
 
 /**
  * Settings › Prompts: every file an agent's instructions come from, with what it is used for and
- * its state against the built-in version. Edit opens the file in the app's markdown editor; each
- * file is its own save (the prompt editor proper comes later). Restoring is an action.
+ * its state against the built-in version. Edit opens the file in the document editor on this page
+ * (template tags kept as they are, the placeholders beside it); the page's Save writes it too.
+ * Restoring is an action.
  */
-export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({ tokens, workspaceRoot, onOpenFile }) => {
+export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({ tokens, workspaceRoot, onDirtyChange }) => {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [dirtyPath, setDirtyPath] = useState<string | null>(null);
+  const [armedClose, setArmedClose] = useState(false);
+  /** A restore from the table puts new text under an open editor: show it again from the file. */
+  const [epoch, setEpoch] = useState(0);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const track = useCallback(
+    (path: string, dirty: boolean) => {
+      setDirtyPath((prev) => (dirty ? path : prev === path ? null : prev));
+      onDirtyChange(path, dirty);
+    },
+    [onDirtyChange],
+  );
+  useEffect(() => {
+    if (editing) panelRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [editing]);
   const [files, setFiles] = useState<PromptFileStatus[]>([]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
@@ -74,9 +92,29 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({ tokens, 
     return out;
   }, [files]);
 
+  const edit = (path: string) => {
+    if (dirtyPath && dirtyPath !== path) {
+      setNotice({ text: `Save ${shortName(dirtyPath)} first (Ctrl+S, or Save below), then open another file.`, error: true });
+      return;
+    }
+    setNotice(null);
+    setEditing(editing === path ? null : path);
+  };
+  const close = () => {
+    if (dirtyPath && !armedClose) {
+      setArmedClose(true);
+      setNotice({ text: 'This file has unsaved changes. Save it with Ctrl+S, or press Close again to drop them.', error: true });
+      return;
+    }
+    setArmedClose(false);
+    setNotice(null);
+    setEditing(null);
+  };
+
   const run = async (action: () => Promise<string | void>) => {
     try {
       const text = await action();
+      setEpoch((n) => n + 1);
       setNotice(text ? { text, error: false } : null);
     } catch (err) {
       setNotice({ text: err instanceof Error ? err.message : String(err), error: true });
@@ -124,6 +162,19 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({ tokens, 
         >
           {notice.text}
         </Typography>
+      )}
+      {editing && (
+        <Box ref={panelRef} data-testid="prompt-editor-host">
+          <PromptEditorPanel
+            key={`${editing}:${epoch}`}
+            workspaceRoot={workspaceRoot}
+            path={editing}
+            editorTestId="prompt-editor"
+            onDirtyChange={track}
+            onChanged={() => void refresh()}
+            onClose={close}
+          />
+        </Box>
       )}
       <Box component="table" data-testid="prompt-file-list" sx={{ borderCollapse: 'collapse', width: '100%' }}>
         <thead>
@@ -187,9 +238,9 @@ export const PromptFilesSection: React.FC<PromptFilesSectionProps> = ({ tokens, 
                         variant="outlined"
                         data-testid={`prompt-edit-${name}`}
                         disabled={file.status === 'missing'}
-                        onClick={() => onOpenFile(file.path)}
+                        onClick={() => edit(file.path)}
                       >
-                        Edit
+                        {editing === file.path ? 'Editing' : 'Edit'}
                       </Button>
                     </Box>
                   </tr>

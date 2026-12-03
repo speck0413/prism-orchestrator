@@ -54,7 +54,7 @@ import { DOC_MODE_EVENT, FILE_SAVE_EVENT } from './events';
 import { focusTracker } from './extensions/blockState';
 import { docContext } from './extensions/docContext';
 import { livePreview } from './extensions/livePreview';
-import { isTemplatePath, templateTags } from './extensions/templateTags';
+import { isTemplatePath, knownTagsChanged, templateTags } from './extensions/templateTags';
 import { linkOpener } from './extensions/links';
 import { initialMode, isLargeFile, MODE_HINT, MODE_LABEL, rememberMode, toggleRead, type DocMode } from './extensions/modes';
 import { registerFileEditor } from './fileEditors';
@@ -92,6 +92,10 @@ interface MarkdownFileEditorProps {
   outline?: boolean;
   /** Show the file in this mode now (each request has its own `n`; one is applied once, while the editor is showing). */
   modeRequest?: { mode: DocMode; n: number } | null;
+  /** Template files: the placeholders PRISM knows for this file; any other `{{tag}}` gets a warning underline. Null: no check. */
+  knownTags?: string[] | null;
+  /** Told the whole text after every edit (the Prompts editor lists the placeholders the text uses). */
+  onText?: (text: string) => void;
 }
 
 /** Tests can shorten the check for a changed file: `window.__PRISM_FILE_POLL_MS = 200`. */
@@ -186,7 +190,12 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
   onOpenAsCode,
   outline = false,
   modeRequest = null,
+  knownTags = null,
+  onText,
 }) => {
+  const onTextRef = useRef(onText);
+  onTextRef.current = onText;
+  const knownRef = useRef<Set<string> | null>(knownTags ? new Set(knownTags) : null);
   const openProjectFile = React.useContext(OpenFileContext);
   const openFileRef = useRef(openProjectFile);
   openFileRef.current = openProjectFile;
@@ -315,7 +324,7 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
           path,
           readImage: (p) => (readImageRef.current ? readImageRef.current(p) : Promise.reject(new Error('pictures are not available'))),
         }),
-        isTemplatePath(path) ? templateTags() : [],
+        isTemplatePath(path) ? templateTags(() => knownRef.current) : [],
         linkOpener({ path: () => path, openFile: () => openFileRef.current }),
         drawSelection(),
         history(),
@@ -361,6 +370,7 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
         themeCompartment.of(editorTheme(current.prism, current.palette.mode === 'dark')),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) refreshDirtyRef.current();
+          if (u.docChanged && onTextRef.current) onTextRef.current(u.state.sliceDoc());
           if (u.docChanged || u.selectionSet) schedulePublishRef.current();
           if (u.docChanged || u.selectionSet || u.focusChanged) publishRibbonRef.current();
         }),
@@ -653,6 +663,11 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
     // The editor is created once per mounted file; later changes come through the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    knownRef.current = knownTags ? new Set(knownTags) : null;
+    viewRef.current?.dispatch({ effects: knownTagsChanged.of(null) });
+  }, [knownTags]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

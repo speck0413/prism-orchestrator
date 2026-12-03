@@ -1,3 +1,4 @@
+import { expectFieldValue } from './doc-field';
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects } from './ribbon-nav';
 import { gotoSection } from './settings-nav';
@@ -56,7 +57,7 @@ test.describe('Planning suggestions', () => {
 
     // The chosen words are now the answer; build the plan and create: both texts are kept.
     await page.getByTestId('wizard-back-btn').click();
-    await expect(page.getByTestId('wizard-q3-constraints')).toHaveValue(/under 2 seconds/);
+    await expectFieldValue(page, 'wizard-q3-constraints', /under 2 seconds/);
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-generate-spec-btn').click();
@@ -86,9 +87,7 @@ test.describe('Planning suggestions', () => {
     await page.getByTestId('wizard-rewrite-use').click();
     await expect(page.getByTestId('wizard-step-2')).toBeVisible();
     await page.getByTestId('wizard-back-btn').click();
-    await expect(page.getByTestId('wizard-q2-workflows')).toHaveValue(
-      'Edit PDFs; every button answers in under 50 ms',
-    );
+    await expectFieldValue(page, 'wizard-q2-workflows', 'Edit PDFs; every button answers in under 50 ms');
 
     // Declined: the person stays on the form with their own words, and is not asked again.
     await page.getByTestId('wizard-q2-workflows').fill('An easy editor');
@@ -96,7 +95,7 @@ test.describe('Planning suggestions', () => {
     await page.getByTestId('wizard-rewrite-none').click();
     await expect(page.getByTestId('wizard-rewrite-card')).toHaveCount(0);
     await expect(page.getByTestId('wizard-step-1')).toBeVisible();
-    await expect(page.getByTestId('wizard-q2-workflows')).toHaveValue('An easy editor');
+    await expectFieldValue(page, 'wizard-q2-workflows', 'An easy editor');
     await page.getByTestId('wizard-next-btn').click();
     await expect(page.getByTestId('wizard-step-2')).toBeVisible();
   });

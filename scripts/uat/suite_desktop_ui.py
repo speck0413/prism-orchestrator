@@ -1480,6 +1480,78 @@ def run_uat_u09() -> dict[str, Any]:
             ), saved_cfg.get("roles")
             assert saved_cfg["harness"]["active"] == "opencode", saved_cfg["harness"]
             shot_roles = app.screenshot_png(write_evidence("UAT-U09", "who-does-what.png", b""))
+            # Settings > Prompts > Edit on a prompt file: the document editor opens on the page with the file's
+            # placeholders beside it; typed text (and a tag PRISM does not know) is saved byte for byte; Restore
+            # the built-in version puts the factory bytes back.
+            factory_frame = (Path(__file__).resolve().parents[2] / ".prism" / "prompts" / "slice" / "frame.md").read_bytes()
+            frame_file = ws_proj / ".prism" / "prompts" / "slice" / "frame.md"
+            frame_path = ".prism/prompts/slice/frame.md"
+            app.click_testid("settings-nav-prompts")
+            app.wait_for_testid("prompt-file-slice/frame.md", timeout=20.0)
+            assert frame_file.read_bytes() == factory_frame, "The project's frame.md is not the factory file"
+            app.click_testid("prompt-edit-slice/frame.md")
+            app.wait_for_testid("doc-editor", timeout=20.0)
+            assert text_of(app, "doc-editor-filepath") == frame_path, text_of(app, "doc-editor-filepath")
+            deadline = time.time() + 20.0
+            while time.time() < deadline and not present(app, "prompt-placeholder-ticket.id"):
+                time.sleep(0.3)
+            assert present(app, "prompt-placeholder-ticket.id"), "The placeholders from the README are not beside the editor"
+            assert present(app, "prompt-placeholder-criteria"), "criteria is documented for slice/frame.md"
+            assert not present(app, "prompt-unknown-tags"), "A built-in prompt has an unknown placeholder"
+            assert frame_file.read_bytes() == factory_frame, "Opening the prompt changed the file"
+            focused = app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"prompt-editor\"] .cm-content');"
+                " c.focus(); document.getSelection().selectAllChildren(c); document.getSelection().collapseToEnd();"
+                " return document.activeElement === c;"
+            )
+            assert focused, "The prompt editor text could not be focused"
+            assert app.execute_sync("return document.execCommand('insertText', false, ' Added in the real app. {{bogus}}');")
+            deadline = time.time() + 10.0
+            while time.time() < deadline and not present(app, "prompt-unknown-bogus"):
+                time.sleep(0.2)
+            assert present(app, "prompt-unknown-bogus"), "The unknown tag was not reported beside the editor"
+            underlined = app.execute_sync(
+                "return Array.from(document.querySelectorAll('[data-testid=\"prompt-editor\"] .cm-lp-tag-unknown'))"
+                ".map(e => e.textContent);"
+            )
+            assert underlined == ["{{bogus}}"], underlined
+            assert frame_file.read_bytes() == factory_frame, "Typing wrote to the file before Save"
+            app.execute_sync(
+                "const c = document.querySelector('[data-testid=\"prompt-editor\"] .cm-content');"
+                " c.dispatchEvent(new KeyboardEvent('keydown', {key: 's', code: 'KeyS', ctrlKey: true,"
+                " bubbles: true, cancelable: true})); return true;"
+            )
+            deadline = time.time() + 10.0
+            while time.time() < deadline and text_of(app, "doc-state") != "Saved":
+                time.sleep(0.2)
+            assert text_of(app, "doc-state") == "Saved", text_of(app, "doc-state")
+            typed_bytes = factory_frame + b" Added in the real app. {{bogus}}"
+            assert frame_file.read_bytes() == typed_bytes, frame_file.read_bytes()[-80:]
+            deadline = time.time() + 10.0
+            while time.time() < deadline and text_of(app, "prompt-status-slice/frame.md") != "Changed by you":
+                time.sleep(0.2)
+            assert text_of(app, "prompt-status-slice/frame.md") == "Changed by you", text_of(app, "prompt-status-slice/frame.md")
+            app.click_testid("prompt-compare-btn")
+            app.wait_for_testid("prompt-compare", timeout=10.0)
+            assert app.execute_sync(
+                "return document.querySelector('[data-testid=\"prompt-compare\"]').getAttribute('data-changed');"
+            ) == "true"
+            assert "Added in the real app." in text_of(app, "prompt-compare")
+            shot_prompt = app.screenshot_png(write_evidence("UAT-U09", "prompt-editor.png", b""))
+            app.click_testid("prompt-restore-builtin")
+            app.click_testid("prompt-restore-ask-confirm")
+            deadline = time.time() + 15.0
+            while time.time() < deadline and frame_file.read_bytes() != factory_frame:
+                time.sleep(0.3)
+            assert frame_file.read_bytes() == factory_frame, "Restore did not put the factory bytes back"
+            deadline = time.time() + 10.0
+            while time.time() < deadline and text_of(app, "prompt-status-slice/frame.md") != "Built-in":
+                time.sleep(0.2)
+            assert text_of(app, "prompt-status-slice/frame.md") == "Built-in", text_of(app, "prompt-status-slice/frame.md")
+            restored_in_editor = app.execute_sync(
+                "return document.querySelector('[data-testid=\"prompt-editor\"] .cm-content').innerText.includes('Added in the real app');"
+            )
+            assert not restored_in_editor, "The editor still shows the text that was restored away"
             # Leave Settings the way a person does: any other ribbon tab returns to the board.
             app.execute_sync("document.querySelector('[data-tab=\"home\"]').click(); return true;")
             wait_gone(app, "settings-dialog")
@@ -1696,6 +1768,32 @@ def run_uat_u09() -> dict[str, Any]:
             app.wait_for_testid("facet-inspector", timeout=20.0)
             assert text_of(app, "inspector-ticket-id") == "F03", text_of(app, "inspector-ticket-id")
 
+            # A note for the planner typed in Details with bold: the note box is the compact markdown field, the
+            # queued note shows bold, and what is stored is the markdown the person typed.
+            deadline = time.time() + 20.0
+            while time.time() < deadline and not present(app, "inspector-chat-input-field"):
+                time.sleep(0.3)
+            assert present(app, "inspector-chat-input-field"), "The note box did not become the markdown field"
+            focused = app.execute_sync(
+                "const c = document.querySelector('.cm-content[data-testid=\"inspector-chat-input\"]');"
+                " if (!c) return false; c.focus(); return document.activeElement === c;"
+            )
+            assert focused, "The note box text could not be focused"
+            assert app.execute_sync("return document.execCommand('insertText', false, 'Make it **fast**');")
+            deadline = time.time() + 10.0
+            while time.time() < deadline and not app.execute_sync(
+                "const b = document.querySelector('[data-testid=\"inspector-chat-submit\"]'); return !!b && !b.disabled;"
+            ):
+                time.sleep(0.2)
+            app.click_testid("inspector-chat-submit")
+            app.wait_for_testid("inspector-feedback-item", timeout=15.0)
+            strong = app.execute_sync(
+                "const i = document.querySelector('[data-testid=\"inspector-feedback-item\"] strong'); return i ? i.textContent : null;"
+            )
+            assert strong == "fast", f"The queued note should show bold text: {strong!r}"
+            queue = app.invoke_tauri("load_dag_workspace", {"workspaceRoot": str(ws_proj)})["feedback_queue"]
+            assert [q["message"] for q in queue] == ["Make it **fast**"], queue
+
         after = json.loads(state_file.read_text(encoding="utf-8"))
         assert not after.get("human_requests"), after.get("human_requests")
         assert after["tickets"]["F03"]["status"] == "queued", after["tickets"]["F03"]["status"]
@@ -1726,6 +1824,8 @@ def run_uat_u09() -> dict[str, Any]:
                 "ai_tool_rows": row_status,
                 "picker_groups": groups,
                 "spec_bytes_after": expected_bytes.decode("utf-8"),
+                "prompt_bytes_typed": typed_bytes.decode("utf-8"),
+                "planner_note_stored": [q["message"] for q in queue],
                 "screenshots": [
                     str(shot_waiting),
                     str(shot_panel),
@@ -1736,13 +1836,14 @@ def run_uat_u09() -> dict[str, Any]:
                     str(shot_roles),
                     str(shot_editing),
                     str(shot_saved),
+                    str(shot_prompt),
                 ],
             },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed, and its model changed through the model picker (a user override in the plan file); then Settings > AI tools and models listed the stub tool as found with its version and path, and Building set to the second model through the \"Who does what\" table was saved with its default, alias and role keys together in prism.config.toml; then docs/PRD.md opened in the document editor (the Specification view), its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept; then Plan > Edit... selected Format, typed text saved to the file on disk, and a plan ticket clicked in the rail opened its Details",
+            "summary": "Needs-you panel in the real app: a refused-command request opened from the header's Review button, answered with Allow; card, panel and status-bar count gone, header left Waiting for you, ticket requeued and the command stored in the project's allowed list; then the ticket's Details opened from the Plan: title, \"What is happening now\" first, internals closed, and its model changed through the model picker (a user override in the plan file); then Settings > AI tools and models listed the stub tool as found with its version and path, and Building set to the second model through the \"Who does what\" table was saved with its default, alias and role keys together in prism.config.toml; then docs/PRD.md opened in the document editor (the Specification view), its mermaid fence drawn as an svg in Live preview and shown as source with a live preview when the caret enters it, typed into and saved with Ctrl+S and File > Save, the file on disk being exactly the old bytes plus the typed text with CRLF kept; then Plan > Edit... selected Format, typed text saved to the file on disk, and a plan ticket clicked in the rail opened its Details; a planner note typed with bold in Details was queued, shown bold and stored as markdown; and Settings > Prompts > Edit on slice/frame.md opened the editor with its documented placeholders, flagged an unknown tag, saved the typed text byte for byte, and Restore the built-in version put the factory bytes back",
         }
     finally:
         os.environ["PATH"] = saved_path

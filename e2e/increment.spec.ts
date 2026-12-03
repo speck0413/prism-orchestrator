@@ -1,3 +1,4 @@
+import { expectFieldValue } from './doc-field';
 import { expect, test, type Page } from '@playwright/test';
 import { openProjects, openTab } from './ribbon-nav';
 
@@ -164,7 +165,7 @@ test.describe('Add features: describe', () => {
     await page.reload();
     await expect(page.getByTestId('run-header')).toBeVisible();
     await page.getByTestId('run-primary').getByRole('button').click();
-    await expect(page.getByTestId('add-describe-text')).toHaveValue('Remember my place in each file.');
+    await expectFieldValue(page, 'add-describe-text', 'Remember my place in each file.');
   });
 });
 
@@ -210,7 +211,7 @@ test.describe('Add features: planning', () => {
     await page.getByTestId('run-primary').getByRole('button').click();
     await toPlanning(page);
     await page.getByTestId('add-cancel-planning').click();
-    await expect(page.getByTestId('add-describe-text')).toHaveValue('Let people sign a PDF.');
+    await expectFieldValue(page, 'add-describe-text', 'Let people sign a PDF.');
     await expect(page.getByTestId('add-toast')).toContainText('Planning cancelled. Nothing was added.');
     const h = await hooks(page);
     expect(h.cancelCalls).toBe(1);
@@ -402,7 +403,7 @@ test.describe('Add features: closing', () => {
     await expect(page.getByTestId('add-wizard')).toHaveCount(0);
     expect((await hooks(page)).cancelCalls).toBe(1);
     await page.getByTestId('run-primary').getByRole('button').click();
-    await expect(page.getByTestId('add-describe-text')).toHaveValue('');
+    await expectFieldValue(page, 'add-describe-text', '');
     expect((await hooks(page)).applies).toHaveLength(0);
   });
 });

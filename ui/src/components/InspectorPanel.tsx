@@ -3,7 +3,6 @@ import {
   Box,
   Button,
   IconButton,
-  TextField,
   Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
@@ -20,6 +19,7 @@ import {
   YourWorkSection,
 } from './TicketDetailSections';
 import { MarkdownView } from '../markdown/MarkdownView';
+import { MarkdownField } from '../markdown/MarkdownField';
 import { RequestCard } from './panels/RequestCard';
 import type { NeedsRequest } from './panels/needsYouModel';
 import { detailsRequest } from './detailsModel';
@@ -191,8 +191,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     }
   };
 
-  const handleSubmitChat = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmitChat = (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!chatInput.trim()) return;
     onQueueFeedback(ticket.id, chatInput.trim(), 'planning_chat');
     setChatInput('');
@@ -518,14 +518,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             onSubmit={handleSubmitChat}
             sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}
           >
-            <TextField
-              size="small"
-              multiline
-              minRows={2}
+            <MarkdownField
               placeholder={`Something to change about ${ticket.id}…`}
               value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              inputProps={{ 'data-testid': 'inspector-chat-input', 'aria-label': 'Note for the planner' }}
+              onChange={setChatInput}
+              onSubmit={() => handleSubmitChat()}
+              testId="inspector-chat-input"
+              ariaLabel="Note for the planner"
             />
             <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1 }}>
               {onDispatchPlanningChat && (

@@ -54,7 +54,6 @@ import {
   readWorkspaceImage,
   resolveEscalation,
   resolveMilestone,
-  saveAgentSpec,
   saveFullConfig,
   setLaunchMode,
   startExecutionRun,
@@ -1205,15 +1204,6 @@ export const App: React.FC = () => {
     [snapshot?.workspace_root],
   );
 
-  const handleSaveAgentSpec = useCallback(
-    async (relativePath: string, content: string) => {
-      await saveAgentSpec(relativePath, content, snapshot?.workspace_root);
-      const specs = await listAgentSpecs(snapshot?.workspace_root);
-      setAgentSpecs(specs);
-    },
-    [snapshot?.workspace_root],
-  );
-
   const handleRefreshGit = useCallback(async () => {
     const report = await getGitStatusAndDiff(snapshot?.workspace_root).catch(
       () => null,
@@ -1957,11 +1947,9 @@ export const App: React.FC = () => {
                   onSaveFullConfig={handleSaveFullConfig}
                   onGenerateStandupReview={handleGenerateStandupReview}
                   milestones={snapshot?.dag.milestones ?? []}
-                  onSaveAgentSpec={handleSaveAgentSpec}
                   onRefreshModels={handleRefreshModels}
                   onCheckModelEndpoint={handleCheckModelEndpoint}
                   onSetTheme={setThemeSetting}
-                  onOpenFile={(path) => void handleOpenFileInEditor(path)}
                   onClose={() => leaveSettings(() => setSettingsOpen(false))}
                 />
               ) : homeHubOpen ? (

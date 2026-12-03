@@ -20,6 +20,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
+import { MarkdownField } from '../markdown/MarkdownField';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import {
   STARTER_EXECUTION_MODEL,
@@ -973,6 +974,12 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     />
   );
 
+  /** Ctrl+Enter in an answer: the same as Next, when Next is available. */
+  const submitDescribe = () => {
+    if (!projectName.trim() || checkingAnswers || rewriteActive || (importMode && dossier === null)) return;
+    if (step < stepLabels.length - 1 && !(step === 0 && !importMode && source === 'github')) void handleNext();
+  };
+
   return (
     <Dialog
       open={open}
@@ -1244,30 +1251,18 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             )}
 
             {!importMode && (
-            <TextField
+            <MarkdownField
               label="Who is it for, and what problem does it solve?"
-              size="small"
-              fullWidth
-              multiline
-              minRows={3}
               placeholder="e.g. Home cooks who lose track of family recipes scattered across notes and screenshots"
               value={targetUser}
-              onChange={(e) => setTargetUser(e.target.value)}
-              InputLabelProps={{ shrink: true }}
-              inputProps={{ 'data-testid': 'wizard-q1-user' }}
+              onChange={setTargetUser}
+              onSubmit={submitDescribe}
+              testId="wizard-q1-user"
             />
             )}
 
-            <TextField
-              label={
-                importMode
-                  ? 'What do you want to change or add next?'
-                  : 'What should people be able to do with it?'
-              }
-              size="small"
-              fullWidth
-              multiline
-              minRows={3}
+            <MarkdownField
+              label={importMode ? 'What do you want to change or add next?' : 'What should people be able to do with it?'}
               placeholder={
                 importMode
                   ? 'e.g. Let notes be tagged, and filter the list by tag'
@@ -1279,29 +1274,23 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   : 'List the main things, separated by commas. Small or large: the plan is sized to match.'
               }
               value={coreWorkflows}
-              onChange={(e) => setCoreWorkflows(e.target.value)}
-              InputLabelProps={{ shrink: true }}
-              FormHelperTextProps={{ sx: { fontSize: '12px', ml: 0 } }}
-              inputProps={{ 'data-testid': 'wizard-q2-workflows' }}
+              onChange={setCoreWorkflows}
+              onSubmit={submitDescribe}
+              testId="wizard-q2-workflows"
             />
 
-            <TextField
-              label={
-                importMode
-                  ? 'What must not break? (optional)'
-                  : 'Anything it must or must not do? (optional)'
-              }
-              size="small"
-              fullWidth
+            <MarkdownField
+              label={importMode ? 'What must not break? (optional)' : 'Anything it must or must not do? (optional)'}
+              minLines={2}
               placeholder={
                 importMode
                   ? 'e.g. Existing notes keep opening; saving stays instant'
                   : 'e.g. Works without internet; no accounts or sign-in'
               }
               value={constraints}
-              onChange={(e) => setConstraints(e.target.value)}
-              InputLabelProps={{ shrink: true }}
-              inputProps={{ 'data-testid': 'wizard-q3-constraints' }}
+              onChange={setConstraints}
+              onSubmit={submitDescribe}
+              testId="wizard-q3-constraints"
             />
 
             {importMode && (

@@ -356,6 +356,9 @@ class TauriDesktopSession:
                 """
                 const root = document.querySelector(`[data-testid="${arguments[0]}"]`);
                 if (!root) return false;
+                // A note box is a MarkdownField: once its editor has loaded the text goes in through the field.
+                const field = window.__prismFields && window.__prismFields[arguments[0]];
+                if (field) { field.set(arguments[1]); return true; }
                 const el = (root.tagName === 'INPUT' || root.tagName === 'TEXTAREA')
                   ? root : root.querySelector('input, textarea');
                 if (!el) return false;

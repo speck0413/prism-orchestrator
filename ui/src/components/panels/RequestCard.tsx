@@ -16,6 +16,7 @@ import {
 } from '../../api/prismClient';
 import { formatUsd, parseAmount } from '../BudgetControls';
 import { MarkdownView } from '../../markdown/MarkdownView';
+import { MarkdownField } from '../../markdown/MarkdownField';
 import { BusyButton } from '../BusyButton';
 import type { NeedsRequest, RequestKind } from './needsYouModel';
 
@@ -106,15 +107,16 @@ export const RequestCard: React.FC<RequestCardProps> = ({
   };
 
   const noteOf = (key: string) => (notes[key] ?? '').trim();
-  const noteField = (key: string, placeholder: string, testId: string) => (
-    <TextField
-      size="small"
-      fullWidth
+  const noteField = (key: string, placeholder: string, testId: string, onSubmit?: (key: string) => void) => (
+    <MarkdownField
+      minLines={2}
+      maxLines={8}
       placeholder={placeholder}
       value={notes[key] ?? ''}
-      onChange={(e) => setNotes((prev) => ({ ...prev, [key]: e.target.value }))}
-      inputProps={{ 'data-testid': testId, 'aria-label': placeholder }}
-      sx={{ '& .MuiInputBase-root': { fontSize: '13px' } }}
+      onChange={(text) => setNotes((prev) => ({ ...prev, [key]: text }))}
+      onSubmit={onSubmit && busy !== key ? () => onSubmit(key) : undefined}
+      testId={testId}
+      ariaLabel={placeholder}
     />
   );
 
@@ -184,7 +186,7 @@ export const RequestCard: React.FC<RequestCardProps> = ({
               Allow everything lets agents run any command without asking; only for a sandbox,
               container or VM.
             </Typography>
-            {noteField(r.key, 'What should happen next? (optional)', ids.note ?? `run-status-note-${sub}`)}
+            {noteField(r.key, 'What should happen next? (optional)', ids.note ?? `run-status-note-${sub}`, () => void resolve(r))}
             <Box sx={{ display: 'flex', gap: 1 }}>
               <BusyButton
                 size="small"
@@ -202,7 +204,12 @@ export const RequestCard: React.FC<RequestCardProps> = ({
       case 'approval':
         return (
           <>
-            {noteField(r.key, 'Note (needed when you send it back)', ids.note ?? `needs-gate-note-${sub}`)}
+            {noteField(r.key, 'Note (needed when you send it back)', ids.note ?? `needs-gate-note-${sub}`, () =>
+              void run(r.key, async () => {
+                const result = await onDecideGate(sub, true, noteOf(r.key));
+                onAnswered?.('approve', result);
+              }),
+            )}
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
               <BusyButton
                 size="small"
@@ -340,7 +347,7 @@ export const RequestCard: React.FC<RequestCardProps> = ({
         // stuck, milestone, environment, decision: a note and one button, plus Open.
         return (
           <>
-            {noteField(r.key, 'What should happen next? (optional)', ids.note ?? `run-status-note-${sub}`)}
+            {noteField(r.key, 'What should happen next? (optional)', ids.note ?? `run-status-note-${sub}`, () => void resolve(r))}
             <Box sx={{ display: 'flex', gap: 1 }}>
               <BusyButton
                 size="small"

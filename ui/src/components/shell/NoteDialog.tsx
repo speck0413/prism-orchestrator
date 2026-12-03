@@ -9,6 +9,7 @@ import {
   TextField,
 } from '@mui/material';
 import type { Ticket } from '../../types/prism';
+import { MarkdownField } from '../../markdown/MarkdownField';
 
 export interface NoteDialogRequest {
   kind: 'planner-note' | 'send-back';
@@ -75,15 +76,15 @@ export const NoteDialog: React.FC<NoteDialogProps> = ({ request, tickets, onClos
             ))}
           </TextField>
         )}
-        <TextField
+        <MarkdownField
           autoFocus
-          multiline
-          minRows={3}
           label={sendBack ? 'What should change?' : 'Your note'}
           value={note}
-          onChange={(e) => setNote(e.target.value)}
-          inputProps={{ 'data-testid': 'ribbon-note-input' }}
-          sx={{ mt: sendBack ? 1 : 0 }}
+          onChange={setNote}
+          onSubmit={() => {
+            if (!busy && note.trim() && ticketId) void submit();
+          }}
+          testId="ribbon-note-input"
           error={Boolean(error)}
           helperText={error ?? (sendBack ? 'The agent reads this before it tries again.' : 'The planner reads it on its next pass.')}
         />

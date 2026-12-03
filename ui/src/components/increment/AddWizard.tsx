@@ -33,6 +33,7 @@ import type {
 } from '../../types/prism';
 import { chosenCap, type CapChoice } from './CapRaise';
 import { StepDescribe } from './StepDescribe';
+import { focusField } from '../../markdown/MarkdownField';
 import { StepPlanning } from './StepPlanning';
 import { StepReview } from './StepReview';
 import { clearDraft, loadDraft, saveDraft } from './useAddDraft';
@@ -117,7 +118,6 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
   const [applying, setApplying] = React.useState(false);
   const [applyError, setApplyError] = React.useState<string | null>(null);
   const [confirmClose, setConfirmClose] = React.useState(false);
-  const descriptionRef = React.useRef<HTMLTextAreaElement>(null);
   const reviewBtnRef = React.useRef<HTMLButtonElement>(null);
   const generation = React.useRef(0);
   const loadedRoot = React.useRef<string | null>(null);
@@ -186,7 +186,7 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
   const startPlanning = async () => {
     if (description.trim() === '') {
       setDescError('Say what you want to add or change first.');
-      descriptionRef.current?.focus();
+      focusField('add-describe-text');
       return;
     }
     if (status === 'done' && plan) {
@@ -392,7 +392,7 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
               executionModel={executionModel}
               defaultPlanning={props.defaultPlanning}
               defaultExecution={props.defaultExecution}
-              descriptionRef={descriptionRef}
+              onSubmit={() => void startPlanning()}
               onDescription={(v) => {
                 setDescription(v);
                 setDescError(null);

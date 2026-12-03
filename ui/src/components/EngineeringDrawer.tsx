@@ -31,7 +31,7 @@ interface EngineeringDrawerProps {
   onClose: () => void;
 }
 
-interface SideBySideRow {
+export interface SideBySideRow {
   leftNum: number | null;
   leftText: string;
   leftKind: 'context' | 'removed' | 'empty';
@@ -40,7 +40,7 @@ interface SideBySideRow {
   rightKind: 'context' | 'added' | 'empty';
 }
 
-function buildSideBySideRows(lines: GitDiffLine[]): SideBySideRow[] {
+export function buildSideBySideRows(lines: GitDiffLine[]): SideBySideRow[] {
   const rows: SideBySideRow[] = [];
   let i = 0;
   while (i < lines.length) {
