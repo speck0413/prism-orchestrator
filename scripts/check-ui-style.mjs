@@ -23,12 +23,15 @@ function walk(dir) {
 
 const HEX = /#[0-9a-fA-F]{3,8}\b/g;
 // fontSize: 11 | fontSize: '11px' | font-size: 11px | 0.7rem / em (x16)
+// innerHTML is only allowed in ui/src/markdown/, where every string passes the sanitiser first.
+const INNER_HTML = /\b(?:innerHTML|outerHTML|dangerouslySetInnerHTML|insertAdjacentHTML)\b/;
 const SIZE = /(?:fontSize|font-size)\s*:\s*['"`]?(\d+(?:\.\d+)?)(px|rem|em)?['"`]?/g;
 
-export function scan(text) {
+export function scan(text, allowHtml = false) {
   const hits = [];
   text.split('\n').forEach((line, i) => {
     const code = line.replace(/\/\/.*$/, '');
+    if (!allowHtml && INNER_HTML.test(code)) hits.push({ line: i + 1, what: 'raw HTML insertion outside ui/src/markdown/' });
     for (const m of code.matchAll(HEX)) hits.push({ line: i + 1, what: `hex colour ${m[0]}` });
     for (const m of code.matchAll(SIZE)) {
       const px = m[2] === 'rem' || m[2] === 'em' ? Number(m[1]) * 16 : Number(m[1]);
@@ -42,7 +45,7 @@ let failed = false;
 for (const file of walk(srcDir)) {
   const rel = relative(root, file).split(sep).join('/');
   if (rel.startsWith('ui/src/theme/')) continue;
-  const hits = scan(readFileSync(file, 'utf8'));
+  const hits = scan(readFileSync(file, 'utf8'), rel.startsWith('ui/src/markdown/'));
   if (hits.length && !allow.has(rel)) {
     failed = true;
     for (const h of hits) console.error(`${rel}:${h.line}: ${h.what}`);

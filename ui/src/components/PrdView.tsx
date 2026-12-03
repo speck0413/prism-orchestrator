@@ -2,6 +2,7 @@ import React from 'react';
 import { Box, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { TicketDag } from '../types/prism';
+import { MarkdownView } from '../markdown/MarkdownView';
 
 interface PrdViewProps {
   tokens: FacetTokens;
@@ -101,9 +102,9 @@ export const PrdView: React.FC<PrdViewProps> = ({
             <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
               {t.id}: {t.title}
             </Typography>
-            <Typography sx={{ fontSize: '12px', color: tokens.textMuted, mt: 0.5 }}>
-              {t.description}
-            </Typography>
+            <Box sx={{ mt: 0.5 }}>
+              <MarkdownView source={t.description} compact testId={`prd-description-${t.id}`} />
+            </Box>
           </Box>
         ))}
       </Box>
