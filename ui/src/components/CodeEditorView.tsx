@@ -28,6 +28,9 @@ if (typeof window !== 'undefined') {
   }
 }
 
+/** The ribbon's File › Save reaches the editor (which owns its text) through this window event. */
+export const FILE_SAVE_EVENT = 'prism:file-save';
+
 interface CodeEditorViewProps {
   tokens: FacetTokens;
   themeMode: ThemeMode;
@@ -69,6 +72,14 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
       setSaving(false);
     }
   };
+
+  const saveRef = useRef(handleSave);
+  saveRef.current = handleSave;
+  useEffect(() => {
+    const onSave = () => void saveRef.current();
+    window.addEventListener(FILE_SAVE_EVENT, onSave);
+    return () => window.removeEventListener(FILE_SAVE_EVENT, onSave);
+  }, []);
 
   return (
     <Box

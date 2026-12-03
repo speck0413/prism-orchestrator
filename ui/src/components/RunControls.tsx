@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -19,6 +19,8 @@ interface RunControlsProps {
   onPause: () => Promise<void> | void;
   onStop: () => Promise<void> | void;
   onResume: () => Promise<void> | void;
+  /** Changes when the command palette asks to stop the run: the confirmation dialog opens. */
+  stopRequestToken?: number;
 }
 
 const BUTTON_SX = { height: 24, fontSize: '12px', textTransform: 'none', px: 1.5 } as const;
@@ -37,8 +39,17 @@ export const RunControls: React.FC<RunControlsProps> = ({
   onPause,
   onStop,
   onResume,
+  stopRequestToken = 0,
 }) => {
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Only a change after this mounted asks for the dialog (a remount must not reopen it).
+  const seenStopToken = useRef(stopRequestToken);
+  useEffect(() => {
+    if (stopRequestToken !== seenStopToken.current) {
+      seenStopToken.current = stopRequestToken;
+      setConfirmOpen(true);
+    }
+  }, [stopRequestToken]);
   const [stopping, setStopping] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [starting, setStarting] = useState(false);

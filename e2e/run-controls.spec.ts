@@ -16,7 +16,7 @@ test.describe('Run controls and status line', () => {
     const resume = page.getByTestId('run-control-resume');
 
     // The three unlabelled icons are gone from the command bar; the controls are labelled.
-    await expect(page.getByTestId('facet-command-bar').getByLabel('Pause execution run')).toHaveCount(0);
+    await expect(page.getByTestId('facet-ribbon').getByLabel('Pause execution run')).toHaveCount(0);
     await expect(pause).toHaveText(/Pause/);
     await expect(stop).toHaveText('Stop now');
     await expect(status).toHaveText(/Not started|Blocked|Paused/);

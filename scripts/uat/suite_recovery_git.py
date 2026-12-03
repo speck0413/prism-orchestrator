@@ -704,9 +704,9 @@ def run_uat_g02() -> dict[str, Any]:
             dev_res = app.invoke_tauri("launch_workspace_app", {"mode": "experimental", "workspaceRoot": str(ws)})
             # 2. Launch: Stable (prism-stable-v1.0.0 isolated checkout)
             stable_res = app.invoke_tauri("launch_workspace_app", {"mode": "stable", "workspaceRoot": str(ws)})
-            # Also exercise the real TitleBar buttons
-            app.click_testid("launch-mode-stable")
+            # Also exercise the real ribbon menu: Home > Try it > Open the app > Checked version
             app.click_testid("launch-app-btn")
+            app.click_testid("launch-mode-stable")
             time.sleep(0.5)
             shot = app.screenshot_png(write_evidence("UAT-G02", "launch-stable.png", b""))
 

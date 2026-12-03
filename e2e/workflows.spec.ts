@@ -72,7 +72,7 @@ test.describe('Workflow templates', () => {
     page,
   }) => {
     await page.keyboard.press('Control+k');
-    await page.getByTestId('command-palette-input').fill('Setup Wizard');
+    await page.getByTestId('command-palette-input').fill('New project');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
     await page.getByTestId('wizard-project-name').fill('Recipe Box');

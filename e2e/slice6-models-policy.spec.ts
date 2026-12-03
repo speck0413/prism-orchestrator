@@ -1,20 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-
-async function assertChromeBudget(page: Page) {
-  const titleBar = await page.getByTestId('facet-title-bar').boundingBox();
-  const viewTabs = await page.getByTestId('facet-view-tabs').boundingBox();
-  const commandBar = await page.getByTestId('facet-command-bar').boundingBox();
-  const statusBar = await page.getByTestId('facet-status-bar').boundingBox();
-
-  expect(titleBar).not.toBeNull();
-  expect(viewTabs).not.toBeNull();
-  expect(commandBar).not.toBeNull();
-  expect(statusBar).not.toBeNull();
-
-  const totalVerticalChrome =
-    titleBar!.height + viewTabs!.height + commandBar!.height + statusBar!.height;
-  expect(totalVerticalChrome).toBeLessThanOrEqual(120);
-}
+import { expect, test } from '@playwright/test';
+import { assertChromeBudget } from './ribbon-nav';
 
 test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases & Endpoint Probes', () => {
   test.beforeEach(async ({ page }) => {
@@ -31,7 +16,7 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     // 1. Trigger "Refresh models" via Ctrl+P Command Palette
     await page.keyboard.press('Control+p');
     await expect(page.getByTestId('command-palette-dialog')).toBeVisible();
-    await page.getByTestId('command-palette-input').fill('Refresh models');
+    await page.getByTestId('command-palette-input').fill('Refresh the model');
     await expect(page.getByTestId('palette-item-refresh-models')).toBeVisible();
     await page.getByTestId('palette-item-refresh-models').click();
     await expect(page.getByTestId('command-palette-dialog')).toHaveCount(0);
@@ -169,7 +154,7 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     // 5. Verify Setup Wizard Planning Mode selector is also populated from the filtered effective pool
     await page.keyboard.press('Control+k');
     await expect(page.getByTestId('command-palette-dialog')).toBeVisible();
-    await page.getByTestId('command-palette-input').fill('Setup Wizard');
+    await page.getByTestId('command-palette-input').fill('New project');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
     await page.getByTestId('wizard-planning-model-select').click();

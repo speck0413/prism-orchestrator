@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openProjects } from './ribbon-nav';
 
 // What agents may run (browser preview: the effective list and the commands behind the buttons
 // are stood in for; the real allowlist, the argv each mode gives Claude Code, the one-card stop
@@ -101,7 +102,7 @@ test.describe('What agents may run', () => {
     page,
   }) => {
     await page.goto('/');
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
@@ -116,7 +117,7 @@ test.describe('What agents may run', () => {
 
   test('the import review step shows the same line', async ({ page }) => {
     await page.goto('/');
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-import-project-btn').click();
     await page.getByTestId('wizard-workspace-root').fill('/work/notes-app');
     await page.getByTestId('wizard-import-scan-btn').click();

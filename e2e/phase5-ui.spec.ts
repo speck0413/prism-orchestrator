@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openView, openProjects } from './ribbon-nav';
 
 // Phase 5 UI in the browser preview: prompt files, the Window group, the step editor, model
 // pickers, the wizard's stack change and prerequisites, and layout at large window sizes.
@@ -119,7 +120,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/');
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await page.getByTestId('wizard-project-name').fill('Ledger');
     await page.getByTestId('wizard-q1-user').fill('Bookkeepers');
@@ -191,7 +192,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
         expect(box!.x + box!.width).toBeLessThanOrEqual(size.width + 1);
       }
 
-      await page.getByTestId('view-tab-board').click();
+      await openView(page, 'board');
       await noHorizontalOverflow('view-board');
       const entry = page.getByTestId('board-entry-preview-0');
       await expect(entry).toBeVisible();
@@ -200,7 +201,7 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
       expect(entryBox!.width).toBeLessThanOrEqual(1000);
       expect(entryBox!.width).toBeGreaterThan(500);
 
-      await page.getByTestId('view-tab-gantt').click();
+      await openView(page, 'gantt');
       await noHorizontalOverflow('view-gantt');
     });
   }

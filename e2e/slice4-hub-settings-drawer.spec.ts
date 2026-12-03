@@ -1,20 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-
-async function assertChromeBudget(page: Page) {
-  const titleBar = await page.getByTestId('facet-title-bar').boundingBox();
-  const viewTabs = await page.getByTestId('facet-view-tabs').boundingBox();
-  const commandBar = await page.getByTestId('facet-command-bar').boundingBox();
-  const statusBar = await page.getByTestId('facet-status-bar').boundingBox();
-
-  expect(titleBar).not.toBeNull();
-  expect(viewTabs).not.toBeNull();
-  expect(commandBar).not.toBeNull();
-  expect(statusBar).not.toBeNull();
-
-  const totalVerticalChrome =
-    titleBar!.height + viewTabs!.height + commandBar!.height + statusBar!.height;
-  expect(totalVerticalChrome).toBeLessThanOrEqual(120);
-}
+import { expect, test } from '@playwright/test';
+import { openProjects, assertChromeBudget } from './ribbon-nav';
 
 test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Engineering Drawer', () => {
   test.beforeEach(async ({ page }) => {
@@ -29,7 +14,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await assertChromeBudget(page);
 
     // Open Home Hub via Activity Bar Home icon
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await expect(page.getByTestId('home-hub-view')).toBeVisible();
     await expect(
       page.getByTestId('home-workspace-card-acrobat-reader-clone'),
@@ -52,7 +37,9 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await expect(explorer).toContainText('PRISM Telemetry CLI');
 
     // Single-source navigation: top tabs contain views only, never workspace names
-    const tabsText = await page.getByTestId('facet-view-tabs').textContent();
+    // The ribbon's commands are about views and actions, never workspace names (the project
+    // switcher in the tab row is the one place the project is named).
+    const tabsText = await page.getByTestId('ribbon-command-row').textContent();
     expect(tabsText).not.toContain('Acrobat Reader Clone');
     expect(tabsText).not.toContain('PRISM Telemetry CLI');
 
@@ -75,7 +62,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     // Open Home Hub via Ctrl+P Command Palette
     await page.keyboard.press('Control+p');
     await expect(page.getByTestId('command-palette-dialog')).toBeVisible();
-    await page.getByTestId('command-palette-input').fill('Home Hub');
+    await page.getByTestId('command-palette-input').fill('Projects');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('home-hub-view')).toBeVisible();
 

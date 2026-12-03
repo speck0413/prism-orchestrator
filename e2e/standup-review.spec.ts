@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openView, assertChromeBudget } from './ribbon-nav';
 
 test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
   test.beforeEach(async ({ page }) => {
@@ -10,21 +11,6 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
   test('toggles opt-in Stand-Up Review settings, surfaces milestone review badges in Gantt & Matrix, and preserves <= 120px chrome budget', async ({
     page,
   }) => {
-    const assertChromeBudget = async () => {
-      const titleBar = await page.getByTestId('facet-title-bar').boundingBox();
-      const viewTabs = await page.getByTestId('facet-view-tabs').boundingBox();
-      const commandBar = await page.getByTestId('facet-command-bar').boundingBox();
-      const statusBar = await page.getByTestId('facet-status-bar').boundingBox();
-
-      expect(titleBar).not.toBeNull();
-      expect(viewTabs).not.toBeNull();
-      expect(commandBar).not.toBeNull();
-      expect(statusBar).not.toBeNull();
-
-      const totalVerticalChrome =
-        titleBar!.height + viewTabs!.height + commandBar!.height + statusBar!.height;
-      expect(totalVerticalChrome).toBeLessThanOrEqual(120);
-    };
 
     // 1. Open Settings dialog and configure opt-in Stand-Up Review Reels
     await page.getByTestId('activity-settings-btn').click();
@@ -61,9 +47,9 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     await page.getByRole('button', { name: 'Close' }).click();
 
     // 2. Gantt view: completed milestone shows "Watch Stand-Up Review", incomplete does not
-    await page.getByTestId('view-tab-gantt').click();
+    await openView(page, 'gantt');
     await expect(page.getByTestId('view-gantt')).toBeVisible();
-    await assertChromeBudget();
+    await assertChromeBudget(page);
 
     const ganttWatchBtn = page.getByTestId('gantt-watch-review-m1-core-viewer');
     await expect(ganttWatchBtn).toBeVisible();
@@ -86,9 +72,9 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     await expect(reviewDialog).toHaveCount(0);
 
     // 3. Vertical Slices Matrix view: completed milestone shows "Watch Stand-Up Review"
-    await page.getByTestId('view-tab-matrix').click();
+    await openView(page, 'matrix');
     await expect(page.getByTestId('view-matrix')).toBeVisible();
-    await assertChromeBudget();
+    await assertChromeBudget(page);
 
     const matrixWatchBtn = page.getByTestId('matrix-watch-review-m1-core-viewer');
     await expect(matrixWatchBtn).toBeVisible();
@@ -101,6 +87,6 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     await expect(reviewDialog).toBeVisible();
     await expect(reviewDialog).toContainText('prism review generate m1-core-viewer');
     await page.getByRole('button', { name: 'Close' }).click();
-    await assertChromeBudget();
+    await assertChromeBudget(page);
   });
 });

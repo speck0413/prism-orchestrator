@@ -1,6 +1,4 @@
 {
   "_note": "Files not migrated yet because a later batch deletes or rewrites them. Remove an entry when its file is clean; the list only shrinks (empty by batch 12).",
-  "files": [
-    "ui/src/components/TitleBar.tsx"
-  ]
+  "files": []
 }

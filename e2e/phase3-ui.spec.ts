@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openTab, openView, openProjects } from './ribbon-nav';
 
 // Phase 3 UI in the browser preview. The preview has no workspace behind it, so the board is
 // empty and write actions report that they need the desktop app; the real flows are exercised
@@ -14,8 +15,10 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
     page,
   }) => {
     // Agent Chat is a first-class tab next to Kanban.
-    await expect(page.getByTestId('view-tab-board')).toContainText('Agent Chat');
-    await page.getByTestId('view-tab-board').click();
+    // The view is named "Activity" in the ribbon; its page still says Agent Chat until batch 11.
+    await openTab(page, 'view');
+    await expect(page.getByTestId('view-tab-board')).toContainText('Activity');
+    await openView(page, 'board');
     await expect(page.getByTestId('view-board')).toBeVisible();
     await expect(page.getByTestId('view-board')).toContainText('Agent Chat');
     await expect(page.getByTestId('board-empty')).toContainText('Nothing in Agent Chat yet');
@@ -37,7 +40,7 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
     await expect(page.getByTestId('run-status-count-needs')).toHaveCount(0);
 
     // Kanban has a separate column for slices a person builds.
-    await page.getByTestId('view-tab-kanban').click();
+    await openView(page, 'kanban');
     await expect(page.getByTestId('kanban-column-awaiting_human')).toContainText(
       'Waiting for you',
     );
@@ -78,7 +81,7 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
   test('Setup wizard speaks plain language and makes the permission choice explicit', async ({
     page,
   }) => {
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     const wizard = page.getByTestId('setup-wizard-modal');
     await expect(wizard).toBeVisible();
@@ -126,7 +129,7 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
 
   test('Settings expose the runner, agent permission and testing options', async ({ page }) => {
     await page.keyboard.press('Control+k');
-    await page.getByTestId('command-palette-input').fill('Settings');
+    await page.getByTestId('command-palette-input').fill('Open Settings');
     await page.keyboard.press('Enter');
     const section = page.getByTestId('settings-section-automation');
     await expect(section).toBeVisible();

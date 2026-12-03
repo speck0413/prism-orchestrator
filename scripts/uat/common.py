@@ -216,7 +216,7 @@ class TauriDesktopSession:
         while time.time() < deadline:
             info = self.execute_sync(
                 "return { hasTauri: Boolean(window.__TAURI_INTERNALS__), "
-                "hasRoot: Boolean(document.querySelector('[data-testid=\"facet-title-bar\"]')) };"
+                "hasRoot: Boolean(document.querySelector('[data-testid=\"facet-ribbon\"]')) };"
             )
             if info and info.get("hasTauri") and info.get("hasRoot"):
                 break

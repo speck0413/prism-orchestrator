@@ -43,8 +43,6 @@ for (const mode of ['dark', 'light'] as ResolvedThemeMode[]) {
         if (!text || !el) continue;
         const r = el.getBoundingClientRect();
         if (r.width === 0 || r.height === 0) continue;
-        // The title bar is deleted in batch 1b (still on the style allow-list).
-        if (el.closest('[data-testid="facet-title-bar"]')) continue;
         const size = parseFloat(getComputedStyle(el).fontSize);
         if (size < 12) bad.push(`${size}px: ${text.slice(0, 40)}`);
       }
@@ -54,7 +52,7 @@ for (const mode of ['dark', 'light'] as ResolvedThemeMode[]) {
 
     // A dialog.
     await page.keyboard.press('Control+k');
-    await page.getByTestId('command-palette-input').fill('Setup Wizard');
+    await page.getByTestId('command-palette-input').fill('New project');
     await page.keyboard.press('Enter');
     const wizard = page.getByTestId('setup-wizard-modal');
     await expect(wizard).toBeVisible();

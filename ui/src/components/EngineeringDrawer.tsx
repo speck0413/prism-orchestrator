@@ -26,6 +26,8 @@ interface EngineeringDrawerProps {
   onRefreshGit: () => void;
   /** Tells the app whether the git view is the one showing, so it polls git only then. */
   onGitViewChange?: (open: boolean) => void;
+  /** The ribbon asked for one of the two views (`n` changes with every request). */
+  requestedTab?: { tab: 'git' | 'audit'; n: number } | null;
   onClose: () => void;
 }
 
@@ -101,9 +103,13 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
   lastLaunchResult = null,
   onRefreshGit,
   onGitViewChange,
+  requestedTab = null,
   onClose,
 }) => {
-  const [drawerTab, setDrawerTab] = useState<'git' | 'audit'>('git');
+  const [drawerTab, setDrawerTab] = useState<'git' | 'audit'>(requestedTab?.tab ?? 'git');
+  useEffect(() => {
+    if (requestedTab) setDrawerTab(requestedTab.tab);
+  }, [requestedTab]);
   useEffect(() => {
     onGitViewChange?.(drawerTab === 'git');
     return () => onGitViewChange?.(false);

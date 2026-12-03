@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -128,6 +128,11 @@ function parseCommaList(raw: string): string[] {
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+/** The ribbon's Settings commands reach this page through two window events (the page owns its
+ *  draft): the ribbon sends `save` / `discard`, the page reports whether it has unsaved changes. */
+export const SETTINGS_COMMAND_EVENT = 'prism:settings-command';
+export const SETTINGS_STATE_EVENT = 'prism:settings-state';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   tokens,
@@ -384,6 +389,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     flexDirection: 'column',
     gap: 1.5,
   };
+
+  const dirty = JSON.stringify(draft) !== JSON.stringify(config);
+  const latestCommands = useRef({
+    save: () => {},
+    discard: () => {},
+  });
+  latestCommands.current = {
+    save: () => void handleSaveAll(),
+    discard: () => {
+      setDraft(structuredClone(config));
+      setAllowedInput((config.models?.allowed ?? []).join(', '));
+      setDeniedInput((config.models?.denied ?? []).join(', '));
+      setListCmdInput((config.models?.list_models_command ?? []).join(' '));
+      setSavedBanner(false);
+    },
+  };
+  useEffect(() => {
+    const onCommand = (e: Event) => {
+      const kind = (e as CustomEvent<'save' | 'discard'>).detail;
+      if (kind === 'save') latestCommands.current.save();
+      else if (kind === 'discard') latestCommands.current.discard();
+    };
+    window.addEventListener(SETTINGS_COMMAND_EVENT, onCommand);
+    return () => window.removeEventListener(SETTINGS_COMMAND_EVENT, onCommand);
+  }, []);
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent(SETTINGS_STATE_EVENT, { detail: { dirty } }));
+  }, [dirty]);
+  useEffect(
+    () => () => {
+      window.dispatchEvent(new CustomEvent(SETTINGS_STATE_EVENT, { detail: { dirty: false } }));
+    },
+    [],
+  );
 
   const allSkills = [...new Set([...KNOWN_SKILLS, ...draft.harness.skills])];
   const allMcps = [...new Set([...KNOWN_MCPS, ...draft.harness.mcp_servers])];

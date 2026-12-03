@@ -78,11 +78,19 @@ import type {
   WorkspaceSnapshot,
   WorkspaceSummary,
 } from './types/prism';
-import { TitleBar } from './components/TitleBar';
-import { ViewTabsBar } from './components/ViewTabsBar';
-import { CommandBar } from './components/CommandBar';
 import { StatusBar } from './components/StatusBar';
-import { ActivityBar } from './components/ActivityBar';
+import { Ribbon } from './components/shell/Ribbon';
+import { FileTabStrip } from './components/shell/FileTabStrip';
+import { NoteDialog, type NoteDialogRequest } from './components/shell/NoteDialog';
+import {
+  buildCommands,
+  matchesShortcut,
+  SETTINGS_SECTIONS,
+  type CommandActions,
+  type CommandContext,
+  type RibbonTabId,
+  type SettingsSection,
+} from './components/shell/commands';
 import { SidePanel } from './components/SidePanel';
 import { CommandPalette } from './components/CommandPalette';
 import { KanbanView } from './components/KanbanView';
@@ -99,9 +107,9 @@ import {
   isMissingProjectError,
 } from './components/WorkspaceProblem';
 import { STARTER_HARNESS } from './api/starterDefaults';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, SETTINGS_COMMAND_EVENT, SETTINGS_STATE_EVENT } from './components/SettingsView';
 import { EngineeringDrawer } from './components/EngineeringDrawer';
-import { CodeEditorView } from './components/CodeEditorView';
+import { CodeEditorView, FILE_SAVE_EVENT } from './components/CodeEditorView';
 import { BoardView } from './components/BoardView';
 import { RunControls } from './components/RunControls';
 import { RunStatusBanner } from './components/RunStatusBanner';
@@ -111,6 +119,14 @@ import { costUsd, formatCost, formatTokens, sumUsage, totalTokens } from './util
 
 /** The model list is looked up again in the background when its cache is older than a day. */
 const MODEL_CACHE_MAX_AGE_SECS = 24 * 60 * 60;
+const VIEW_LABEL: Record<string, string> = {
+  kanban: 'Board',
+  board: 'Activity',
+  gantt: 'Timeline',
+  matrix: 'Coverage',
+  prd: 'Specification',
+};
+
 /** The git report is several git processes; while its view is open it is read this often. */
 const GIT_REPORT_INTERVAL_MS = 10_000;
 
@@ -175,6 +191,21 @@ export const App: React.FC = () => {
   const [reviewMilestone, setReviewMilestone] = useState<ReleaseMilestone | null>(
     null,
   );
+  // Ribbon state: the chosen tab (Settings is derived from `settingsOpen`), collapse, and the
+  // one-shot requests the commands send to the views they open.
+  const [ribbonTab, setRibbonTab] = useState<RibbonTabId>('home');
+  const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(true);
+  const [showReplaced, setShowReplaced] = useState<boolean>(false);
+  const [drawerRequest, setDrawerRequest] = useState<{ tab: 'git' | 'audit'; n: number } | null>(null);
+  const [needsToken, setNeedsToken] = useState<number>(0);
+  const [needsCount, setNeedsCount] = useState<number>(0);
+  const [stopToken, setStopToken] = useState<number>(0);
+  const [scrollRequest, setScrollRequest] = useState<{ testid: string; n: number } | null>(null);
+  const [noteRequest, setNoteRequest] = useState<NoteDialogRequest | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState<boolean>(false);
+  // The last real view, so closing a file (or its tab strip's first tab) comes back to it.
+  const lastViewRef = useRef<ViewTabId>('kanban');
 
   const missingProject = error !== null && isMissingProjectError(error);
   const missingFolder = error ? (folderFromDagError(error) ?? attemptedRoot) : null;
@@ -347,7 +378,8 @@ export const App: React.FC = () => {
     );
   }, [tokens.focusRing]);
 
-  // Global keyboard shortcuts: Ctrl+P (primary) / Ctrl+K (mirrored backup), Ctrl+B (side panel), Esc
+  // Global keyboard shortcuts: Ctrl+P / Ctrl+K (palette) and Esc here; every other shortcut comes
+  // from the command registry (see the effect after `commands` below).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -356,9 +388,6 @@ export const App: React.FC = () => {
       if (mod && (key === 'p' || key === 'k')) {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
-      } else if (mod && key === 'b') {
-        e.preventDefault();
-        setSidePanelOpen((prev) => !prev);
       } else if (e.key === 'Escape') {
         if (paletteOpen) {
           setPaletteOpen(false);
@@ -390,6 +419,13 @@ export const App: React.FC = () => {
     setHomeHubOpen(false);
     setSettingsOpen(false);
     setActiveTab(tab);
+    if (!tab.startsWith('file:')) lastViewRef.current = tab;
+  }, []);
+
+  /** Select a ticket: its Details panel opens, and the Ticket tab appears (it never steals focus). */
+  const selectTicket = useCallback((id: string | null) => {
+    setSelectedTicketId(id);
+    if (id !== null) setDetailsOpen(true);
   }, []);
 
   const handleToggleTheme = useCallback(() => {
@@ -486,12 +522,13 @@ export const App: React.FC = () => {
         );
         setHomeHubOpen(false);
         setSettingsOpen(false);
+        if (!activeTab.startsWith('file:')) lastViewRef.current = activeTab;
         setActiveTab(`file:${relativePath}`);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [snapshot?.workspace_root],
+    [snapshot?.workspace_root, activeTab],
   );
 
   const handleSaveWorkspaceFile = useCallback(
@@ -529,7 +566,7 @@ export const App: React.FC = () => {
   const handleCloseFileTab = useCallback(
     (relativePath: string) => {
       setOpenFileTabs((prev) => prev.filter((p) => p !== relativePath));
-      setActiveTab((prev) => (prev === `file:${relativePath}` ? 'kanban' : prev));
+      setActiveTab((prev) => (prev === `file:${relativePath}` ? lastViewRef.current : prev));
     },
     [],
   );
@@ -848,6 +885,224 @@ export const App: React.FC = () => {
     return openFileContents[relPath] ?? null;
   }, [activeTab, openFileContents]);
 
+  // ---- The command registry: one list for the ribbon, the palette and the shortcuts ----
+  const projectName = missingProject
+    ? 'No project open'
+    : (snapshot?.dag.project_name ?? (error ? 'No project open' : 'PRISM'));
+  const activeFilePath = activeTab.startsWith('file:') ? activeTab.slice('file:'.length) : null;
+  const effectiveRibbonTab: RibbonTabId = settingsOpen
+    ? 'settings'
+    : ribbonTab === 'ticket' && !selectedTicket
+      ? 'home'
+      : ribbonTab === 'file' && !activeFilePath
+        ? 'home'
+        : ribbonTab;
+  const recentProjects = useMemo(
+    () => [...allWorkspaces].sort((a, b) => b.last_modified_epoch_secs - a.last_modified_epoch_secs),
+    [allWorkspaces],
+  );
+  const ticketRun = selectedTicket ? (runState?.tickets[selectedTicket.id] ?? null) : null;
+  const worktreePath = ticketRun?.worktree_path
+    ? ticketRun.worktree_path.startsWith('/')
+      ? ticketRun.worktree_path
+      : `${snapshot?.workspace_root ?? ''}/${ticketRun.worktree_path}`
+    : null;
+  const queuedNotes = (snapshot?.feedback_queue ?? []).filter((item) => item.status === 'queued').length;
+  const replacedCount = (snapshot?.dag.tickets ?? []).filter((t) => t.status === 'superseded').length;
+
+  const scrollToTestId = useCallback((testid: string) => {
+    setScrollRequest((prev) => ({ testid, n: (prev?.n ?? 0) + 1 }));
+  }, []);
+  useEffect(() => {
+    if (!scrollRequest) return undefined;
+    // The target may be on a page that only just opened: look again once it has rendered.
+    const timer = window.setTimeout(() => {
+      document
+        .querySelector<HTMLElement>(`[data-testid="${scrollRequest.testid}"]`)
+        ?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [scrollRequest]);
+
+  useEffect(() => {
+    const onState = (e: Event) => setSettingsDirty(Boolean((e as CustomEvent<{ dirty: boolean }>).detail?.dirty));
+    window.addEventListener(SETTINGS_STATE_EVENT, onState);
+    return () => window.removeEventListener(SETTINGS_STATE_EVENT, onState);
+  }, []);
+
+  const openProjects = useCallback(() => {
+    setSettingsOpen(false);
+    setHomeHubOpen((prev) => !prev);
+  }, []);
+  const openWizard = useCallback((importMode: boolean) => {
+    setWizardImport(importMode);
+    setWizardOpen(true);
+  }, []);
+  const openSettings = useCallback(
+    (section?: SettingsSection) => {
+      setHomeHubOpen(false);
+      setSettingsOpen(true);
+      if (section) {
+        const target = SETTINGS_SECTIONS.find((s) => s.id === section);
+        if (target) scrollToTestId(target.testid);
+      }
+    },
+    [scrollToTestId],
+  );
+  const reportError = useCallback((err: unknown) => {
+    setError(err instanceof Error ? err.message : String(err));
+  }, []);
+
+  const actions: CommandActions = {
+    selectView: handleSelectTab,
+    openProjects,
+    openWizard,
+    openSettings,
+    openFile: (path) => void handleOpenFileInEditor(path),
+    closeFile: handleCloseFileTab,
+    saveFile: () => window.dispatchEvent(new CustomEvent(FILE_SAVE_EVENT)),
+    switchProject: (root) => void handleSwitchWorkspace(root),
+    reloadPlan: () => void refreshWorkspace(),
+    refreshModels: () => void handleRefreshModels(),
+    launchApp: (mode) => {
+      void (async () => {
+        await handleChangeLaunchMode(mode).catch(() => undefined);
+        await handleLaunchApp(mode);
+      })();
+    },
+    toggleSidePanel: () => setSidePanelOpen((prev) => !prev),
+    toggleDetails: () => setDetailsOpen((prev) => !prev),
+    showDetails: (section) => {
+      setDetailsOpen(true);
+      if (section) scrollToTestId(section);
+    },
+    toggleDrawer: () => setDrawerOpen((prev) => !prev),
+    openDrawer: (tab) => {
+      setDrawerOpen(true);
+      setDrawerRequest((prev) => ({ tab, n: (prev?.n ?? 0) + 1 }));
+    },
+    toggleReplaced: () => setShowReplaced((prev) => !prev),
+    setTheme: setThemeSetting,
+    toggleTheme: handleToggleTheme,
+    toggleRibbon: () => setRibbonCollapsed((prev) => !prev),
+    openPalette: () => setPaletteOpen(true),
+    showNeedsYou: () => {
+      setSettingsOpen(false);
+      setHomeHubOpen(false);
+      // The banner mounts first, then sees the changed token and opens its details.
+      window.setTimeout(() => setNeedsToken((n) => n + 1), 50);
+    },
+    openUsage: () => setUsageOpen(true),
+    addNote: (ticketId) => setNoteRequest({ kind: 'planner-note', ticketId }),
+    sendNotes: () => {
+      void handleDispatchPlanningChat(
+        'Process all queued Kanban planning feedback items',
+        [],
+        'kanban_feedback',
+      ).catch(reportError);
+    },
+    watchReview: setReviewMilestone,
+    approve: () => {
+      if (selectedTicket) void handleDecideGate(selectedTicket.id, true, '').catch(reportError);
+    },
+    sendBack: () => {
+      if (selectedTicket) setNoteRequest({ kind: 'send-back', ticketId: selectedTicket.id });
+    },
+    unblock: () => {
+      if (selectedTicket) {
+        void handleResolveEscalation(selectedTicket.id, 'Unblocked and retried by a person.').catch(reportError);
+      }
+    },
+    doItMyself: () => {
+      if (selectedTicket) void handleAssignTicket(selectedTicket.id, null).catch(reportError);
+    },
+    copyWorktree: () => {
+      if (worktreePath) void navigator.clipboard?.writeText(worktreePath).catch(() => undefined);
+    },
+    clearSelection: () => setSelectedTicketId(null),
+    postNote: () => {
+      handleSelectTab('board');
+      window.setTimeout(
+        () => document.querySelector<HTMLElement>('[data-testid="board-comment-input"]')?.focus(),
+        120,
+      );
+    },
+    settingsCommand: (kind) => window.dispatchEvent(new CustomEvent(SETTINGS_COMMAND_EVENT, { detail: kind })),
+    startRun: () => void handleStartOrResumeRun(),
+    pauseRun: () => void handlePauseRun(),
+    stopRun: () => {
+      setSettingsOpen(false);
+      setHomeHubOpen(false);
+      window.setTimeout(() => setStopToken((n) => n + 1), 50);
+    },
+  };
+
+  const commandContext: CommandContext = {
+    hasProject: snapshot !== null,
+    activeView: activeTab,
+    settingsOpen,
+    projectsOpen: homeHubOpen,
+    sidePanelOpen,
+    detailsOpen,
+    drawerOpen,
+    showReplaced,
+    replacedCount,
+    ribbonCollapsed,
+    themeSetting,
+    themeResolved: themeMode,
+    selectedTicket,
+    ticketRun,
+    worktreePath,
+    canAssign: isDesktopRuntime(),
+    needsCount,
+    queuedNotes,
+    milestones: snapshot?.dag.milestones ?? [],
+    recentProjects,
+    activeRoot: snapshot?.workspace_root ?? null,
+    launchTag: snapshot?.active_stable_tag ?? null,
+    launching: launchingApp,
+    settingsDirty,
+    activeFile: activeFilePath,
+    runPhase: controlStatus?.phase ?? null,
+    a: actions,
+  };
+  const commands = buildCommands(commandContext);
+
+  const commandsRef = useRef(commands);
+  commandsRef.current = commands;
+  useEffect(() => {
+    // Shortcuts come from the registry. Ctrl+K / Ctrl+P and Esc are handled above; Ctrl+S belongs
+    // to the editor itself.
+    const skip = new Set(['open-palette', 'clear-selection', 'file-save']);
+    const onKeyDown = (e: KeyboardEvent) => {
+      for (const c of commandsRef.current) {
+        if (!c.shortcut || skip.has(c.id) || !c.enabled) continue;
+        if (matchesShortcut(e, c.shortcut)) {
+          e.preventDefault();
+          c.run();
+          return;
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  /** A ribbon tab was chosen: Settings swaps the main area, any other returns to the last view. */
+  const handleRibbonTab = useCallback(
+    (tab: RibbonTabId) => {
+      if (tab === 'settings') {
+        setHomeHubOpen(false);
+        setSettingsOpen(true);
+        return;
+      }
+      if (settingsOpen) setSettingsOpen(false);
+      else if (tab !== ribbonTab) setHomeHubOpen(false);
+      setRibbonTab(tab);
+    },
+    [settingsOpen, ribbonTab],
+  );
+
   return (
     <ThemeProvider theme={muiTheme}>
       <CssBaseline />
@@ -864,47 +1119,22 @@ export const App: React.FC = () => {
           color: tokens.textPrimary,
         }}
       >
-        {/* Top Vertical Chrome: TitleBar (28px) + ViewTabsBar (22px) + CommandBar (48px) = 98px */}
-        <TitleBar
-          tokens={tokens}
-          projectName={
-            missingProject
-              ? 'no project open'
-              : (snapshot?.dag.project_name ?? (error ? 'no project open' : ''))
-          }
-          themeMode={themeMode}
-          launchMode={snapshot?.launch_mode ?? 'stable'}
-          activeStableTag={snapshot?.active_stable_tag ?? null}
-          launching={launchingApp}
-          lastLaunchResult={lastLaunchResult}
-          onOpenPalette={() => setPaletteOpen(true)}
-          onToggleTheme={handleToggleTheme}
-          onChangeLaunchMode={handleChangeLaunchMode}
-          onLaunchApp={(mode) => void handleLaunchApp(mode)}
+        <Ribbon
+          commands={commands}
+          tab={effectiveRibbonTab}
+          ticketId={selectedTicket?.id ?? null}
+          hasFile={activeFileContent !== null}
+          collapsed={ribbonCollapsed}
+          projectName={projectName}
+          recentProjects={recentProjects}
+          activeRoot={snapshot?.workspace_root ?? null}
+          onSelectTab={handleRibbonTab}
+          onSwitchProject={(root) => void handleSwitchWorkspace(root)}
+          onOpenProjects={openProjects}
+          onNewProject={() => openWizard(false)}
         />
 
-        <ViewTabsBar
-          tokens={tokens}
-          activeTab={activeTab}
-          openFileTabs={openFileTabs}
-          onSelectTab={handleSelectTab}
-          onCloseFileTab={handleCloseFileTab}
-        />
-
-        <CommandBar
-          tokens={tokens}
-          activeTab={activeTab}
-          sidePanelOpen={sidePanelOpen}
-          hasSelection={selectedTicket !== null}
-          onReloadDag={() => void refreshWorkspace()}
-          onToggleSidePanel={() => setSidePanelOpen((prev) => !prev)}
-          onSelectTab={handleSelectTab}
-          onOpenPalette={() => setPaletteOpen(true)}
-          onToggleTheme={handleToggleTheme}
-          onClearSelection={() => setSelectedTicketId(null)}
-        />
-
-        {/* Middle Body: Activity Bar (44px) + Side Panel (232-252px) + Main Content (+ Optional Drawer) + On-Demand Inspector */}
+        {/* Middle Body: Side Panel (232-252px) + Main Content (+ Optional Drawer) + On-Demand Details */}
         <Box
           sx={{
             flex: 1,
@@ -913,24 +1143,6 @@ export const App: React.FC = () => {
             overflow: 'hidden',
           }}
         >
-          <ActivityBar
-            tokens={tokens}
-            homeHubOpen={homeHubOpen}
-            sidePanelOpen={sidePanelOpen}
-            settingsOpen={settingsOpen}
-            onOpenHomeHub={() => {
-              setSettingsOpen(false);
-              setHomeHubOpen((prev) => !prev);
-            }}
-            onToggleSidePanel={() => setSidePanelOpen((prev) => !prev)}
-            onOpenPalette={() => setPaletteOpen(true)}
-            onFocusGantt={() => handleSelectTab('gantt')}
-            onOpenSettings={() => {
-              setHomeHubOpen(false);
-              setSettingsOpen(true);
-            }}
-          />
-
           {sidePanelOpen && snapshot && (
             <SidePanel
               tokens={tokens}
@@ -943,7 +1155,7 @@ export const App: React.FC = () => {
               onSelectTicket={(id) => {
                 setHomeHubOpen(false);
                 setSettingsOpen(false);
-                setSelectedTicketId(id);
+                selectTicket(id);
               }}
               onSelectTab={handleSelectTab}
               onSwitchWorkspace={(root) => void handleSwitchWorkspace(root)}
@@ -961,6 +1173,16 @@ export const App: React.FC = () => {
               overflow: 'hidden',
             }}
           >
+            {!settingsOpen && !homeHubOpen && (
+              <FileTabStrip
+                activeTab={activeTab}
+                viewLabel={VIEW_LABEL[lastViewRef.current] ?? 'Board'}
+                viewTab={lastViewRef.current}
+                openFileTabs={openFileTabs}
+                onSelectTab={handleSelectTab}
+                onCloseFileTab={handleCloseFileTab}
+              />
+            )}
             <Box
               component="main"
               data-testid="facet-main-content"
@@ -1016,6 +1238,7 @@ export const App: React.FC = () => {
                   onPause={handlePauseRun}
                   onStop={handleStopRun}
                   onResume={handleStartOrResumeRun}
+                  stopRequestToken={stopToken}
                 />
               )}
 
@@ -1030,10 +1253,12 @@ export const App: React.FC = () => {
                   costEnabled={costEnabled}
                   requestNotice={requestNotice}
                   onDismissNotice={() => setRequestNotice(null)}
-                  onSelectTicket={(id) => setSelectedTicketId(id)}
+                  onSelectTicket={selectTicket}
                   onResolveTicket={handleResolveEscalation}
                   onResolveMilestone={handleResolveMilestone}
                   onPermissionsChanged={() => void refreshWorkspace()}
+                  openRequestToken={needsToken}
+                  onCountChange={setNeedsCount}
                 />
               )}
 
@@ -1114,7 +1339,9 @@ export const App: React.FC = () => {
                       boardEntries={activity?.board ?? []}
                       runState={runState}
                       onAssignTicket={isDesktopRuntime() ? handleAssignTicket : undefined}
-                      onSelectTicket={(id) => setSelectedTicketId(id)}
+                      showSuperseded={showReplaced}
+                      onToggleSuperseded={() => setShowReplaced((prev) => !prev)}
+                      onSelectTicket={selectTicket}
                       onQueueFeedback={(id, msg, src) =>
                         void handleQueueFeedback(id, msg, src)
                       }
@@ -1137,7 +1364,7 @@ export const App: React.FC = () => {
                       runActive={runActive}
                       onPostComment={handlePostBoardComment}
                       onOverrideDecision={handleOverrideDecision}
-                      onSelectTicket={(id) => setSelectedTicketId(id)}
+                      onSelectTicket={selectTicket}
                     />
                   )}
 
@@ -1148,7 +1375,7 @@ export const App: React.FC = () => {
                       waves={snapshot.waves}
                       milestones={snapshot?.dag.milestones ?? []}
                       selectedTicketId={selectedTicketId}
-                      onSelectTicket={(id) => setSelectedTicketId(id)}
+                      onSelectTicket={selectTicket}
                       onWatchReview={(milestone) => setReviewMilestone(milestone)}
                     />
                   )}
@@ -1159,7 +1386,7 @@ export const App: React.FC = () => {
                       dag={snapshot.dag}
                       waves={snapshot.waves}
                       selectedTicketId={selectedTicketId}
-                      onSelectTicket={(id) => setSelectedTicketId(id)}
+                      onSelectTicket={selectTicket}
                       onWatchReview={(milestone) => setReviewMilestone(milestone)}
                     />
                   )}
@@ -1168,7 +1395,7 @@ export const App: React.FC = () => {
                     <PrdView
                       tokens={tokens}
                       dag={snapshot.dag}
-                      onSelectTicket={(id) => setSelectedTicketId(id)}
+                      onSelectTicket={selectTicket}
                     />
                   )}
 
@@ -1196,13 +1423,14 @@ export const App: React.FC = () => {
                 lastLaunchResult={lastLaunchResult}
                 onRefreshGit={() => void handleRefreshGit()}
                 onGitViewChange={setGitViewOpen}
+                requestedTab={drawerRequest}
                 onClose={() => setDrawerOpen(false)}
               />
             )}
           </Box>
 
           {/* On-demand Right Inspector: strictly hidden when nothing is selected */}
-          {selectedTicket && snapshot && !homeHubOpen && !settingsOpen && (
+          {selectedTicket && detailsOpen && snapshot && !homeHubOpen && !settingsOpen && (
             <InspectorPanel
               tokens={tokens}
               ticket={selectedTicket}
@@ -1265,33 +1493,29 @@ export const App: React.FC = () => {
         <CommandPalette
           open={paletteOpen}
           tokens={tokens}
+          commands={commands}
           tickets={snapshot?.dag.tickets ?? []}
           workspaces={allWorkspaces}
           onClose={() => setPaletteOpen(false)}
-          onSelectTab={handleSelectTab}
           onSelectTicket={(id) => {
             setHomeHubOpen(false);
             setSettingsOpen(false);
-            setSelectedTicketId(id);
+            selectTicket(id);
           }}
-          onOpenHomeHub={() => {
-            setSettingsOpen(false);
-            setHomeHubOpen(true);
-          }}
-          onOpenWizard={() => {
-            setWizardImport(false);
-            setWizardOpen(true);
-          }}
-          onOpenSettings={() => {
-            setHomeHubOpen(false);
-            setSettingsOpen(true);
-          }}
-          onRefreshModels={() => void handleRefreshModels()}
-          onToggleEngineeringDrawer={() => setDrawerOpen((prev) => !prev)}
           onSwitchWorkspace={(root) => void handleSwitchWorkspace(root)}
-          onToggleTheme={handleToggleTheme}
-          onToggleSidePanel={() => setSidePanelOpen((prev) => !prev)}
-          onChangeLaunchMode={(mode) => void handleChangeLaunchMode(mode)}
+        />
+
+        <NoteDialog
+          request={noteRequest}
+          tickets={snapshot?.dag.tickets ?? []}
+          onClose={() => setNoteRequest(null)}
+          onSubmit={async (request, ticketId, note) => {
+            if (request.kind === 'send-back') {
+              await handleDecideGate(ticketId, false, note);
+            } else {
+              await handleQueueFeedback(ticketId, note, 'ribbon');
+            }
+          }}
         />
 
         {/* Unified New Project Setup Wizard Modal */}

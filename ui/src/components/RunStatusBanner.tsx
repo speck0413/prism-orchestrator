@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
 import {
@@ -34,6 +34,10 @@ interface RunStatusBannerProps {
   onResolveMilestone: (milestoneId: string, note: string) => Promise<ControlResult | void>;
   /** The permissions changed (a command was allowed, everything was allowed): re-read the run. */
   onPermissionsChanged?: () => void;
+  /** Changes when the ribbon's "Needs you" command is used: the details open and scroll into view. */
+  openRequestToken?: number;
+  /** How many requests wait for a person (needs you plus waiting on you), for the ribbon badge. */
+  onCountChange?: (count: number) => void;
 }
 
 interface AttentionItem {
@@ -59,8 +63,11 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
   onResolveTicket,
   onResolveMilestone,
   onPermissionsChanged,
+  openRequestToken = 0,
+  onCountChange,
 }) => {
   const [open, setOpen] = useState(false);
+  const bannerRef = useRef<HTMLDivElement | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -156,6 +163,19 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
     }
     return { waiting, planner, needsYou };
   }, [tickets, milestones, runState]);
+
+  const attentionCount = needsYou.length + waiting.length;
+  useEffect(() => {
+    onCountChange?.(attentionCount);
+  }, [attentionCount, onCountChange]);
+  // Only a change after this mounted opens the details (a remount must not).
+  const seenOpenToken = useRef(openRequestToken);
+  useEffect(() => {
+    if (openRequestToken === seenOpenToken.current) return;
+    seenOpenToken.current = openRequestToken;
+    setOpen(true);
+    bannerRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [openRequestToken]);
 
   const usageWaiting = usageWaits.length > 0 && usageWaitCount > 0;
   // The run paused because the spending cap was reached (the last cap event after the last start).
@@ -263,6 +283,7 @@ export const RunStatusBanner: React.FC<RunStatusBannerProps> = ({
 
   return (
     <Box
+      ref={bannerRef}
       data-testid="run-status-banner"
       sx={{
         borderBottom: `1px solid ${tokens.border}`,

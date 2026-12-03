@@ -49,6 +49,9 @@ interface KanbanViewProps {
   runState?: RunState | null;
   /** Assign a slice to a model, or to the person when `model` is null. */
   onAssignTicket?: (ticketId: string, model: string | null) => Promise<ControlResult>;
+  /** When set, the ribbon owns the "replaced tickets" toggle. */
+  showSuperseded?: boolean;
+  onToggleSuperseded?: () => void;
 }
 
 const COLUMNS: { status: TicketStatus; label: string; accent: string }[] = [
@@ -76,8 +79,11 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   boardEntries = [],
   runState = null,
   onAssignTicket,
+  showSuperseded: showSupersededProp,
+  onToggleSuperseded,
 }) => {
-  const [showSuperseded, setShowSuperseded] = useState(false);
+  const [showSupersededLocal, setShowSuperseded] = useState(false);
+  const showSuperseded = showSupersededProp ?? showSupersededLocal;
   const [assignNotice, setAssignNotice] = useState<
     Record<string, { text: string; error: boolean }>
   >({});
@@ -268,7 +274,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
             type="button"
             data-testid="kanban-superseded-toggle"
             aria-expanded={showSuperseded}
-            onClick={() => setShowSuperseded((prev) => !prev)}
+            onClick={() => (onToggleSuperseded ? onToggleSuperseded() : setShowSuperseded((prev) => !prev))}
             sx={{
               border: 'none',
               bgcolor: 'transparent',

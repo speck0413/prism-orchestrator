@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openTab, openView, openProjects, launchApp, assertChromeBudget } from './ribbon-nav';
 
 /**
  * Human-watchable pacing helper so key UI states, tooltips, modals, drawers,
@@ -6,24 +7,6 @@ import { expect, test, type Page } from '@playwright/test';
  */
 async function pause(page: Page, ms = 600) {
   await page.waitForTimeout(ms);
-}
-
-async function assertChromeBudget(page: Page) {
-  const titleBar = await page.getByTestId('facet-title-bar').boundingBox();
-  const viewTabs = await page.getByTestId('facet-view-tabs').boundingBox();
-  const commandBar = await page.getByTestId('facet-command-bar').boundingBox();
-  const statusBar = await page.getByTestId('facet-status-bar').boundingBox();
-
-  expect(titleBar).not.toBeNull();
-  expect(viewTabs).not.toBeNull();
-  expect(commandBar).not.toBeNull();
-  expect(statusBar).not.toBeNull();
-
-  // Top view/file tabs must stay compact (<= 26px) and total vertical chrome <= 120px at 1280x800.
-  expect(viewTabs!.height).toBeLessThanOrEqual(26);
-  const totalVerticalChrome =
-    titleBar!.height + viewTabs!.height + commandBar!.height + statusBar!.height;
-  expect(totalVerticalChrome).toBeLessThanOrEqual(120);
 }
 
 test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', () => {
@@ -40,7 +23,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
     // 1. Project Home Hub & Multi-Project Explorer switching
     // -------------------------------------------------------------------------
     await test.step('demo:V1-01 — Project Home Hub & Multi-Project Explorer switching', async () => {
-      await page.getByTestId('activity-home-btn').click();
+      await openProjects(page);
       await expect(page.getByTestId('home-hub-view')).toBeVisible();
       await expect(
         page.getByTestId('home-workspace-card-acrobat-reader-clone'),
@@ -61,11 +44,12 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await expect(explorer).toContainText('Acrobat Reader Clone');
       await expect(explorer).toContainText('PRISM Telemetry CLI');
 
-      // Top <=26px tabs are strictly for views/files — never workspace names
-      const tabsText = await page.getByTestId('facet-view-tabs').textContent();
-      expect(tabsText).toContain('Kanban');
-      expect(tabsText).toContain('Gantt');
-      expect(tabsText).toContain('Vertical Slices Matrix');
+      // The View tab lists views only — never workspace names
+      await openTab(page, 'view');
+      const tabsText = await page.getByTestId('ribbon-command-row').textContent();
+      expect(tabsText).toContain('Board');
+      expect(tabsText).toContain('Timeline');
+      expect(tabsText).toContain('Coverage');
       expect(tabsText).not.toContain('Acrobat Reader Clone');
       expect(tabsText).not.toContain('PRISM Telemetry CLI');
 
@@ -91,7 +75,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
     // 2. Unified 3-step Setup Wizard modal
     // -------------------------------------------------------------------------
     await test.step('demo:V1-02 — Unified 3-step Setup Wizard modal', async () => {
-      await page.getByTestId('activity-home-btn').click();
+      await openProjects(page);
       await expect(page.getByTestId('home-hub-view')).toBeVisible();
       await pause(page, 450);
 
@@ -182,7 +166,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await pause(page, 400);
 
       // Gantt: parallel waves, strictly 90-degree orthogonal SVG elbows, and milestone badges
-      await page.getByTestId('view-tab-gantt').click();
+      await openView(page, 'gantt');
       await expect(page.getByTestId('view-gantt')).toBeVisible();
       await expect(page.getByTestId('gantt-wave-0')).toContainText('Wave 0');
       await expect(page.getByTestId('gantt-wave-4')).toContainText('Wave 4');
@@ -211,7 +195,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await expect(page.getByTestId('standup-review-dialog')).toHaveCount(0);
 
       // Vertical Slices Matrix
-      await page.getByTestId('view-tab-matrix').click();
+      await openView(page, 'matrix');
       await expect(page.getByTestId('view-matrix')).toBeVisible();
       await expect(
         page.getByTestId('matrix-layer-header-PDF Parser'),
@@ -229,7 +213,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await pause(page, 750);
 
       // Return to Kanban for Inspector & Execution flows
-      await page.getByTestId('view-tab-kanban').click();
+      await openView(page, 'kanban');
       await expect(page.getByTestId('view-kanban')).toBeVisible();
       await pause(page, 450);
     });
@@ -485,7 +469,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
     // -------------------------------------------------------------------------
     await test.step('demo:V1-07 — Live execution Run/Pause/Resume & Launch Stable/Experimental', async () => {
       // Return to Kanban with Audit drawer visible so live progression shows in both
-      await page.getByTestId('view-tab-kanban').click();
+      await openView(page, 'kanban');
       await expect(page.getByTestId('view-kanban')).toBeVisible();
       await pause(page, 450);
 
@@ -524,8 +508,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await pause(page, 450);
 
       // Header Launch: Stable execution + output banner
-      await page.getByTestId('launch-mode-stable').click();
-      await page.getByTestId('launch-app-btn').click();
+      await launchApp(page, 'stable');
       await expect(page.getByTestId('launch-output-banner')).toContainText(
         'STABLE',
       );
@@ -535,8 +518,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await pause(page, 750);
 
       // Header Launch: Experimental execution + output banner
-      await page.getByTestId('launch-mode-experimental').click();
-      await page.getByTestId('launch-app-btn').click();
+      await launchApp(page, 'experimental');
       await expect(page.getByTestId('launch-output-banner')).toContainText(
         'EXPERIMENTAL',
       );
@@ -561,25 +543,25 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
     await test.step('demo:V1-08 — Light <-> VS Code Dark+ theme parity & <= 120px vertical chrome', async () => {
       const shell = page.getByTestId('facet-shell');
       const main = page.getByTestId('facet-main-content');
-      const titleBar = page.getByTestId('facet-title-bar');
+      const titleBar = page.getByTestId('ribbon-tab-row');
       const statusBar = page.getByTestId('facet-status-bar');
 
       await expect(shell).toHaveAttribute('data-theme-mode', 'dark');
-      await expect(main).toHaveCSS('background-color', 'rgb(30, 30, 30)');
-      await expect(statusBar).toHaveCSS('background-color', 'rgb(0, 122, 204)');
+      await expect(main).toHaveCSS('background-color', 'rgb(20, 22, 26)');
+      await expect(statusBar).toHaveCSS('background-color', 'rgb(53, 100, 219)');
       await assertChromeBudget(page);
       await pause(page, 600);
 
       // Toggle to Light theme
       await page.getByTestId('theme-toggle-btn').click();
       await expect(shell).toHaveAttribute('data-theme-mode', 'light');
-      await expect(main).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-      await expect(titleBar).toHaveCSS('background-color', 'rgb(243, 243, 243)');
+      await expect(main).toHaveCSS('background-color', 'rgb(243, 244, 247)');
+      await expect(titleBar).toHaveCSS('background-color', 'rgb(255, 255, 255)');
       await assertChromeBudget(page);
       await pause(page, 800);
 
       // Preview Gantt in Light theme as well
-      await page.getByTestId('view-tab-gantt').click();
+      await openView(page, 'gantt');
       await expect(page.getByTestId('view-gantt')).toBeVisible();
       await assertChromeBudget(page);
       await pause(page, 650);
@@ -587,8 +569,8 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       // Toggle back to VS Code Dark+ and finalize on Kanban
       await page.getByTestId('theme-toggle-btn').click();
       await expect(shell).toHaveAttribute('data-theme-mode', 'dark');
-      await expect(main).toHaveCSS('background-color', 'rgb(30, 30, 30)');
-      await page.getByTestId('view-tab-kanban').click();
+      await expect(main).toHaveCSS('background-color', 'rgb(20, 22, 26)');
+      await openView(page, 'kanban');
       await expect(page.getByTestId('view-kanban')).toBeVisible();
       await assertChromeBudget(page);
       await pause(page, 800);

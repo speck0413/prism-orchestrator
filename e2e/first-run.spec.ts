@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openProjects } from './ribbon-nav';
 
 // First-run experience in the browser preview: a folder with no project, a damaged project, and the
 // size of the setup wizard on a big screen and at the smallest window.
 async function openFolder(page: Page, path: string) {
   await page.goto('/');
   await expect(page.getByTestId('facet-shell')).toBeVisible();
-  await page.getByTestId('activity-home-btn').click();
+  await openProjects(page);
   await page.getByTestId('home-open-folder-input').fill(path);
   await page.getByTestId('home-open-folder-btn').click();
 }
@@ -16,9 +17,9 @@ test.describe('First run: empty folder, damaged project, wizard size', () => {
     await openFolder(page, '/home/demo/no-project');
     await expect(page.getByTestId('empty-workspace-state')).toBeVisible();
     await expect(page.getByTestId('empty-workspace-state')).toContainText('no project yet');
-    // The title bar never says "Loading workspace" for a folder that simply has no project.
-    await expect(page.getByTestId('facet-title-bar')).toContainText('PRISM — no project open');
-    await expect(page.getByTestId('facet-title-bar')).not.toContainText('Loading workspace');
+    // The ribbon never says "Loading workspace" for a folder that simply has no project.
+    await expect(page.getByTestId('project-switcher-name')).toHaveText('No project open');
+    await expect(page.getByTestId('facet-ribbon')).not.toContainText('Loading workspace');
     await expect(page.locator('body')).not.toContainText('Failed to load ticket DAG');
     await expect(page.locator('body')).not.toContainText('os error 2');
     await expect(page.getByTestId('facet-status-bar')).toContainText('Harness: claude');
@@ -68,7 +69,7 @@ test.describe('First run: empty folder, damaged project, wizard size', () => {
     await page.goto('/');
     await expect(page.getByTestId('facet-shell')).toBeVisible();
     await page.keyboard.press('Control+k');
-    await page.getByTestId('command-palette-input').fill('Setup Wizard');
+    await page.getByTestId('command-palette-input').fill('New project');
     await page.keyboard.press('Enter');
     const modal = page.getByTestId('setup-wizard-modal');
     await expect(modal).toBeVisible();

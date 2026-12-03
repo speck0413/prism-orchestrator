@@ -5,7 +5,7 @@ const PANEL = { dark: 'rgb(28, 31, 37)', light: 'rgb(255, 255, 255)' } as const;
 
 async function openWizard(page: Page) {
   await page.keyboard.press('Control+k');
-  await page.getByTestId('command-palette-input').fill('Setup Wizard');
+  await page.getByTestId('command-palette-input').fill('New project');
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
 }

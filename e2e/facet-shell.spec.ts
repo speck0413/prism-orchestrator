@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openView, openTab, assertChromeBudget } from './ribbon-nav';
 
 test.describe('PRISM Facet UI Shell (Slice 3)', () => {
   test.beforeEach(async ({ page }) => {
@@ -7,35 +8,25 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     await expect(page.getByTestId('facet-shell')).toBeVisible();
   });
 
-  test('enforces <= 120px vertical chrome budget and single-source navigation at 1280x800', async ({
+  test('keeps the fixed chrome to the ribbon plus the status bar, and toggles the side panel with Ctrl+B', async ({
     page,
   }) => {
-    const titleBar = await page.getByTestId('facet-title-bar').boundingBox();
-    const viewTabs = await page.getByTestId('facet-view-tabs').boundingBox();
-    const commandBar = await page.getByTestId('facet-command-bar').boundingBox();
+    const ribbon = await page.getByTestId('facet-ribbon').boundingBox();
+    const tabRow = await page.getByTestId('ribbon-tab-row').boundingBox();
+    const commandRow = await page.getByTestId('ribbon-command-row').boundingBox();
     const statusBar = await page.getByTestId('facet-status-bar').boundingBox();
-
-    expect(titleBar).not.toBeNull();
-    expect(viewTabs).not.toBeNull();
-    expect(commandBar).not.toBeNull();
+    expect(ribbon).not.toBeNull();
     expect(statusBar).not.toBeNull();
 
-    expect(titleBar!.height).toBeGreaterThanOrEqual(28);
-    expect(titleBar!.height).toBeLessThanOrEqual(32);
-    expect(viewTabs!.height).toBeGreaterThanOrEqual(22);
-    expect(viewTabs!.height).toBeLessThanOrEqual(24);
-    expect(commandBar!.height).toBe(48);
+    expect(tabRow!.height).toBe(40);
+    expect(commandRow!.height).toBe(60);
     expect(statusBar!.height).toBe(22);
+    await assertChromeBudget(page);
 
-    const totalVerticalChrome =
-      titleBar!.height + viewTabs!.height + commandBar!.height + statusBar!.height;
-    expect(totalVerticalChrome).toBeLessThanOrEqual(120);
-
-    // Activity Bar (44px) with Settings pinned at bottom
-    const activityBar = await page.getByTestId('facet-activity-bar').boundingBox();
-    const settingsBtn = await page.getByTestId('activity-settings-btn').boundingBox();
-    expect(activityBar!.width).toBe(44);
-    expect(settingsBtn!.y).toBeGreaterThan(activityBar!.y + activityBar!.height - 60);
+    // The old rows are gone: no title bar, command bar, view tab strip or activity bar.
+    for (const id of ['facet-title-bar', 'facet-command-bar', 'facet-view-tabs', 'facet-activity-bar']) {
+      await expect(page.getByTestId(id)).toHaveCount(0);
+    }
 
     // Side panel Explorer + Outline toggled by Ctrl+B
     const sidePanel = page.getByTestId('facet-side-panel');
@@ -50,12 +41,16 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     await page.keyboard.press('Control+b');
     await expect(sidePanel).toBeVisible();
 
-    // Top tabs are strictly for open files and views
-    const tabsText = await page.getByTestId('facet-view-tabs').textContent();
-    expect(tabsText).toContain('Kanban');
-    expect(tabsText).toContain('Gantt');
-    expect(tabsText).toContain('Vertical Slices Matrix');
-    expect(tabsText).toContain('PRD');
+    // Views live under Home and View (Timeline and Coverage under "More views" on Home).
+    const homeCommands = await page.getByTestId('ribbon-command-row').textContent();
+    expect(homeCommands).toContain('Board');
+    expect(homeCommands).toContain('Activity');
+    expect(homeCommands).toContain('Specification');
+    expect(homeCommands).toContain('More views');
+    await openTab(page, 'view');
+    const viewCommands = await page.getByTestId('ribbon-command-row').textContent();
+    expect(viewCommands).toContain('Timeline');
+    expect(viewCommands).toContain('Coverage');
   });
 
   test('supports Light and Dark theme parity switching', async ({
@@ -63,22 +58,23 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
   }) => {
     const shell = page.getByTestId('facet-shell');
     const main = page.getByTestId('facet-main-content');
-    const titleBar = page.getByTestId('facet-title-bar');
-    const activityBar = page.getByTestId('facet-activity-bar');
+    const tabRow = page.getByTestId('ribbon-tab-row');
+    const commandRow = page.getByTestId('ribbon-command-row');
     const statusBar = page.getByTestId('facet-status-bar');
 
     // Verify the dark token palette
     await expect(shell).toHaveAttribute('data-theme-mode', 'dark');
     await expect(main).toHaveCSS('background-color', 'rgb(20, 22, 26)'); // #14161A
-    await expect(titleBar).toHaveCSS('background-color', 'rgb(28, 31, 37)'); // #1C1F25
-    await expect(activityBar).toHaveCSS('background-color', 'rgb(28, 31, 37)'); // #1C1F25
+    await expect(tabRow).toHaveCSS('background-color', 'rgb(28, 31, 37)'); // #1C1F25
+    await expect(commandRow).toHaveCSS('background-color', 'rgb(20, 22, 26)'); // #14161A
     await expect(statusBar).toHaveCSS('background-color', 'rgb(53, 100, 219)'); // #3564DB
 
     // Switch to Light theme
     await page.getByTestId('theme-toggle-btn').click();
     await expect(shell).toHaveAttribute('data-theme-mode', 'light');
     await expect(main).toHaveCSS('background-color', 'rgb(243, 244, 247)'); // #F3F4F7
-    await expect(titleBar).toHaveCSS('background-color', 'rgb(255, 255, 255)'); // #FFFFFF
+    await expect(tabRow).toHaveCSS('background-color', 'rgb(255, 255, 255)'); // #FFFFFF
+    await expect(commandRow).toHaveCSS('background-color', 'rgb(243, 244, 247)'); // #F3F4F7
     await expect(statusBar).toHaveCSS('background-color', 'rgb(36, 88, 211)'); // #2458D3
 
     // Switch back to Dark
@@ -101,7 +97,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     // Ctrl+K mirrored backup
     await page.keyboard.press('Control+k');
     await expect(dialog).toBeVisible();
-    await page.getByTestId('command-palette-input').fill('Gantt');
+    await page.getByTestId('command-palette-input').fill('Timeline');
     await page.keyboard.press('Enter');
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId('view-gantt')).toBeVisible();
@@ -147,16 +143,13 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
   test('renders Kanban (hover rationale & right-click feedback), Gantt (waves, milestones & orthogonal connectors), Matrix, and Launch mode', async ({
     page,
   }) => {
-    // Header Launch: Stable / Experimental control
-    await expect(page.getByTestId('launch-mode-stable')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    // Home › Try it › Open the app: one menu, choosing an entry launches it.
+    await openTab(page, 'home');
+    await page.getByTestId('launch-app-btn').click();
+    await expect(page.getByTestId('launch-mode-stable')).toContainText('Checked version');
+    await expect(page.getByTestId('launch-mode-experimental')).toContainText('Latest work in progress');
     await page.getByTestId('launch-mode-experimental').click();
-    await expect(page.getByTestId('launch-mode-experimental')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(page.getByTestId('launch-output-banner')).toBeVisible();
     await expect(page.getByTestId('facet-status-bar')).toContainText(
       'Experimental (HEAD)',
     );
@@ -182,7 +175,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     );
 
     // Gantt view: waves, milestones, and strictly 90-degree orthogonal SVG connectors
-    await page.getByTestId('view-tab-gantt').click();
+    await openView(page, 'gantt');
     await expect(page.getByTestId('view-gantt')).toBeVisible();
     await expect(page.getByTestId('gantt-wave-0')).toContainText('Wave 0');
     await expect(page.getByTestId('gantt-wave-4')).toContainText('Wave 4');
@@ -204,7 +197,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     }
 
     // Vertical Slices Matrix: layers across top, only impacted cells highlighted
-    await page.getByTestId('view-tab-matrix').click();
+    await openView(page, 'matrix');
     await expect(page.getByTestId('view-matrix')).toBeVisible();
     await expect(
       page.getByTestId('matrix-layer-header-PDF Parser'),
@@ -225,7 +218,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     ).toHaveAttribute('data-impacted', 'false');
 
     // PRD view
-    await page.getByTestId('view-tab-prd').click();
+    await openView(page, 'prd');
     await expect(page.getByTestId('view-prd')).toContainText(
       'PRD — Acrobat Reader Clone',
     );

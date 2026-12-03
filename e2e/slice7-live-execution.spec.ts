@@ -1,20 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-
-async function assertChromeBudget(page: Page) {
-  const titleBar = await page.getByTestId('facet-title-bar').boundingBox();
-  const viewTabs = await page.getByTestId('facet-view-tabs').boundingBox();
-  const commandBar = await page.getByTestId('facet-command-bar').boundingBox();
-  const statusBar = await page.getByTestId('facet-status-bar').boundingBox();
-
-  expect(titleBar).not.toBeNull();
-  expect(viewTabs).not.toBeNull();
-  expect(commandBar).not.toBeNull();
-  expect(statusBar).not.toBeNull();
-
-  const totalVerticalChrome =
-    titleBar!.height + viewTabs!.height + commandBar!.height + statusBar!.height;
-  expect(totalVerticalChrome).toBeLessThanOrEqual(120);
-}
+import { expect, test } from '@playwright/test';
+import { openProjects, launchApp, assertChromeBudget } from './ribbon-nav';
 
 test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution, Planning Chat & launch.json', () => {
   test.beforeEach(async ({ page }) => {
@@ -76,7 +61,7 @@ test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution,
     await expect(page.getByTestId('kanban-send-all-feedback-btn')).toHaveCount(0);
 
     // Also verify Setup Wizard live Planning Agent dispatch
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toBeVisible();
     await page.getByTestId('wizard-dispatch-planning-btn').click();
@@ -84,11 +69,10 @@ test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution,
       'claude-agent/claude-sonnet-5',
     );
     await page.getByRole('button', { name: 'Cancel' }).click();
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
 
     // 4. Launch: Stable / Experimental execution via header control
-    await page.getByTestId('launch-mode-stable').click();
-    await page.getByTestId('launch-app-btn').click();
+    await launchApp(page, 'stable');
     await expect(page.getByTestId('launch-output-banner')).toContainText(
       'STABLE',
     );
@@ -96,8 +80,7 @@ test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution,
       'prism-stable-v0.1.0',
     );
 
-    await page.getByTestId('launch-mode-experimental').click();
-    await page.getByTestId('launch-app-btn').click();
+    await launchApp(page, 'experimental');
     await expect(page.getByTestId('launch-output-banner')).toContainText(
       'EXPERIMENTAL',
     );

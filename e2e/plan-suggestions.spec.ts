@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openProjects } from './ribbon-nav';
 
 // The wizard's helpers for people who are not specialists, in the browser preview
 // (`?preview=suggestions` stands in for the planner): sharper wording for vague answers, "what
@@ -12,7 +13,7 @@ test.describe('Planning suggestions', () => {
 
   async function openWizard(page: Page, scenario = 'suggestions') {
     await page.goto(`/?preview=${scenario}`);
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await page.getByTestId('wizard-project-name').fill('Paper Tool');
   }
@@ -301,19 +302,19 @@ test.describe('Planning suggestions', () => {
 
     // Still on after a reload.
     await page.reload();
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await expect(page.getByTestId('wizard-skip-suggestions')).toBeChecked();
 
     // ... and shown in Settings, where it can be switched back on.
     await page.getByRole('button', { name: 'Cancel' }).click();
     await page.keyboard.press('Control+k');
-    await page.getByTestId('command-palette-input').fill('Settings');
+    await page.getByTestId('command-palette-input').fill('Open Settings');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('settings-skip-suggestions')).toBeChecked();
     await page.getByTestId('settings-skip-suggestions').uncheck();
     await page.reload();
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await expect(page.getByTestId('wizard-skip-suggestions')).not.toBeChecked();
   });

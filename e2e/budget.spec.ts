@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openProjects } from './ribbon-nav';
 
 // The run's spending cap in the browser preview: Settings field and Unlimited switch, the
 // planner's proposal on the wizard's review step (approve, edit, unlimited) and the one-click raise
@@ -10,7 +11,7 @@ test.describe('PRISM spending cap', () => {
 
   async function openAutomationSettings(page: import('@playwright/test').Page) {
     await page.keyboard.press('Control+k');
-    await page.getByTestId('command-palette-input').fill('Settings');
+    await page.getByTestId('command-palette-input').fill('Open Settings');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('settings-section-automation')).toBeVisible();
   }
@@ -47,14 +48,14 @@ test.describe('PRISM spending cap', () => {
 
     // The saved value is still there after leaving Settings and coming back.
     await page.keyboard.press('Control+k');
-    await page.getByTestId('command-palette-input').fill('Settings');
+    await page.getByTestId('command-palette-input').fill('Open Settings');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('settings-run-cap')).toHaveValue('12.5');
   });
 
   async function reachReview(page: import('@playwright/test').Page) {
     await page.goto('/');
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
@@ -238,7 +239,7 @@ test.describe('PRISM spending cap', () => {
     await page.getByTestId('settings-cost-tracking').uncheck();
     await expect(page.getByTestId('budget-request-BR-1')).toHaveCount(0);
     // Leave Settings for the board: no cap card, no "spending cap reached" headline.
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await expect(page.getByTestId('run-spend-cap')).toHaveCount(0);
     await expect(page.getByTestId('run-status-headline')).toHaveCount(0);
 

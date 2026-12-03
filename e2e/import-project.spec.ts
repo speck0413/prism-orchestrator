@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openProjects } from './ribbon-nav';
 
 // Importing an existing project (browser preview: `scanImportFolder` and the planner are stood in
 // for; the real scan, the plan pipeline and the files written are covered by the Rust tests).
@@ -10,7 +11,7 @@ test.describe('Import an existing project', () => {
 
   async function openImport(page: Page) {
     await page.goto('/');
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-import-project-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toContainText('Import an existing project');
   }
@@ -129,7 +130,7 @@ test.describe('Import an existing project', () => {
 
   test('the new-project wizard is unchanged', async ({ page }) => {
     await page.goto('/');
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toContainText('Start a new project');
     await expect(page.getByTestId('wizard-q1-user')).toBeVisible();

@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openProjects } from './ribbon-nav';
 
 // Create starts the build by default, the checkbox skips it, long actions show a busy button, the
 // first paint shows a loader, and the preview's model list is Claude only.
 async function reachReview(page: Page) {
   await page.goto('/');
   await expect(page.getByTestId('facet-shell')).toBeVisible();
-  await page.getByTestId('activity-home-btn').click();
+  await openProjects(page);
   await page.getByTestId('home-new-project-btn').click();
   await page.getByTestId('wizard-project-name').fill('Recipe Box');
   await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
@@ -75,7 +76,7 @@ test.describe('Quick wins', () => {
     await page.getByRole('button', { name: 'Close' }).click();
 
     // Plan generation and Create.
-    await page.getByTestId('activity-home-btn').click();
+    await openProjects(page);
     await page.getByTestId('home-new-project-btn').click();
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');

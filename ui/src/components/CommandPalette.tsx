@@ -2,30 +2,19 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import type { FacetTokens } from '../theme/facetTheme';
-import type {
-  LaunchMode,
-  Ticket,
-  ViewTabId,
-  WorkspaceSummary,
-} from '../types/prism';
+import type { Ticket, WorkspaceSummary } from '../types/prism';
+import { paletteEntries, type Command } from './shell/commands';
 
 interface CommandPaletteProps {
   open: boolean;
   tokens: FacetTokens;
+  /** The registry the ribbon is drawn from: the palette lists the same commands. */
+  commands: Command[];
   tickets: Ticket[];
   workspaces: WorkspaceSummary[];
   onClose: () => void;
-  onSelectTab: (tab: ViewTabId) => void;
   onSelectTicket: (ticketId: string) => void;
-  onOpenHomeHub: () => void;
-  onOpenWizard: () => void;
-  onOpenSettings: () => void;
-  onRefreshModels: () => void;
-  onToggleEngineeringDrawer: () => void;
   onSwitchWorkspace: (workspaceRoot: string) => void;
-  onToggleTheme: () => void;
-  onToggleSidePanel: () => void;
-  onChangeLaunchMode: (mode: LaunchMode) => void;
 }
 
 interface PaletteItem {
@@ -33,26 +22,21 @@ interface PaletteItem {
   category: string;
   label: string;
   hint?: string;
+  /** Extra words the search also matches (never the "why it is disabled" hint). */
+  searchText?: string;
+  enabled: boolean;
   action: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   tokens,
+  commands,
   tickets,
   workspaces,
   onClose,
-  onSelectTab,
   onSelectTicket,
-  onOpenHomeHub,
-  onOpenWizard,
-  onOpenSettings,
-  onRefreshModels,
-  onToggleEngineeringDrawer,
   onSwitchWorkspace,
-  onToggleTheme,
-  onToggleSidePanel,
-  onChangeLaunchMode,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -71,99 +55,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
-    const commands: PaletteItem[] = [
-      {
-        id: 'open-home-hub',
-        category: 'Workspace',
-        label: 'Open Project Home Hub',
-        action: onOpenHomeHub,
-      },
-      {
-        id: 'new-project-wizard',
-        category: 'Workspace',
-        label: 'New project (Setup Wizard)',
-        action: onOpenWizard,
-      },
-      {
-        id: 'open-settings',
-        category: 'Settings',
-        label: 'Open PRISM Settings (prism.config.toml)',
-        action: onOpenSettings,
-      },
-      {
-        id: 'refresh-models',
-        category: 'Models',
-        label: 'Refresh models (probe harness & endpoints)',
-        action: onRefreshModels,
-      },
-      {
-        id: 'toggle-engineering-drawer',
-        category: 'Drawer',
-        label: 'Toggle Engineering Drawer (Git Diff & Audit)',
-        action: onToggleEngineeringDrawer,
-      },
-      {
-        id: 'view-kanban',
-        category: 'View',
-        label: 'Open Kanban board',
-        action: () => onSelectTab('kanban'),
-      },
-      {
-        id: 'view-board',
-        category: 'View',
-        label: 'Open Agent Chat',
-        action: () => onSelectTab('board'),
-      },
-      {
-        id: 'view-gantt',
-        category: 'View',
-        label: 'Open Gantt dependency timeline',
-        action: () => onSelectTab('gantt'),
-      },
-      {
-        id: 'view-matrix',
-        category: 'View',
-        label: 'Open Vertical Slices Matrix',
-        action: () => onSelectTab('matrix'),
-      },
-      {
-        id: 'view-prd',
-        category: 'View',
-        label: 'Open PRD specification',
-        action: () => onSelectTab('prd'),
-      },
-      {
-        id: 'toggle-theme',
-        category: 'Appearance',
-        label: 'Toggle Light / VS Code Dark+ theme',
-        action: onToggleTheme,
-      },
-      {
-        id: 'toggle-sidebar',
-        category: 'Layout',
-        label: 'Toggle Explorer & Outline side panel',
-        hint: 'Ctrl+B',
-        action: onToggleSidePanel,
-      },
-      {
-        id: 'launch-stable',
-        category: 'Launch',
-        label: 'Switch Launch mode to Stable',
-        action: () => onChangeLaunchMode('stable'),
-      },
-      {
-        id: 'launch-experimental',
-        category: 'Launch',
-        label: 'Switch Launch mode to Experimental',
-        action: () => onChangeLaunchMode('experimental'),
-      },
-    ];
+    const commandItems: PaletteItem[] = paletteEntries(commands).map((e) => ({
+      id: e.id,
+      category: e.category,
+      label: e.label,
+      hint: e.enabled ? e.hint : (e.disabledReason ?? e.hint),
+      searchText: e.hint,
+      enabled: e.enabled,
+      action: e.run,
+    }));
 
     const workspaceItems: PaletteItem[] = workspaces.map((ws) => ({
       id: `workspace-${ws.project_id}`,
       category: 'Switch',
-      label: `Switch workspace: ${ws.project_name}`,
+      label: `Switch project: ${ws.project_name}`,
       hint: ws.active_phase,
+      enabled: true,
       action: () => onSwitchWorkspace(ws.workspace_root),
     }));
 
@@ -172,40 +79,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       category: 'Ticket',
       label: `${t.id}: ${t.title}`,
       hint: t.model_assignment.model,
+      enabled: true,
       action: () => onSelectTicket(t.id),
     }));
 
-    const all = [...commands, ...workspaceItems, ...ticketItems];
+    const all = [...commandItems, ...workspaceItems, ...ticketItems];
     const q = query.trim().toLowerCase();
     if (!q) return all;
-    return all.filter(
+    const inLabel = (item: PaletteItem) => item.label.toLowerCase().includes(q);
+    const matches = all.filter(
       (item) =>
-        item.label.toLowerCase().includes(q) ||
+        inLabel(item) ||
         item.category.toLowerCase().includes(q) ||
-        (item.hint?.toLowerCase().includes(q) ?? false),
+        ((item.searchText ?? item.hint)?.toLowerCase().includes(q) ?? false),
     );
-  }, [
-    tickets,
-    workspaces,
-    query,
-    onSelectTab,
-    onSelectTicket,
-    onOpenHomeHub,
-    onOpenWizard,
-    onOpenSettings,
-    onRefreshModels,
-    onToggleEngineeringDrawer,
-    onSwitchWorkspace,
-    onToggleTheme,
-    onToggleSidePanel,
-    onChangeLaunchMode,
-  ]);
+    // What is named in the label comes first; the rest keep their order.
+    return [...matches.filter(inLabel), ...matches.filter((item) => !inLabel(item))];
+  }, [commands, tickets, workspaces, query, onSelectTicket, onSwitchWorkspace]);
 
   if (!open) return null;
 
   const runItem = (item: PaletteItem) => {
-    item.action();
+    if (!item.enabled) return;
     onClose();
+    item.action();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -279,7 +176,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder="Type a command, workspace, or ticket ID (e.g., Home, Settings, Gantt)..."
+            placeholder="Type a command, project or ticket (for example New project, Timeline, T07)"
             style={{
               flex: 1,
               border: 'none',
@@ -294,7 +191,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <Box sx={{ maxHeight: 320, overflowY: 'auto', py: 1 }}>
           {items.length === 0 ? (
             <Typography sx={{ px: 3, py: 2, fontSize: '12px', color: tokens.textMuted }}>
-              No matching commands, workspaces, or tickets.
+              No matching commands, projects or tickets.
             </Typography>
           ) : (
             items.map((item, idx) => {
@@ -305,6 +202,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   component="button"
                   type="button"
                   data-testid={`palette-item-${item.id}`}
+                  aria-disabled={!item.enabled || undefined}
                   onClick={() => runItem(item)}
                   onMouseEnter={() => setActiveIndex(idx)}
                   sx={{
@@ -316,8 +214,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     justifyContent: 'space-between',
                     border: 'none',
                     bgcolor: active ? tokens.selectionBg : 'transparent',
-                    color: active ? tokens.selectionFg : tokens.textPrimary,
-                    cursor: 'pointer',
+                    color: !item.enabled ? tokens.textMuted : active ? tokens.selectionFg : tokens.textPrimary,
+                    cursor: item.enabled ? 'pointer' : 'default',
                     fontSize: '12px',
                     textAlign: 'left',
                   }}

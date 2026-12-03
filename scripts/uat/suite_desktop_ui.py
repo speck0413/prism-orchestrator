@@ -505,13 +505,11 @@ def run_uat_u05() -> dict[str, Any]:
                 return app.execute_sync(
                     """
                     const q = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect()?.height ?? 0;
-                    const title = q('facet-title-bar');
-                    const tabs = q('facet-view-tabs');
-                    const cmd = q('facet-command-bar');
+                    const ribbon = q('facet-ribbon');
                     const status = q('facet-status-bar');
                     const shell = document.querySelector('[data-testid="facet-shell"]');
                     const bg = shell ? getComputedStyle(shell).backgroundColor : '';
-                    return { title, tabs, cmd, status, total: title + tabs + cmd + status, bg };
+                    return { ribbon, status, total: ribbon + status, bg };
                     """
                 )
 
@@ -545,17 +543,17 @@ def run_uat_u05() -> dict[str, Any]:
             dispatch_shortcut("Escape", False)
             time.sleep(0.25)
 
-            # 3. Measure Dark+ chrome budget <= 120px
+            # 3. Measure the dark chrome budget (ribbon 100 + status bar 22)
             dark_metrics = measure_chrome()
             shot_dark = app.screenshot_png(write_evidence("UAT-U05", "theme-dark-plus.png", b""))
-            assert dark_metrics["total"] <= 120, f"Dark+ chrome exceeded 120px: {dark_metrics}"
+            assert dark_metrics["total"] <= 122, f"Dark chrome exceeded 122px: {dark_metrics}"
 
             # 4. Toggle to Light theme, verify distinct surface bg and chrome budget <= 120px
             app.click_testid("theme-toggle-btn")
             time.sleep(0.3)
             light_metrics = measure_chrome()
             shot_light = app.screenshot_png(write_evidence("UAT-U05", "theme-light.png", b""))
-            assert light_metrics["total"] <= 120, f"Light chrome exceeded 120px: {light_metrics}"
+            assert light_metrics["total"] <= 122, f"Light chrome exceeded 122px: {light_metrics}"
             assert dark_metrics["bg"] != light_metrics["bg"], (
                 f"Theme toggle did not change shell background: dark={dark_metrics['bg']} light={light_metrics['bg']}"
             )
