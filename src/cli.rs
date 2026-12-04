@@ -26,6 +26,7 @@ Usage:
   prism worktree prepare <ticket_id> [--config <path>]
   prism worktree clean <ticket_id> [--config <path>]
   prism run [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]
+  prism pack list | approve <id> | call <id> <message> [json] [--workspace <path>]
   prism pause [--workspace <path>]
   prism stop [--workspace <path>]
   prism resume [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]
@@ -72,6 +73,7 @@ Usage:
   prism import <dir> [--want <text>] [--scope <id>] [--path <folder-or-glob>]... [--answers <file.json>] [--dry-run] [--force]
                      [--harness <h>] [--planning-model <m>] [--execution-model <m>] [--resume]
                      [--check <text> ...] [--decide <N|question>=<choice> ...] [--skip-suggestions]
+  prism detect [<dir>] [--json]
   prism scope list [--json] | show <id> [--json] | on <id> | off <id> | check <id> | remove <id> [--workspace <path>]
   prism scope new <id> --name <text> --change <path>... [--read <path>...] [--build <path>...]
                        [--build-file <pattern>...] [--check <cmd>...] [--milestone-check <cmd>...]
@@ -217,6 +219,7 @@ where
         ["nav", rest @ ..] => Ok(crate::nav::cli(rest, cwd).text),
         ["context", rest @ ..] => Ok(crate::nav::context::run(rest, cwd).text),
         ["scope", rest @ ..] => crate::scope_cli::run(rest, cwd),
+        ["pack", rest @ ..] => crate::pack_cli::run(rest, cwd),
         ["clone", rest @ ..] => cmd_clone(rest, cwd),
         ["permissions", rest @ ..] => cmd_permissions(rest, cwd),
         ["clean", rest @ ..] => cmd_clean(rest, cwd),
@@ -248,6 +251,7 @@ where
         ["plan", "generate", rest @ ..] => cmd_plan_generate(rest, cwd),
         ["plan", "extend", rest @ ..] => cmd_plan_extend(rest, cwd),
         ["import", rest @ ..] => cmd_import(rest, cwd),
+        ["detect", rest @ ..] => cmd_detect(rest, cwd),
         ["plan", ..] => Err(CliError::Usage(
             "unknown `prism plan` subcommand; expected `prism plan generate ...` or `prism plan extend \"<text>\" ...`".into(),
         )),
@@ -365,6 +369,13 @@ fn cmd_init(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         for spec in &report.additional_agent_files {
             let _ = writeln!(out, "    - {spec}");
         }
+    }
+    let ladder_lines =
+        crate::escalation::with_real_availability(&config, workspace_root, |avail| {
+            crate::escalation::summary_lines(&config, avail)
+        });
+    for line in ladder_lines {
+        let _ = writeln!(out, "  {line}");
     }
 
     Ok(out)
@@ -716,6 +727,7 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     }
     if let Ok(Some(run_state)) = load_run_state(workspace_root) {
         write_usage_wait_lines(&mut out, &run_state);
+        write_promotion_lines(&mut out, &run_state);
         write_environment_lines(&mut out, &run_state);
         write_milestone_wait_lines(&mut out, &run_state);
         write_acceptance_lines(&mut out, &run_state);
@@ -2025,7 +2037,7 @@ fn write_nav_doctor_lines(out: &mut String, root: &Path) {
         return;
     }
     let _ = writeln!(out, "\nCode navigation (prism nav): on");
-    for line in crate::nav::doctor_lines(&crate::nav::detect_nav_tools()) {
+    for line in crate::nav::doctor_lines(&crate::nav::detect_nav_tools(&cfg)) {
         let _ = writeln!(out, "{line}");
     }
     if let Some(p) = cfg
@@ -2073,6 +2085,13 @@ fn write_config_doctor_lines(out: &mut String, root: &Path) {
     let Ok(config) = PrismConfig::load_from_file(root.join("prism.config.toml")) else {
         return;
     };
+    let _ = writeln!(out);
+    let ladder_lines = crate::escalation::with_real_availability(&config, root, |avail| {
+        crate::escalation::summary_lines(&config, avail)
+    });
+    for line in ladder_lines {
+        let _ = writeln!(out, "{line}");
+    }
     for (key, names) in [
         ("skills", &config.harness.skills),
         ("mcp_servers", &config.harness.mcp_servers),
@@ -3889,10 +3908,68 @@ fn parse_import_args(args: &[&str], cwd: &Path) -> Result<PlanArgs, CliError> {
     Ok(parsed)
 }
 
+/// `prism detect [<dir>] [--json]`: guess the kind of project in a folder and the flow to use.
+/// Reads the file list and a few small files; changes nothing and starts no pack.
+fn cmd_detect(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let mut json = false;
+    let mut dir: Option<&str> = None;
+    for arg in args {
+        match *arg {
+            "--json" => json = true,
+            other if other.starts_with("--") => {
+                return Err(CliError::Usage(format!(
+                    "unknown flag `{other}`: `prism detect [<dir>] [--json]`"
+                )))
+            }
+            other if dir.is_none() => dir = Some(other),
+            _ => {
+                return Err(CliError::Usage(
+                    "`prism detect` takes one folder: `prism detect [<dir>] [--json]`".into(),
+                ))
+            }
+        }
+    }
+    let root = dir.map_or_else(|| cwd.to_path_buf(), |d| resolve_path(cwd, d));
+    if !root.is_dir() {
+        return Err(CliError::Import(format!(
+            "{} is not a folder.",
+            root.display()
+        )));
+    }
+    let detection = crate::detect::detect(&root);
+    if json {
+        return serde_json::to_string_pretty(&detection)
+            .map_err(|e| CliError::Import(format!("could not write the result: {e}")));
+    }
+    Ok(detection.report(Some(&root)))
+}
+
+/// The "This looks like ..." lines `prism import` shows before planning (empty when the kind is
+/// not known). Nothing is applied: `--workflow <id>` is how a person takes the suggestion.
+fn import_suggestion(parsed: &PlanArgs) -> String {
+    let Some(dir) = &parsed.import_dir else {
+        return String::new();
+    };
+    let detection = crate::detect::detect(dir);
+    let summary = detection.summary();
+    if summary.is_empty() {
+        return String::new();
+    }
+    let hint = match &detection.recommendation {
+        Some(r) if r.usable() && parsed.workflow.is_none() => {
+            format!(" To use it, pass `--workflow {}`; to choose another, pass a different `--workflow <id>`.", r.flow)
+        }
+        Some(_) => String::new(),
+        None => " Say which flow you want with `--workflow <id>`.".to_string(),
+    };
+    format!("{summary}{hint}\n")
+}
+
 /// `prism import <dir>`: scan an existing project, plan the changes the person wants and, unless
 /// `--dry-run`, make it a PRISM project in place.
 fn cmd_import(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let parsed = parse_import_args(args, cwd)?;
+    let suggestion = import_suggestion(&parsed);
     let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
     let prism_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("prism"));
     let planner = crate::runner::planner_agent(&config);
@@ -3918,6 +3995,7 @@ fn cmd_import(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         adapter.as_ref(),
         Some(&registry),
     )
+    .map(|out| format!("{suggestion}{out}"))
 }
 
 /// `prism import` with the harness adapter supplied by the caller (tests pass a fake).
@@ -3930,8 +4008,10 @@ where
     A: crate::harness::HarnessAdapter + Sync,
 {
     let parsed = parse_import_args(args, cwd)?;
+    let suggestion = import_suggestion(&parsed);
     let (workspace, config) = plan_workspace_and_config(&parsed, cwd)?;
     plan_generate_and_write(&parsed, &workspace, config, adapter, None)
+        .map(|out| format!("{suggestion}{out}"))
 }
 
 /// What `prism plan generate` carries into the plan. Explicit checks (`--check`, `--check-self`,
@@ -5045,4 +5125,31 @@ pub fn estimate_text(e: &crate::budget::BaselineEstimate) -> String {
     }
     let _ = write!(out, "  A cap with headroom would be ${:.2}", e.proposed_usd);
     out
+}
+
+/// Tickets carrying a promotion to a stronger model (`prism status`).
+fn write_promotion_lines(out: &mut String, run_state: &crate::runner::RunState) {
+    let mut promoted: Vec<&crate::runner::TicketRunState> = run_state
+        .tickets
+        .values()
+        .filter(|t| t.promotion.is_some())
+        .collect();
+    if promoted.is_empty() {
+        return;
+    }
+    promoted.sort_by(|a, b| a.ticket_id.cmp(&b.ticket_id));
+    let _ = writeln!(out, "Promoted to a stronger model:");
+    for ticket in promoted {
+        if let Some(p) = &ticket.promotion {
+            let _ = writeln!(
+                out,
+                "  - {}: {} -> {} ({}: {})",
+                ticket.ticket_id,
+                p.from_pair.label(),
+                p.to_pair.label(),
+                p.trigger,
+                p.evidence
+            );
+        }
+    }
 }

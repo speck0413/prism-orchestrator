@@ -289,6 +289,22 @@ test.describe('Loading states', () => {
     await expect(page.getByTestId('ai-tools-loading')).toHaveCount(0);
   });
 
+  test('the project tool select waits for the detection: no half list, no false "not found", then Claude Code is listed', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __PRISM_PREVIEW_DETECT_DELAY_MS: number }).__PRISM_PREVIEW_DETECT_DELAY_MS = 1500;
+    });
+    await open(page);
+    await page.getByTestId('activity-settings-btn').click();
+    const select = page.getByTestId('settings-harness-select');
+    await expect(page.getByTestId('ai-tools-loading')).toBeVisible();
+    await expect(select).toHaveAttribute('data-ready', 'false');
+    await expect(select).not.toContainText('not found');
+    await expect(select).toHaveAttribute('data-ready', 'true');
+    await select.click();
+    await expect(page.getByRole('option', { name: 'Claude Code' })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Claude Code' })).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
   test('a detection that fails is explained beside the tools, with Check again', async ({ page }) => {
     await open(page);
     await page.getByTestId('activity-settings-btn').click();

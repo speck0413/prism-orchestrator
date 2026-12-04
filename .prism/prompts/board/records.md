@@ -181,3 +181,17 @@ scope_kept_narrow_note: The owner kept the scope "{{scope}}" as it is: do not to
 scope_widen_failed: Could not widen the scope "{{scope}}": {{problem}}. The ticket continues with the scope as it was.
 scope_widen_done: Widened the scope "{{scope}}": {{paths}} added to its `{{tier}}` list ({{sparse}}).
 
+# Model escalation (promotion to a stronger model). Placeholders for the promotion_* keys:
+# {{ticket_id}}, {{step}} (the step's label), {{state_id}}, {{from_pair}} and {{to_pair}} (harness / model),
+# {{from_model}}, {{to_model}}, {{trigger}} (the rule's name), {{trigger_label}} (the promotion_trigger_* text),
+# {{evidence}} (what was seen), {{spent}} (USD the ticket cost so far); promotion_cap_card also has
+# {{estimate}} and {{remaining}} (USD). promotion_trigger_* only has {{evidence}}.
+promotion_trigger_weakened_test: a test was weakened or the proof was stubbed ({{evidence}})
+promotion_trigger_missing_signal: a review step ended without a valid signal twice
+promotion_trigger_same_failure: the same failure came back after a rework round ({{evidence}})
+promotion_trigger_planner_churn: the planner has had to step in repeatedly ({{evidence}})
+promotion_trigger_start_above: this kind of step starts on a stronger model
+promotion_trigger_local_crash: the local model crashed or timed out twice ({{evidence}})
+promotion_applied: Promoted {{ticket_id}} from {{from_pair}} to {{to_pair}} for '{{step}}': {{trigger_label}}. It runs again in a fresh session; the rest of this ticket stays on the stronger model. Spent on this ticket so far: ${{spent}}.
+promotion_chip: Promoted to {{to_model}}: {{trigger_label}}
+promotion_cap_card: {{ticket_id}} needs a stronger model ({{from_pair}} to {{to_pair}}: {{trigger_label}}), but one more pass at that price is estimated at ${{estimate}} and only ${{remaining}} is left under the run's spending cap. Raise the cap (`prism budget` or `max_run_usd`) and resolve this card to try the stronger model, or take the ticket over yourself.

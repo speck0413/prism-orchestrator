@@ -1,1 +1,1 @@
-{ "bundle": { "externalBin": ["binaries/prism"], "windows": { "nsis": { "installMode": "perMachine" } } } }
+{ "bundle": { "externalBin": ["binaries/prism", "binaries/prism-rg", "binaries/prism-ctags"], "resources": { "../THIRD_PARTY_LICENSES": "THIRD_PARTY_LICENSES" }, "windows": { "nsis": { "installMode": "perMachine" } } } }

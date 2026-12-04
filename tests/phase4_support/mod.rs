@@ -335,6 +335,8 @@ pub struct FakeHarness {
     cost_micro_usd: u64,
     /// Commands the harness reports as refused (`permission_denials`) for a dispatch.
     denials: Option<DenialsFn>,
+    /// The models `discover_models` reports (default: plan-model and exec-model).
+    models: Option<Vec<String>>,
 }
 
 type DenialsFn = Box<dyn Fn(&HarnessInvocation, usize) -> Vec<String> + Send + Sync>;
@@ -352,7 +354,14 @@ impl FakeHarness {
             prefix: None,
             cost_micro_usd: 0,
             denials: None,
+            models: None,
         }
+    }
+
+    /// Report these models from `discover_models`.
+    pub fn with_models(mut self, models: &[&str]) -> Self {
+        self.models = Some(models.iter().map(|m| m.to_string()).collect());
+        self
     }
 
     /// Report these refused shell commands with each dispatch (like Claude Code's
@@ -515,7 +524,10 @@ impl HarnessAdapter for FakeHarness {
     }
 
     fn discover_models(&self) -> Result<Vec<String>, HarnessError> {
-        Ok(vec!["plan-model".into(), "exec-model".into()])
+        Ok(self
+            .models
+            .clone()
+            .unwrap_or_else(|| vec!["plan-model".into(), "exec-model".into()]))
     }
 
     fn session_support(&self) -> SessionSupport {

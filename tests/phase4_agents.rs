@@ -1693,10 +1693,12 @@ fn the_dispatched_implement_and_qa_prompts_carry_the_ui_guide_only_for_a_graphic
     );
     for (state, prompt) in &ui {
         assert!(prompt.contains("ui-guide.md"), "{state}: {prompt}");
-        assert!(
-            prompt.contains("Quick card") && prompt.contains("UI-33"),
-            "{state}"
-        );
+        // The builder reads the guide's "Quick card"; the reviewer cites its rule ids.
+        if state == "implement" {
+            assert!(prompt.contains("Quick card"), "{state}");
+        } else {
+            assert!(prompt.contains("UI-33"), "{state}");
+        }
         assert!(prompt.contains("390 x 844"), "{state}");
     }
     let none = prompts_of_a_run(

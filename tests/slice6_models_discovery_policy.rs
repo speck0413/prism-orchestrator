@@ -580,6 +580,8 @@ fn dag_validate_with_policy_rejects_disallowed_or_unavailable_models() {
         architectural_layers: vec!["Core".into(), "UI".into()],
         output_layers: vec!["UI".into()],
         tickets: vec![Ticket {
+            flow: None,
+            domain: None,
             scope: None,
             id: "T01".into(),
             title: "Slice".into(),

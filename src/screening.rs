@@ -40,6 +40,21 @@ pub struct Markers {
     /// reviewer's finding that goes to the planner, not to a person).
     pub contradiction: Vec<String>,
     pub negation: Vec<String>,
+    /// Phrases in a reviewer's reason that say a test was weakened, skipped or removed
+    /// (`weaken:` lines): a model-escalation trigger (see [`crate::escalation`]).
+    pub weaken: Vec<String>,
+    /// Phrases that declare stub or mock proof in place of the real thing (`stub:` lines):
+    /// the same trigger, read in a reviewer's reason and an implementer's summary.
+    pub stub: Vec<String>,
+    /// Tokens that make a changed diff line an assertion (`assertion:` lines).
+    pub assertion: Vec<String>,
+    /// Tokens that make an added diff line disable a test (`skip:` lines).
+    pub skip: Vec<String>,
+    /// Substrings of a path that mark it as a test file (`testpath:` lines).
+    pub testpath: Vec<String>,
+    /// Tokens that make a line of a failing command's output a failure line (`failure_line:`
+    /// lines): the lines that fingerprint the failure.
+    pub failure_line: Vec<String>,
     /// Words that mark a sentence as being about work that was already there (old, retained
     /// tests): such a sentence is not scanned for deviations.
     pub legacy: Vec<String>,
@@ -91,6 +106,12 @@ impl Markers {
                 "timeout" => out.timeout.push(phrase),
                 "contradiction" => out.contradiction.push(phrase),
                 "negation" => out.negation.push(phrase),
+                "weaken" => out.weaken.push(phrase),
+                "stub" => out.stub.push(phrase),
+                "assertion" => out.assertion.push(phrase),
+                "skip" => out.skip.push(phrase),
+                "testpath" => out.testpath.push(phrase),
+                "failure_line" => out.failure_line.push(phrase),
                 "legacy" => out.legacy.push(phrase),
                 "heading" => out.heading.push(phrase),
                 _ => {}
@@ -163,6 +184,16 @@ impl Markers {
     /// The first environment phrase in `text`.
     pub fn find_environment(&self, text: &str) -> Option<String> {
         self.find(&self.environment, text, false)
+    }
+
+    /// The first `weaken:` phrase in `text` that is not negated ("no weakened tests").
+    pub fn find_weaken(&self, text: &str) -> Option<String> {
+        self.find(&self.weaken, text, true)
+    }
+
+    /// The first `stub:` phrase in `text` that is not negated ("no stubs").
+    pub fn find_stub(&self, text: &str) -> Option<String> {
+        self.find(&self.stub, text, true)
     }
 
     /// The first host-failure signature in a gate's output.

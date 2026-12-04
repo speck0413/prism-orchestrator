@@ -183,7 +183,15 @@ fn ui_prompts(root: &std::path::Path, design: &DesignContext) -> Vec<(&'static s
             .set("subject.id", "acceptance:round-1"),
     );
     let spec = data(Data::new());
-    [
+    let review = data(
+        Data::new()
+            .set("project.summary", "A PDF viewer")
+            .set("domain_profile", "ui_ux_app")
+            .flag("can_regress", true)
+            .flag("is_review", true)
+            .set("scratch", "/tmp/s"),
+    );
+    let mut all: Vec<(&'static str, String)> = [
         ("slice/frame", frame),
         ("milestone/verify", verify),
         ("acceptance/walkthrough", walk),
@@ -196,7 +204,13 @@ fn ui_prompts(root: &std::path::Path, design: &DesignContext) -> Vec<(&'static s
     ]
     .into_iter()
     .map(|(name, d)| (name, prompts::render(root, name, &d)))
-    .collect()
+    .collect();
+    // The review step of a slice: the guide's "Review" rules instead of its "Quick card".
+    all.push((
+        "slice/frame#review",
+        prompts::render(root, "slice/frame", &review),
+    ));
+    all
 }
 
 fn find<'a>(all: &'a [(&'static str, String)], name: &str) -> &'a str {
@@ -219,8 +233,13 @@ fn ui_prompts_cite_the_guide_and_its_rule_ids_when_the_project_has_prisms_guide(
     }
     let frame = find(&all, "slice/frame");
     assert!(
-        frame.contains("Quick card") && frame.contains("UI-33"),
+        frame.contains("Quick card") && !frame.contains("UI-33"),
         "{frame}"
+    );
+    let review = find(&all, "slice/frame#review");
+    assert!(
+        review.contains("UI-33") && !review.contains("Quick card"),
+        "{review}"
     );
     assert!(frame.contains("390 x 844"));
     assert!(frame.contains("do one quick visual self-check at 1280 x 800 and at 390 x 844"));
@@ -292,7 +311,7 @@ fn a_custom_guide_is_cited_by_path_without_prism_rule_ids_and_phone_can_be_off()
         assert!(text.contains("docs/design-system.md"), "{name}");
         assert!(!text.contains("UI-"), "{name} cites a PRISM rule id");
     }
-    assert!(find(&custom, "slice/frame").contains("or heading it breaks"));
+    assert!(find(&custom, "slice/frame#review").contains("or heading it breaks"));
     let no_phone = ui_prompts(&root, &design("docs/ui-guide.md", true, false));
     for (name, text) in &no_phone {
         assert!(text.contains("docs/ui-guide.md"), "{name}");
@@ -302,7 +321,7 @@ fn a_custom_guide_is_cited_by_path_without_prism_rule_ids_and_phone_can_be_off()
             "{name} still has the phone pass"
         );
     }
-    assert!(find(&no_phone, "slice/frame").contains("UI-33"));
+    assert!(find(&no_phone, "slice/frame#review").contains("UI-33"));
     let _ = std::fs::remove_dir_all(&root);
 }
 

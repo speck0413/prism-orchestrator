@@ -8,7 +8,7 @@ role:
 intent_and_context:
 - Product: {{project.summary}}
 - Milestone {{milestone.id}} ({{milestone.version}} — {{milestone.label}}); {{domain_profile}} project.
-- Unattended run: no human will answer. Ask nothing; if you cannot verify at all, say so in your signal.
+- Unattended run: no human will answer. Ask nothing; when you cannot verify at all, end with the `blocked` signal below.
 - PRISM reads your signal: `advance` tags this commit as the release, `regress` becomes fix tickets.
 
 task:
@@ -26,10 +26,11 @@ task:
 {{thread}}
 guardrails:
 - Do NOT fix or commit anything — the checkout is deleted afterwards and only this exact commit is tagged. If a requirement is missing or broken, emit `regress` with specific defects.
-- Work only inside your checkout and the scratch folder `$PRISM_SCRATCH`; never touch files outside the project. Use the network only if the application itself needs it. Stop every process you start (servers, windows, drivers) before you finish.
+- Work only inside your checkout and the scratch folder named below; never touch files outside the project. Use the network only if the application itself needs it. Stop every process you start (servers, windows, drivers) before you finish.
 {{> shared/rules}}
 output_format:
-End your final response with ONE single-line JSON AgentSignal on its own line, nothing after it.
+Valid signals for this step: `advance`, `regress`, `blocked`.
 - Pass: {"signal": "advance", "summary": "verified flows, tests and visual checks"}
 - Fail: {"signal": "regress", "reason": "specific, actionable defects"}
 - Cannot verify at all (needs something only a person can provide): {"signal": "blocked", "kind": "environment", "reason": "what is missing"}
+The last line of your reply is exactly one of these JSON objects, on one line, with nothing after it: PRISM acts on that line.

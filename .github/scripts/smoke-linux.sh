@@ -51,6 +51,8 @@ check_cli() {
     ldd "$d/prism" 2>&1 | grep -q "not a dynamic executable\|statically linked"
   fi
   smoke_cli_checks "$d/prism"
+  [ -f "$d/THIRD_PARTY_LICENSES" ]
+  smoke_tools_checks "$d/prism" "$d/tools/rg" "$d/tools/ctags"
 }
 
 check_portable() {
@@ -59,6 +61,8 @@ check_portable() {
   local dir; dir="$(echo "$d"/prism-desktop-*)"
   [ -x "$dir/prism-desktop" ] && [ -x "$dir/prism" ] && [ -f "$dir/README.txt" ]
   "$dir/prism" --help | grep -q PRISM
+  [ -f "$dir/THIRD_PARTY_LICENSES" ]
+  smoke_tools_checks "$dir/prism" "$dir/tools/rg" "$dir/tools/ctags"
   launch_smoke "$dir/prism-desktop"
 }
 
@@ -66,6 +70,13 @@ check_appimage() {
   local img="$WORK/PRISM.AppImage"
   cp "$(artifact "prism-desktop-${VERSION}-${OS}-${ARCH}.AppImage")" "$img"
   chmod +x "$img"
+  # The bundled tools sit next to the app inside the image: unpack it and run them from there.
+  (cd "$WORK" && "$img" --appimage-extract >/dev/null)
+  local root="$WORK/squashfs-root" ai_prism ai_rg ai_ctags
+  ai_prism="$(find "$root" -type f -name prism | head -n1)"
+  ai_rg="$(find "$root" -type f -name prism-rg | head -n1)"
+  ai_ctags="$(find "$root" -type f -name prism-ctags | head -n1)"
+  smoke_tools_checks "$ai_prism" "$ai_rg" "$ai_ctags"
   # No FUSE on the runner: --appimage-extract-and-run is what users without FUSE do.
   launch_smoke "$img" --appimage-extract-and-run
 }
@@ -83,6 +94,9 @@ check_deb() {
   cli="$(grep -E '^/usr/bin/prism$' <<<"$files" || true)"
   if [ -z "$cli" ]; then echo "the .deb does not install the prism CLI next to the app"; return 1; fi
   "$cli" --help | grep -q PRISM
+  grep -qE '^/usr/bin/prism-rg$' <<<"$files" || { echo "the .deb does not install prism-rg"; return 1; }
+  grep -qE '^/usr/bin/prism-ctags$' <<<"$files" || { echo "the .deb does not install prism-ctags"; return 1; }
+  smoke_tools_checks "$cli" /usr/bin/prism-rg /usr/bin/prism-ctags
   desktop="$(grep -E '\.desktop$' <<<"$files" | head -n1)"; [ -f "$desktop" ]
   grep -q '^Exec=' "$desktop"
   command -v "$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' "$desktop" | head -n1)" >/dev/null

@@ -131,6 +131,8 @@ export const AiToolsCard: React.FC<AiToolsCardProps> = ({ workspaceRoot, draft, 
           labelId="settings-harness-label"
           value={active}
           data-testid="settings-harness-select"
+          data-ready={catalog.loading ? 'false' : 'true'}
+          disabled={catalog.loading}
           title="harness.active"
           onChange={(e) => setActive(String(e.target.value))}
           renderValue={(v) => harnessWords(String(v))}
@@ -145,7 +147,7 @@ export const AiToolsCard: React.FC<AiToolsCardProps> = ({ workspaceRoot, draft, 
               sx={{ fontSize: '13px' }}
             >
               {harnessWords(h.name)}
-              {!h.found && ' (not found)'}
+              {!h.found && !catalog.loading && ' (not found)'}
             </MenuItem>
           ))}
           <MenuItem value={CUSTOM_TOOL} sx={{ fontSize: '13px' }} data-testid="settings-harness-option-custom">

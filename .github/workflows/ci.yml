@@ -69,6 +69,9 @@ jobs:
       - run: cargo clippy --all-targets --workspace -- -D warnings
       - run: cargo test --workspace
       - run: scripts/check-tmp-leaks.sh
+      # The pinned ripgrep and universal-ctags builds still download, match their SHA-256 and run.
+      - run: scripts/fetch-tools.sh linux-x86_64 "$RUNNER_TEMP/bundled-tools" --check
+      - run: scripts/fetch-tools.sh --sources "$RUNNER_TEMP/ctags-source" --check
 
   cross-check:
     needs: frontend

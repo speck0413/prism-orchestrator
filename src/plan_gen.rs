@@ -573,6 +573,9 @@ pub struct PromptSource {
     pub root: PathBuf,
     /// The workspace's planner markdown (see [`crate::runner::planner_guidance`]).
     pub guidance: String,
+    /// The slice planner's markdown alone, for the capability-area prompts (see
+    /// [`crate::runner::slice_planner_guidance`]).
+    pub slice_guidance: String,
     /// The dossier of the folder being imported (`None` for a new project).
     pub import: Option<crate::import::Dossier>,
     /// The UI guide the plan prompts cite (see [`crate::design`]).
@@ -584,6 +587,7 @@ impl PromptSource {
         Self {
             root: root.to_path_buf(),
             guidance: crate::runner::planner_guidance(root, config),
+            slice_guidance: crate::runner::slice_planner_guidance(root, config),
             import: None,
             design: crate::design::context_for_planning(&config.design_config(), root),
         }
@@ -763,7 +767,7 @@ fn render_epic_prompt(
             o.conventions.registration_points.join(", ")
         }),
     )
-    .set("planner_guidance", source.guidance.clone())
+    .set("planner_guidance", source.slice_guidance.clone())
     .rows("findings", finding_rows(findings))
     .set("previous_json", previous);
     let design = source
@@ -2992,6 +2996,8 @@ fn merge_plan(
             }
             tickets.push(Ticket {
                 scope: None,
+                flow: None,
+                domain: None,
                 id: id.clone(),
                 title: slice.title.clone(),
                 description: slice.description.trim().to_string(),
@@ -4856,6 +4862,8 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         budget: None,
         pricing: None,
         roles: HashMap::new(),
+        ladders: HashMap::new(),
+        escalation: None,
         fallbacks: Vec::new(),
         harnesses: HashMap::new(),
         permissions: None,
@@ -4871,6 +4879,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
                 policy: impl_sm.policy,
                 states: impl_sm.states,
             },
+            flows: Default::default(),
         },
     }
 }
@@ -5035,6 +5044,8 @@ mod tests {
         use crate::dag::{Assignee, ModelAssignment, Ticket, TicketStatus};
         let ticket = |id: &str, deps: &[&str], desc: &str, owned: &[&str]| Ticket {
             scope: None,
+            flow: None,
+            domain: None,
             id: id.into(),
             title: format!("Ticket {id}"),
             description: desc.into(),

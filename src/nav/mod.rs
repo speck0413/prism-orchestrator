@@ -7,6 +7,7 @@
 //! backend (a language-server bridge) in front of them with one process call and one JSON shape.
 
 pub mod context;
+pub mod download;
 pub mod index;
 pub mod scan;
 pub mod tools;
@@ -21,7 +22,7 @@ use crate::process_util::{command, run_command_isolated};
 use index::{git, Index, Row};
 use tools::Tools;
 
-pub use tools::{detect_nav_tools, doctor_lines, install_tool, NavTool};
+pub use tools::{detect_nav_tools, doctor_lines, download_nav_tool, NavTool};
 
 /// Default size of one answer, in estimated tokens.
 pub const DEFAULT_ANSWER_TOKENS: usize = 1500;
@@ -41,6 +42,13 @@ pub struct NavConfig {
     /// Size cap of one answer in estimated tokens. Absent = 1500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_tokens: Option<usize>,
+    /// Your own ripgrep (a full path), used after PRISM's bundled and downloaded ones and before
+    /// `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rg_path: Option<String>,
+    /// Your own universal-ctags (a full path), same order as `rg_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctags_path: Option<String>,
 }
 
 impl NavConfig {
@@ -67,6 +75,14 @@ pub fn configured(workspace_root: &Path) -> NavConfig {
         .ok()
         .and_then(|t| toml::from_str::<OnlyNav>(&t).ok())
         .and_then(|o| o.nav)
+        .unwrap_or_default()
+}
+
+/// `[nav]` of the nearest `prism.config.toml` at or above `dir` (the defaults when there is none).
+pub fn configured_near(dir: &Path) -> NavConfig {
+    dir.ancestors()
+        .find(|d| d.join("prism.config.toml").is_file())
+        .map(configured)
         .unwrap_or_default()
 }
 
@@ -1269,7 +1285,7 @@ fn usage(msg: &str) -> Outcome {
 
 /// `prism nav ...` (the arguments after `nav`), run from `cwd` (the ticket's worktree).
 pub fn run(args: &[&str], cwd: &Path) -> Outcome {
-    run_with(args, cwd, Tools::detect())
+    run_with(args, cwd, Tools::detect(&configured_near(cwd)))
 }
 
 /// [`run`] with the programs given (tests).

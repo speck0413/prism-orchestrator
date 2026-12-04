@@ -33,7 +33,7 @@ const MAX_COMMITS: usize = 20;
 /// Lines of the top-level tree.
 const MAX_TREE_LINES: usize = 150;
 
-const SKIP_DIRS: &[&str] = &[
+pub const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
     "target",
@@ -359,6 +359,10 @@ pub struct Dossier {
     /// Where the scope sits: the top two levels of the whole repository with file counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repo_tree: Vec<String>,
+    /// What kind of project this looks like and the flow to suggest (path based, see
+    /// [`crate::detect`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detection: Option<crate::detect::Detection>,
 }
 
 impl Dossier {
@@ -2116,6 +2120,7 @@ pub fn scan_with(root: &Path, options: &ScanOptions) -> Result<Dossier, String> 
         left_out,
         case_collisions,
         case_collision_total,
+        detection: Some(crate::detect::detect(root)),
     })
 }
 

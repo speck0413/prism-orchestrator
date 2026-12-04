@@ -48,6 +48,13 @@ pub type SharedAdapter<'a> = Arc<dyn HarnessAdapter + Send + Sync + 'a>;
 pub trait HarnessRegistry: Sync {
     /// The adapter for `harness` (`opencode`, `claude`, ...), built on first use.
     fn adapter<'a>(&'a self, harness: &str) -> Result<SharedAdapter<'a>, HarnessError>;
+
+    /// Whether `harness` can be used right now (its adapter builds and, for a real CLI harness,
+    /// its binary is installed). Promotion and fallbacks never switch to a harness for which this
+    /// is false.
+    fn is_available(&self, harness: &str) -> bool {
+        self.adapter(harness).is_ok()
+    }
 }
 
 struct ForwardAdapter<'a, A>(&'a A);
@@ -144,6 +151,19 @@ impl CliHarnessRegistry {
 }
 
 impl HarnessRegistry for CliHarnessRegistry {
+    fn is_available(&self, harness: &str) -> bool {
+        if self.cli_adapter(harness).is_err() {
+            return false;
+        }
+        let name = normalize_harness_name(harness);
+        if name == "custom" {
+            return true;
+        }
+        crate::harness_detect::detect_harnesses_for(false, &|h| self.config.harness_binary_path(h))
+            .iter()
+            .any(|d| d.name == name && d.found)
+    }
+
     fn adapter<'a>(&'a self, harness: &str) -> Result<SharedAdapter<'a>, HarnessError> {
         let adapter: SharedAdapter<'a> = self.cli_adapter(harness)?;
         Ok(adapter)
@@ -268,6 +288,16 @@ pub fn resolve_state_agent(
             return agent;
         }
     }
+    // A domain expert (`expert = "sv.rtl_author"`) runs as its own `[roles]` entry when there is
+    // one; without it the base role above applies, exactly as if no expert were named.
+    if let Some(expert) = state
+        .expert
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && config.role_config(e).is_some())
+    {
+        role = expert.to_string();
+    }
     let mut agent = resolve_role_agent(config, &role, &default_model);
     // A skeleton slice never runs on a fallback agent (a weaker model would lay the wrong
     // foundation): it waits for its own agent unless its role names a fallback explicitly.
@@ -304,6 +334,18 @@ pub fn choose_agent(
     agent: &ResolvedAgent,
     is_exhausted: &dyn Fn(&AgentPair) -> bool,
 ) -> AgentChoice {
+    choose_agent_checked(config, agent, is_exhausted, &|_| true)
+}
+
+/// [`choose_agent`] that also never switches to a fallback that cannot be used (`is_usable`: its
+/// model is allowed and listed and its harness installed). Such a target is skipped as quietly
+/// as one that is out of usage; the role's own pair is always tried first as it is.
+pub fn choose_agent_checked(
+    config: &PrismConfig,
+    agent: &ResolvedAgent,
+    is_exhausted: &dyn Fn(&AgentPair) -> bool,
+    is_usable: &dyn Fn(&AgentPair) -> bool,
+) -> AgentChoice {
     let main = config.canonical_pair(&agent.pair);
     if !is_exhausted(&main) {
         return AgentChoice::Run {
@@ -328,7 +370,7 @@ pub fn choose_agent(
         if visited.contains(&candidate) {
             return wait;
         }
-        if !is_exhausted(&candidate) {
+        if !is_exhausted(&candidate) && is_usable(&candidate) {
             return AgentChoice::Run {
                 pair: candidate,
                 fallback: true,
@@ -1005,6 +1047,7 @@ mod tests {
                 harness: Some("codex".into()),
                 model: Some("big".into()),
                 fallback: Some(FallbackTarget::None),
+                ladder: None,
             },
         );
         let agent = resolve_state_agent(&config, &qa, &ticket);
@@ -1092,6 +1135,123 @@ mod tests {
             resolve_state_agent(&config, &implement, &vertical).role,
             "implement"
         );
+    }
+
+    fn ticket_of_kind(kind: &str) -> crate::dag::Ticket {
+        let dag: crate::dag::TicketDag = serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "P", "architectural_layers": ["Core"],
+            "output_layers": ["Core"],
+            "tickets": [{"id": "T1", "title": "t", "description": "d", "status": "queued",
+                "layers_impacted": ["Core"], "implementation_state": "build",
+                "model_assignment": {"model": "m", "rationale": ""}, "kind": kind}],
+        }))
+        .unwrap();
+        dag.tickets[0].clone()
+    }
+
+    fn state_with(role: StateRole, expert: Option<&str>) -> StateDefinition {
+        let mut s = StateDefinition::agent("build", "Build", "a.md");
+        s.role = Some(role);
+        s.expert = expert.map(str::to_string);
+        s
+    }
+
+    fn role_entry(model: &str) -> crate::config::RoleConfig {
+        crate::config::RoleConfig {
+            model: Some(model.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_expert_runs_as_its_own_role_entry_else_as_the_base_role() {
+        let mut config = crate::plan_gen::default_starter_config();
+        let ticket = ticket_of_kind("vertical");
+        let state = state_with(StateRole::Implement, Some("sv.rtl_author"));
+        // No entry: the base role, as if no expert were named.
+        let base = resolve_state_agent(&config, &state, &ticket);
+        assert_eq!(base.role, "implement");
+        assert_eq!(
+            base,
+            resolve_state_agent(&config, &state_with(StateRole::Implement, None), &ticket)
+        );
+        config
+            .roles
+            .insert("sv.rtl_author".into(), role_entry("expert-model"));
+        let agent = resolve_state_agent(&config, &state, &ticket);
+        assert_eq!(
+            (agent.role.as_str(), agent.pair.model.as_str()),
+            ("sv.rtl_author", "expert-model")
+        );
+        // The base role's own entry is the next fallback.
+        let mut config = crate::plan_gen::default_starter_config();
+        config
+            .roles
+            .insert("implement".into(), role_entry("base-model"));
+        assert_eq!(
+            resolve_state_agent(&config, &state, &ticket).pair.model,
+            "base-model"
+        );
+    }
+
+    #[test]
+    fn the_special_cases_still_work_with_an_expert_named() {
+        let mut config = crate::plan_gen::default_starter_config();
+        // Skeleton: the skeleton role, and never a fallback.
+        let skeleton = ticket_of_kind("skeleton");
+        let state = state_with(StateRole::Implement, Some("sv.rtl_author"));
+        config.roles.insert("skeleton".into(), role_entry("strong"));
+        let agent = resolve_state_agent(&config, &state, &skeleton);
+        assert_eq!(
+            (agent.role.as_str(), agent.pair.model.as_str()),
+            ("skeleton", "strong")
+        );
+        assert_eq!(agent.role_fallback, Some(FallbackTarget::None));
+        // Integration: the integrate role; an integrate state without one runs as implement.
+        let integration = ticket_of_kind("integration");
+        config
+            .roles
+            .insert("integrate".into(), role_entry("wiring"));
+        assert_eq!(
+            resolve_state_agent(&config, &state, &integration).role,
+            "integrate"
+        );
+        let mut plain = crate::plan_gen::default_starter_config();
+        let integrate = state_with(StateRole::Integrate, Some("sv.rtl_author"));
+        assert_eq!(
+            resolve_state_agent(&plain, &integrate, &integration).role,
+            "implement"
+        );
+        // High-stakes reviewer: the QA state of an integration slice, expert or not.
+        let qa = state_with(StateRole::Qa, Some("sv.reviewer"));
+        plain
+            .roles
+            .insert(HIGH_STAKES_ROLE.into(), role_entry("careful"));
+        plain
+            .roles
+            .insert("sv.reviewer".into(), role_entry("other"));
+        let agent = resolve_state_agent(&plain, &qa, &integration);
+        assert_eq!(
+            (agent.role.as_str(), agent.pair.model.as_str()),
+            (HIGH_STAKES_ROLE, "careful")
+        );
+        // On an ordinary slice the QA expert applies.
+        let vertical = ticket_of_kind("vertical");
+        assert_eq!(
+            resolve_state_agent(&plain, &qa, &vertical).role,
+            "sv.reviewer"
+        );
+        // Rework target: a model the user assigned, and a `harness:` prefix, still win.
+        let mut assigned = ticket_of_kind("vertical");
+        assigned.model_assignment.user_override = true;
+        assigned.model_assignment.model = "claude:mine".into();
+        plain
+            .roles
+            .insert("sv.rtl_author".into(), role_entry("expert-model"));
+        let agent = resolve_state_agent(&plain, &state, &assigned);
+        assert_eq!(agent.role, "sv.rtl_author");
+        assert_eq!(agent.pair.model, plain.resolve_model_alias("mine"));
+        assert_eq!(agent.pair.harness, "claude");
     }
 
     #[test]

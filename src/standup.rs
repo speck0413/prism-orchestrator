@@ -942,6 +942,8 @@ mod tests {
     fn sample_dag() -> TicketDag {
         let make_ticket = |id: &str| Ticket {
             scope: None,
+            flow: None,
+            domain: None,
             id: id.into(),
             title: format!("Slice {id}"),
             description: "Vertical slice".into(),

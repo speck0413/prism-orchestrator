@@ -36,7 +36,12 @@ import type {
   AgentSpecFile,
   ControlResult,
   CreateProjectRequest,
+  DetectionCandidate,
+  DetectionRecommendation,
+  PackState,
+  ProjectDetection,
   ProjectDossier,
+  ProjectKind,
   GeneratedProjectPlan,
   GenerateProjectPlanRequest,
   GitDiffReport,
@@ -3613,7 +3618,92 @@ export async function scanImportFolder(
     recent_commits: ['feat: first notes'],
     skipped_sensitive: 1,
     needs_e2e_harness: real === 0,
+    detection: previewDetection(path),
     ...previewScanReport(path, paths),
+  };
+}
+
+const PREVIEW_SCAN_STATS = {
+  source: 'git_index',
+  files_listed: 140,
+  files_classified: 140,
+  vendored: 0,
+  truncated: false,
+  probes: 3,
+  elapsed_ms: 4,
+};
+
+const previewRec = (flow: string, pack: string | null, pack_state: PackState, note: string | null = null): DetectionRecommendation => ({
+  flow,
+  extra_flows: [],
+  tdd: flow === 'prism-tdd',
+  test_strategy: flow === 'prism-tdd' ? 'tdd' : 'e2e_only',
+  scaffold: null,
+  domain_profile: null,
+  pack,
+  pack_state,
+  needs_scope: false,
+  note,
+});
+
+const previewCandidate = (kind: ProjectKind, score: number, ...reasons: string[]): DetectionCandidate => ({
+  kind,
+  subkind: null,
+  score,
+  reasons: reasons.map((text, i) => ({ signal: `W${i + 1}`, weight: 30 - i, text })),
+});
+
+/**
+ * Browser preview of the kind detection: a folder named `detect-ask` is not clear (nothing
+ * preselected), `detect-medium` is a library with a runner-up, `detect-pack` is RTL
+ * whose pack is not installed, `detect-unknown` is not known; any other folder is a web app.
+ */
+function previewDetection(path: string): ProjectDetection {
+  const base = { subkind: null, secondary: [], languages: ['TypeScript'], scan: PREVIEW_SCAN_STATS };
+  if (/detect-unknown/.test(path)) {
+    return { ...base, kind: 'unknown', confidence: 'low', candidates: [], recommendation: null };
+  }
+  if (/detect-ask/.test(path)) {
+    return {
+      ...base,
+      kind: 'web_app',
+      confidence: 'low',
+      candidates: [
+        previewCandidate('web_app', 40, 'a web framework or bundler (react)', 'a package.json at the top'),
+        previewCandidate('cli', 40, 'a "bin" entry in package.json'),
+      ],
+      recommendation: null,
+    };
+  }
+  if (/detect-medium/.test(path)) {
+    return {
+      ...base,
+      kind: 'library',
+      confidence: 'medium',
+      candidates: [
+        previewCandidate('library', 50, 'src/lib.rs and no program entry point'),
+        previewCandidate('cli', 30, 'a Rust program entry point (src/main.rs)'),
+      ],
+      recommendation: previewRec('prism-tdd', null, 'not_needed'),
+    };
+  }
+  if (/detect-pack/.test(path)) {
+    return {
+      ...base,
+      kind: 'rtl',
+      confidence: 'high',
+      candidates: [previewCandidate('rtl', 100, '5 SystemVerilog source files', 'a Makefile calls the EDA tool vcs')],
+      recommendation: { ...previewRec('sv-block', 'sv', 'not_installed'), extra_flows: ['sv-bugfix'] },
+    };
+  }
+  return {
+    ...base,
+    kind: 'web_app',
+    confidence: 'high',
+    candidates: [
+      previewCandidate('web_app', 85, 'a web framework or bundler (react)', 'a web build config (vite.config.ts)'),
+    ],
+    recommendation: previewRec('prism-e2e', null, 'not_needed'),
   };
 }
 
@@ -3741,23 +3831,27 @@ export async function detectHarnesses(fresh = false, workspaceRoot?: string): Pr
   ];
 }
 
-/** What code navigation can use on this computer: ripgrep, universal-ctags, and the language servers that were found. */
-export async function detectNavTools(): Promise<NavTool[]> {
-  if (isTauriRuntime()) return invoke<NavTool[]>('detect_nav_tools');
+/** What code navigation can use on this computer: ripgrep, universal-ctags (bundled, downloaded, set in `[nav]` or on PATH) and the language servers that were found. */
+export async function detectNavTools(paths: { rg_path?: string | null; ctags_path?: string | null } = {}): Promise<NavTool[]> {
+  if (isTauriRuntime()) return invoke<NavTool[]>('detect_nav_tools', { rgPath: paths.rg_path || null, ctagsPath: paths.ctags_path || null });
   // The browser preview: `window.__PRISM_PREVIEW_NAV_TOOLS` (a list of NavTool) stands in for the machine.
   const set = (window as unknown as { __PRISM_PREVIEW_NAV_TOOLS?: NavTool[] }).__PRISM_PREVIEW_NAV_TOOLS;
   if (set) return set.map((t) => ({ ...t }));
-  const tool = (id: string, name: string, found: boolean, hint: string): NavTool => ({
+  const tool = (id: string, name: string, found: boolean): NavTool => ({
     id,
     name,
     kind: 'tool',
     found,
     version: found ? '1.0' : null,
-    path: found ? `/usr/bin/${id}` : null,
+    path: found ? `/opt/prism/tools/${id}` : null,
     purpose: '',
-    install_hint: hint,
-    can_install: true,
-    install_command: hint,
+    source: found ? 'bundled' : null,
+    source_label: found ? 'bundled with PRISM' : '',
+    can_download: !found,
+    download_version: found ? '' : '1.0',
+    download_url: found ? '' : `https://github.com/example/${id}/releases/download/1.0/${id}.tar.gz`,
+    download_license: found ? '' : id === 'ctags' ? 'GPL-2.0-or-later' : 'MIT OR Unlicense',
+    download_folder: found ? '' : '/home/me/.local/share/prism/tools/1.0',
   });
   const server = (id: string, found: boolean): NavTool => ({
     id,
@@ -3767,28 +3861,37 @@ export async function detectNavTools(): Promise<NavTool[]> {
     version: null,
     path: found ? `/usr/bin/${id}` : null,
     purpose: 'Available for exact navigation (later). PRISM does not use it yet.',
-    install_hint: '',
-    can_install: false,
-    install_command: '',
+    source: null,
+    source_label: '',
+    can_download: false,
+    download_version: '',
+    download_url: '',
+    download_license: '',
+    download_folder: '',
   });
   return [
-    tool('rg', 'ripgrep', true, 'brew install ripgrep'),
-    tool('ctags', 'universal-ctags', false, 'brew install universal-ctags'),
+    tool('rg', 'ripgrep', true),
+    tool('ctags', 'universal-ctags', false),
     server('rust-analyzer', true),
     server('clangd', true),
     server('csharp-ls', false),
   ];
 }
 
-/** Installs ripgrep or universal-ctags with the computer's package manager. Only after the person confirmed. */
-export async function installNavTool(id: string): Promise<string> {
-  if (isTauriRuntime()) return invoke<string>('install_nav_tool', { id });
-  // The browser preview: the install "works" and the tool is found afterwards.
-  const w = window as unknown as { __PRISM_PREVIEW_NAV_TOOLS?: NavTool[]; __PRISM_PREVIEW_NAV_INSTALLED?: string[] };
-  w.__PRISM_PREVIEW_NAV_INSTALLED = [...(w.__PRISM_PREVIEW_NAV_INSTALLED ?? []), id];
+/** Downloads the pinned ripgrep or universal-ctags into PRISM's own tools folder (hash-checked, no administrator rights). Only after the person confirmed. */
+export async function downloadNavTool(id: string): Promise<string> {
+  if (isTauriRuntime()) return invoke<string>('download_nav_tool', { id });
+  // The browser preview: the download "works" and the tool is found afterwards, as a downloaded one.
+  const w = window as unknown as { __PRISM_PREVIEW_NAV_TOOLS?: NavTool[]; __PRISM_PREVIEW_NAV_DOWNLOADED?: string[]; __PRISM_PREVIEW_NAV_DOWNLOAD_FAILS?: string };
+  if (w.__PRISM_PREVIEW_NAV_DOWNLOAD_FAILS) throw new Error(w.__PRISM_PREVIEW_NAV_DOWNLOAD_FAILS);
+  w.__PRISM_PREVIEW_NAV_DOWNLOADED = [...(w.__PRISM_PREVIEW_NAV_DOWNLOADED ?? []), id];
   const tools = await detectNavTools();
-  w.__PRISM_PREVIEW_NAV_TOOLS = tools.map((t) => (t.id === id ? { ...t, found: true, version: '1.0', path: `/usr/bin/${id}` } : t));
-  return 'Installed.';
+  w.__PRISM_PREVIEW_NAV_TOOLS = tools.map((t) =>
+    t.id === id
+      ? { ...t, found: true, can_download: false, version: '1.0', path: `/home/me/.local/share/prism/tools/1.0/${id}`, source: 'downloaded', source_label: 'downloaded by PRISM' }
+      : t,
+  );
+  return 'Downloaded.';
 }
 
 /** Is this computer ready for a new project: Claude Code, Git, the GitHub CLI, other AI tools. Never calls a model. */

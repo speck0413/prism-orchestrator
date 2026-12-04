@@ -506,6 +506,16 @@ def run_uat_u03() -> dict[str, Any]:
                     raise AssertionError(f"Failed selecting '{option_text_substr}' in {select_testid}: {picked}")
                 time.sleep(0.2)
 
+            # The tool list is filled by a background search; the select is enabled once it is done.
+            deadline = time.time() + 30.0
+            while time.time() < deadline:
+                ready = app.execute_sync(
+                    "const e = document.querySelector('[data-testid=\"settings-harness-select\"]');"
+                    " return Boolean(e) && e.getAttribute('data-ready') === 'true';"
+                )
+                if ready:
+                    break
+                time.sleep(0.1)
             select_mui_option("settings-harness-select", "Claude Code")
 
             # The step editor is under Advanced, in a disclosure that is closed until opened.
@@ -1094,7 +1104,16 @@ def run_uat_u07() -> dict[str, Any]:
                 ".prism/tickets-dag.json": json.dumps(_folder_project_dag(), indent=2),
             },
         )
-        git_init_workspace(ws_plain, {"README.md": "# Plain notes\n", "notes.txt": "hello\n"})
+        git_init_workspace(
+            ws_plain,
+            {
+                "README.md": "# Plain notes\n",
+                "notes.txt": "hello\n",
+                # A small command-line project, so the kind detection has something to find.
+                "Cargo.toml": '[package]\nname = "plain-notes"\nversion = "0.1.0"\n\n[dependencies]\nclap = "4"\n',
+                "src/main.rs": "fn main() {}\n",
+            },
+        )
         bare_prism = bares / "folio-fixture.git"
         bare_plain = bares / "plain-notes.git"
         for src, bare in ((ws_proj, bare_prism), (ws_plain, bare_plain)):
@@ -1149,6 +1168,16 @@ def run_uat_u07() -> dict[str, Any]:
             assert (parent / "plain-notes" / "notes.txt").is_file(), "the plain clone is not on disk"
             # The scan starts by itself: the findings show without pressing "Look at the project".
             app.wait_for_testid("wizard-import-found", timeout=30.0)
+            # What the folder looks like and the flow to use, from the real detection.
+            app.wait_for_testid("wizard-detect", timeout=15.0)
+            detect_line = app.execute_sync(
+                "return document.querySelector('[data-testid=\"wizard-detect-line\"]').innerText;"
+            )
+            assert detect_line.startswith("This looks like a command-line project ("), detect_line
+            assert "Suggested flow:" in detect_line and "(prism-e2e)" in detect_line, detect_line
+            assert app.execute_sync(
+                "return !!document.querySelector('[data-testid=\"wizard-detect-use\"]');"
+            ), "No Use button next to the suggested flow"
             shot_import = app.screenshot_png(write_evidence("UAT-U07", "cloned-plain-import.png", b""))
 
         ev_path = write_evidence(
@@ -1157,13 +1186,14 @@ def run_uat_u07() -> dict[str, Any]:
             {
                 "cards": {"F01": f01, "F02": f02, "F03": f03},
                 "import_root": root_value,
+                "detect_line": detect_line,
                 "screenshots": [str(shot), str(shot_import)],
             },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Start from a GitHub repository (local bare repo): PRISM clone opened directly with 2 verified tickets Done and the toast; plain clone landed in the import flow with the folder filled in",
+            "summary": "Start from a GitHub repository (local bare repo): PRISM clone opened directly with 2 verified tickets Done and the toast; plain clone landed in the import flow with the folder filled in and the suggested flow shown",
         }
     finally:
         for d in (ws_home, ws_proj, ws_plain, bares, parent):

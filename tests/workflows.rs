@@ -272,6 +272,8 @@ fn state_keys_a_template_may_use_are_exactly_the_keys_of_a_state() {
         on_fail: Some("x".into()),
         max_rounds: Some(1),
         on_exhausted: Some(prism_core::OnExhausted::Human),
+        expert: Some("x.y".into()),
+        timeout_secs: Some(1),
         description: Some("x".into()),
     };
     let value = toml::Value::try_from(&full).unwrap();

@@ -479,6 +479,72 @@ export interface DetectedCommand {
   source: string;
 }
 
+export type ProjectKind =
+  | 'web_app'
+  | 'desktop_app'
+  | 'tui_app'
+  | 'cli'
+  | 'library'
+  | 'embedded_firmware'
+  | 'kernel_subsystem'
+  | 'rtl'
+  | 'pcb'
+  | 'cad3d'
+  | 'unknown';
+
+export type DetectionConfidence = 'high' | 'medium' | 'low';
+
+export type PackState = 'not_needed' | 'installed' | 'needs_approval' | 'not_installed' | 'not_available_yet';
+
+/** One reason a kind scored (`signal` is the id in the detection spec, e.g. `R4`). */
+export interface DetectionReason {
+  signal: string;
+  weight: number;
+  text: string;
+}
+
+export interface DetectionCandidate {
+  kind: ProjectKind;
+  subkind: string | null;
+  score: number;
+  reasons: DetectionReason[];
+}
+
+export interface DetectionRecommendation {
+  /** Workflow id; empty when no flow exists for the kind yet. */
+  flow: string;
+  extra_flows: string[];
+  tdd: boolean;
+  test_strategy: string | null;
+  scaffold: string | null;
+  domain_profile: string | null;
+  pack: string | null;
+  pack_state: PackState;
+  needs_scope: boolean;
+  /** Key of a caveat line, e.g. `detect/hdl-target`. */
+  note: string | null;
+}
+
+/** What kind of project a folder looks like, from its file names and a few small files. */
+export interface ProjectDetection {
+  kind: ProjectKind;
+  subkind: string | null;
+  confidence: DetectionConfidence;
+  candidates: DetectionCandidate[];
+  secondary: ProjectKind[];
+  recommendation: DetectionRecommendation | null;
+  languages: string[];
+  scan: {
+    source: string;
+    files_listed: number;
+    files_classified: number;
+    vendored: number;
+    truncated: boolean;
+    probes: number;
+    elapsed_ms: number;
+  };
+}
+
 /** What PRISM found by reading a folder that is being imported (no agent involved). */
 export interface ProjectDossier {
   name: string;
@@ -518,6 +584,8 @@ export interface ProjectDossier {
   /** Pairs of paths that differ only by letter case (they break on Windows and macOS). */
   case_collisions?: string[];
   case_collision_total?: number;
+  /** The kind of project this looks like and the flow to suggest (absent for older dossiers). */
+  detection?: ProjectDetection;
 }
 
 /** The cap the planner proposes, with the range it expects and how sure it is (0 to 1). */
@@ -1326,11 +1394,17 @@ export interface NavTool {
   version: string | null;
   path: string | null;
   purpose: string;
-  install_hint: string;
-  /** PRISM can run the install itself after the person confirms. */
-  can_install: boolean;
-  /** The exact command PRISM would run (empty when it cannot). */
-  install_command: string;
+  /** Where the program in use comes from (null when not found). */
+  source: 'bundled' | 'downloaded' | 'configured' | 'path' | 'override' | null;
+  /** `source` in words. */
+  source_label: string;
+  /** PRISM has a pinned build for this computer that it can download into its own tools folder. */
+  can_download: boolean;
+  /** What the download would fetch (empty when it cannot). */
+  download_version: string;
+  download_url: string;
+  download_license: string;
+  download_folder: string;
 }
 
 /** `[nav]`: code navigation for agents (`prism nav`). Absent = on, built-in backends only. */
@@ -1338,6 +1412,10 @@ export interface NavConfig {
   enabled?: boolean | null;
   provider?: string | null;
   answer_tokens?: number | null;
+  /** Your own ripgrep (full path), used after PRISM's bundled and downloaded one and before PATH. */
+  rg_path?: string | null;
+  /** Your own universal-ctags (full path), same order. */
+  ctags_path?: string | null;
 }
 
 /** What the new-project wizard's "This computer is ready" card shows (the backend's `check_computer`). */

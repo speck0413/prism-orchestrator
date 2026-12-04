@@ -28,7 +28,7 @@ export function normalizeConfig(cfg: PrismConfig): PrismConfig {
       reviewers: cfg.permissions?.reviewers ?? 'allow_everything',
       allowed_commands: cfg.permissions?.allowed_commands ?? [],
     },
-    nav: { enabled: cfg.nav?.enabled !== false, provider: cfg.nav?.provider?.trim() || null, answer_tokens: cfg.nav?.answer_tokens ?? null },
+    nav: { enabled: cfg.nav?.enabled !== false, provider: cfg.nav?.provider?.trim() || null, answer_tokens: cfg.nav?.answer_tokens ?? null, rg_path: cfg.nav?.rg_path?.trim() || null, ctags_path: cfg.nav?.ctags_path?.trim() || null },
     design: { system: cfg.design?.system ?? 'prism', phone: cfg.design?.phone !== false },
     planning: { ...cfg.planning, test_strategy: cfg.planning.test_strategy ?? 'e2e_only', spec_path: cfg.planning.spec_path ?? 'docs/PRD.md' },
   };

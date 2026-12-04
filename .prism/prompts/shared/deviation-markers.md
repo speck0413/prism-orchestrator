@@ -5,6 +5,9 @@
 # host_fatal: same, but only the machine's owner can fix it (disk space, a display): a person gets the card directly, with no planner pass.
 # timeout: a failing command whose output contains one looks like a timeout, which a loaded machine produces without any fault in the code. The base check then waits for a quiet moment (no other heavy command running), re-runs the command alone and only parks tickets if it fails again; when it passes quietly the ticket's own failure is retried once quietly, without being counted. Real tool wordings, not "timeout" alone.
 # contradiction: a milestone or high-stakes reviewer's `blocked` or `regress` containing one says a ticket's description and its criteria or tests disagree. It is not for a person to settle: PRISM hands it to the planner as plan-scope review findings (the planner amends the ticket and picks the reading it recommends).
+# weaken / stub: model escalation (see [escalation] in prism.config.toml). A reviewer's reason (QA, high-stakes) containing a `weaken` or `stub` phrase, or an implementer's new-work summary containing a `stub` phrase, says the work was proved by loosening or faking the test: PRISM promotes the ticket to the next model of its ladder at once.
+# assertion / skip / testpath: how PRISM reads a ticket's diff for the same trigger. In a test file (a path containing a `testpath` word) outside the ticket's owned_paths, fewer `assertion` lines than before, an added `skip` line or a deleted file counts as weakening a test.
+# failure_line: the lines of a failing command's output that make up its fingerprint (the same fingerprint twice in a ticket's own files promotes the ticket).
 # negation: a deviation phrase right after one of these words ("no deviation") is not a declaration.
 deviation: deviation
 deviation: instead of
@@ -51,6 +54,66 @@ timeout: timeout of
 timeout: ms exceeded
 timeout: test timeout
 timeout: etimedout
+weaken: weakened the test
+weaken: weakened the assertion
+weaken: weakened assertion
+weaken: loosened the assertion
+weaken: loosened the test
+weaken: removed the assertion
+weaken: deleted the test
+weaken: disabled the test
+weaken: skipped the test
+weaken: skips the test
+weaken: test was skipped
+weaken: tests were skipped
+weaken: assertion was removed
+weaken: assertions were removed
+weaken: made the test pass by
+weaken: always passes
+weaken: trivially passes
+stub: stub proof
+stub: stubbed out
+stub: stubbed the
+stub: mocked out the
+stub: faked the
+stub: fake implementation
+stub: hard-coded the expected
+stub: hardcoded the expected
+stub: placeholder implementation
+assertion: assert
+assertion: expect(
+assertion: .should
+assertion: toequal
+assertion: tobe(
+assertion: require(
+assertion: t.equal
+assertion: verify(
+skip: .skip(
+skip: xit(
+skip: xdescribe(
+skip: #[ignore]
+skip: @pytest.mark.skip
+skip: @unittest.skip
+skip: t.skip(
+skip: skiptest(
+skip: @disabled
+skip: pending(
+testpath: test
+testpath: spec
+testpath: __tests__
+testpath: e2e
+failure_line: error
+failure_line: fail
+failure_line: panic
+failure_line: assert
+failure_line: expected
+failure_line: exception
+failure_line: not ok
+failure_line: ✕
+failure_line: ✗
+failure_line: ×
+failure_line: cannot
+failure_line: unexpected
 negation: no
 negation: without
 negation: zero

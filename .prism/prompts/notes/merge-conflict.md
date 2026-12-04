@@ -1,7 +1,6 @@
 AUTOMATIC MERGE-CONFLICT RESOLUTION (attempt {{attempt}}/{{max_attempts}}):
-A sibling parallel slice already merged into `{{integration_branch}}`. PRISM started `git merge {{integration_branch}}` inside your isolated worktree, leaving conflict markers in: {{files}}.
-Required steps:
-1. Inspect each conflicted file ({{files}}) and resolve ALL `<<<<<<<`, `=======`, `>>>>>>>` markers by COMBINING and PRESERVING BOTH your slice's changes (`HEAD`) AND the already-merged sibling slice's changes (`{{integration_branch}}`). Never delete the sibling slice's features: they are already merged and tested, and dropping them breaks the product.
-2. Stage the resolved files and complete the merge commit (`git add <files> && git commit --no-edit`).
-3. Run the project's typecheck, unit tests, and build to confirm both slices integrate cleanly with zero errors.
-4. Emit `{"signal": "advance", "summary": "Resolved merge conflicts with {{integration_branch}} and verified tests/build"}`.
+A sibling parallel slice already merged into `{{integration_branch}}`. PRISM started `git merge {{integration_branch}}` inside your worktree, leaving conflict markers in: {{files}}.
+1. Resolve every `<<<<<<<`, `=======`, `>>>>>>>` marker in those files by keeping both sides: your slice's changes (`HEAD`) and the sibling slice's changes (`{{integration_branch}}`). The sibling's features are already merged and tested; dropping them breaks the product.
+2. Stage the resolved files with `git add <file>`, then run `git commit --no-edit`.
+3. Run this ticket's gate commands to confirm both slices work together.
+4. End with {"signal": "advance", "summary": "Resolved merge conflicts with {{integration_branch}}; gate passed"} as the last line of your reply. If the two sides cannot both be kept, end with {"signal": "escalate_to_planning", "reason": "which files and why both sides cannot be kept"} instead.

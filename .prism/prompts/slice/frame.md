@@ -8,7 +8,7 @@ role:
 intent_and_context:
 - Product: {{project.summary}}
 - Ticket {{ticket.id}} — {{ticket.title}}. Step `{{state.id}}` ({{state.label}}, role {{role}}). Domain profile: {{domain_profile}}; layers: {{layers}}.
-- Unattended run: no human will answer. Ask nothing; if you cannot proceed, emit `escalate_to_planning` with the reason.
+- Unattended run: no human will answer. Ask nothing; when you cannot continue, end with the signal below that names the cause.
 - PRISM reads your final signal: `advance` moves the ticket on, `regress` sends it back. `notes` are read by agents of dependent and parallel tickets.
 
 task:
@@ -43,8 +43,11 @@ task:
 {{/if}}
 {{thread}}
 guardrails:
+{{#if is_review}}
+{{else}}
 {{#if owned_paths}}
 - Create or modify only the owned paths — parallel tickets own the rest and edits there conflict at merge.
+{{/if}}
 {{/if}}
 {{#if design_guide}}
 {{> shared/ui}}
@@ -54,11 +57,17 @@ guardrails:
 {{/if}}
 {{> shared/rules}}{{> shared/efficiency}}
 output_format:
-End your final response with ONE single-line JSON AgentSignal on its own line, nothing after it. Valid signals for this step: {{#if can_regress}}`advance`, `regress`, `escalate_to_planning`, `blocked`{{else}}`advance`, `escalate_to_planning`, `blocked` (this is the first step: there is nothing to `regress` to){{/if}}.
+Valid signals for this step: {{#if can_regress}}`advance`, `regress`, `escalate_to_planning`, `blocked`{{else}}`advance`, `escalate_to_planning`, `blocked` (this is the first step: there is nothing to `regress` to){{/if}}.
+`notes` (optional, any signal): what others cannot cheaply rediscover (API contracts, shared files, decisions, traps); dependent and parallel tickets read it.
+{{#if is_review}}
+{{else}}
+`setup_commands_add` (optional, `advance` only): commands every other worktree must run in setup, e.g. ["bash scripts/fetch-runtime.sh"] for gitignored runtimes/models your tests need (without it only your worktree passes). Each must run a committed script; no `sudo`, system packages or outside paths. Refusals come back as a note.
+{{/if}}
 - Done: {"signal": "advance", "summary": "what changed and which checks passed", "notes": "optional"}
 {{#if can_regress}}
 - Rework needed (back to `{{regress_target}}`): {"signal": "regress", "target_state": "{{regress_target}}", "reason": "per defect: where, the one fix, evidence, how-to, don'ts"}
-{{> shared/regress}}{{/if}}
+{{> shared/regress}}
+{{/if}}
 - Cannot be done as written (spec gap, too large): {"signal": "escalate_to_planning", "reason": "what is missing or should be split"}
-`notes` (optional): what others cannot cheaply rediscover (API contracts, shared files, decisions, traps). Mid-work: `"$PRISM_BIN" board comment <ticket_id> "<text>"`.
-`setup_commands_add` (optional, `advance` only): commands every other worktree must run in setup, e.g. ["bash scripts/fetch-runtime.sh"] for gitignored runtimes/models your tests need (without it only your worktree passes). Each must run a committed script; no `sudo`, system packages or outside paths. Refusals come back as a note.
+- The machine or a missing tool stops you: {"signal": "blocked", "kind": "environment", "reason": "the command, its output and the clean-base result"}
+The last line of your reply is exactly one of these JSON objects, on one line, with nothing after it: PRISM acts on that line.

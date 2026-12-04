@@ -1,6 +1,6 @@
 [workspace]
-members = [".", "src-tauri"]
-default-members = [".", "src-tauri"]
+members = [".", "src-tauri", "crates/prism-pack-sdk", "tests/fixtures/example-pack-native"]
+default-members = [".", "src-tauri", "crates/prism-pack-sdk", "tests/fixtures/example-pack-native"]
 resolver = "2"
 
 [package]
@@ -24,6 +24,14 @@ toml = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 jiff = "1"
+# Domain packs: the shared types, the SHA-256 that pins a pack, and the loader of the native pack host.
+prism-pack-sdk = { path = "crates/prism-pack-sdk" }
+sha2 = "0.11.3"
+libloading = "0.9"
+# Bundled navigation tools: unpacking the pinned, hash-checked downloads in process.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4.46", default-features = false }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 # Unix-only: signal handlers, process-group signalling and advisory file locks.
 [target.'cfg(unix)'.dependencies]

@@ -580,10 +580,9 @@ pub fn project_entries(
     if let Some(dag) = dag {
         add_command_lines(&mut out, &dag.setup_commands, "setup command");
     }
-    for machine in [
-        &config.state_machines.planning,
-        &config.state_machines.implementation,
-    ] {
+    for machine in std::iter::once(&config.state_machines.planning)
+        .chain(config.state_machines.implementation_machines())
+    {
         for state in &machine.states {
             let origin = format!("required command of state {}", state.id);
             add_command_lines(&mut out, &state.required_commands, &origin);

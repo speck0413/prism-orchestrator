@@ -99,6 +99,14 @@ fn main() -> ExitCode {
     };
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [cmd, lib, message] = args.as_slice() {
+        if cmd == "pack-host" {
+            // Hidden: hosts one call of a native pack, then exits (see `packs`).
+            return ExitCode::from(
+                prism_core::packs::host_main(std::path::Path::new(lib), message) as u8,
+            );
+        }
+    }
     if matches!(args.first().map(String::as_str), Some("nav" | "context")) {
         // `prism nav` and `prism context` have their own exit codes: 0 found, 1 nothing found,
         // 2 usage or refused, 3 needs a provider.

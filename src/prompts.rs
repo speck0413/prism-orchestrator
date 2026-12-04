@@ -340,6 +340,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "notes",
+        "notes/promotion",
+        "A stronger model takes a step over after promotion",
+        false
+    ),
+    prompt!(
+        "notes",
         "notes/command-failed",
         "Outcome of a failed commands step",
         false
@@ -520,6 +526,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "board",
+        "board/pack-card",
+        "The card a person gets to approve an add-on pack, or when one keeps failing",
+        false
+    ),
+    prompt!(
+        "board",
         "board/human-gate",
         "Board text for a ticket waiting for approval",
         false
@@ -540,6 +552,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
         "phrases",
         "board/records",
         "Wording of the records PRISM writes on the board (key: text)",
+        false
+    ),
+    prompt!(
+        "phrases",
+        "detect/reasons",
+        "Wording of the reasons project-kind detection gives, by signal id (key: text)",
         false
     ),
     prompt!(

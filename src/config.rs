@@ -88,6 +88,10 @@ pub enum ConfigValidationError {
         "state '{machine}.{state_id}' has scope 'milestone' but is not the last state; at most one milestone-scope state is allowed and it must come last"
     )]
     MisplacedMilestoneState { machine: String, state_id: String },
+    #[error(
+        "state '{machine}.{state_id}' has scope 'milestone', which only the default flow ([state_machines.implementation]) may hold"
+    )]
+    MilestoneStateInExtraFlow { machine: String, state_id: String },
     #[error("state '{machine}.{state_id}' has on_fail = '{target}', which is {problem}")]
     InvalidOnFail {
         machine: String,
@@ -103,6 +107,8 @@ pub enum ConfigValidationError {
     IncompleteAgentPair { origin: String },
     #[error("{message}")]
     InvalidDesign { message: String },
+    #[error("{message}")]
+    InvalidEscalation { message: String },
     #[error("fallbacks form a cycle: {chain}")]
     FallbackCycle { chain: String },
     #[error("[[fallbacks]] lists {harness}/{model} more than once")]
@@ -163,6 +169,13 @@ pub struct PrismConfig {
     /// the first is out of usage (`to = "none"` = wait).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<FallbackRule>,
+    /// Optional `[ladders]`: per harness, the rungs (`harness:model`, cheapest first) a ticket
+    /// climbs when PRISM promotes it (see [`crate::escalation`]). Claude has a default ladder.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub ladders: HashMap<String, Vec<String>>,
+    /// Optional `[escalation]`: when and how far a ticket is promoted up its ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation: Option<crate::escalation::EscalationConfig>,
     /// Optional `[harnesses.<kind>]`: per-harness settings for runs that use several harnesses.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub harnesses: HashMap<String, HarnessOverride>,
@@ -505,6 +518,10 @@ pub struct RoleConfig {
     /// `[[fallbacks]]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<FallbackTarget>,
+    /// The ladder this role climbs when a ticket is promoted (`harness:model` rungs, cheapest
+    /// first), replacing `[ladders]` for this role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ladder: Option<Vec<String>>,
 }
 
 /// One `[[fallbacks]]` row.
@@ -1217,6 +1234,25 @@ pub struct DualStateMachineConfig {
     /// `[planning].test_strategy` is used (see [`PrismConfig::apply_test_strategy_default`]).
     #[serde(default)]
     pub implementation: SingleStateMachineConfig,
+    /// Extra flows, keyed by id (`[state_machines.flows.<id>]`). A ticket whose `flow` names one
+    /// runs that machine; every other ticket runs `implementation`, the default flow. Only the
+    /// default flow may hold the milestone-scope state.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub flows: std::collections::BTreeMap<String, SingleStateMachineConfig>,
+}
+
+impl DualStateMachineConfig {
+    /// The machine a ticket on `flow` runs; the default flow for none or an unknown id.
+    pub fn flow(&self, flow: Option<&str>) -> &SingleStateMachineConfig {
+        flow.map(str::trim)
+            .and_then(|id| self.flows.get(id))
+            .unwrap_or(&self.implementation)
+    }
+
+    /// Every implementation machine: the default flow, then the extra flows by id.
+    pub fn implementation_machines(&self) -> impl Iterator<Item = &SingleStateMachineConfig> {
+        std::iter::once(&self.implementation).chain(self.flows.values())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1608,6 +1644,31 @@ impl PrismConfig {
         }
     }
 
+    /// Validate `[ladders]`, `[roles.<role>].ladder` and `[escalation]` (see
+    /// [`crate::escalation::validate`]). Prices come from the price cache only, never the network;
+    /// without one the order of the rungs cannot be checked and is not.
+    fn validate_escalation(&self, root: &Path, errors: &mut Vec<ConfigValidationError>) {
+        let has_ladders = !self.ladders.is_empty()
+            || self.roles.values().any(|r| r.ladder.is_some())
+            || self.escalation.is_some();
+        if !has_ladders {
+            return;
+        }
+        let book = crate::pricing::PriceBook::load(
+            root,
+            self,
+            crate::pricing::Refresh::CacheOnly,
+            &crate::pricing::Env::for_user(),
+        );
+        let price_of = |pair: &AgentPair| {
+            book.lookup(&pair.harness, &pair.model)
+                .map(|found| found.price.blended())
+        };
+        for message in crate::escalation::validate(self, &price_of) {
+            errors.push(ConfigValidationError::InvalidEscalation { message });
+        }
+    }
+
     /// The configured `[design]` section or its defaults (PRISM's guide, phone pass on).
     pub fn design_config(&self) -> DesignConfig {
         self.design.clone().unwrap_or_default()
@@ -1676,8 +1737,31 @@ impl PrismConfig {
             &mut referenced_canonical,
             &mut errors,
         );
-        validate_implementation_flow(&self.state_machines.implementation.states, &mut errors);
+        validate_implementation_flow(
+            "implementation",
+            &self.state_machines.implementation.states,
+            &mut errors,
+        );
+        for (id, flow) in &self.state_machines.flows {
+            let name = format!("flows.{id}");
+            validate_machine(
+                &name,
+                flow,
+                root,
+                &mut verified_agent_specs,
+                &mut referenced_canonical,
+                &mut errors,
+            );
+            validate_implementation_flow(&name, &flow.states, &mut errors);
+            for state in flow.states.iter().filter(|s| s.is_milestone_scope()) {
+                errors.push(ConfigValidationError::MilestoneStateInExtraFlow {
+                    machine: name.clone(),
+                    state_id: state.id.clone(),
+                });
+            }
+        }
         self.validate_agents(&mut errors);
+        self.validate_escalation(root, &mut errors);
         if let Err(message) = self.run_cap() {
             errors.push(ConfigValidationError::InvalidRunCap { message });
         }
@@ -1756,18 +1840,19 @@ pub fn flow_problems(states: &[StateDefinition]) -> Vec<String> {
             });
         }
     }
-    validate_implementation_flow(states, &mut errors);
+    validate_implementation_flow("implementation", states, &mut errors);
     errors.iter().map(|e| e.to_string()).collect()
 }
 
 fn validate_implementation_flow(
+    machine: &str,
     states: &[StateDefinition],
     errors: &mut Vec<ConfigValidationError>,
 ) {
     if states.is_empty() {
         return;
     }
-    let machine = "implementation".to_string();
+    let machine = machine.to_string();
     // Merge conflicts and merge-gate failures always need somewhere to send the ticket.
     if !states
         .iter()

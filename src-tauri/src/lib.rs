@@ -5454,21 +5454,31 @@ async fn detect_harnesses(
     .await
 }
 
-/// What code navigation can use on this computer: ripgrep, universal-ctags and the language
-/// servers that were found (only reported). Looks at `PATH`; starts each baseline tool once.
+/// What code navigation can use on this computer: ripgrep, universal-ctags (bundled, downloaded,
+/// set in `[nav]` or on `PATH`) and the language servers that were found (only reported). Starts
+/// each baseline tool once. `rg_path` and `ctags_path` are the person's `[nav]` settings as typed.
 #[tauri::command]
-async fn detect_nav_tools() -> Result<Vec<prism_core::nav::NavTool>, String> {
-    blocking(move || Ok(prism_core::nav::detect_nav_tools())).await
+async fn detect_nav_tools(
+    rg_path: Option<String>,
+    ctags_path: Option<String>,
+) -> Result<Vec<prism_core::nav::NavTool>, String> {
+    let cfg = prism_core::nav::NavConfig {
+        rg_path,
+        ctags_path,
+        ..Default::default()
+    };
+    blocking(move || Ok(prism_core::nav::detect_nav_tools(&cfg))).await
 }
 
-/// Installs ripgrep or universal-ctags with this computer's package manager. The window asks the
-/// person first and shows the command; nothing else calls this.
+/// Downloads the pinned build of ripgrep or universal-ctags into PRISM's own tools folder
+/// (checked against its SHA-256; no administrator rights). The window asks the person first;
+/// nothing else calls this.
 #[tauri::command]
-async fn install_nav_tool(id: String) -> Result<String, String> {
+async fn download_nav_tool(id: String) -> Result<String, String> {
     if !matches!(id.as_str(), "rg" | "ctags") {
-        return Err(format!("PRISM does not install `{id}`."));
+        return Err(format!("PRISM does not download `{id}`."));
     }
-    blocking(move || prism_core::nav::install_tool(&id)).await
+    blocking(move || prism_core::nav::download_nav_tool(&id)).await
 }
 
 /// The model picker's list: one entry per model, sorted. `typed` are ids the person entered by
@@ -5612,7 +5622,7 @@ pub fn run() {
             reopen_last_project,
             detect_harnesses,
             detect_nav_tools,
-            install_nav_tool,
+            download_nav_tool,
             check_computer,
             save_wizard_draft,
             load_wizard_draft,
@@ -6225,6 +6235,8 @@ mod tests {
                 architectural_layers: vec!["Core".into(), "UI".into()],
                 output_layers: vec!["UI".into()],
                 tickets: vec![Ticket {
+                    flow: None,
+                    domain: None,
                     scope: None,
                     id: "S01".into(),
                     title: format!("{name} bootstrap slice"),
@@ -6465,6 +6477,8 @@ mod phase3_tests {
 
     fn ticket(id: &str, status: TicketStatus) -> Ticket {
         Ticket {
+            flow: None,
+            domain: None,
             scope: None,
             id: id.into(),
             title: format!("Slice {id}"),

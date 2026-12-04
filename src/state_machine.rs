@@ -143,6 +143,16 @@ pub struct StateDefinition {
     /// For a human gate: what the approver is asked to check (shown with the approval request).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Domain expert that runs this state, e.g. `sv.rtl_author`. It resolves to the
+    /// `[roles."<expert>"]` entry when one exists and otherwise to the base role's, so a state
+    /// keeps its legacy role (`implement`, `qa`, ...) and every special case that hangs on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert: Option<String>,
+    /// Time limit in seconds for each command of this state, replacing
+    /// `[runner].command_timeout_secs` (long smoke, formal and simulation steps). A command that
+    /// carries its own limit keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
 }
 
 /// Role a state plays in the implementation state machine: any string. The four legacy names
@@ -277,6 +287,24 @@ impl StateDefinition {
             } else {
                 StateScope::Ticket
             })
+    }
+
+    /// This state with `timeout_secs` written onto every command that has no limit of its own.
+    pub fn with_state_timeout(mut self) -> Self {
+        let Some(secs) = self.timeout_secs.filter(|s| *s > 0) else {
+            return self;
+        };
+        let apply = |entry: &String| match crate::cmdspec::parse(entry) {
+            (None, command) => crate::cmdspec::encode_with(
+                command,
+                Some(secs),
+                crate::cmdspec::is_flagged_heavy(entry),
+            ),
+            _ => entry.clone(),
+        };
+        self.required_commands = self.required_commands.iter().map(apply).collect();
+        self.required_failing_commands = self.required_failing_commands.iter().map(apply).collect();
+        self
     }
 
     pub fn is_milestone_scope(&self) -> bool {

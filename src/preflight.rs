@@ -416,6 +416,12 @@ fn for_each_command(
         .states
         .iter_mut()
         .chain(machines.planning.states.iter_mut())
+        .chain(
+            machines
+                .flows
+                .values_mut()
+                .flat_map(|m| m.states.iter_mut()),
+        )
     {
         state.required_commands.iter_mut().for_each(&mut *f);
         state.required_failing_commands.iter_mut().for_each(&mut *f);

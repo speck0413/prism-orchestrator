@@ -1085,7 +1085,7 @@ fn board_1_cli_show_and_comment_use_env_identity_and_the_inbox_while_a_run_is_ac
     // The generated skill file tells agents about both commands and `notes`.
     let skill = render_prism_cli_skill(Path::new("/opt/prism"));
     assert!(skill.contains("board show [<subject>] [--limit <n>]"));
-    assert!(skill.contains("board comment <subject> <text>"));
+    assert!(!skill.contains("board comment"));
     assert!(skill.contains("\"notes\""));
     let _ = fs::remove_dir_all(&repo);
 }

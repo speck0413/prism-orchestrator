@@ -279,6 +279,7 @@ def make_temp_dir(prefix: str) -> Path:
 
 # The one session-start error that is retried (once); any other error fails the scenario at once.
 RETRYABLE_START_ERROR = "Remote end closed connection without response"
+START_ATTEMPTS = 3
 
 
 class TauriDesktopSession:
@@ -325,29 +326,30 @@ class TauriDesktopSession:
 
     def __enter__(self) -> "TauriDesktopSession":
         # `with` never calls __exit__ when __enter__ raises, so a failed start cleans up itself.
-        try:
-            return self._start()
-        except BaseException as first:
-            self.__exit__(None, None, None)
-            # Under load the driver sometimes drops the very first connection. That one error, and
-            # only that one, is retried once on a clean tree (the failed one is already stopped).
-            if not (isinstance(first, Exception) and RETRYABLE_START_ERROR in str(first)):
-                raise
-            print(
-                f"[uat] session start failed with '{RETRYABLE_START_ERROR}'; "
-                "stopped the failed tree, retrying once",
-                flush=True,
-            )
-            self.start_retries += 1
-            for d in (self.draft_dir, self.settings_dir, self.x_tmp_dir):
-                d.mkdir(parents=True, exist_ok=True)
-            self.port = find_free_port()
-            self.native_port = find_free_port()
+        # Under heavy machine load (parallel builds, benchmarks) the driver sometimes drops the
+        # first connection. That one error, and only that one, is retried on a clean tree (the
+        # failed one is already stopped), up to START_ATTEMPTS times with a growing pause.
+        attempt = 0
+        while True:
+            attempt += 1
             try:
                 return self._start()
-            except BaseException:
+            except BaseException as err:
                 self.__exit__(None, None, None)
-                raise
+                retryable = isinstance(err, Exception) and RETRYABLE_START_ERROR in str(err)
+                if not retryable or attempt >= START_ATTEMPTS:
+                    raise
+                print(
+                    f"[uat] session start failed with '{RETRYABLE_START_ERROR}' "
+                    f"(attempt {attempt} of {START_ATTEMPTS}); stopped the failed tree, retrying",
+                    flush=True,
+                )
+                self.start_retries += 1
+                time.sleep(2.0 * attempt)
+                for d in (self.draft_dir, self.settings_dir, self.x_tmp_dir):
+                    d.mkdir(parents=True, exist_ok=True)
+                self.port = find_free_port()
+                self.native_port = find_free_port()
 
     def _start(self) -> "TauriDesktopSession":
         ensure_binaries_exist()

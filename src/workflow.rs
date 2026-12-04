@@ -158,6 +158,8 @@ pub const STATE_KEYS: &[&str] = &[
     "max_rounds",
     "on_exhausted",
     "description",
+    "expert",
+    "timeout_secs",
 ];
 
 /// Where a template was read from.

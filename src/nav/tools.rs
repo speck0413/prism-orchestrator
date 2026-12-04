@@ -1,14 +1,28 @@
 //! The programs `prism nav` can use: ripgrep and universal-ctags (the baseline, both optional:
 //! without them nav falls back to `git grep` and the built-in scanner) and the language servers
-//! that may give exact answers later. Detection only looks at `PATH`; installing runs the
-//! package-manager command of the person's own computer, and only when the app asks for it after
-//! the person confirmed.
+//! that may give exact answers later.
+//!
+//! Where each baseline program comes from, first match wins:
+//!   1. bundled: `<folder of the prism program>/tools/<name>` (or the desktop installer's sidecar
+//!      `<folder>/prism-<name>`), put there by the release;
+//!   2. downloaded: `<app data>/prism/tools/<version>/<name>`, which Settings fetches from the
+//!      pinned build in `tools/manifest.toml` after the person confirmed (no administrator rights);
+//!   3. configured: `[nav] rg_path` / `[nav] ctags_path`;
+//!   4. `PATH`;
+//!   5. none: the built-in fallbacks.
+//!
+//! `PRISM_NAV_RG` / `PRISM_NAV_CTAGS` (a path) still win over all of these and `PRISM_NAV_NO_RG=1` /
+//! `PRISM_NAV_NO_CTAGS=1` switch a program off; they exist for tests and support. Nothing here
+//! ever installs anything on the computer.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::download::{self, Manifest};
+use super::NavConfig;
 use crate::harness::find_executable_in_path_env;
 use crate::process_util::{command, run_command_isolated};
 
@@ -25,12 +39,99 @@ pub struct NavTool {
     pub path: Option<String>,
     /// What PRISM does with it, or without it.
     pub purpose: String,
-    /// What to run to get it on this computer (empty for language servers).
-    pub install_hint: String,
-    /// PRISM can run the install itself after the person confirms.
-    pub can_install: bool,
-    /// The exact command PRISM would run (empty when it cannot).
-    pub install_command: String,
+    /// Where the program in use comes from: `bundled`, `downloaded`, `configured`, `path` or
+    /// `override` (`None` when not found).
+    pub source: Option<String>,
+    /// `source` in words, for the screen and `prism doctor`.
+    pub source_label: String,
+    /// PRISM has a pinned build for this computer that Settings can download (never when found).
+    pub can_download: bool,
+    /// The pinned build's version, address, licence and the folder it would be unpacked into
+    /// (empty when `can_download` is false).
+    pub download_version: String,
+    pub download_url: String,
+    pub download_license: String,
+    pub download_folder: String,
+}
+
+/// Where a program in use was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Override,
+    Bundled,
+    Downloaded,
+    Configured,
+    Path,
+}
+
+impl Source {
+    pub fn key(self) -> &'static str {
+        match self {
+            Source::Override => "override",
+            Source::Bundled => "bundled",
+            Source::Downloaded => "downloaded",
+            Source::Configured => "configured",
+            Source::Path => "path",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Override => "chosen with an environment variable",
+            Source::Bundled => "bundled with PRISM",
+            Source::Downloaded => "downloaded by PRISM",
+            Source::Configured => "set in [nav]",
+            Source::Path => "found on PATH",
+        }
+    }
+}
+
+/// A program and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub path: PathBuf,
+    pub source: Source,
+}
+
+/// The places [`resolve`] looks in. A struct so tests can point it at fake folders.
+#[derive(Debug, Clone, Default)]
+pub struct Locations {
+    /// The folder of the running `prism` / `prism-desktop` program.
+    pub exe_dir: Option<PathBuf>,
+    /// `<app data>/prism/tools`.
+    pub tools_home: Option<PathBuf>,
+    pub path_env: Option<OsString>,
+}
+
+impl Locations {
+    pub fn current() -> Locations {
+        Locations {
+            exe_dir: std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf)),
+            tools_home: tools_home(),
+            path_env: std::env::var_os("PATH"),
+        }
+    }
+}
+
+/// PRISM's own tools folder for downloads: `<app data>/prism/tools` (`PRISM_TOOLS_HOME` replaces
+/// the whole path, for tests). It is per user, so writing to it never needs administrator rights.
+pub fn tools_home() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("PRISM_TOOLS_HOME").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+    }?;
+    Some(base.join("prism").join("tools"))
 }
 
 /// The baseline programs this run of `prism nav` found (`None` = use the fallback).
@@ -41,62 +142,15 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// Looks at `PATH` (and the `PRISM_NAV_*` overrides).
-    pub fn detect() -> Tools {
+    /// Resolves both programs for this computer with the person's `[nav]` settings.
+    pub fn detect(cfg: &NavConfig) -> Tools {
+        let loc = Locations::current();
         Tools {
-            ctags: ctags(),
-            rg: ripgrep(),
+            ctags: ctags(&loc, cfg).map(|f| f.path),
+            rg: ripgrep(&loc, cfg).map(|f| f.path),
         }
     }
 }
-
-/// The computers PRISM knows install commands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Os {
-    Windows,
-    Mac,
-    Linux,
-}
-
-impl Os {
-    pub fn current() -> Os {
-        if cfg!(windows) {
-            Os::Windows
-        } else if cfg!(target_os = "macos") {
-            Os::Mac
-        } else {
-            Os::Linux
-        }
-    }
-}
-
-/// One install command: the program, its arguments and the line shown to the person.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstallPlan {
-    pub program: String,
-    pub args: Vec<String>,
-    pub display: String,
-}
-
-/// The programs PRISM can install: `(id, name, winget id, choco id, brew name, apt name)`.
-const INSTALLABLE: &[(&str, &str, &str, &str, &str, &str)] = &[
-    (
-        "rg",
-        "ripgrep",
-        "BurntSushi.ripgrep.MSVC",
-        "ripgrep",
-        "ripgrep",
-        "ripgrep",
-    ),
-    (
-        "ctags",
-        "universal-ctags",
-        "UniversalCtags.Ctags",
-        "universal-ctags",
-        "universal-ctags",
-        "universal-ctags",
-    ),
-];
 
 /// `(binary, display name)` of the language servers worth reporting.
 const LANGUAGE_SERVERS: &[(&str, &str, &str)] = &[
@@ -111,95 +165,125 @@ const LANGUAGE_SERVERS: &[(&str, &str, &str)] = &[
     ("pyright", "Python", "pyright-langserver"),
 ];
 
-fn plan(program: &str, args: &[&str]) -> InstallPlan {
-    InstallPlan {
-        program: program.to_string(),
-        args: args.iter().map(|a| a.to_string()).collect(),
-        display: std::iter::once(program)
-            .chain(args.iter().copied())
-            .collect::<Vec<_>>()
-            .join(" "),
-    }
+fn on_path(program: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    find_executable_in_path_env(program, path_env)
 }
 
-/// The command that installs `id` on `os`, given which package managers exist (`has("brew")`).
-/// `None` when none is available or the install needs a password PRISM cannot type (then the
-/// hint is shown for the person to run in a terminal).
-pub fn install_plan_for(id: &str, os: Os, has: &dyn Fn(&str) -> bool) -> Option<InstallPlan> {
-    let (_, _, winget, choco, brew, apt) = INSTALLABLE.iter().find(|t| t.0 == id)?;
-    match os {
-        Os::Windows if has("winget") => Some(plan(
-            "winget",
-            &[
-                "install",
-                "--id",
-                winget,
-                "-e",
-                "--accept-package-agreements",
-                "--accept-source-agreements",
-            ],
-        )),
-        Os::Windows if has("choco") => Some(plan("choco", &["install", choco, "-y"])),
-        Os::Mac | Os::Linux if has("brew") => Some(plan("brew", &["install", brew])),
-        Os::Linux if has("pkexec") && has("apt-get") => {
-            Some(plan("pkexec", &["apt-get", "install", "-y", apt]))
+/// Resolves program `id` (`rg` or `ctags`) in the order bundled, downloaded, configured, `PATH`.
+/// `version` is the folder name a download of this build of PRISM lands in; `accept` vets a
+/// candidate that PRISM did not put there itself (configured, `PATH`).
+pub fn resolve(
+    id: &str,
+    loc: &Locations,
+    version: Option<&str>,
+    configured: Option<&str>,
+    accept: &dyn Fn(&Path) -> bool,
+) -> Option<Found> {
+    let file = download::program_file_name(id);
+    if let Some(dir) = &loc.exe_dir {
+        for candidate in [
+            dir.join("tools").join(&file),
+            dir.join(format!("prism-{file}")),
+        ] {
+            if candidate.is_file() {
+                return Some(Found {
+                    path: candidate,
+                    source: Source::Bundled,
+                });
+            }
         }
-        _ => None,
     }
-}
-
-/// The hint for every package manager of `os`, in one line.
-pub fn install_hint_for(id: &str, os: Os) -> String {
-    let Some((_, _, winget, choco, brew, apt)) = INSTALLABLE.iter().find(|t| t.0 == id) else {
-        return String::new();
+    if let (Some(home), Some(v)) = (&loc.tools_home, version) {
+        let candidate = home.join(v).join(&file);
+        if candidate.is_file() {
+            return Some(Found {
+                path: candidate,
+                source: Source::Downloaded,
+            });
+        }
+    }
+    if let Some(p) = configured.map(str::trim).filter(|p| !p.is_empty()) {
+        let candidate = PathBuf::from(p);
+        if candidate.is_file() && accept(&candidate) {
+            return Some(Found {
+                path: candidate,
+                source: Source::Configured,
+            });
+        }
+    }
+    let names: &[&str] = if id == "ctags" {
+        &["ctags", "universal-ctags", "uctags"]
+    } else {
+        &["rg"]
     };
-    match os {
-        Os::Windows => format!("winget install {winget}   (or: choco install {choco})"),
-        Os::Mac => format!("brew install {brew}"),
-        Os::Linux => format!("sudo apt install {apt}   (or: brew install {brew})"),
-    }
-}
-
-fn on_path(program: &str) -> Option<PathBuf> {
-    find_executable_in_path_env(program, std::env::var_os("PATH").as_deref())
-}
-
-/// ripgrep, when installed (and not switched off with `PRISM_NAV_NO_RG=1`; `PRISM_NAV_RG` names
-/// another binary).
-pub fn ripgrep() -> Option<PathBuf> {
-    if env_on("PRISM_NAV_NO_RG") {
-        return None;
-    }
-    if let Some(p) = std::env::var_os("PRISM_NAV_RG").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
-    }
-    on_path("rg")
-}
-
-/// Universal Ctags, when installed. Exuberant or BSD `ctags` (which cannot read this tool's
-/// options) do not count. `PRISM_NAV_NO_CTAGS=1` switches it off; `PRISM_NAV_CTAGS` names a binary.
-pub fn ctags() -> Option<PathBuf> {
-    if env_on("PRISM_NAV_NO_CTAGS") {
-        return None;
-    }
-    if let Some(p) = std::env::var_os("PRISM_NAV_CTAGS").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
-    }
-    for name in ["ctags", "universal-ctags", "uctags"] {
-        if let Some(path) = on_path(name) {
-            if version_of(&path).is_some_and(|v| v.contains("Universal Ctags")) {
-                return Some(path);
+    for name in names {
+        if let Some(path) = on_path(name, loc.path_env.as_deref()) {
+            if accept(&path) {
+                return Some(Found {
+                    path,
+                    source: Source::Path,
+                });
             }
         }
     }
     None
 }
 
+fn pinned_version(id: &str) -> Option<String> {
+    let platform = download::current_platform()?;
+    Manifest::embedded()
+        .build(id, platform)
+        .map(|(_, b)| b.version.clone())
+}
+
+/// ripgrep, when there is one (and not switched off with `PRISM_NAV_NO_RG=1`; `PRISM_NAV_RG`
+/// names another binary).
+pub fn ripgrep(loc: &Locations, cfg: &NavConfig) -> Option<Found> {
+    if env_on("PRISM_NAV_NO_RG") {
+        return None;
+    }
+    if let Some(p) = std::env::var_os("PRISM_NAV_RG").filter(|p| !p.is_empty()) {
+        return Some(Found {
+            path: PathBuf::from(p),
+            source: Source::Override,
+        });
+    }
+    resolve(
+        "rg",
+        loc,
+        pinned_version("rg").as_deref(),
+        cfg.rg_path.as_deref(),
+        &|_| true,
+    )
+}
+
+/// Universal Ctags, when there is one. Exuberant or BSD `ctags` (which cannot read this tool's
+/// options) do not count when they come from `PATH` or `[nav]`. `PRISM_NAV_NO_CTAGS=1` switches it
+/// off; `PRISM_NAV_CTAGS` names a binary.
+pub fn ctags(loc: &Locations, cfg: &NavConfig) -> Option<Found> {
+    if env_on("PRISM_NAV_NO_CTAGS") {
+        return None;
+    }
+    if let Some(p) = std::env::var_os("PRISM_NAV_CTAGS").filter(|p| !p.is_empty()) {
+        return Some(Found {
+            path: PathBuf::from(p),
+            source: Source::Override,
+        });
+    }
+    resolve(
+        "ctags",
+        loc,
+        pinned_version("ctags").as_deref(),
+        cfg.ctags_path.as_deref(),
+        &|p| version_of(p).is_some_and(|v| v.contains("Universal Ctags")),
+    )
+}
+
 fn env_on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
-fn version_of(path: &std::path::Path) -> Option<String> {
+fn version_of(path: &Path) -> Option<String> {
     let mut cmd = command(path);
     cmd.arg("--version");
     let out = run_command_isolated(&mut cmd, Some(Duration::from_secs(5)), None).ok()?;
@@ -213,46 +297,79 @@ fn version_of(path: &std::path::Path) -> Option<String> {
         .map(str::to_string)
 }
 
+fn baseline_entry(
+    id: &str,
+    purpose: &str,
+    found: Option<Found>,
+    loc: &Locations,
+    tidy_version: &dyn Fn(String) -> String,
+) -> NavTool {
+    let manifest = Manifest::embedded();
+    let build = download::current_platform().and_then(|p| manifest.build(id, p));
+    let name = manifest
+        .tool(id)
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| id.to_string());
+    let can_download = found.is_none() && build.is_some() && loc.tools_home.is_some();
+    let (download_version, download_url, download_license, download_folder) = match build {
+        Some((entry, b)) if can_download => (
+            b.version.clone(),
+            b.url.clone(),
+            entry.license.clone(),
+            loc.tools_home
+                .as_ref()
+                .map(|h| h.join(&b.version).display().to_string())
+                .unwrap_or_default(),
+        ),
+        _ => Default::default(),
+    };
+    NavTool {
+        id: id.into(),
+        name,
+        kind: "tool".into(),
+        found: found.is_some(),
+        version: found
+            .as_ref()
+            .and_then(|f| version_of(&f.path))
+            .map(tidy_version),
+        path: found.as_ref().map(|f| f.path.display().to_string()),
+        purpose: purpose.into(),
+        source: found.as_ref().map(|f| f.source.key().to_string()),
+        source_label: found
+            .as_ref()
+            .map(|f| f.source.label().to_string())
+            .unwrap_or_default(),
+        can_download,
+        download_version,
+        download_url,
+        download_license,
+        download_folder,
+    }
+}
+
 /// Every program nav knows, found or not. Spawns each baseline tool once for its version.
-pub fn detect_nav_tools() -> Vec<NavTool> {
-    let os = Os::current();
-    let mut out = Vec::new();
-    let rg_plan = install_plan_for("rg", os, &|p| on_path(p).is_some());
-    let ct_plan = install_plan_for("ctags", os, &|p| on_path(p).is_some());
-    let rg = ripgrep();
-    out.push(NavTool {
-        id: "rg".into(),
-        name: "ripgrep".into(),
-        kind: "tool".into(),
-        found: rg.is_some(),
-        version: rg
-            .as_deref()
-            .and_then(version_of)
-            .map(|v| v.trim_start_matches("ripgrep ").to_string()),
-        path: rg.map(|p| p.display().to_string()),
-        purpose: "Fast search for references and call sites. Without it PRISM uses git grep."
-            .into(),
-        install_hint: install_hint_for("rg", os),
-        can_install: rg_plan.is_some(),
-        install_command: rg_plan.map(|p| p.display).unwrap_or_default(),
-    });
-    let ct = ctags();
-    out.push(NavTool {
-        id: "ctags".into(),
-        name: "universal-ctags".into(),
-        kind: "tool".into(),
-        found: ct.is_some(),
-        version: ct.as_deref().and_then(version_of).map(|v| {
-            v.split(',').next().unwrap_or(&v).trim().to_string()
-        }),
-        path: ct.map(|p| p.display().to_string()),
-        purpose: "Finds where functions, types and macros are defined, in about 150 languages. Without it PRISM uses its built-in scanner for C, C++, C#, Python, Rust and TypeScript.".into(),
-        install_hint: install_hint_for("ctags", os),
-        can_install: ct_plan.is_some(),
-        install_command: ct_plan.map(|p| p.display).unwrap_or_default(),
-    });
+/// `cfg` carries the person's `[nav] rg_path` / `ctags_path`.
+pub fn detect_nav_tools(cfg: &NavConfig) -> Vec<NavTool> {
+    let loc = Locations::current();
+    let mut out = vec![
+        baseline_entry(
+            "rg",
+            "Fast search for references and call sites. Without it PRISM uses git grep.",
+            ripgrep(&loc, cfg),
+            &loc,
+            &|v| v.trim_start_matches("ripgrep ").to_string(),
+        ),
+        baseline_entry(
+            "ctags",
+            "Finds where functions, types and macros are defined, in about 150 languages. Without it PRISM uses its built-in scanner for C, C++, C#, Python, Rust and TypeScript.",
+            ctags(&loc, cfg),
+            &loc,
+            &|v| v.split(',').next().unwrap_or(&v).trim().to_string(),
+        ),
+    ];
     for (id, language, binary) in LANGUAGE_SERVERS {
-        let path = on_path(binary).or_else(|| on_path(id));
+        let path = on_path(binary, loc.path_env.as_deref())
+            .or_else(|| on_path(id, loc.path_env.as_deref()));
         out.push(NavTool {
             id: (*id).into(),
             name: format!("{id} ({language})"),
@@ -261,48 +378,31 @@ pub fn detect_nav_tools() -> Vec<NavTool> {
             version: None,
             path: path.map(|p| p.display().to_string()),
             purpose: "Available for exact navigation (later). PRISM does not use it yet.".into(),
-            install_hint: String::new(),
-            can_install: false,
-            install_command: String::new(),
+            source: None,
+            source_label: String::new(),
+            can_download: false,
+            download_version: String::new(),
+            download_url: String::new(),
+            download_license: String::new(),
+            download_folder: String::new(),
         });
     }
     out
 }
 
-/// Runs the install command of `id` and returns the tail of its output. The caller asks the
-/// person first; nothing else calls this.
-pub fn install_tool(id: &str) -> Result<String, String> {
-    let plan = install_plan_for(id, Os::current(), &|p| on_path(p).is_some()).ok_or_else(|| {
-        format!(
-            "PRISM has no safe way to install this here. Run this in a terminal: {}",
-            install_hint_for(id, Os::current())
-        )
-    })?;
-    let mut cmd = command(&plan.program);
-    cmd.args(&plan.args);
-    let out = run_command_isolated(&mut cmd, Some(Duration::from_secs(900)), None)
-        .map_err(|e| format!("could not start `{}`: {e}", plan.display))?;
-    let text = tail(&format!("{}\n{}", out.stdout, out.stderr), 1200);
-    if out.timed_out {
-        return Err(format!("`{}` did not finish in 15 minutes.", plan.display));
+/// Downloads the pinned build of `id` for this computer into PRISM's tools folder: checked
+/// against the pinned SHA-256, unpacked, no administrator rights, nothing outside the folder.
+/// The caller asks the person first; nothing else calls this. Returns a sentence for the screen.
+pub fn download_nav_tool(id: &str) -> Result<String, String> {
+    let home = tools_home().ok_or("PRISM cannot tell where this computer keeps app data.")?;
+    let path = download::download_tool_here(id, &home)?;
+    match version_of(&path) {
+        Some(v) => Ok(format!("Downloaded {v} to {}.", path.display())),
+        None => {
+            let _ = std::fs::remove_file(&path);
+            Err("The download was verified but the program does not run on this computer, so PRISM removed it.".into())
+        }
     }
-    if out.success() {
-        Ok(text)
-    } else {
-        Err(format!("`{}` failed: {text}", plan.display))
-    }
-}
-
-fn tail(text: &str, max: usize) -> String {
-    let t = text.trim();
-    if t.len() <= max {
-        return t.to_string();
-    }
-    let mut start = t.len() - max;
-    while !t.is_char_boundary(start) {
-        start += 1;
-    }
-    t[start..].to_string()
 }
 
 /// The lines `prism doctor` prints for code navigation.
@@ -311,12 +411,14 @@ pub fn doctor_lines(tools: &[NavTool]) -> Vec<String> {
     for t in tools.iter().filter(|t| t.kind == "tool") {
         if t.found {
             out.push(format!(
-                "  [ok] {}{}",
+                "  [ok] {}{}, {}: {}",
                 t.name,
                 t.version
                     .as_ref()
                     .map(|v| format!(" ({v})"))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                t.source_label,
+                t.path.as_deref().unwrap_or("")
             ));
         } else {
             let fallback = if t.id == "rg" {
@@ -324,10 +426,12 @@ pub fn doctor_lines(tools: &[NavTool]) -> Vec<String> {
             } else {
                 "using the built-in scanner"
             };
-            out.push(format!(
-                "  [missing] {}: {fallback}. Install: {}",
-                t.name, t.install_hint
-            ));
+            let how = if t.can_download {
+                "Settings > AI tools and models > Code navigation can download it into PRISM's tools folder (no admin rights)"
+            } else {
+                "no pinned build for this computer; set its path under [nav] if you have one"
+            };
+            out.push(format!("  [missing] {}: {fallback}. {how}.", t.name));
         }
     }
     let servers: Vec<&str> = tools
@@ -349,48 +453,204 @@ pub fn doctor_lines(tools: &[NavTool]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_tmp::TempDir;
+
+    fn fake(dir: &Path, file: &str, version_line: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join(file);
+        std::fs::write(&p, format!("#!/bin/sh\necho '{version_line}'\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
+    }
+
+    struct World {
+        _root: TempDir,
+        exe: PathBuf,
+        home: PathBuf,
+        bin: PathBuf,
+        cfg_dir: PathBuf,
+        loc: Locations,
+    }
+
+    fn world() -> World {
+        let root = TempDir::new("nav-tools");
+        let base = root.path().to_path_buf();
+        let (exe, home, bin, cfg_dir) = (
+            base.join("app"),
+            base.join("data/tools"),
+            base.join("pathbin"),
+            base.join("mine"),
+        );
+        for d in [&exe, &home, &bin, &cfg_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let loc = Locations {
+            exe_dir: Some(exe.clone()),
+            tools_home: Some(home.clone()),
+            path_env: Some(std::env::join_paths([&bin]).unwrap()),
+        };
+        World {
+            _root: root,
+            exe,
+            home,
+            bin,
+            cfg_dir,
+            loc,
+        }
+    }
+
+    fn rg_file() -> String {
+        download::program_file_name("rg")
+    }
 
     #[test]
-    fn install_plans_per_os() {
-        let only = |names: &'static [&'static str]| move |p: &str| names.contains(&p);
-        let p = install_plan_for("rg", Os::Windows, &only(&["winget", "choco"])).unwrap();
-        assert_eq!(p.program, "winget");
-        assert!(p.display.contains("BurntSushi.ripgrep.MSVC"));
-        let p = install_plan_for("ctags", Os::Windows, &only(&["choco"])).unwrap();
-        assert_eq!(p.display, "choco install universal-ctags -y");
-        let p = install_plan_for("ctags", Os::Mac, &only(&["brew"])).unwrap();
-        assert_eq!(p.display, "brew install universal-ctags");
-        let p = install_plan_for("rg", Os::Linux, &only(&["pkexec", "apt-get"])).unwrap();
-        assert_eq!(p.display, "pkexec apt-get install -y ripgrep");
-        assert!(install_plan_for("rg", Os::Linux, &only(&["apt-get"])).is_none());
-        assert!(install_plan_for("clangd", Os::Linux, &only(&["brew"])).is_none());
+    fn resolution_order_is_bundled_downloaded_configured_path_then_nothing() {
+        let w = world();
+        let accept = |_: &Path| true;
+        let file = rg_file();
+        let mine = fake(&w.cfg_dir, &file, "ripgrep mine");
+        let mine_s = mine.display().to_string();
         assert_eq!(
-            install_hint_for("rg", Os::Linux),
-            "sudo apt install ripgrep   (or: brew install ripgrep)"
+            resolve("rg", &w.loc, Some("1.0"), Some(&mine_s), &accept),
+            Some(Found {
+                path: mine.clone(),
+                source: Source::Configured
+            })
+        );
+
+        // nothing yet but the PATH one: PATH is last.
+        let on_path_rg = fake(&w.bin, &file, "ripgrep path");
+        let none_configured = resolve("rg", &w.loc, Some("1.0"), None, &accept).unwrap();
+        assert_eq!(
+            (none_configured.path.clone(), none_configured.source),
+            (on_path_rg.clone(), Source::Path)
+        );
+        // configured beats PATH.
+        assert_eq!(
+            resolve("rg", &w.loc, Some("1.0"), Some(&mine_s), &accept)
+                .unwrap()
+                .source,
+            Source::Configured
+        );
+        // a configured path that does not exist falls through to PATH.
+        assert_eq!(
+            resolve("rg", &w.loc, Some("1.0"), Some("/no/such/rg"), &accept)
+                .unwrap()
+                .source,
+            Source::Path
+        );
+
+        // downloaded beats configured and PATH, but only in the folder of the pinned version.
+        let dl = fake(&w.home.join("1.0"), &file, "ripgrep dl");
+        assert_eq!(
+            resolve("rg", &w.loc, Some("1.0"), Some(&mine_s), &accept),
+            Some(Found {
+                path: dl.clone(),
+                source: Source::Downloaded
+            })
+        );
+        assert_eq!(
+            resolve("rg", &w.loc, Some("2.0"), Some(&mine_s), &accept)
+                .unwrap()
+                .source,
+            Source::Configured
+        );
+
+        // bundled beats everything: <exe dir>/tools/<name>, or the installer's sidecar.
+        let sidecar = fake(&w.exe, &format!("prism-{file}"), "ripgrep sidecar");
+        assert_eq!(
+            resolve("rg", &w.loc, Some("1.0"), Some(&mine_s), &accept),
+            Some(Found {
+                path: sidecar.clone(),
+                source: Source::Bundled
+            })
+        );
+        let bundled = fake(&w.exe.join("tools"), &file, "ripgrep bundled");
+        assert_eq!(
+            resolve("rg", &w.loc, Some("1.0"), Some(&mine_s), &accept),
+            Some(Found {
+                path: bundled,
+                source: Source::Bundled
+            })
+        );
+
+        // an empty computer finds nothing: the built-in fallbacks take over.
+        let empty = Locations {
+            exe_dir: None,
+            tools_home: None,
+            path_env: None,
+        };
+        assert_eq!(resolve("rg", &empty, None, None, &accept), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctags_from_path_or_nav_must_be_universal_ctags() {
+        let w = world();
+        let accept = |p: &Path| version_of(p).is_some_and(|v| v.contains("Universal Ctags"));
+        fake(&w.bin, "ctags", "Exuberant Ctags 5.8");
+        assert_eq!(resolve("ctags", &w.loc, None, None, &accept), None);
+        let mine = fake(&w.cfg_dir, "ctags", "Universal Ctags 6.1.0");
+        let found = resolve(
+            "ctags",
+            &w.loc,
+            None,
+            Some(&mine.display().to_string()),
+            &accept,
+        )
+        .unwrap();
+        assert_eq!(found.source, Source::Configured);
+        // A bundled one is trusted without running it.
+        fake(&w.exe.join("tools"), "ctags", "anything");
+        assert_eq!(
+            resolve("ctags", &w.loc, None, None, &accept)
+                .unwrap()
+                .source,
+            Source::Bundled
         );
     }
 
     #[test]
-    fn doctor_lines_name_fallbacks_and_servers() {
-        let mk = |id: &str, kind: &str, found: bool| NavTool {
+    fn doctor_lines_name_the_source_the_fallbacks_and_servers() {
+        let mk = |id: &str, kind: &str, found: bool, can_download: bool| NavTool {
             id: id.into(),
             name: id.into(),
             kind: kind.into(),
             found,
             version: None,
-            path: None,
+            path: found.then(|| format!("/x/{id}")),
             purpose: String::new(),
-            install_hint: "brew install x".into(),
-            can_install: false,
-            install_command: String::new(),
+            source: found.then(|| "bundled".to_string()),
+            source_label: if found {
+                Source::Bundled.label().into()
+            } else {
+                String::new()
+            },
+            can_download,
+            download_version: String::new(),
+            download_url: String::new(),
+            download_license: String::new(),
+            download_folder: String::new(),
         };
         let lines = doctor_lines(&[
-            mk("rg", "tool", false),
-            mk("ctags", "tool", true),
-            mk("clangd", "language_server", true),
+            mk("rg", "tool", false, true),
+            mk("ctags", "tool", true, false),
+            mk("clangd", "language_server", true, false),
         ]);
-        assert!(lines[0].contains("missing") && lines[0].contains("git grep"));
-        assert!(lines[1].contains("[ok]"));
+        assert!(
+            lines[0].contains("missing")
+                && lines[0].contains("git grep")
+                && lines[0].contains("download")
+        );
+        assert!(
+            lines[1].contains("[ok]")
+                && lines[1].contains("bundled with PRISM")
+                && lines[1].contains("/x/ctags")
+        );
         assert!(lines[2].contains("exact navigation (later): clangd"));
     }
 }

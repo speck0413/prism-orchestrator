@@ -1033,7 +1033,11 @@ pub fn acceptance_agent(cfg: &PrismConfig) -> RoleAgent {
 /// implementation machine, the other `[roles]` entries, then release acceptance.
 pub fn project_roles(cfg: &PrismConfig) -> Vec<RoleAgent> {
     let mut names: Vec<String> = vec!["planner".to_string()];
-    for s in &cfg.state_machines.implementation.states {
+    for s in cfg
+        .state_machines
+        .implementation_machines()
+        .flat_map(|m| m.states.iter())
+    {
         if s.step_kind() == crate::state_machine::StepKind::Agent {
             names.push(s.role_key());
         }

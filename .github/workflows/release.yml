@@ -139,6 +139,16 @@ jobs:
 
       - run: npm ci
 
+      # Ripgrep and universal-ctags ship inside every artifact (no system install on the user's
+      # computer). scripts/fetch-tools.sh downloads the builds pinned in tools/manifest.toml,
+      # checks each SHA-256 and writes rg, ctags, TOOLS.txt and THIRD_PARTY_LICENSES to build-tools/.
+      # Then it runs both programs once: a bad download or a wrong architecture stops the build here.
+      - name: Fetch bundled tools (ripgrep, universal-ctags)
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-tools.sh "${OS}-${ARCH}" build-tools --check
+          ls -l build-tools
+
       # tauri-action runs the Tauri CLI; this repo has no @tauri-apps/cli dependency, so install it.
       - name: Install Tauri CLI
         run: npm install --global @tauri-apps/cli@2.13.0
@@ -151,10 +161,17 @@ jobs:
           mkdir -p out
           bin="target/$CLI_TARGET/release/prism"
           name="prism-${VERSION}-${OS}-${ARCH}"
+          # prism[.exe] at the top, the bundled tools in tools/ beside it (where prism looks first).
+          repo="$PWD"; cli_stage="$(mktemp -d)"
+          ext=""; [ "$OS" = windows ] && ext=".exe"
+          cp "${bin}${ext}" "$cli_stage/"
+          mkdir "$cli_stage/tools"
+          cp build-tools/rg* build-tools/ctags* build-tools/TOOLS.txt "$cli_stage/tools/"
+          cp THIRD_PARTY_LICENSES LICENSE "$cli_stage/"
           if [ "$OS" = windows ]; then
-            7z a -tzip "out/${name}.zip" "./${bin}.exe"
+            (cd "$cli_stage" && 7z a -tzip "$repo/out/${name}.zip" prism.exe tools THIRD_PARTY_LICENSES LICENSE)
           else
-            tar -czf "out/${name}.tar.gz" -C "target/$CLI_TARGET/release" prism
+            tar -czf "out/${name}.tar.gz" -C "$cli_stage" prism tools THIRD_PARTY_LICENSES LICENSE
           fi
           if [ "$OS" = linux ]; then
             # Fail the build if the CLI is not fully static.
@@ -177,6 +194,10 @@ jobs:
           ext=""; [ "$OS" = windows ] && ext=".exe"
           mkdir -p src-tauri/binaries
           cp "target/$CLI_TARGET/release/prism$ext" "src-tauri/binaries/prism-$triple$ext"
+          # The bundled tools travel the same way (`prism-rg`, `prism-ctags` next to the app and
+          # `prism`; `prism nav` looks for them there). The exe-less names are for Linux and macOS.
+          cp "build-tools/rg$ext" "src-tauri/binaries/prism-rg-$triple$ext"
+          cp "build-tools/ctags$ext" "src-tauri/binaries/prism-ctags-$triple$ext"
           ls -l src-tauri/binaries
 
       # Builds the frontend (beforeBuildCommand) and the desktop bundles. No tagName/releaseId is
@@ -216,6 +237,17 @@ jobs:
               ;;
             macos) copy dmg dmg ;;
           esac
+          ls -l out
+
+      # GPL: the exact source of every bundled universal-ctags build is attached to the release as
+      # universal-ctags-<version>-source.tar.gz (hash-checked against tools/manifest.toml). One
+      # runner is enough; the release job puts it into SHA256SUMS with everything else.
+      - name: Attach universal-ctags source archives
+        if: matrix.os == 'linux'
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          ./scripts/fetch-tools.sh --sources out --check
           ls -l out
 
       # Portable archives: desktop binary + the prism CLI it launches (found next to it).

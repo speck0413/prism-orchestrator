@@ -559,7 +559,11 @@ fn acceptance_commands(config: &PrismConfig) -> Vec<String> {
     for entry in merge_gate_commands(config) {
         push(&entry);
     }
-    for state in &config.state_machines.implementation.states {
+    for state in config
+        .state_machines
+        .implementation_machines()
+        .flat_map(|m| m.states.iter())
+    {
         for entry in &state.required_commands {
             push(entry);
         }
@@ -2276,7 +2280,9 @@ impl Walkthrough<'_> {
                     .collect(),
             )
             .opt("previous_error", previous_error)
-            .opt("agent_spec", agent_spec.as_deref().map(str::trim));
+            .opt("agent_spec", agent_spec.as_deref().map(str::trim))
+            // Not a ticket: `shared/rules.md` leaves its worktree-only lines out.
+            .set("ticket.id", "");
         let data = design.apply_reporting(root, data);
         render_prompt(root, "acceptance/walkthrough", &data)
     }

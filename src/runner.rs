@@ -45,6 +45,7 @@ use thiserror::Error;
 mod acceptance;
 mod base;
 mod decide;
+mod escalate;
 pub(crate) mod human;
 mod review;
 pub use acceptance::{
@@ -374,6 +375,13 @@ pub struct TicketRunState {
     /// this total is not).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub cost_micro_usd: u64,
+    /// The promotion this ticket carries: its agent steps run on at least this rung of their
+    /// ladder from now on (see [`crate::escalation`]). Starts empty with every ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<crate::escalation::TicketPromotion>,
+    /// The last failure of a commands step and how often in a row it came back the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_failure: Option<crate::escalation::GateFailureRecord>,
 }
 
 /// The root of the lineage `subject` belongs to (itself when it was never split from anything).
@@ -401,10 +409,11 @@ pub fn new_ticket_run_state(
     ticket: &Ticket,
     config: &PrismConfig,
 ) -> Result<TicketRunState, RunnerError> {
+    let machine = config.state_machines.flow(ticket.flow.as_deref());
     let mut sm = StateMachine::new(
         MachineKind::Implementation,
-        config.state_machines.implementation.policy,
-        config.state_machines.implementation.states.clone(),
+        machine.policy,
+        machine.states.clone(),
     )?;
     if let Ok(idx) = sm.index_of(&ticket.implementation_state) {
         sm.current_index = idx;
@@ -442,6 +451,8 @@ pub fn new_ticket_run_state(
         setup_generation: 0,
         sync_base: false,
         cost_micro_usd: 0,
+        promotion: None,
+        gate_failure: None,
     })
 }
 
@@ -479,6 +490,14 @@ pub struct RunState {
     /// Planner interventions spent per lineage root.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub lineage_interventions: HashMap<String, u32>,
+    /// Promotions to a stronger model spent per lineage root (see `[escalation]`); a ticket and
+    /// the tickets the planner splits from it share the count.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub lineage_promotions: HashMap<String, u32>,
+    /// Plans of the planner that were rejected, by subject (ticket ID): planner churn, one of the
+    /// triggers of model escalation.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub rejected_plans: HashMap<String, u32>,
     /// Token usage summed per resolved model ID.
     #[serde(default)]
     pub usage_by_model: HashMap<String, TokenUsage>,
@@ -1810,6 +1829,8 @@ pub fn init_run_state_from_workspace(
         restricted_passes: HashMap::new(),
         lineage_root: HashMap::new(),
         lineage_interventions: HashMap::new(),
+        lineage_promotions: HashMap::new(),
+        rejected_plans: HashMap::new(),
         usage_by_model: HashMap::new(),
         usage_by_role: HashMap::new(),
         needs_human: HashMap::new(),
@@ -5483,6 +5504,7 @@ fn reject_plan(
         return Ok(());
     }
     rs.planner_feedback.insert(key.clone(), error.clone());
+    *rs.rejected_plans.entry(key.clone()).or_insert(0) += 1;
     post_board(
         workspace_root,
         BoardEntry::new(
@@ -6108,7 +6130,7 @@ fn plan_one_subject(
     );
     let prompt = build_planner_prompt(&PlannerPromptInput {
         workspace_root,
-        planner_guidance: planner_guidance(workspace_root, config),
+        planner_guidance: slice_planner_guidance(workspace_root, config),
         subject,
         subject_title,
         kind,
@@ -7156,8 +7178,12 @@ fn block_ticket_after_worker_failure(
 
 /// Rebuild a ticket's state machine from the current config, keeping its position by state ID
 /// (or the nearest valid index when that ID no longer exists) plus its history and escalation.
-fn refresh_state_machine_from_config(sm: &mut StateMachine, config: &PrismConfig) {
-    let fresh = &config.state_machines.implementation;
+fn refresh_state_machine_from_config(
+    sm: &mut StateMachine,
+    config: &PrismConfig,
+    flow: Option<&str>,
+) {
+    let fresh = config.state_machines.flow(flow);
     if fresh.states.is_empty() {
         return;
     }
@@ -7181,7 +7207,11 @@ fn reconcile_recovered_state(
         if let Some(ts) = recovered.tickets.get_mut(&ticket.id) {
             // Each ticket stores a copy of the state machine; refresh it so config edits
             // (`required_commands`, `model`, roles, ...) take effect on resume.
-            refresh_state_machine_from_config(&mut ts.state_machine, config);
+            refresh_state_machine_from_config(
+                &mut ts.state_machine,
+                config,
+                ticket.flow.as_deref(),
+            );
             // If user manually resolved or updated status in DAG (e.g. from Blocked -> Queued),
             // respect the cleared escalation.
             if ticket.status == TicketStatus::Queued
@@ -7458,6 +7488,8 @@ where
     // Set when the harness refused a session ID PRISM chose: no sessions for the rest of this run
     // of the ticket.
     let mut sessions_disabled = false;
+    // Harness crashes and timeouts of the current step on the current model (model escalation).
+    let mut harness_failures: u32 = 0;
     while steps_used < step_budget {
         apply_inbox_requests(
             workspace_root,
@@ -7524,7 +7556,8 @@ where
             }
         } else {
             current_state
-        };
+        }
+        .with_state_timeout();
         let assigned_model = ticket_model(config, &ticket);
         if assigned_model != ts.resolved_model {
             ts.resolved_model = assigned_model;
@@ -7861,10 +7894,43 @@ where
         } else {
             // The agent for this step: the role's own pair, or its fallback while that pair is out of
             // usage. With neither, the ticket waits (it is not dispatched, so it burns no retries).
-            let agent = resolve_state_agent(config, &current_state, &ticket);
+            // Model escalation: a rung start or planner churn promotes the ticket before this
+            // dispatch; a promotion the ticket already carries is applied to the agent.
+            let escalation_ctx = escalate::Ctx::new(
+                workspace_root,
+                dag_path,
+                config,
+                registry,
+                state_lock,
+                &ticket,
+                &wt_path,
+            );
+            if escalate::consider(
+                &escalation_ctx,
+                &mut ts,
+                &current_state,
+                crate::escalation::Event::Dispatch,
+                None,
+            )? == escalate::Outcome::Card
+            {
+                return Ok(());
+            }
+            let agent = escalate::apply_to_agent(
+                &escalation_ctx,
+                &ts,
+                &current_state,
+                resolve_state_agent(config, &current_state, &ticket),
+            );
+            // A fallback target that cannot be used (model denied or unlisted, harness not
+            // installed) is skipped like one that is out of usage.
             let choice = {
                 let guard = lock_state(state_lock);
-                choose_for(config, &guard.0, &agent)
+                crate::agents::choose_agent_checked(
+                    config,
+                    &agent,
+                    &|pair| find_usage_wait(config, &guard.0, pair).is_some(),
+                    &|pair| escalate::fallback_usable(&escalation_ctx, pair),
+                )
             };
             let (pair, on_fallback) = match choice {
                 AgentChoice::Run { pair, fallback } => (pair, fallback),
@@ -8182,6 +8248,7 @@ where
                 Ok(out) => {
                     signal_format_retries = 0;
                     backoff_attempts = 0;
+                    harness_failures = 0;
                     force_fresh = false;
                     out
                 }
@@ -8400,6 +8467,62 @@ where
                             Some(event),
                         )?;
                         continue;
+                    }
+
+                    // Model escalation. A review step that lost its signal twice (the retry asking
+                    // for only the JSON line failed too), or a local model that crashed or timed
+                    // out twice on this step, runs again on the next rung, in a fresh session.
+                    {
+                        let lost_signal = matches!(
+                            err,
+                            HarnessError::MissingSignal { .. } | HarnessError::InvalidSignal { .. }
+                        );
+                        let crashed = matches!(
+                            err,
+                            HarnessError::NonZeroExit { .. } | HarnessError::SpawnFailed { .. }
+                        ) && usage_limit.is_none()
+                            && !harness_error_is_provider_unavailable(&err);
+                        if crashed {
+                            harness_failures += 1;
+                        }
+                        let event = if lost_signal && usage_limit.is_none() {
+                            Some(crate::escalation::Event::SignalLost {
+                                consecutive: signal_format_retries + 1,
+                            })
+                        } else if crashed {
+                            Some(crate::escalation::Event::HarnessFailed {
+                                consecutive: harness_failures,
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(event) = event {
+                            let escalation_ctx = escalate::Ctx::new(
+                                workspace_root,
+                                dag_path,
+                                config,
+                                registry,
+                                state_lock,
+                                &ticket,
+                                &wt_path,
+                            );
+                            match escalate::consider(
+                                &escalation_ctx,
+                                &mut ts,
+                                &current_state,
+                                event,
+                                None,
+                            )? {
+                                escalate::Outcome::Promoted => {
+                                    signal_format_retries = 0;
+                                    harness_failures = 0;
+                                    ts.attempts = ts.attempts.saturating_sub(1);
+                                    continue;
+                                }
+                                escalate::Outcome::Card => return Ok(()),
+                                escalate::Outcome::Kept => {}
+                            }
+                        }
                     }
 
                     let is_retryable_harness_err = matches!(
@@ -9013,6 +9136,37 @@ where
             return Ok(());
         }
 
+        // Model escalation, T1: an implementer's advance whose diff weakens a test outside the
+        // ticket's own files, or whose summary declares stub proof, is not accepted: the same
+        // step runs again on the next rung of its ladder, in a fresh session.
+        if step_kind == StepKind::Agent
+            && current_state.is_rework_target()
+            && matches!(output_signal, AgentSignal::Advance { .. })
+        {
+            let escalation_ctx = escalate::Ctx::new(
+                workspace_root,
+                dag_path,
+                config,
+                registry,
+                state_lock,
+                &ticket,
+                &wt_path,
+            );
+            let weakening = escalate::weakened_tests(&escalation_ctx);
+            let summary = output_signal.text().to_string();
+            match escalate::consider(
+                &escalation_ctx,
+                &mut ts,
+                &current_state,
+                crate::escalation::Event::Advanced { summary: &summary },
+                weakening.as_deref(),
+            )? {
+                escalate::Outcome::Promoted => continue,
+                escalate::Outcome::Card => return Ok(()),
+                escalate::Outcome::Kept => {}
+            }
+        }
+
         // Prove red: `required_failing_commands` must exit NON-zero before an Advance is accepted.
         if step_kind == StepKind::Agent
             && matches!(output_signal, AgentSignal::Advance { .. })
@@ -9468,6 +9622,10 @@ where
             } => {
                 let summary_text = summary.clone();
                 let from_id = current_state.id.clone();
+                if step_kind == StepKind::Commands {
+                    // The gate passes: its failure history starts over.
+                    ts.gate_failure = None;
+                }
                 register_setup_commands(
                     workspace_root,
                     &ticket,
@@ -9717,7 +9875,7 @@ where
                     StepKind::HumanGate => reason_clone.clone(),
                 });
                 // Rounds: how often this state has failed for the ticket.
-                let rounds = if current_state.has_role(StateRole::Qa) {
+                let mut rounds = if current_state.has_role(StateRole::Qa) {
                     ts.qa_rounds += 1;
                     ts.qa_rounds
                 } else {
@@ -9725,6 +9883,81 @@ where
                     *counter += 1;
                     *counter
                 };
+                // Model escalation: a repeated gate failure in the ticket's own files (T3) or a
+                // review that says a test was weakened or the proof stubbed (T1) promotes the
+                // state the ticket goes back to. The stronger model gets this round for free.
+                if ticket.assignee != Assignee::Human {
+                    let target_state = ts.state_machine.states[target_index].clone();
+                    let escalation_ctx = escalate::Ctx::new(
+                        workspace_root,
+                        dag_path,
+                        config,
+                        registry,
+                        state_lock,
+                        &ticket,
+                        &wt_path,
+                    );
+                    let failed_log = ts
+                        .last_command_logs
+                        .iter()
+                        .rev()
+                        .find(|l| !l.success)
+                        .cloned();
+                    let outcome = match (step_kind, failed_log) {
+                        (StepKind::Commands, Some(log)) => {
+                            let output = format!("{}\n{}", log.stdout, log.stderr);
+                            let markers = crate::screening::Markers::load(workspace_root);
+                            let fingerprint = crate::escalation::failure_fingerprint(
+                                &log.command,
+                                &output,
+                                &markers,
+                            );
+                            let repeats = escalate::note_gate_failure(
+                                &mut ts,
+                                &current_state.id,
+                                &fingerprint,
+                            );
+                            Some(escalate::consider(
+                                &escalation_ctx,
+                                &mut ts,
+                                &target_state,
+                                crate::escalation::Event::GateFailed {
+                                    output: &output,
+                                    repeats,
+                                    // Reaching this point means the base-broken check found the
+                                    // command healthy on a clean integration checkout.
+                                    passes_on_clean_base: true,
+                                },
+                                None,
+                            )?)
+                        }
+                        (StepKind::Agent, _) if current_state.has_role(StateRole::Qa) => {
+                            Some(escalate::consider(
+                                &escalation_ctx,
+                                &mut ts,
+                                &target_state,
+                                crate::escalation::Event::Rejected {
+                                    reason: &reason_clone,
+                                },
+                                None,
+                            )?)
+                        }
+                        _ => None,
+                    };
+                    match outcome {
+                        Some(escalate::Outcome::Promoted) => {
+                            rounds = rounds.saturating_sub(1);
+                            if current_state.has_role(StateRole::Qa) {
+                                ts.qa_rounds = ts.qa_rounds.saturating_sub(1);
+                            } else if let Some(c) = ts.fail_rounds.get_mut(&current_state.id) {
+                                *c = c.saturating_sub(1);
+                            }
+                            ts.gate_failure = None;
+                        }
+                        Some(escalate::Outcome::Card) => return Ok(()),
+                        _ => {}
+                    }
+                }
                 if step_kind == StepKind::Agent && current_state.is_merge_gate() {
                     let mut review = BoardEntry::new(
                         ticket.id.clone(),
@@ -12384,6 +12617,30 @@ pub fn planner_guidance(workspace_root: &Path, config: &PrismConfig) -> String {
         .join("\n\n")
 }
 
+/// The planner guidance for prompts that cut or re-cut slices (a capability area, a planner
+/// pass): the role instructions of the decomposition state only (`slice-planner.md` by default).
+/// The stack, scaffold and specification rules only matter for the outline. Falls back to
+/// [`planner_guidance`] when no planning state is named for decomposition.
+pub fn slice_planner_guidance(workspace_root: &Path, config: &PrismConfig) -> String {
+    let own = config
+        .state_machines
+        .planning
+        .states
+        .iter()
+        .filter(|s| s.id.contains("decomposition"))
+        .filter_map(|s| s.agent_spec.as_deref())
+        .filter_map(|rel| crate::prompts::read_agent_spec(workspace_root, rel))
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if own.is_empty() {
+        planner_guidance(workspace_root, config)
+    } else {
+        own
+    }
+}
+
 /// Turn what the prompt store reported for this workspace (a file populated from its factory
 /// default mid-run, an unknown placeholder, a missing file) into run events and board notes.
 fn flush_prompt_notices(workspace_root: &Path, rs: &mut RunState) -> Result<(), RunnerError> {
@@ -13041,6 +13298,8 @@ fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
         .set("thread", p.thread)
         .opt("agent_spec", p.agent_spec.map(str::trim))
         .flag("can_regress", p.can_regress)
+        // Reviewers get the review lines of the shared partials, builders the build lines.
+        .flag("is_review", state.has_role(StateRole::Qa))
         .set("regress_target", p.implement_state_id)
         .set("scratch", scratch_path_text(p.root, &p.ticket.id));
     let data = p.design.apply_reporting(p.root, data);
@@ -13077,6 +13336,8 @@ fn build_milestone_vision_prompt(
             "scratch",
             scratch_path_text(root, &format!("milestone-{}", milestone.id)),
         )
+        // Not a ticket: `shared/rules.md` leaves its worktree-only lines out.
+        .set("ticket.id", "")
         .opt("agent_spec", agent_spec.map(str::trim));
     let data = design.apply_reporting(root, data);
     render_prompt(root, "milestone/verify", &data)
@@ -13162,6 +13423,8 @@ mod tests {
     fn slice_prompt_lists_acceptance_criteria_and_owned_paths() {
         let ticket = Ticket {
             scope: None,
+            flow: None,
+            domain: None,
             id: "T01".into(),
             title: "Open a file".into(),
             description: "Opens a text file".into(),
@@ -13230,6 +13493,8 @@ mod tests {
     fn fixture_ticket() -> Ticket {
         Ticket {
             scope: None,
+            flow: None,
+            domain: None,
             id: "T01".into(),
             title: "Open a file".into(),
             description: "Opens a text file and prints its line count".into(),
@@ -13407,7 +13672,7 @@ policy = "to_any"
             escalated: false,
         });
         let reordered = config_with_states(&["perform_qa", "make_it_red", "make_it_green"]);
-        refresh_state_machine_from_config(&mut sm, &reordered);
+        refresh_state_machine_from_config(&mut sm, &reordered, None);
         assert_eq!(sm.current_state().id, "perform_qa");
         assert_eq!(sm.current_index, 0);
         assert_eq!(
@@ -13420,13 +13685,13 @@ policy = "to_any"
         // Current ID no longer exists: nearest valid index (clamped to the new length).
         let mut sm = StateMachine::default_implementation();
         sm.current_index = 3;
-        refresh_state_machine_from_config(&mut sm, &config_with_states(&["a", "b"]));
+        refresh_state_machine_from_config(&mut sm, &config_with_states(&["a", "b"]), None);
         assert_eq!(sm.current_index, 1);
         assert_eq!(sm.current_state().id, "b");
 
         let mut sm = StateMachine::default_implementation();
         sm.current_index = 1;
-        refresh_state_machine_from_config(&mut sm, &config_with_states(&["a", "b", "c"]));
+        refresh_state_machine_from_config(&mut sm, &config_with_states(&["a", "b", "c"]), None);
         assert_eq!(sm.current_state().id, "b");
     }
 

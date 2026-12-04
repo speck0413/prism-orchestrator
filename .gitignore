@@ -33,3 +33,6 @@ demo/*.mp4
 
 # Release sidecar staged by CI
 /src-tauri/binaries/
+
+# Bundled ripgrep and universal-ctags fetched by scripts/fetch-tools.sh for a release build
+/build-tools/

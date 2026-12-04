@@ -146,6 +146,13 @@ pub struct Ticket {
     /// The scope this ticket works in (equal to its milestone's); none for unscoped work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// The flow (state machine) this ticket runs: a key of `[state_machines.flows]`. None runs the
+    /// default flow, `[state_machines.implementation]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    /// The domain pack this ticket belongs to (e.g. `sv`); none for ordinary software work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// The part a slice plays in the plan's structure.
@@ -799,6 +806,8 @@ mod tests {
     fn sample_ticket(id: &str, deps: Vec<&str>, layers: Vec<&str>, status: TicketStatus) -> Ticket {
         Ticket {
             scope: None,
+            flow: None,
+            domain: None,
             id: id.into(),
             title: format!("Ticket {id}"),
             description: "Thin vertical slice".into(),

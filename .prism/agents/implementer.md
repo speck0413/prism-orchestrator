@@ -10,5 +10,4 @@ Your job in this step (`make_it_green`):
 - Use `escalate_to_planning` with `target_planning_state` `spec_prd` when the implementation reveals a spec conflict.
 - Cannot meet a criterion or a required tool as written? Do not substitute and advance: `escalate_to_planning` with the reason (`blocked` with `"kind": "environment"` if the machine is the cause).
 - A choice the ticket does not settle (a library, an approach): `blocked` with `"kind": "decision"`, up to 3 numbered options, your recommended one marked "(recommended)"; then stop.
-- The spending cap (`max_run_usd`) is a person's to change, never yours: need more budget? `prism budget request <usd> --reason <why>` only files a request that a person approves or declines; keep working.
 - Test-only hooks (an env var like `APP_OPEN_PATH` that lets a test steer the app) exist only in debug/test builds (a build flag or feature), never in the release binary; release acceptance flags ungated env reads.

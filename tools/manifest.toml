@@ -1,0 +1,93 @@
+# The programs PRISM ships with or downloads for code navigation (`prism nav`): ripgrep and
+# universal-ctags. One pinned, official build per computer type, each with the SHA-256 of the
+# archive. Read by:
+#   - scripts/fetch-tools.sh   (the release workflow puts the programs into every artifact),
+#   - src/nav/download.rs      (Settings > Code navigation > "Download into PRISM's tools folder";
+#                               embedded into the program at build time).
+# Changing a version means changing version, url, sha256 and member together; a hash mismatch is
+# refused. Keep to this exact shape (one `key = "value"` per line): the shell script reads it with awk.
+#
+# platform: windows-x86_64 | macos-arm64 | linux-x86_64 (static, musl)
+# format:   zip | tar.gz
+# member:   the program's path inside the archive
+# source:   (ctags only) the matching source archive attached to each release, see below
+# version:  names the folder under <app data>/prism/tools/ that a download is unpacked into
+
+manifest_version = 1
+
+[[tool]]
+id = "rg"
+name = "ripgrep"
+license = "MIT OR Unlicense"
+homepage = "https://github.com/BurntSushi/ripgrep"
+
+[[tool.build]]
+platform = "linux-x86_64"
+version = "16.0.0"
+url = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
+format = "tar.gz"
+member = "ripgrep-16.0.0-x86_64-unknown-linux-musl/rg"
+
+[[tool.build]]
+platform = "macos-arm64"
+version = "16.0.0"
+url = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-aarch64-apple-darwin.tar.gz"
+sha256 = "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1"
+format = "tar.gz"
+member = "ripgrep-16.0.0-aarch64-apple-darwin/rg"
+
+[[tool.build]]
+platform = "windows-x86_64"
+version = "16.0.0"
+url = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip"
+sha256 = "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931"
+format = "zip"
+member = "ripgrep-16.0.0-x86_64-pc-windows-msvc/rg.exe"
+
+[[tool]]
+id = "ctags"
+name = "universal-ctags"
+license = "GPL-2.0-or-later"
+homepage = "https://github.com/universal-ctags/ctags"
+
+# Linux and macOS: the project's own prebuilt binaries (static on Linux).
+[[tool.build]]
+platform = "linux-x86_64"
+version = "2026.12.03"
+url = "https://github.com/universal-ctags/ctags-nightly-build/releases/download/2026.12.03%2B0e8b67a60c9da8df45c7a732e16c09eb0d8a1712/uctags-2026.12.03-linux-x86_64.release.tar.gz"
+sha256 = "71913d9578e920699b5ecc0c5bebb019ad68cb7d528d70ce5c84f02a9afed3f9"
+format = "tar.gz"
+member = "uctags-2026.12.03-linux-x86_64.release/bin/ctags"
+
+[[tool.build]]
+platform = "macos-arm64"
+version = "2026.12.03"
+url = "https://github.com/universal-ctags/ctags-nightly-build/releases/download/2026.12.03%2B0e8b67a60c9da8df45c7a732e16c09eb0d8a1712/uctags-2026.12.03-macos-11.0-arm64.release.tar.gz"
+sha256 = "a343f246d18481c572718968d2b440667234a77803c131431f6b58e9311272e8"
+format = "tar.gz"
+member = "uctags-2026.12.03-macos-11.0-arm64.release/bin/ctags"
+
+# Windows: universal-ctags/ctags-win32, release v6.2.1 (x64).
+[[tool.build]]
+platform = "windows-x86_64"
+version = "6.2.1"
+url = "https://github.com/universal-ctags/ctags-win32/releases/download/v6.2.1/ctags-v6.2.1-x64.zip"
+sha256 = "f1d027bebb64c20081357d83815d8c7601bd3f4499d38ba050e806e9e360dddf"
+format = "zip"
+member = "ctags.exe"
+
+# The matching source code of every universal-ctags build above (GPL-2.0): the release attaches
+# these archives as assets named `asset` (scripts/fetch-tools.sh --sources). `version` equals the
+# `version` of the builds it belongs to.
+[[tool.source]]
+version = "2026.12.03"
+asset = "universal-ctags-2026.12.03-source.tar.gz"
+url = "https://github.com/universal-ctags/ctags/archive/0e8b67a60c9da8df45c7a732e16c09eb0d8a1712.tar.gz"
+sha256 = "7e33cbb3462554b8ce8c5a47f3ae0529e0a704fe7bafd89928b7a532d8a53528"
+
+[[tool.source]]
+version = "6.2.1"
+asset = "universal-ctags-6.2.1-source.tar.gz"
+url = "https://github.com/universal-ctags/ctags/releases/download/v6.2.1/universal-ctags-6.2.1.tar.gz"
+sha256 = "2c63efe9e0e083dc50e6fdd8c5414781cc8873d8c8940cf553c01870ed962f8c"

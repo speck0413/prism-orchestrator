@@ -78,3 +78,23 @@ pub fn request(
         .map_err(|e| e.to_string())?;
     Ok(HttpReply { status, body })
 }
+
+/// GET of a binary file (an archive) with redirects followed. `Err` is a transport failure, a
+/// status other than 200 or a body over `max_bytes`, as one short line.
+pub fn download(url: &str, opts: &HttpOptions<'_>, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let opts = HttpOptions {
+        follow_redirects: true,
+        ..opts.clone()
+    };
+    let mut response = agent(&opts).get(url).call().map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!("the server answered HTTP {status}"));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(max_bytes)
+        .read_to_vec()
+        .map_err(|e| e.to_string())
+}

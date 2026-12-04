@@ -1,7 +1,9 @@
 // Settings › AI tools and models › "Code navigation": the switch for `prism nav` (`[nav]` in
-// prism.config.toml), the two programs it likes to have (ripgrep and universal-ctags, each optional,
-// each with an install that only runs after you confirm), and the language servers found on this
-// computer ("available for exact navigation (later)": reported, not used yet).
+// prism.config.toml), the two programs it likes to have (ripgrep and universal-ctags: normally
+// bundled with PRISM; a build without them can download the pinned build into PRISM's own tools
+// folder after you confirm; no system install, no admin rights) with where each one in use comes
+// from, and the language servers found on this computer ("available for exact navigation (later)":
+// reported, not used yet).
 import React from 'react';
 import {
   Box,
@@ -21,7 +23,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import { BusyButton } from '../BusyButton';
 import { STATUS_VAR } from '../../theme/tokens';
-import { detectNavTools, installNavTool } from '../../api/prismClient';
+import { detectNavTools, downloadNavTool } from '../../api/prismClient';
 import type { NavConfig, NavTool, PrismConfig } from '../../types/prism';
 import { InlineError } from '../common/InlineError';
 import { SettingsCard } from './SettingsParts';
@@ -32,7 +34,7 @@ interface NavToolsCardProps {
 }
 
 export function navOf(config: PrismConfig): NavConfig {
-  return { enabled: config.nav?.enabled !== false, provider: config.nav?.provider ?? '', answer_tokens: config.nav?.answer_tokens ?? null };
+  return { enabled: config.nav?.enabled !== false, provider: config.nav?.provider ?? '', answer_tokens: config.nav?.answer_tokens ?? null, rg_path: config.nav?.rg_path ?? '', ctags_path: config.nav?.ctags_path ?? '' };
 }
 
 const chip = (found: boolean) => (t: Theme) => ({
@@ -55,37 +57,37 @@ export const NavToolsCard: React.FC<NavToolsCardProps> = ({ draft, setDraft }) =
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [confirming, setConfirming] = React.useState<NavTool | null>(null);
-  const [installing, setInstalling] = React.useState<string | null>(null);
-  const [installNote, setInstallNote] = React.useState<{ id: string; ok: boolean; text: string } | null>(null);
+  const [downloading, setDownloading] = React.useState<string | null>(null);
+  const [downloadNote, setDownloadNote] = React.useState<{ id: string; ok: boolean; text: string } | null>(null);
 
   const look = React.useCallback(async () => {
     setLoading(true);
     try {
-      setTools(await detectNavTools());
+      setTools(await detectNavTools({ rg_path: nav.rg_path, ctags_path: nav.ctags_path }));
       setError(null);
     } catch (e) {
       setError(String(e));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [nav.rg_path, nav.ctags_path]);
   React.useEffect(() => {
     void look();
   }, [look]);
 
   const write = (patch: Partial<NavConfig>) => setDraft((prev) => ({ ...prev, nav: { ...navOf(prev), ...patch } }));
 
-  const install = async (tool: NavTool) => {
+  const download = async (tool: NavTool) => {
     setConfirming(null);
-    setInstalling(tool.id);
-    setInstallNote(null);
+    setDownloading(tool.id);
+    setDownloadNote(null);
     try {
-      const text = await installNavTool(tool.id);
-      setInstallNote({ id: tool.id, ok: true, text });
+      const text = await downloadNavTool(tool.id);
+      setDownloadNote({ id: tool.id, ok: true, text });
     } catch (e) {
-      setInstallNote({ id: tool.id, ok: false, text: String(e) });
+      setDownloadNote({ id: tool.id, ok: false, text: String(e).replace(/^Error: /, '') });
     } finally {
-      setInstalling(null);
+      setDownloading(null);
       await look();
     }
   };
@@ -113,7 +115,7 @@ export const NavToolsCard: React.FC<NavToolsCardProps> = ({ draft, setDraft }) =
       />
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
         <Typography sx={{ fontSize: '13px', color: 'text.secondary' }}>
-          Both programs are optional: PRISM falls back to git grep and its own scanner.
+          Both programs are optional: PRISM falls back to git grep and its own scanner. Installers ship with them; nothing is installed on your computer.
         </Typography>
         <BusyButton
           size="small"
@@ -157,34 +159,40 @@ export const NavToolsCard: React.FC<NavToolsCardProps> = ({ draft, setDraft }) =
               {t.found ? [t.version, t.path].filter(Boolean).join(' · ') : t.purpose}
             </Typography>
             <Box role="cell" sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-              {!t.found && t.can_install && (
+              {!t.found && t.can_download && (
                 <BusyButton
                   size="small"
                   variant="outlined"
-                  data-testid={`nav-tool-install-${t.id}`}
-                  busy={installing === t.id}
-                  busyLabel="Installing…"
+                  data-testid={`nav-tool-download-${t.id}`}
+                  busy={downloading === t.id}
+                  busyLabel="Downloading…"
                   onClick={() => setConfirming(t)}
                 >
-                  Install…
+                  Download into PRISM's tools folder…
                 </BusyButton>
               )}
             </Box>
-            {!t.found && t.install_hint && (
+            {t.found && t.source_label && (
               <Typography
-                data-testid={`nav-tool-hint-${t.id}`}
-                sx={(th: Theme) => ({ gridColumn: '1 / -1', fontFamily: th.prism.font.mono, fontSize: '12px', color: 'text.secondary' })}
+                data-testid={`nav-tool-source-${t.id}`}
+                data-source={t.source ?? ''}
+                sx={{ gridColumn: '1 / -1', fontSize: '12px', color: 'text.secondary' }}
               >
-                {t.install_hint}
+                {t.source_label.charAt(0).toUpperCase() + t.source_label.slice(1)}
               </Typography>
             )}
-            {installNote?.id === t.id && (
+            {!t.found && !t.can_download && (
+              <Typography data-testid={`nav-tool-hint-${t.id}`} sx={{ gridColumn: '1 / -1', fontSize: '12px', color: 'text.secondary' }}>
+                PRISM has no download for this kind of computer. Set the path of your own copy below, or leave it: PRISM uses its fallback.
+              </Typography>
+            )}
+            {downloadNote?.id === t.id && (
               <Typography
-                role={installNote.ok ? 'status' : 'alert'}
-                data-testid={`nav-tool-install-result-${t.id}`}
-                sx={{ gridColumn: '1 / -1', fontSize: '12px', color: installNote.ok ? 'text.secondary' : STATUS_VAR.error.fg, whiteSpace: 'pre-wrap' }}
+                role={downloadNote.ok ? 'status' : 'alert'}
+                data-testid={`nav-tool-download-result-${t.id}`}
+                sx={{ gridColumn: '1 / -1', fontSize: '12px', color: downloadNote.ok ? 'text.secondary' : STATUS_VAR.error.fg, whiteSpace: 'pre-wrap' }}
               >
-                {installNote.ok ? 'Installed. Choose Check again if it is not shown as found.' : installNote.text}
+                {downloadNote.ok ? 'Downloaded and checked.' : downloadNote.text}
               </Typography>
             )}
           </Box>
@@ -195,6 +203,26 @@ export const NavToolsCard: React.FC<NavToolsCardProps> = ({ draft, setDraft }) =
           ? `Language servers on this computer, available for exact navigation (later): ${foundServers.map((t) => t.id).join(', ')}. PRISM does not use them yet.`
           : 'No language servers found. They would give exact navigation later; PRISM does not need them.'}
       </Typography>
+      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 1.5 }}>
+        <TextField
+          size="small"
+          label="Your own ripgrep (optional)"
+          placeholder="full path; used after PRISM's own, before PATH"
+          value={nav.rg_path ?? ''}
+          onChange={(e) => write({ rg_path: e.target.value })}
+          inputProps={{ 'data-testid': 'settings-nav-rg-path', title: 'nav.rg_path' }}
+          InputLabelProps={{ sx: { fontSize: '12px' } }}
+        />
+        <TextField
+          size="small"
+          label="Your own universal-ctags (optional)"
+          placeholder="full path; used after PRISM's own, before PATH"
+          value={nav.ctags_path ?? ''}
+          onChange={(e) => write({ ctags_path: e.target.value })}
+          inputProps={{ 'data-testid': 'settings-nav-ctags-path', title: 'nav.ctags_path' }}
+          InputLabelProps={{ sx: { fontSize: '12px' } }}
+        />
+      </Box>
       <TextField
         size="small"
         label="Navigation provider (optional)"
@@ -204,25 +232,32 @@ export const NavToolsCard: React.FC<NavToolsCardProps> = ({ draft, setDraft }) =
         inputProps={{ 'data-testid': 'settings-nav-provider', title: 'nav.provider' }}
         InputLabelProps={{ sx: { fontSize: '12px' } }}
       />
-      <Dialog open={!!confirming} onClose={() => setConfirming(null)} data-testid="nav-install-dialog">
-        <DialogTitle sx={{ fontSize: '16px', fontWeight: 600 }}>Install {confirming?.name}?</DialogTitle>
+      <Dialog open={!!confirming} onClose={() => setConfirming(null)} data-testid="nav-download-dialog">
+        <DialogTitle sx={{ fontSize: '16px', fontWeight: 600 }}>Download {confirming?.name} into PRISM's tools folder?</DialogTitle>
         <DialogContent>
           <Typography sx={{ fontSize: '13px', mb: 1 }}>
-            PRISM will run this on your computer with its package manager. It may ask for your permission.
+            PRISM will download {confirming?.name} {confirming?.download_version} (licence {confirming?.download_license}), check it against the
+            checksum PRISM ships with, and unpack it into its own folder. Nothing is installed on your computer and no administrator rights are needed.
           </Typography>
           <Typography
-            data-testid="nav-install-command"
+            data-testid="nav-download-url"
             sx={(th: Theme) => ({ fontFamily: th.prism.font.mono, fontSize: '12px', overflowWrap: 'anywhere' })}
           >
-            {confirming?.install_command}
+            {confirming?.download_url}
+          </Typography>
+          <Typography
+            data-testid="nav-download-folder"
+            sx={(th: Theme) => ({ fontFamily: th.prism.font.mono, fontSize: '12px', overflowWrap: 'anywhere', mt: 1 })}
+          >
+            {confirming?.download_folder}
           </Typography>
         </DialogContent>
         <DialogActions>
-          <Button data-testid="nav-install-cancel" onClick={() => setConfirming(null)}>
+          <Button data-testid="nav-download-cancel" onClick={() => setConfirming(null)}>
             Cancel
           </Button>
-          <Button variant="contained" data-testid="nav-install-confirm" onClick={() => confirming && void install(confirming)}>
-            Install
+          <Button variant="contained" data-testid="nav-download-confirm" onClick={() => confirming && void download(confirming)}>
+            Download
           </Button>
         </DialogActions>
       </Dialog>

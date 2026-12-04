@@ -548,6 +548,24 @@ fn config_text(root: &Path) -> String {
 }
 
 #[test]
+fn an_import_says_what_kind_of_project_it_looks_like_and_the_flow_without_applying_it() {
+    let root = node_app(true);
+    let planner = planner("Real-app end-to-end harness");
+    let out = import(&root, &["--dry-run"], &planner).unwrap();
+    assert!(
+        out.starts_with("This looks like a web app project ("),
+        "{out}"
+    );
+    assert!(out.contains("Suggested flow: prism-e2e."), "{out}");
+    assert!(out.contains("--workflow prism-e2e"), "{out}");
+    // The dossier carries the same detection.
+    let dossier = scan(&root).unwrap();
+    let detection = dossier.detection.expect("the dossier has a detection");
+    assert_eq!(detection.kind, prism_core::detect::ProjectKind::WebApp);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_dry_run_import_plans_the_delta_and_writes_nothing() {
     let root = node_app(true);
     let before: Vec<_> = std::fs::read_dir(&root)

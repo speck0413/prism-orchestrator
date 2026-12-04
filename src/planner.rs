@@ -509,6 +509,8 @@ fn build_ticket(
     };
     Ok(Ticket {
         scope: None,
+        flow: None,
+        domain: None,
         id: id.clone(),
         title: spec.title.trim().to_string(),
         description,

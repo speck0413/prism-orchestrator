@@ -60,3 +60,27 @@ smoke_cli_checks() {
   grep -q "rust-cli" <<<"$out" || { echo "scaffold list is missing rust-cli"; return 1; }
   rm -rf "$tmp"
 }
+
+# The bundled tools run and `prism nav` uses them: smoke_tools_checks <prism> <rg> <ctags>
+# (paths of the installed files: <dir>/tools/rg and tools/ctags in archives and portable folders,
+# prism-rg and prism-ctags next to the app in installers). Runs the programs from where they are
+# installed, then asks the installed `prism` to navigate a tiny repository.
+smoke_tools_checks() {
+  local prism="$1" rg="$2" ctags="$3" tmp out
+  [ -f "$rg" ] || { echo "bundled ripgrep missing: $rg"; return 1; }
+  [ -f "$ctags" ] || { echo "bundled universal-ctags missing: $ctags"; return 1; }
+  out="$("$rg" --version)"; echo "$out"
+  grep -q "^ripgrep " <<<"$out" || { echo "$rg --version does not say ripgrep"; return 1; }
+  out="$("$ctags" --version)"; echo "$out" | head -n1
+  grep -q "Universal Ctags" <<<"$out" || { echo "$ctags --version does not say Universal Ctags"; return 1; }
+  tmp="$(mktemp -d)"
+  git init -q "$tmp/repo"
+  printf 'int add(int a,int b){return a+b;}\nint main(){return add(1,2);}\n' > "$tmp/repo/a.c"
+  git -C "$tmp/repo" add a.c
+  git -C "$tmp/repo" -c user.name=smoke -c user.email=smoke@example.invalid commit -q -m smoke
+  out="$(cd "$tmp/repo" && "$prism" nav symbols add 2>&1)"; echo "$out"
+  grep -q "universal-ctags index" <<<"$out" || { echo "prism nav symbols did not use universal-ctags"; return 1; }
+  out="$(cd "$tmp/repo" && "$prism" nav refs add 2>&1)"; echo "$out"
+  grep -q "source: ripgrep" <<<"$out" || { echo "prism nav refs did not use ripgrep"; return 1; }
+  rm -rf "$tmp"
+}

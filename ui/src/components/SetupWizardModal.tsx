@@ -60,6 +60,7 @@ import {
   type CheckRow,
 } from './PlanSuggestionCards';
 import { CloseGuard } from './wizard/CloseGuard';
+import { DetectionCard } from './wizard/DetectionCard';
 import { StartStep } from './wizard/StartStep';
 import { StepSetup } from './wizard/StepSetup';
 import { WizardFrame } from './wizard/WizardFrame';
@@ -1633,6 +1634,16 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       .
                     </Typography>
                   </Box>
+                )}
+                {dossier && (
+                  <DetectionCard
+                    key={`${dossier.root}|${dossier.detection?.kind ?? ''}|${dossier.detection?.confidence ?? ''}`}
+                    tokens={tokens}
+                    detection={dossier.detection}
+                    workflows={workflows}
+                    workflowId={workflowId}
+                    onWorkflow={chooseWorkflow}
+                  />
                 )}
                 {scopeView}
                 <TextField

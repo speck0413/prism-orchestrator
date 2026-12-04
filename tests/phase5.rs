@@ -478,11 +478,19 @@ fn with_every_template_a_sentinel_no_dispatch_kind_carries_text_from_rust() {
             "{step}"
         );
         assert_no_rust_text(&format!("plan step {step}"), &prompt);
-        if template != "plan/merge-repair" && template != "plan/budget" {
+        if template == "plan/outline" {
             assert!(
                 prompt.contains("[[AGENT:.prism/agents/spec-architect.md]]")
                     && prompt.contains("[[AGENT:.prism/agents/slice-planner.md]]"),
                 "{step}: plan generation reads the workspace's planner markdown"
+            );
+        }
+        if template == "plan/area" {
+            // A capability area is cut into slices: the slice planner's markdown only.
+            assert!(
+                prompt.contains("[[AGENT:.prism/agents/slice-planner.md]]")
+                    && !prompt.contains("[[AGENT:.prism/agents/spec-architect.md]]"),
+                "{step}: the area prompt reads only the slice planner's markdown"
             );
         }
     }
