@@ -51,6 +51,16 @@ fn write(root: &Path, rel: &str, text: &str) {
 }
 
 fn git(root: &Path, args: &[&str]) {
+    git_run(root, args);
+    // PRISM itself commits in the imported folder (the scope tag, the plan); a machine with no
+    // global git identity, such as CI, needs one set in the fixture.
+    if args.first() == Some(&"init") {
+        git_run(root, &["config", "user.name", "Fixture Person"]);
+        git_run(root, &["config", "user.email", "person@example.com"]);
+    }
+}
+
+fn git_run(root: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .args([
             "-c",
