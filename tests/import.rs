@@ -2,7 +2,10 @@
 //! by a fake planner harness. No agent reads the folder; nothing here needs a network.
 
 use prism_core::cli::run_import_with_adapter;
-use prism_core::import::{check_importable, scan, spec_path, write_dossier};
+use prism_core::import::{
+    case_collisions, check_importable, scan, scan_with, spec_path, write_dossier, ScanOptions,
+    MAX_FILES,
+};
 use prism_core::{
     AgentSignal, HarnessAdapter, HarnessCommandSpec, HarnessError, HarnessInvocation,
     HarnessOutput, TicketDag, TokenUsage,
@@ -907,4 +910,206 @@ fn scan_the_acrobat_pro_studio_folder_read_only() {
     println!("commits: {}", d.recent_commits.len());
     println!("skipped sensitive files: {}", d.skipped_sensitive);
     println!("tree:\n{}", d.tree.join("\n"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// A big git repository, the path filter and what is left out
+// ---------------------------------------------------------------------------------------------
+
+/// A repository of `MAX_FILES + 500` tracked files: `drivers` (20,000), `arch` (10,500) and a few
+/// small folders, plus a tracked `vendor` folder, an ignored folder and one untracked file.
+fn big_repo() -> PathBuf {
+    let root = temp_dir("big");
+    git(&root, &["init", "-q"]);
+    write(&root, ".gitignore", "ignored/\n");
+    write(&root, "Makefile", "all:\n\ttrue\n");
+    write(&root, "README.md", "# Big\n");
+    for i in 0..20_000 {
+        write_empty(&root, &format!("drivers/d{}/f{i}.c", i % 50));
+    }
+    for i in 0..10_500 {
+        write_empty(&root, &format!("arch/a{}/g{i}.c", i % 20));
+    }
+    for i in 0..30 {
+        write_empty(&root, &format!("vendor/lib/v{i}.c"));
+        write_empty(&root, &format!("docs/page{i}.rst"));
+    }
+    write_empty(&root, "ignored/secret-build.o");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "big"]);
+    write_empty(&root, "newfile.c");
+    root
+}
+
+fn write_empty(root: &Path, rel: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "").unwrap();
+}
+
+fn left_out(d: &prism_core::import::Dossier, why: &str, folder: &str) -> usize {
+    d.left_out
+        .iter()
+        .find(|l| l.why == why && l.folder == folder)
+        .map_or(0, |l| l.files)
+}
+
+#[test]
+fn a_git_repository_over_the_limit_says_what_was_left_out_per_folder() {
+    let root = big_repo();
+    let d = scan(&root).unwrap();
+    assert!(d.via_git, "listed with git ls-files");
+    assert_eq!(d.scanned_files, MAX_FILES);
+    assert!(d.truncated);
+    // Candidates: drivers, arch, docs, vendor (30 each for the last two) and four root files;
+    // the ignored folder is not listed at all.
+    assert_eq!(d.total_files, 20_000 + 10_500 + 30 + 30 + 4);
+    // Sorted listing: `arch` and `docs` and `drivers` fill the limit, the rest is counted.
+    let limit = prism_core::import::LEFT_OUT_LIMIT;
+    let dropped: usize = d
+        .left_out
+        .iter()
+        .filter(|l| l.why == limit)
+        .map(|l| l.files)
+        .sum();
+    assert_eq!(
+        dropped,
+        d.total_files - MAX_FILES - left_out(&d, prism_core::import::LEFT_OUT_IGNORED, "vendor")
+    );
+    assert!(left_out(&d, limit, "drivers") > 0, "{:?}", d.left_out);
+    assert_eq!(left_out(&d, limit, "arch"), 0);
+    // The tracked `vendor` folder is an ignored folder: counted, not read.
+    assert_eq!(
+        left_out(&d, prism_core::import::LEFT_OUT_IGNORED, "vendor"),
+        30
+    );
+    // The dossier says it in words, with the numbers.
+    let md = d.markdown(Path::new(env!("CARGO_MANIFEST_DIR")), 500, 3);
+    assert!(md.contains("only the first 30000 files were read"), "{md}");
+    assert!(
+        md.contains("drivers:") && md.contains("past the safety limit"),
+        "{md}"
+    );
+    assert!(md.contains("vendor: 30"), "{md}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_path_filter_reads_only_the_chosen_folders_and_counts_the_rest() {
+    let root = big_repo();
+    let d = scan_with(
+        &root,
+        &ScanOptions::with_paths(&["docs", "arch/a1/", "./Makefile"]),
+    )
+    .unwrap();
+    assert!(d.via_git && !d.truncated);
+    assert_eq!(d.paths, vec!["docs", "arch/a1", "Makefile"]);
+    // docs (30) + arch/a1 (10,500 / 20 = 525) + Makefile (1).
+    assert_eq!(d.scanned_files, 30 + 525 + 1);
+    let filter = prism_core::import::LEFT_OUT_FILTER;
+    assert_eq!(left_out(&d, filter, "drivers"), 20_000);
+    assert_eq!(left_out(&d, filter, "arch"), 10_500 - 525);
+    assert_eq!(
+        left_out(&d, filter, "(top level)"),
+        3,
+        "README.md, .gitignore, newfile.c"
+    );
+    let md = d.markdown(Path::new(env!("CARGO_MANIFEST_DIR")), 500, 3);
+    assert!(
+        md.contains("Only these folders were read: docs, arch/a1, Makefile"),
+        "{md}"
+    );
+    assert!(
+        md.contains("drivers: 20000 (outside the folders you chose)"),
+        "{md}"
+    );
+    // A glob that names a folder takes everything below it.
+    let g = scan_with(&root, &ScanOptions::with_paths(&["arch/a*/g1*.c"])).unwrap();
+    assert!(g.scanned_files > 0 && g.scanned_files < 10_500);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_folder_that_is_not_a_repository_is_walked_and_still_filtered() {
+    let root = temp_dir("walk");
+    write(&root, "a/one.rs", "");
+    write(&root, "b/two.rs", "");
+    write(&root, "node_modules/x/three.js", "");
+    let all = scan(&root).unwrap();
+    assert!(!all.via_git);
+    assert_eq!(all.scanned_files, 2);
+    let some = scan_with(&root, &ScanOptions::with_paths(&["a"])).unwrap();
+    assert_eq!(some.scanned_files, 1);
+    assert_eq!(left_out(&some, prism_core::import::LEFT_OUT_FILTER, "b"), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn paths_that_differ_only_by_letter_case_are_reported() {
+    let paths: Vec<String> = [
+        "include/linux/netfilter/xt_CONNMARK.h",
+        "include/linux/netfilter/xt_connmark.h",
+        "Docs/a.txt",
+        "docs/b.txt",
+        "docs/b.txt",
+        "src/ok.rs",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let (found, total) = case_collisions(&paths);
+    assert_eq!(total, 2, "{found:?}");
+    assert!(found
+        .iter()
+        .any(|f| f.contains("xt_CONNMARK.h") && f.contains("xt_connmark.h")));
+    assert!(
+        found
+            .iter()
+            .any(|f| f.contains("Docs") && f.contains("docs")),
+        "{found:?}"
+    );
+    assert!(case_collisions(&["a/b".to_string(), "a/c".to_string()])
+        .0
+        .is_empty());
+}
+
+#[test]
+fn a_repository_with_a_case_collision_says_so_in_the_dossier() {
+    let root = temp_dir("case");
+    git(&root, &["init", "-q"]);
+    write(&root, "README.md", "# x\n");
+    write(&root, "include/Foo.h", "");
+    write(&root, "include/foo.h", "");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "x"]);
+    let probe = root.join("include/FOO.h");
+    // On a case-insensitive filesystem the two files cannot both exist; skip the check there.
+    if !probe.exists() {
+        let d = scan(&root).unwrap();
+        assert_eq!(d.case_collision_total, 1, "{:?}", d.case_collisions);
+        let md = d.markdown(Path::new(env!("CARGO_MANIFEST_DIR")), 500, 3);
+        assert!(
+            md.contains("differ only by letter case") && md.contains("include/Foo.h"),
+            "{md}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn prism_import_path_limits_the_scan_and_the_dossier_says_what_was_left_out() {
+    let root = node_app(true);
+    let planner = planner("Real-app end-to-end harness");
+    let out = import(
+        &root,
+        &["--dry-run", "--path", "src", "--path", "package.json"],
+        &planner,
+    )
+    .unwrap();
+    assert!(
+        out.contains("Only these folders were read: src, package.json"),
+        "{out}"
+    );
+    assert!(out.contains("(outside the folders you chose)"), "{out}");
+    let _ = std::fs::remove_dir_all(&root);
 }

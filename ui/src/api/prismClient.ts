@@ -343,13 +343,8 @@ function createDefaultConfig(overrides?: Partial<PrismConfig>): PrismConfig {
       // A Claude Code project: the preview's models are Claude's, and a ticket runs on the project's tool.
       active: 'claude',
       binary_path: null,
-      skills: [
-        'prism-orchestrator-cli',
-        'grill-me',
-        'to-spec',
-        'to-tickets',
-      ],
-      mcp_servers: ['filesystem', 'git-audit', 'playwright-e2e'],
+      skills: [],
+      mcp_servers: [],
     },
     planning: {
       default_model: 'claude-opus',
@@ -701,8 +696,8 @@ const secondaryDefaultConfig = createDefaultConfig({
   harness: {
     active: 'opencode',
     binary_path: null,
-    skills: ['prism-orchestrator-cli', 'to-tickets'],
-    mcp_servers: ['filesystem', 'git-audit'],
+    skills: [],
+    mcp_servers: [],
   },
   planning: {
     default_model: 'claude-sonnet',
@@ -1075,6 +1070,11 @@ if (!isTauriRuntime() && (previewScenario() === 'cards' || previewScenario() ===
       }
     } catch {
       /* no URL, nothing to hand over */
+    }
+    // `&cost=1`: what the harnesses reported for T01's dispatches ($0.41) and for T04's so far.
+    if (new URLSearchParams(window.location.search).get('cost') === '1') {
+      record.run_state.tickets['T01'].cost_micro_usd = 410_000;
+      record.run_state.tickets['T04'].cost_micro_usd = 130_000;
     }
     const t04 = record.dag.tickets.find((t) => t.id === 'T04');
     if (t04) {
@@ -3086,6 +3086,7 @@ export async function dispatchPlanningChat(
   contextKind?: string,
   workspaceRoot?: string,
   importDir?: string,
+  importPaths?: string[],
 ): Promise<PlanningChatResponse> {
   if (isTauriRuntime()) {
     return invoke<PlanningChatResponse>('dispatch_planning_chat', {
@@ -3094,6 +3095,7 @@ export async function dispatchPlanningChat(
       contextKind: contextKind ?? null,
       workspaceRoot: workspaceRoot ?? null,
       importDir: importDir ?? null,
+      importPaths: importPaths ?? null,
     });
   }
   previewFail('planning_chat');
@@ -3378,9 +3380,9 @@ export async function setWindowPrefs(prefs: WindowPrefs): Promise<WindowPrefs> {
  * Read a folder the person wants to import (nothing is written). Browser preview: a sample
  * dossier; a path containing `already-prism` is refused like a folder that has a `.prism`.
  */
-export async function scanImportFolder(path: string): Promise<ProjectDossier> {
+export async function scanImportFolder(path: string, paths: string[] = []): Promise<ProjectDossier> {
   if (isTauriRuntime()) {
-    return invoke<ProjectDossier>('scan_import_folder', { path });
+    return invoke<ProjectDossier>('scan_import_folder', { path, paths });
   }
   if (/already-prism/.test(path)) {
     throw new Error(
@@ -3432,7 +3434,45 @@ export async function scanImportFolder(path: string): Promise<ProjectDossier> {
     recent_commits: ['feat: first notes'],
     skipped_sensitive: 1,
     needs_e2e_harness: real === 0,
+    ...previewScanReport(path, paths),
   };
+}
+
+/**
+ * Browser preview of what a scan leaves out: a folder named `huge` is over the safety limit
+ * (`drivers` is cut), a path filter leaves out everything else, and a folder named `collide`
+ * holds two paths that differ only by letter case.
+ */
+function previewScanReport(path: string, paths: string[]): Partial<ProjectDossier> {
+  const limit = 30_000;
+  const report: Partial<ProjectDossier> = { via_git: true, paths, case_collisions: [], case_collision_total: 0 };
+  if (/huge/.test(path)) {
+    report.truncated = true;
+    report.total_files = limit + 612;
+    report.scanned_files = limit;
+    report.left_out = [
+      { folder: 'drivers', files: 480, why: 'past the safety limit' },
+      { folder: 'tools', files: 132, why: 'past the safety limit' },
+    ];
+  } else {
+    report.truncated = false;
+    report.total_files = 140;
+    report.scanned_files = 140;
+    report.left_out = [];
+  }
+  if (paths.length > 0) {
+    report.scanned_files = 40;
+    report.left_out = [
+      ...(report.left_out ?? []),
+      { folder: 'arch', files: 70, why: 'outside the folders you chose' },
+      { folder: '(top level)', files: 30, why: 'outside the folders you chose' },
+    ];
+  }
+  if (/collide/.test(path)) {
+    report.case_collisions = ['include/Foo.h  and  include/foo.h'];
+    report.case_collision_total = 1;
+  }
+  return report;
 }
 
 /** The model picker's list: one sorted entry per model (no alias and id twice). */

@@ -211,7 +211,7 @@ fn test_edit_plan() -> serde_json::Value {
             "title": "Skip the OCR tests",
             "description": "Edit src-tauri/tests/ocr_paddle.rs so the real-engine tests skip without the runtime",
             "acceptance_criteria": ["the OCR tests skip when the runtime is missing"],
-            "owned_paths": ["src-tauri/tests/"], "layers_impacted": ["Core", "CLI"]
+            "owned_paths": ["src-tauri/tests/", "FIXED"], "layers_impacted": ["Core", "CLI"]
         }]}]
     })
 }
@@ -782,7 +782,7 @@ fn config_fix_plan() -> serde_json::Value {
             "id": "FIX1", "title": "Run the component tests with software rendering",
             "description": "Add --disable-gpu and --use-gl=swiftshader to the browser launch options and limit workers",
             "acceptance_criteria": ["the component tests no longer crash the GPU process"],
-            "owned_paths": ["vitest.config.ts"], "layers_impacted": ["Core", "CLI"]
+            "owned_paths": ["vitest.config.ts", "FIXED"], "layers_impacted": ["Core", "CLI"]
         }]}]
     })
 }

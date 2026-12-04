@@ -139,4 +139,49 @@ test.describe('Import an existing project', () => {
     await expect(page.getByTestId('wizard-q1-user')).toBeVisible();
     await expect(page.getByTestId('wizard-import-scan-btn')).toHaveCount(0);
   });
+
+  test('a huge project says exactly what was left out, per folder, and the filter narrows the scan', async ({
+    page,
+  }) => {
+    await openImport(page);
+    await page.getByTestId('wizard-workspace-root').fill('/work/huge-kernel');
+    await page.getByTestId('wizard-import-scan-btn').click();
+    await expect(page.getByTestId('wizard-import-found')).toBeVisible();
+    await expect(page.getByTestId('wizard-import-scope')).toContainText('Read 30,000 of 30,612 files.');
+    const left = page.getByTestId('wizard-import-left-out');
+    await expect(left).toContainText('612 files were left out');
+    await expect(page.getByTestId('wizard-import-left-out-drivers')).toHaveText('drivers: 480 (past the safety limit)');
+    await expect(page.getByTestId('wizard-import-left-out-tools')).toContainText('132');
+    await expect(left).toContainText('Only look at these folders');
+
+    // The optional field: changing it clears the old reading, reading again applies it.
+    const only = page.getByTestId('wizard-import-paths');
+    await only.fill('drivers/net, arch/arm64');
+    await expect(page.getByTestId('wizard-import-found')).toHaveCount(0);
+    await page.getByTestId('wizard-import-scan-btn').click();
+    await expect(page.getByTestId('wizard-import-scope')).toContainText('only in drivers/net, arch/arm64');
+    await expect(page.getByTestId('wizard-import-left-out-arch')).toContainText('outside the folders you chose');
+    // The choice travels with the project that is created.
+    await page.getByTestId('wizard-q2-workflows').fill('Fix the driver');
+    await page.getByTestId('wizard-next-btn').click();
+    await page.getByTestId('wizard-next-btn').click();
+    await toReview(page);
+    await page.getByTestId('wizard-create-btn').click();
+    await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
+    const created = (await lastCreate(page)) as { import: boolean; import_paths: string[] };
+    expect(created.import).toBe(true);
+    expect(created.import_paths).toEqual(['drivers/net', 'arch/arm64']);
+  });
+
+  test('a small project has no left-out warning, and a case collision is called out', async ({ page }) => {
+    await openImport(page);
+    await page.getByTestId('wizard-workspace-root').fill('/work/notes-app');
+    await page.getByTestId('wizard-import-scan-btn').click();
+    await expect(page.getByTestId('wizard-import-found')).toBeVisible();
+    await expect(page.getByTestId('wizard-import-left-out')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-import-case-collisions')).toHaveCount(0);
+    await page.getByTestId('wizard-workspace-root').fill('/work/collide-repo');
+    await page.getByTestId('wizard-import-scan-btn').click();
+    await expect(page.getByTestId('wizard-import-case-collisions')).toContainText('include/Foo.h  and  include/foo.h');
+  });
 });

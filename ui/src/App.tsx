@@ -1185,6 +1185,7 @@ export const App: React.FC = () => {
       ticketIds?: string[],
       contextKind?: string,
       importDir?: string,
+      importPaths?: string[],
     ): Promise<PlanningChatResponse | null> => {
       const res = await dispatchPlanningChat(
         prompt,
@@ -1192,6 +1193,7 @@ export const App: React.FC = () => {
         contextKind,
         snapshot?.workspace_root,
         importDir,
+        importPaths,
       );
       setLastPlanningResponse(res);
       setSnapshot((prev) =>

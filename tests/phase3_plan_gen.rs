@@ -191,6 +191,7 @@ fn request(name: &str, workflows: &str) -> PlanRequest {
         execution_model: String::new(),
         discovery_summary: None,
         import_root: None,
+        import_paths: Vec::new(),
         clarifications: Vec::new(),
     }
 }

@@ -481,6 +481,10 @@ test.describe('Settings: skills and tool servers', () => {
     await expect(page.getByTestId('settings-skills-card')).toContainText('grill-me');
     await expect(page.getByTestId('settings-skills-card')).toContainText('to-spec (from the AI tool)');
     await expect(page.getByTestId('settings-mcp-card')).toContainText('filesystem');
+    // Honest: the choices are saved but nothing passes them to the agents yet.
+    await expect(page.getByTestId('settings-extras-unused')).toContainText('Not used yet');
+    await expect(page.getByTestId('settings-skills-card')).toContainText('not used yet');
+    await expect(page.getByTestId('settings-mcp-card')).toContainText('not used yet');
     // Nothing invented: only what was found.
     await expect(page.getByTestId('settings-skill-facet-ui-audit')).toHaveCount(0);
     await page.getByTestId('settings-skill-grill-me').click();

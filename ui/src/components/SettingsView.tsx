@@ -1062,9 +1062,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           />
                 </Box>
 </Disclosure>
-                {(skillNames.length > 0 || mcpNames.length > 0) && (
-<Disclosure id="extras" title="Extra instructions and tools" summary="Skills and tool servers found in this project" keyName="harness.skills, harness.mcp_servers">
+                {(skillNames.length > 0 || mcpNames.length > 0 || draft.harness.skills.length > 0 || draft.harness.mcp_servers.length > 0) && (
+<Disclosure id="extras" title="Extra instructions and tools" summary="Not used yet: saved, but not passed to the agents" keyName="harness.skills, harness.mcp_servers">
 <Box data-testid="settings-section-skills" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+          <Typography data-testid="settings-extras-unused" sx={{ fontSize: '12px', color: tokens.textMuted }}>
+            Not used yet. PRISM saves these choices but does not pass skills or tool servers to the agents, so
+            ticking one changes nothing today.
+            {draft.harness.skills.length + draft.harness.mcp_servers.length > 0 &&
+              ` Listed in this project: ${[...draft.harness.skills, ...draft.harness.mcp_servers].join(', ')}.`}
+          </Typography>
                   
           <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
             {skillNames.length > 0 && (
@@ -1078,7 +1084,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
             >
               <Typography sx={{ fontSize: '12px', fontWeight: 600, mb: 0.5 }}>
-                Skills found
+                Skills found (not used yet)
               </Typography>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
                 {skillNames.map((skill) => (
@@ -1111,7 +1117,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
             >
               <Typography sx={{ fontSize: '12px', fontWeight: 600, mb: 0.5 }}>
-                Tool servers found (MCP)
+                Tool servers found (MCP, not used yet)
               </Typography>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
                 {mcpNames.map((mcp) => (

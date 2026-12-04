@@ -641,3 +641,34 @@ fn the_planners_budget_is_validated_and_the_baseline_stands_in_when_it_is_missin
     }
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn each_ticket_sums_the_cost_of_its_own_dispatches_and_status_lists_it() {
+    let repo = workspace(
+        "per-ticket",
+        "max_run_usd = -1",
+        &[("T1", &[]), ("T2", &["T1"])],
+    );
+    let done = run_orchestrator(&repo, &opts(1), &harness(), &FakeCommands::all_pass()).unwrap();
+    assert_eq!(done.status, RunStatus::Completed, "{:#?}", done.events);
+    let t1 = done.tickets["T1"].cost_micro_usd;
+    let t2 = done.tickets["T2"].cost_micro_usd;
+    assert!(
+        t1 > 0 && t1.is_multiple_of(DISPATCH_MICRO_USD),
+        "T1 cost {t1}"
+    );
+    assert_eq!(t1, t2, "the same steps cost the same");
+    let all: u64 = done.usage_by_model.values().map(|u| u.cost_micro_usd).sum();
+    // The rest is the milestone check, which belongs to no ticket.
+    assert!(
+        t1 + t2 <= all && all - (t1 + t2) <= 2 * DISPATCH_MICRO_USD,
+        "{t1} {t2} {all}"
+    );
+    let status = run_cli(["status"], &repo).unwrap();
+    assert!(
+        status.contains("Cost per ticket:")
+            && status.contains(&format!("T1: ${:.2}", t1 as f64 / 1e6)),
+        "{status}"
+    );
+    let _ = fs::remove_dir_all(&repo);
+}

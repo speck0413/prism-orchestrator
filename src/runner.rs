@@ -365,6 +365,11 @@ pub struct TicketRunState {
     /// `permission_denials`): the same command refused again in the next dispatch raises a card.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub last_denied: Vec<String>,
+    /// What the harnesses reported as cost for this ticket's dispatches, in millionths of a
+    /// dollar: the sum of the `usage` events of the ticket (those are capped in the run state,
+    /// this total is not).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cost_micro_usd: u64,
 }
 
 /// The root of the lineage `subject` belongs to (itself when it was never split from anything).
@@ -431,6 +436,7 @@ pub fn new_ticket_run_state(
         quiet_retry: None,
         setup_generation: 0,
         sync_base: false,
+        cost_micro_usd: 0,
     })
 }
 
@@ -1198,6 +1204,8 @@ fn deferred_to_merge_gate(config: &PrismConfig, state: &StateDefinition, entry: 
 
 /// Name of PRISM's own end-to-end lint in gate logs (it is not a shell command).
 pub const E2E_LINT_COMMAND: &str = "prism e2e-lint";
+/// Command name of the write-boundary check in a gate log (it is PRISM's own check, not a command).
+pub const WRITE_BOUNDARY_COMMAND: &str = "prism write-boundary";
 
 /// The globs and forbidden patterns of the end-to-end lint: `[runner]` plus the plan's
 /// conventions; without globs the paths `conventions.test_location` names.
@@ -1287,6 +1295,45 @@ fn e2e_lint_log(
     }
     Some(CommandExecutionLog {
         command: E2E_LINT_COMMAND.to_string(),
+        exit_code: Some(1),
+        success: false,
+        stdout: String::new(),
+        stderr: text,
+        timed_out_after_secs: None,
+    })
+}
+
+/// The write boundary: a failing log naming the files a ticket changed outside its `owned_paths`.
+/// `None` when the check is off, the ticket owns nothing in particular or nothing strays.
+fn write_boundary_log(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    ticket: &Ticket,
+    touched: Option<&[String]>,
+) -> Option<CommandExecutionLog> {
+    if !config.runner_config().enforce_owned_paths {
+        return None;
+    }
+    let stray = crate::dag::outside_owned_paths(&ticket.owned_paths, touched?);
+    if stray.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = stray.iter().take(20).cloned().collect();
+    let mut files = shown.join(", ");
+    if stray.len() > shown.len() {
+        files.push_str(&format!(" (and {} more)", stray.len() - shown.len()));
+    }
+    let text = rec(
+        workspace_root,
+        "write_boundary_rejected",
+        &[
+            ("files", files),
+            ("owned", ticket.owned_paths.join(", ")),
+            ("ticket_id", ticket.id.clone()),
+        ],
+    );
+    Some(CommandExecutionLog {
+        command: WRITE_BOUNDARY_COMMAND.to_string(),
         exit_code: Some(1),
         success: false,
         stdout: String::new(),
@@ -7982,6 +8029,8 @@ where
                         if let Some(usage) = usage {
                             let mut guard = lock_state(state_lock);
                             accumulate_usage(&mut guard.0, &agent_use, role_key, usage);
+                            ts.cost_micro_usd =
+                                ts.cost_micro_usd.saturating_add(usage.cost_micro_usd);
                         }
                         post_board(
                             workspace_root,
@@ -8341,6 +8390,7 @@ where
                     .saturating_add(usage.cache_creation_input_tokens) as usize
             };
             ts.context_tokens = ts.context_tokens.saturating_add(added_tokens);
+            ts.cost_micro_usd = ts.cost_micro_usd.saturating_add(usage.cost_micro_usd);
             let dispatch_cfg = {
                 let mut guard = lock_state(state_lock);
                 accumulate_usage(&mut guard.0, &agent_use, role_key, &usage);
@@ -9865,6 +9915,12 @@ where
             break 'merge MergeAttemptResult::GateFailed { integration_branch };
         }
 
+        // 1d. Write boundary: the diff stays inside the ticket's owned paths.
+        if let Some(log) = write_boundary_log(workspace_root, config, ticket, touched.as_deref()) {
+            gate_logs.push(log);
+            break 'merge MergeAttemptResult::GateFailed { integration_branch };
+        }
+
         // 2. Deterministic merge gate: PRISM itself runs the gate on the would-be integration result.
         //    A slice whose QA agent claimed "passes" but breaks the integrated suite never merges.
         if !gate_commands.is_empty() {
@@ -10138,7 +10194,11 @@ where
             // no failure is counted and the ticket waits for the branch to be fixed.
             if let Some(failing) = gate_logs
                 .iter()
-                .find(|l| !l.success && l.command != E2E_LINT_COMMAND)
+                .find(|l| {
+                    !l.success
+                        && l.command != E2E_LINT_COMMAND
+                        && l.command != WRITE_BOUNDARY_COMMAND
+                })
                 .cloned()
             {
                 if base::park_if_base_broken(
@@ -12398,6 +12458,10 @@ fn pause_for_spend_cap(
     rs.status = RunStatus::Paused;
     rs.updated_at_epoch_secs = now_epoch_secs();
     save_run_state(workspace_root, rs).map(|_| ())
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 fn is_zero_u32(n: &u32) -> bool {

@@ -548,6 +548,87 @@ else:
         shutil.rmtree(aux, ignore_errors=True)
 
 
+def _write_boundary_phase(aux: Path) -> dict[str, Any]:
+    """A ticket owning `src/` writes a file outside it: the merge is refused naming the file."""
+    ws = make_temp_dir("uat-g01-boundary")
+    try:
+        log = aux / "boundary.log"
+        harness_script = _make_executable(
+            aux / "boundary_harness.py",
+            f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+ticket = os.environ.get("PRISM_TICKET_ID", "UNKNOWN")
+if ticket != "T01":
+    print('{{"signal": "advance", "summary": "milestone verified"}}')
+    sys.exit(0)
+with open({str(log)!r}, "a") as f:
+    f.write("PROMPT-NAMES-STRAY=" + str("stray.txt" in sys.argv[-1]) + "\\n")
+stray = Path("stray.txt")
+if stray.exists():
+    stray.unlink()
+    print('{{"signal": "advance", "summary": "removed the file outside src/"}}')
+else:
+    Path("src").mkdir(exist_ok=True)
+    Path("src/ok.txt").write_text("ok\\n")
+    stray.write_text("outside\\n")
+    print('{{"signal": "advance", "summary": "wrote src/ok.txt and stray.txt"}}')
+""",
+        )
+        dag = {
+            "project_id": "uat-g01-boundary",
+            "project_name": "UAT G01 Write Boundary",
+            "domain_profile": "cli_script",
+            "architectural_layers": ["Core", "CLI"],
+            "output_layers": ["CLI"],
+            "tickets": [
+                {
+                    "id": "T01",
+                    "title": "Write src/ok.txt",
+                    "description": "Only src/ may change",
+                    "status": "queued",
+                    "depends_on": [],
+                    "layers_impacted": ["Core", "CLI"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "g01", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                    "owned_paths": ["src/"],
+                }
+            ],
+            "milestones": [
+                {
+                    "id": "m1",
+                    "version": "v0.1.0",
+                    "label": "M1",
+                    "required_tickets": ["T01"],
+                    "vision_e2e_passed": False,
+                    "stable_git_tag": None,
+                    "standup_review_artifact": None,
+                }
+            ],
+        }
+        git_init_workspace(
+            ws,
+            {
+                "README.md": "boundary\n",
+                "prism.config.toml": _custom_config(harness_script),
+                ".prism/tickets-dag.json": json.dumps(dag, indent=2),
+            },
+        )
+        res = run_cmd([str(PRISM_BIN), "run"], cwd=ws, timeout=90)
+        assert res.returncode == 0, f"Write-boundary run failed: {res.stderr or res.stdout}"
+        rs = json.loads((ws / ".prism" / "state" / "run-state.json").read_text(encoding="utf-8"))
+        assert rs["status"] == "completed", rs["status"]
+        calls = log.read_text(encoding="utf-8").splitlines()
+        assert calls == ["PROMPT-NAMES-STRAY=False", "PROMPT-NAMES-STRAY=True"], calls
+        assert (ws / "src" / "ok.txt").exists(), "the owned file is merged"
+        assert not (ws / "stray.txt").exists(), "the file outside src/ never reached the integration branch"
+        return {"dispatches": calls}
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
 def run_uat_g01() -> dict[str, Any]:
     """Parallel worktree merge-conflict auto-regression and clean resolution."""
     ws = make_temp_dir("uat-g01-merge-conflict")
@@ -655,6 +736,9 @@ else:
         assert final_shared == "line1-from-T01+T02", f"Unexpected merged shared.txt: {final_shared!r}"
         assert len(conflict_events) >= 1, "Expected merge-conflict auto-regression event in run-state.json"
 
+        # Write boundary: a ticket that owns only `src/` writes `stray.txt` outside it, the merge
+        # is refused with the file named, and the next pass removes it and merges.
+        boundary = _write_boundary_phase(aux)
         ev_path = write_evidence(
             "UAT-G01",
             "evidence.json",
@@ -662,13 +746,17 @@ else:
                 "returncode": res.returncode,
                 "final_shared_txt": final_shared,
                 "conflict_events": conflict_events,
+                "write_boundary": boundary,
                 "stdout": res.stdout,
             },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": f"Parallel worktree merge conflict auto-regressed and resolved cleanly ({final_shared})",
+            "summary": (
+                f"Parallel worktree merge conflict auto-regressed and resolved cleanly ({final_shared}); "
+                "a write outside owned_paths was refused, named, and fixed"
+            ),
         }
     finally:
         shutil.rmtree(ws, ignore_errors=True)

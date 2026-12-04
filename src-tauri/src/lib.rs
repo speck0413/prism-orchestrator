@@ -142,6 +142,9 @@ pub struct CreateProjectRequest {
     /// specification goes where nothing is, and the project dossier is written next to the plan.
     #[serde(default)]
     pub import: bool,
+    /// With `import`: the repo-relative folders or globs the scan was limited to.
+    #[serde(default)]
+    pub import_paths: Vec<String>,
 }
 
 /// The wizard's brief (see [`prism_core::plan_gen::PlanRequest`]).
@@ -504,7 +507,10 @@ pub fn initialize_project_workspace_with_template(
     let dossier = if req.import {
         prism_core::import::check_importable(&root, false)?;
         prism_core::import::check_clean_tree(&root)?;
-        Some(prism_core::import::scan(&root)?)
+        Some(prism_core::import::scan_with(
+            &root,
+            &prism_core::import::ScanOptions::with_paths(&req.import_paths),
+        )?)
     } else {
         // A new project in an existing repository: the same rule as an import.
         prism_core::import::check_clean_tree(&root)?;
@@ -1220,6 +1226,7 @@ pub fn dispatch_workspace_planning_chat(
     queued_items: &[QueuedFeedbackItem],
     context_kind: Option<&str>,
     import_dir: Option<&Path>,
+    import_paths: &[String],
 ) -> Result<PlanningChatResponse, String> {
     let cfg = load_full_prism_config(workspace_root)?;
     let dag_path = workspace_root.join(".prism").join("tickets-dag.json");
@@ -1242,7 +1249,10 @@ pub fn dispatch_workspace_planning_chat(
     // Importing a project: the discovery reads the dossier of the folder first and asks only what
     // the documentation does not answer.
     let dossier = match import_dir {
-        Some(dir) => Some(prism_core::import::scan(dir)?),
+        Some(dir) => Some(prism_core::import::scan_with(
+            dir,
+            &prism_core::import::ScanOptions::with_paths(import_paths),
+        )?),
         None => None,
     };
     let full_prompt = match &dossier {
@@ -3744,12 +3754,18 @@ async fn decide_budget_request(
 
 /// What PRISM found in a folder the person wants to import (nothing is written).
 #[tauri::command]
-async fn scan_import_folder(path: String) -> Result<prism_core::import::Dossier, String> {
+async fn scan_import_folder(
+    path: String,
+    paths: Option<Vec<String>>,
+) -> Result<prism_core::import::Dossier, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = PathBuf::from(path.trim());
         prism_core::import::check_importable(&root, false)?;
         prism_core::import::check_clean_tree(&root)?;
-        prism_core::import::scan(&root)
+        prism_core::import::scan_with(
+            &root,
+            &prism_core::import::ScanOptions::with_paths(&paths.unwrap_or_default()),
+        )
     })
     .await
     .map_err(|e| format!("scanning the folder failed: {e}"))?
@@ -4091,6 +4107,7 @@ async fn dispatch_planning_chat(
     context_kind: Option<String>,
     workspace_root: Option<String>,
     import_dir: Option<String>,
+    import_paths: Option<Vec<String>>,
 ) -> Result<PlanningChatResponse, String> {
     let root = state.resolve_root(workspace_root)?;
     let is_wizard_context = matches!(
@@ -4125,6 +4142,7 @@ async fn dispatch_planning_chat(
     let bg_queue = queued_to_send.clone();
     let bg_ctx = context_kind.clone();
     let bg_import = import_dir.map(PathBuf::from);
+    let bg_import_paths = import_paths.unwrap_or_default();
     let mut response = tauri::async_runtime::spawn_blocking(move || {
         dispatch_workspace_planning_chat(
             &bg_root,
@@ -4132,6 +4150,7 @@ async fn dispatch_planning_chat(
             &bg_queue,
             bg_ctx.as_deref(),
             bg_import.as_deref(),
+            &bg_import_paths,
         )
     })
     .await
@@ -5889,6 +5908,7 @@ mod tests {
             run_cap_usd: None,
             spec_record: None,
             import: false,
+            import_paths: Vec::new(),
             dag: TicketDag {
                 project_id: id.into(),
                 project_name: name.into(),
@@ -6194,6 +6214,7 @@ mod phase3_tests {
             run_cap_usd: None,
             spec_record: None,
             import: false,
+            import_paths: Vec::new(),
             dag: TicketDag {
                 project_id: "p3".into(),
                 project_name: "Phase 3".into(),

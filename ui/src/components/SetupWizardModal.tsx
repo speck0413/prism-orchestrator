@@ -121,6 +121,7 @@ interface SetupWizardModalProps {
     ticketIds?: string[],
     contextKind?: string,
     importDir?: string,
+    importPaths?: string[],
   ) => Promise<PlanningChatResponse | null>;
   /** A short message for the app's toast ("Planning cancelled. Nothing was created."). */
   onNotice?: (text: string) => void;
@@ -151,6 +152,14 @@ function parentFolder(path: string | undefined): string {
   const trimmed = path.replace(/[\\/]+$/, '');
   const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   return idx > 0 ? trimmed.slice(0, idx) : '/workspace';
+}
+
+/** The "Only look at these folders" text as a list: one per line or comma separated. */
+function parseOnlyPaths(text: string): string[] {
+  return text
+    .split(/[\n,]/)
+    .map((p) => p.trim())
+    .filter(Boolean);
 }
 
 export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
@@ -250,17 +259,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [runWithoutAsking, setRunWithoutAsking] = useState(false);
   const [permissionPreview, setPermissionPreview] = useState<PermissionPreview | null>(null);
-  const [skills, setSkills] = useState<string[]>([
-    'prism-orchestrator-cli',
-    'grill-me',
-    'to-spec',
-    'to-tickets',
-  ]);
-  const [mcpServers, setMcpServers] = useState<string[]>([
-    'filesystem',
-    'git-audit',
-    'playwright-e2e',
-  ]);
+  // Saved but not used yet: no harness launch reads them, so a new project starts with none.
+  const [skills, setSkills] = useState<string[]>([]);
+  const [mcpServers, setMcpServers] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   // Unattended is the default: creating the project also starts the build.
   const [startAfterCreate, setStartAfterCreate] = useState(true);
@@ -270,6 +271,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [dossier, setDossier] = useState<ProjectDossier | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
+  /** "Only look at these folders": one per line or comma separated; empty = the whole project. */
+  const [onlyPathsText, setOnlyPathsText] = useState('');
+  const onlyPaths = parseOnlyPaths(onlyPathsText);
   const [runHow, setRunHow] = useState('');
   const [gateText, setGateText] = useState('');
 
@@ -401,7 +405,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     setScanError(null);
     setDossier(null);
     try {
-      const found = await scanImportFolder(path);
+      const found = await scanImportFolder(path, onlyPaths);
       setDossier(found);
       if (!projectName.trim()) setProjectName(found.name);
     } catch (err) {
@@ -532,8 +536,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     setTestStrategy('e2e_only');
     setWorkflowId('prism-e2e');
     setRunWithoutAsking(false);
-    setSkills(config.harness.skills.length > 0 ? [...config.harness.skills] : ['prism-orchestrator-cli', 'grill-me']);
-    setMcpServers(config.harness.mcp_servers.length > 0 ? [...config.harness.mcp_servers] : ['filesystem', 'git-audit']);
+    setSkills([...config.harness.skills]);
+    setMcpServers([...config.harness.mcp_servers]);
   };
 
   /** What the person has typed or chosen, as the draft keeps it. */
@@ -857,6 +861,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         .filter(Boolean)
         .join('\n'),
       import_root: importMode ? workspaceRoot.trim() : null,
+      import_paths: importMode ? onlyPaths : [],
       // The wizard's own tool and models plan, whatever project is open.
       harness,
       planning_model: planningModel,
@@ -1010,6 +1015,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               .filter(Boolean)
           : (livePlan?.qa_required_commands ?? null),
         import: importMode,
+        import_paths: importMode ? onlyPaths : [],
         launch_config: livePlan?.launch_config ?? null,
         test_strategy: workflowId === 'prism-tdd' ? 'tdd' : 'e2e_only',
         workflow: workflowId,
@@ -1281,6 +1287,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                           [],
                           'setup_wizard',
                           importMode ? workspaceRoot.trim() : undefined,
+                          importMode ? onlyPaths : undefined,
                         );
                         setWizardPlanningResponse(res);
                       } catch (err) {
@@ -1411,6 +1418,23 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     {scanning ? 'Reading…' : 'Look at the project'}
                   </Button>
                 </Box>
+                <TextField
+                  label="Only look at these folders (optional)"
+                  size="small"
+                  fullWidth
+                  multiline
+                  minRows={1}
+                  maxRows={4}
+                  placeholder="e.g. drivers/net, arch/arm64 (one per line or comma separated; globs such as drivers/**/*.c work)"
+                  helperText="For a very large project: leave it empty to look at everything. Press “Look at the project” again after changing it."
+                  value={onlyPathsText}
+                  onChange={(e) => {
+                    setOnlyPathsText(e.target.value);
+                    setDossier(null);
+                  }}
+                  InputLabelProps={{ shrink: true }}
+                  inputProps={{ 'data-testid': 'wizard-import-paths' }}
+                />
                 {folderNoteView}
                 {scanError && (
                   <Alert severity="error" data-testid="wizard-import-error" sx={{ py: 0.5, fontSize: '13px' }}>
@@ -1451,6 +1475,33 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                         Nothing drives the real app yet, so the first step of the plan builds a test
                         that does. Later changes can then be checked the way you would check them.
                       </Typography>
+                    )}
+                    <Typography data-testid="wizard-import-scope" sx={{ fontSize: '13px' }}>
+                      Read {(dossier.scanned_files ?? 0).toLocaleString()} of{' '}
+                      {(dossier.total_files ?? 0).toLocaleString()} files
+                      {(dossier.paths ?? []).length > 0 ? `, only in ${(dossier.paths ?? []).join(', ')}` : ''}.
+                    </Typography>
+                    {(dossier.left_out ?? []).length > 0 && (
+                      <Alert severity="warning" data-testid="wizard-import-left-out" sx={{ py: 0.5, fontSize: '13px' }}>
+                        {(dossier.left_out ?? []).reduce((n, l) => n + l.files, 0).toLocaleString()} files were left
+                        out, so nothing below describes them:
+                        <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+                          {(dossier.left_out ?? []).map((l) => (
+                            <li key={`${l.why}-${l.folder}`} data-testid={`wizard-import-left-out-${l.folder}`}>
+                              {l.folder}: {l.files.toLocaleString()} ({l.why})
+                            </li>
+                          ))}
+                        </Box>
+                        {dossier.truncated
+                          ? 'The project is bigger than the safety limit. Use “Only look at these folders” to choose the part you want to work on.'
+                          : ''}
+                      </Alert>
+                    )}
+                    {(dossier.case_collision_total ?? 0) > 0 && (
+                      <Alert severity="warning" data-testid="wizard-import-case-collisions" sx={{ py: 0.5, fontSize: '13px' }}>
+                        {dossier.case_collision_total} pair{dossier.case_collision_total === 1 ? '' : 's'} of files differ
+                        only by letter case, which breaks on Windows and macOS: {(dossier.case_collisions ?? []).join('; ')}
+                      </Alert>
                     )}
                     <Typography sx={helpSx}>
                       {dossier.docs.length} document{dossier.docs.length === 1 ? '' : 's'} read

@@ -11,8 +11,24 @@ What PRISM found by reading the folder (no agent was involved). Nothing here was
   - {{name}}: {{files}}
 {{/each}}
 {{/if}}
+- Files read: {{d.scanned_files}} of {{d.total_files}}{{#if d.via_git}} (listed with git: tracked files and untracked files that are not ignored){{/if}}
+{{#if d.paths}}
+- Only these folders were read: {{d.paths}}
+{{/if}}
 {{#if d.truncated}}
-- The folder is very large; counts are lower bounds.
+- The folder is very large: only the first {{d.max_files}} files were read, so every count here is a lower bound.
+{{/if}}
+{{#if d.left_out_any}}
+- {{d.left_out_total}} file(s) were left out and are not described anywhere in this dossier:
+{{#each d.left_out}}
+  - {{folder}}: {{files}} ({{why}})
+{{/each}}
+{{/if}}
+{{#if d.case_collisions}}
+- Warning: {{d.case_total}} pair(s) of paths differ only by letter case, which breaks on Windows and macOS:
+{{#each d.case_collisions}}
+  - {{pair}}
+{{/each}}
 {{/if}}
 {{#if d.skipped}}
 - {{d.skipped}} file(s) that may hold secrets were not read (environment files, keys, credentials).

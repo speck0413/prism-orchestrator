@@ -725,6 +725,61 @@ impl TicketDag {
     }
 }
 
+/// Files a slice may always change whatever its `owned_paths` say: PRISM's own bookkeeping under
+/// `.prism/` and the lockfiles package managers rewrite as a side effect of installing or building
+/// (matched by file name at any depth).
+pub const ALWAYS_ALLOWED_PREFIXES: &[&str] = &[".prism/"];
+/// File names (any folder) a slice may change without owning them.
+pub const ALWAYS_ALLOWED_FILE_NAMES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "poetry.lock",
+    "uv.lock",
+    "Pipfile.lock",
+    "go.sum",
+    "composer.lock",
+    "Gemfile.lock",
+];
+
+/// Whether `rel` (forward slashes) is inside what `owned` names: the same file, a folder above it
+/// (`src/a` or `src/a/`) or a glob (`*`, `?`, `**`) that matches it.
+pub fn owned_path_covers(owned: &str, rel: &str) -> bool {
+    let owned = owned.trim().trim_start_matches("./");
+    if owned.is_empty() {
+        return false;
+    }
+    let folder = owned.trim_end_matches('/');
+    if rel == folder || rel.starts_with(&format!("{folder}/")) {
+        return true;
+    }
+    crate::real_app::glob_matches(owned, rel)
+}
+
+/// The files of `touched` that lie outside `owned_paths` and are not always allowed. Empty
+/// `owned_paths` constrain nothing.
+pub fn outside_owned_paths(owned_paths: &[String], touched: &[String]) -> Vec<String> {
+    if owned_paths.iter().all(|p| p.trim().is_empty()) {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for rel in touched {
+        let rel = rel.trim().trim_start_matches("./");
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let allowed = ALWAYS_ALLOWED_PREFIXES.iter().any(|p| rel.starts_with(p))
+            || ALWAYS_ALLOWED_FILE_NAMES.contains(&name)
+            || owned_paths.iter().any(|o| owned_path_covers(o, rel));
+        if !allowed && !out.iter().any(|x| x == rel) {
+            out.push(rel.to_string());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,6 +809,35 @@ mod tests {
             kind: Default::default(),
             integrates: Vec::new(),
         }
+    }
+
+    #[test]
+    fn owned_paths_bound_the_files_a_slice_may_change() {
+        let owned = vec![
+            "src/a/".to_string(),
+            "docs/x.md".to_string(),
+            "web/**/*.tsx".to_string(),
+        ];
+        let touched: Vec<String> = [
+            "src/a/one.rs",
+            "src/a/deep/two.rs",
+            "docs/x.md",
+            "web/ui/page.tsx",
+            "Cargo.lock",
+            "app/package-lock.json",
+            ".prism/notes.md",
+            "src/b/three.rs",
+            "src/ab.rs",
+            "web/ui/page.css",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            outside_owned_paths(&owned, &touched),
+            vec!["src/b/three.rs", "src/ab.rs", "web/ui/page.css"]
+        );
+        assert!(outside_owned_paths(&[], &touched).is_empty());
     }
 
     #[test]

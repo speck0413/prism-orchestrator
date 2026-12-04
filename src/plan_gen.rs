@@ -92,6 +92,9 @@ pub struct PlanRequest {
     /// project dossier, no scaffold is used and only the requested changes are sliced.
     #[serde(default)]
     pub import_root: Option<String>,
+    /// With `import_root`: read only these repo-relative folders or globs (empty = everything).
+    #[serde(default)]
+    pub import_paths: Vec<String>,
 }
 
 /// Progress of a plan generation, reported to the caller as it happens.
@@ -3324,7 +3327,13 @@ where
     let mut source = PromptSource::load(options.prompt_root, config);
     // An import is planned from what the folder says about itself (no agent reads it).
     let dossier: Option<crate::import::Dossier> = match req.import_root.as_deref() {
-        Some(root) => Some(crate::import::scan(Path::new(root)).map_err(PlanGenError::Other)?),
+        Some(root) => Some(
+            crate::import::scan_with(
+                Path::new(root),
+                &crate::import::ScanOptions::with_paths(&req.import_paths),
+            )
+            .map_err(PlanGenError::Other)?,
+        ),
         None => None,
     };
     source.import = dossier.clone();

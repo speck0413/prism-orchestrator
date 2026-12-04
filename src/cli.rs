@@ -69,7 +69,7 @@ Usage:
   prism plan extend \"<text>\" [--constraints <text>] [--harness <h>] [--planning-model <m>]
                     [--execution-model <m>] [--dry-run] [--decide <N|question>=<choice> ...]
                     [--run] [--json] [--workspace <path>]
-  prism import <dir> [--want <text>] [--answers <file.json>] [--dry-run] [--force]
+  prism import <dir> [--want <text>] [--path <folder-or-glob>]... [--answers <file.json>] [--dry-run] [--force]
                      [--harness <h>] [--planning-model <m>] [--execution-model <m>] [--resume]
                      [--check <text> ...] [--decide <N|question>=<choice> ...] [--skip-suggestions]
   prism --help | -h
@@ -464,6 +464,24 @@ fn write_environment_lines(out: &mut String, state: &crate::runner::RunState) {
     }
 }
 
+/// "Cost so far" per ticket: what the harnesses reported for each ticket's dispatches.
+fn write_ticket_cost_lines(out: &mut String, run_state: &crate::runner::RunState) {
+    let mut rows: Vec<(&str, u64)> = run_state
+        .tickets
+        .values()
+        .filter(|t| t.cost_micro_usd > 0)
+        .map(|t| (t.ticket_id.as_str(), t.cost_micro_usd))
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    rows.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let _ = writeln!(out, "Cost per ticket:");
+    for (id, micro) in rows {
+        let _ = writeln!(out, "  - {id}: ${:.2}", micro as f64 / 1e6);
+    }
+}
+
 fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut config_arg: Option<&str> = None;
     let mut dag_arg: Option<&str> = None;
@@ -677,6 +695,9 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         approvals.sort_unstable();
         if !approvals.is_empty() {
             let _ = writeln!(out, "Awaiting your approval: {}", approvals.join(", "));
+        }
+        if config.budget_enabled() {
+            write_ticket_cost_lines(&mut out, &run_state);
         }
     }
 
@@ -1831,6 +1852,7 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         let _ = writeln!(out, "This project's plan names no prerequisites.");
         write_permission_doctor_lines(&mut out, &root);
         write_design_doctor_line(&mut out, &root);
+        write_config_doctor_lines(&mut out, &root);
         return Ok(out);
     }
     let missing = statuses.iter().filter(|s| !s.present).count();
@@ -1862,7 +1884,39 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     }
     write_permission_doctor_lines(&mut out, &root);
     write_design_doctor_line(&mut out, &root);
+    write_config_doctor_lines(&mut out, &root);
     Ok(out)
+}
+
+/// Configuration and repository problems that are not about tools (`prism doctor`): settings that
+/// change nothing yet, and file names that cannot exist side by side on Windows or macOS.
+fn write_config_doctor_lines(out: &mut String, root: &Path) {
+    if let Some((pairs, total)) = crate::import::repository_case_collisions(root) {
+        if total > 0 {
+            let _ = writeln!(
+                out,
+                "\nWarning: {total} pair(s) of files differ only by letter case, which breaks on Windows and macOS:"
+            );
+            for pair in &pairs {
+                let _ = writeln!(out, "  - {pair}");
+            }
+        }
+    }
+    let Ok(config) = PrismConfig::load_from_file(root.join("prism.config.toml")) else {
+        return;
+    };
+    for (key, names) in [
+        ("skills", &config.harness.skills),
+        ("mcp_servers", &config.harness.mcp_servers),
+    ] {
+        if !names.is_empty() {
+            let _ = writeln!(
+                out,
+                "\nWarning: [harness] {key} lists {} but PRISM does not pass {key} to any harness yet, so it changes nothing for the agents.",
+                names.join(", ")
+            );
+        }
+    }
 }
 
 /// The UI guide agents follow for a graphical app (`prism doctor`; `[design]` in the config).
@@ -3072,6 +3126,7 @@ fn parse_plan_args(args: &[&str], cwd: &Path, import: bool) -> Result<PlanArgs, 
             "--workflows" => parsed.request.core_workflows = value.to_string(),
             "--want" if import => parsed.request.core_workflows = value.to_string(),
             "--constraints" => parsed.request.constraints = value.to_string(),
+            "--path" if import => parsed.request.import_paths.push(value.to_string()),
             "--discovery" => parsed.request.discovery_summary = Some(value.to_string()),
             "--workspace" => parsed.workspace = Some(value.to_string()),
             "--config" => parsed.config = Some(value.to_string()),
@@ -3928,7 +3983,13 @@ where
     }
     // The folder as it is now (the plan read the same scan), for the report and the files.
     let dossier = match &parsed.import_dir {
-        Some(dir) => Some(crate::import::scan(dir).map_err(CliError::Import)?),
+        Some(dir) => Some(
+            crate::import::scan_with(
+                dir,
+                &crate::import::ScanOptions::with_paths(&parsed.request.import_paths),
+            )
+            .map_err(CliError::Import)?,
+        ),
         None => None,
     };
     let dossier_text = dossier.as_ref().map(|d| d.markdown(prompt_root, 1_500, 6));

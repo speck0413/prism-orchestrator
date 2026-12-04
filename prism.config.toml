@@ -6,7 +6,7 @@
 
 [harness]
 # Supported pluggable harnesses: "opencode" | "pi" | "claude" | "antigravity" | "codex" | "custom"
-active = "opencode"
+active = "claude"
 # Optional explicit path if not on $PATH
 # binary_path = "/usr/local/bin/opencode"
 
@@ -26,20 +26,11 @@ claude_lean = true
 # paid for on every message. An empty list does not pass the flag (all tools available).
 claude_tools = ["Bash", "Edit", "Read", "Write", "Glob", "Grep"]
 
-# Project-scoped Skills injected into the active harness (toggle per project to save tokens)
-skills = [
-  "prism-orchestrator-cli",
-  "grill-me",
-  "to-spec",
-  "to-tickets",
-]
-
-# Registered MCP servers (validated via Settings -> Harness Onboarding)
-mcp_servers = [
-  "filesystem",
-  "git-audit",
-  "playwright-e2e",
-]
+# `skills` and `mcp_servers` (lists of names) are saved but not used yet: PRISM passes neither to a
+# harness launch, so naming one here changes nothing for the agents. `prism doctor` warns when
+# either is set.
+# skills = []
+# mcp_servers = []
 
 [permissions]
 # What agents may run. Edits to files are always allowed.
@@ -236,6 +227,10 @@ resume_max_context_tokens = 150000
 # heavy_commands = ["cargo test", "test:e2e"]
 # A heavy QA required command that is also a merge-gate command runs once, at the merge gate.
 # dedupe_gate_commands = true
+# A ticket with owned_paths may change only those paths (lockfiles and .prism/ are always allowed):
+# a merge whose diff touches other files goes back to the implementer with the files named. Set
+# false to turn the check off. Tickets without owned_paths are never checked.
+# enforce_owned_paths = true
 # A failure that looks like a timeout (shared/deviation-markers.md `timeout:` lines) is re-checked
 # on the integration branch at a quiet moment; wait at most this long (seconds) for one.
 # quiet_wait_secs = 900

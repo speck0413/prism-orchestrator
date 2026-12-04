@@ -343,31 +343,6 @@ export const StepSetup: React.FC<StepSetupProps> = (p) => {
               </Box>
             }
           />
-
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
-            <Box>
-              <Typography sx={{ fontSize: '14px', fontWeight: 600 }}>Extra instructions for the agents (skills)</Typography>
-              {KNOWN_SKILLS.map((skill) => (
-                <FormControlLabel
-                  key={skill}
-                  sx={{ display: 'flex', m: 0 }}
-                  control={<Checkbox size="small" checked={p.skills.includes(skill)} onChange={() => p.onToggleSkill(skill)} />}
-                  label={<Typography sx={{ fontSize: '14px' }}>{skill}</Typography>}
-                />
-              ))}
-            </Box>
-            <Box>
-              <Typography sx={{ fontSize: '14px', fontWeight: 600 }}>Extra tools for the agents (MCP servers)</Typography>
-              {KNOWN_MCPS.map((mcp) => (
-                <FormControlLabel
-                  key={mcp}
-                  sx={{ display: 'flex', m: 0 }}
-                  control={<Checkbox size="small" checked={p.mcpServers.includes(mcp)} onChange={() => p.onToggleMcp(mcp)} />}
-                  label={<Typography sx={{ fontSize: '14px' }}>{mcp}</Typography>}
-                />
-              ))}
-            </Box>
-          </Box>
         </AccordionDetails>
       </Accordion>
     </Box>

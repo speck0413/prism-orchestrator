@@ -713,6 +713,11 @@ pub struct RunnerConfig {
     /// implementer with the output. Default true.
     #[serde(default = "default_true")]
     pub dedupe_gate_commands: bool,
+    /// Write boundary at the merge: a ticket with `owned_paths` whose diff touches a file outside
+    /// them (lockfiles and `.prism/` excepted) goes back to its implementer with the files named.
+    /// Tickets without `owned_paths` are never checked. Default true.
+    #[serde(default = "default_true")]
+    pub enforce_owned_paths: bool,
     /// Longest wait (seconds) for a quiet moment (nothing else heavy running) before a failure
     /// that looks like a timeout is re-checked on the integration branch. Default 900.
     #[serde(default = "default_quiet_wait_secs")]
@@ -804,6 +809,7 @@ impl Default for RunnerConfig {
             max_parallel_heavy: default_max_parallel_heavy(),
             heavy_commands: Vec::new(),
             dedupe_gate_commands: true,
+            enforce_owned_paths: true,
             quiet_wait_secs: default_quiet_wait_secs(),
             auto_decide: AutoDecide::default(),
         }
@@ -1107,10 +1113,12 @@ pub struct HarnessConfig {
     pub active: String,
     /// Optional explicit binary path override.
     pub binary_path: Option<String>,
-    /// Enabled project-scoped Skills.
+    /// Skill names. Saved, but not used yet: no harness launch reads them (`prism doctor` warns
+    /// and Settings says "not used yet").
     #[serde(default)]
     pub skills: Vec<String>,
-    /// Registered MCP server identifiers.
+    /// MCP server names. Saved, but not used yet: no harness launch reads them (`prism doctor`
+    /// warns and Settings says "not used yet").
     #[serde(default)]
     pub mcp_servers: Vec<String>,
     /// Legacy Claude Code `--permission-mode` value; prefer `[permissions]`. Unset, `acceptEdits`

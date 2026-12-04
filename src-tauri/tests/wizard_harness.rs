@@ -117,6 +117,7 @@ fn the_wizards_tool_and_model_write_the_plan_the_answers_and_the_wording() {
         execution_model: "wizard-builder-model".into(),
         discovery_summary: None,
         import_root: None,
+        import_paths: Vec::new(),
         clarifications: Vec::new(),
     };
     let plan = prism_desktop_lib::generate_wizard_project_plan(

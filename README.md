@@ -17,7 +17,11 @@ supported. It ships as a Rust CLI (`prism`) and a Tauri desktop app (`prism-desk
 - **Import an existing project**: `prism import <dir>` (or Home > Import existing project) reads the
   folder (docs, manifests, CI, tests, tree, recent history; secrets are never read), asks only what
   the files do not answer, and plans just the changes you want, with the project's own commands as
-  gates. If nothing drives the real app, the first change builds a test that does.
+  gates. If nothing drives the real app, the first change builds a test that does. A git repository
+  is listed with `git ls-files`; `--path <folder or glob>` (repeatable, or "Only look at these
+  folders" in the wizard) limits what is read, and the dossier says how many files were left out of
+  each top-level folder. Paths that differ only by letter case are reported (they break on Windows
+  and macOS).
 - **Agent Chat**: a durable per-ticket thread of attempts, reviews, gate results and handoffs that
   every agent reads, and that you can read and write.
 - **Unattended by design**: an autonomous planner re-scopes stuck tickets, usage limits are waited

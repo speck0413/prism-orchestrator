@@ -460,6 +460,8 @@ export interface CreateProjectRequest {
   spec_record?: SpecRecord | null;
   /** The folder already holds the project: it is imported in place, not created. */
   import?: boolean;
+  /** With `import`: the folders or globs the scan was limited to. */
+  import_paths?: string[];
 }
 
 /** One command the scan of an imported folder found (`setup`, `build`, `test`, `lint`, `e2e`, `launch`). */
@@ -495,6 +497,19 @@ export interface ProjectDossier {
   recent_commits: string[];
   skipped_sensitive: number;
   needs_e2e_harness: boolean;
+  /** More files than the safety limit: the counts are lower bounds. */
+  truncated?: boolean;
+  /** The files were listed with `git ls-files`. */
+  via_git?: boolean;
+  /** The folders or globs the scan was limited to (empty = everything). */
+  paths?: string[];
+  total_files?: number;
+  scanned_files?: number;
+  /** Files not read, per top-level folder and reason. */
+  left_out?: { folder: string; files: number; why: string }[];
+  /** Pairs of paths that differ only by letter case (they break on Windows and macOS). */
+  case_collisions?: string[];
+  case_collision_total?: number;
 }
 
 /** The cap the planner proposes, with the range it expects and how sure it is (0 to 1). */
@@ -649,6 +664,8 @@ export interface GenerateProjectPlanRequest {
   clarifications?: Clarification[];
   /** An existing project folder to plan changes for (imported, not created). */
   import_root?: string | null;
+  /** With `import_root`: read only these repo-relative folders or globs. */
+  import_paths?: string[];
 }
 
 export type CheckSource = 'user-confirmed' | 'agent-proposed';
@@ -939,6 +956,8 @@ export interface TicketRunState {
   waiting_for_usage?: TicketUsageWait | null;
   /** Set while the ticket waits for a person's answer to the request with this key. */
   awaiting_request?: string | null;
+  /** What the harnesses reported as cost for this ticket's dispatches, in millionths of a dollar. */
+  cost_micro_usd?: number;
 }
 
 export interface RunState {

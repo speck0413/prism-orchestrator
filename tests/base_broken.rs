@@ -328,7 +328,7 @@ fn code_broken_run(tag: &str, owned: &str) -> (prism_core::RunState, std::path::
                     "id": "FIX1", "title": "Fix the broken integration branch",
                     "description": "Make `gate` pass on the integration branch",
                     "acceptance_criteria": ["`gate` passes on the integration branch"],
-                    "owned_paths": [owned], "depends_on": [],
+                    "owned_paths": [owned, "FIXED"], "depends_on": [],
                     "layers_impacted": ["Core", "CLI"]
                 }]}]
             }))

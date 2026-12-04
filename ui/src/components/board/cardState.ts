@@ -2,7 +2,7 @@
 // function so every state can be checked without a browser. Priority, first match wins: replaced,
 // done, stuck, needs you, waiting for usage, active, paused, idle.
 import type { ActiveStep, RunPhase, RunState, Ticket, TicketStatus } from '../../types/prism';
-import { formatResumeTime } from '../../utils/format';
+import { formatCost, formatResumeTime } from '../../utils/format';
 import { formatElapsed, sentence, stepWords } from '../../utils/words';
 
 export type CardState = 'idle' | 'active' | 'needs' | 'failed' | 'usage' | 'paused' | 'done' | 'replaced';
@@ -80,7 +80,9 @@ export function cardView(input: CardInput): CardView {
     return { ...base, state: 'replaced', spoken: 'Replaced' };
   }
   if (ticket.status === 'verified') {
-    return { ...base, state: 'done', line: 'Done', spoken: 'Done' };
+    const micro = ts?.cost_micro_usd ?? 0;
+    const line = micro > 0 ? `Done · ${formatCost(micro / 1_000_000)}` : 'Done';
+    return { ...base, state: 'done', line, spoken: line };
   }
   if (ticket.status === 'blocked') {
     const reason =

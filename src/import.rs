@@ -17,8 +17,11 @@ use std::path::Path;
 /// Workspace-relative folder of the import files.
 pub const IMPORT_REL_DIR: &str = ".prism/import";
 
-/// Most files the scan looks at; a bigger tree is reported as truncated.
-const MAX_FILES: usize = 30_000;
+/// Most files the scan looks at (a safety limit); the files past it are counted per top-level
+/// folder in the dossier, never dropped silently.
+pub const MAX_FILES: usize = 30_000;
+/// Most case-collision examples kept in the dossier.
+const MAX_CASE_EXAMPLES: usize = 20;
 /// Deepest folder level the scan descends to.
 const MAX_DEPTH: usize = 12;
 /// Bytes read from the start of each documentation file.
@@ -111,6 +114,53 @@ pub struct TestSummary {
     pub stand_in_files: Vec<String>,
 }
 
+/// Why a file was left out of the scan (see [`LeftOut`]).
+pub const LEFT_OUT_FILTER: &str = "outside the folders you chose";
+pub const LEFT_OUT_LIMIT: &str = "past the safety limit";
+pub const LEFT_OUT_IGNORED: &str = "an ignored folder (build output, dependencies, caches)";
+
+/// Files the scan did not read: how many, from which top-level folder, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// The top-level folder (`(top level)` for files in the root).
+    pub folder: String,
+    pub files: usize,
+    pub why: String,
+}
+
+/// What to scan: the whole folder, or only the given repo-relative folders or globs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanOptions {
+    /// Repo-relative folders (`drivers/net`) or globs (`drivers/**/*.c`); empty = everything.
+    pub paths: Vec<String>,
+}
+
+impl ScanOptions {
+    pub fn with_paths<S: AsRef<str>>(paths: &[S]) -> Self {
+        Self {
+            paths: normalize_paths(paths),
+        }
+    }
+}
+
+/// Trim, drop `./` and trailing `/`, and drop empty entries and duplicates.
+pub fn normalize_paths<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in paths {
+        let p = p
+            .as_ref()
+            .trim()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_end_matches('/')
+            .to_string();
+        if !p.is_empty() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// The project dossier.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dossier {
@@ -135,6 +185,27 @@ pub struct Dossier {
     /// More than [`MAX_FILES`] files: the counts are lower bounds.
     #[serde(default)]
     pub truncated: bool,
+    /// The files came from `git ls-files` (tracked and untracked, ignored ones left out).
+    #[serde(default)]
+    pub via_git: bool,
+    /// The folders or globs the scan was limited to (empty = the whole folder).
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Files that were candidates (not secrets), before the filter and the limits.
+    #[serde(default)]
+    pub total_files: usize,
+    /// Files the scan read.
+    #[serde(default)]
+    pub scanned_files: usize,
+    /// Every file left out, per top-level folder and reason.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+    /// Pairs of paths that differ only by letter case (they break on Windows and macOS).
+    #[serde(default)]
+    pub case_collisions: Vec<String>,
+    /// How many collisions there are in all (`case_collisions` keeps the first few).
+    #[serde(default)]
+    pub case_collision_total: usize,
     /// True when no end-to-end spec drives the real app and the project is not a library: the
     /// first change of the plan builds one.
     pub needs_e2e_harness: bool,
@@ -280,6 +351,41 @@ impl Dossier {
             )
             .set("d.skipped", self.skipped_sensitive.to_string())
             .flag("d.truncated", self.truncated)
+            .flag("d.via_git", self.via_git)
+            .set("d.paths", self.paths.join(", "))
+            .set("d.total_files", self.total_files.to_string())
+            .set("d.scanned_files", self.scanned_files.to_string())
+            .set("d.max_files", MAX_FILES.to_string())
+            .flag("d.left_out_any", !self.left_out.is_empty())
+            .set(
+                "d.left_out_total",
+                self.left_out
+                    .iter()
+                    .map(|l| l.files)
+                    .sum::<usize>()
+                    .to_string(),
+            )
+            .rows(
+                "d.left_out",
+                self.left_out
+                    .iter()
+                    .map(|l| {
+                        row([
+                            ("folder", l.folder.clone()),
+                            ("files", l.files.to_string()),
+                            ("why", l.why.clone()),
+                        ])
+                    })
+                    .collect(),
+            )
+            .set("d.case_total", self.case_collision_total.to_string())
+            .rows(
+                "d.case_collisions",
+                self.case_collisions
+                    .iter()
+                    .map(|c| row([("pair", c.clone())]))
+                    .collect(),
+            )
     }
 
     /// The dossier as Markdown (template `plan/import-dossier.md` of `prompt_root`).
@@ -405,15 +511,95 @@ fn is_sensitive(name: &str) -> bool {
         || n == ".htpasswd"
 }
 
+/// The files a scan reads and the files it left out.
+#[derive(Default)]
 struct Files {
     /// Relative paths with forward slashes.
     list: Vec<String>,
     sensitive: usize,
-    truncated: bool,
+    /// Candidates (not secrets), before the filter and the limits.
+    total: usize,
+    /// (reason, top-level folder) -> files.
+    left_out: BTreeMap<(&'static str, String), usize>,
+    /// The folders or globs the scan is limited to.
+    paths: Vec<String>,
+    via_git: bool,
+    /// Every path seen, for the case-collision check (git mode keeps the tracked ones).
+    all: Vec<String>,
+}
+
+/// The top-level folder of a repo-relative path.
+fn top_folder(rel: &str) -> String {
+    match rel.split_once('/') {
+        Some((top, _)) => top.to_string(),
+        None => "(top level)".to_string(),
+    }
+}
+
+/// Whether `rel` lies in one of the folders or matches one of the globs of `paths`: a glob that
+/// matches a folder takes everything below it.
+fn in_paths(paths: &[String], rel: &str) -> bool {
+    if paths.is_empty() {
+        return true;
+    }
+    let mut end = 0;
+    for part in rel.split('/') {
+        end += part.len();
+        let prefix = &rel[..end];
+        if paths
+            .iter()
+            .any(|p| crate::real_app::glob_matches(p, prefix))
+        {
+            return true;
+        }
+        end += 1;
+    }
+    false
+}
+
+impl Files {
+    fn leave_out(&mut self, why: &'static str, rel: &str) {
+        *self.left_out.entry((why, top_folder(rel))).or_default() += 1;
+    }
+
+    /// Take one file of the project into the scan, or count it as left out.
+    fn accept(&mut self, rel: String) {
+        if is_sensitive(file_name(&rel)) {
+            self.sensitive += 1;
+            return;
+        }
+        self.total += 1;
+        if !in_paths(&self.paths, &rel) {
+            self.leave_out(LEFT_OUT_FILTER, &rel);
+        } else if self.list.len() >= MAX_FILES {
+            self.leave_out(LEFT_OUT_LIMIT, &rel);
+        } else {
+            self.list.push(rel);
+        }
+    }
+
+    fn left_out_rows(&self) -> Vec<LeftOut> {
+        let mut rows: Vec<LeftOut> = self
+            .left_out
+            .iter()
+            .map(|((why, folder), files)| LeftOut {
+                folder: folder.clone(),
+                files: *files,
+                why: (*why).to_string(),
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            a.why
+                .cmp(&b.why)
+                .then(b.files.cmp(&a.files))
+                .then(a.folder.cmp(&b.folder))
+        });
+        rows
+    }
 }
 
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Files) {
-    if depth > MAX_DEPTH || out.truncated {
+    if depth > MAX_DEPTH {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -434,19 +620,103 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Files) {
                 walk(root, &entry.path(), depth + 1, out);
             }
         } else if kind.is_file() {
-            if is_sensitive(&name) {
-                out.sensitive += 1;
-                continue;
-            }
-            if out.list.len() >= MAX_FILES {
-                out.truncated = true;
-                return;
-            }
             if let Ok(rel) = entry.path().strip_prefix(root) {
-                out.list.push(rel.to_string_lossy().replace('\\', "/"));
+                out.accept(rel.to_string_lossy().replace('\\', "/"));
             }
         }
     }
+}
+
+/// The files of a git repository: tracked ones plus untracked ones that are not ignored (one
+/// `git ls-files` call, so a huge tree costs no directory walk). `None` when git cannot say.
+fn git_files(root: &Path, out: &mut Files) -> Option<()> {
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let output = git_output(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut seen = std::collections::HashSet::new();
+    for rel in text.split('\0').filter(|p| !p.is_empty()) {
+        if !seen.insert(rel) {
+            continue;
+        }
+        out.all.push(rel.to_string());
+        let dirs: Vec<&str> = rel.split('/').collect();
+        let dirs = &dirs[..dirs.len() - 1];
+        if dirs.iter().any(|d| matches!(*d, ".git" | ".prism")) || dirs.len() > MAX_DEPTH {
+            continue;
+        }
+        if dirs.iter().any(|d| SKIP_DIRS.contains(d)) {
+            if !is_sensitive(file_name(rel)) {
+                out.total += 1;
+                out.leave_out(LEFT_OUT_IGNORED, rel);
+            }
+            continue;
+        }
+        out.accept(rel.to_string());
+    }
+    out.via_git = true;
+    Some(())
+}
+
+/// The case collisions among the files of the git repository at `root` (`git ls-files`: tracked
+/// and untracked ones that are not ignored). `None` when it is not a repository or git fails.
+pub fn repository_case_collisions(root: &Path) -> Option<(Vec<String>, usize)> {
+    let mut files = Files::default();
+    git_files(root, &mut files)?;
+    Some(case_collisions(&files.all))
+}
+
+/// Pairs of paths that differ only by letter case, in any folder or file name: both cannot
+/// exist on Windows or macOS. Returns the first few as `a  and  b` plus how many there are.
+pub fn case_collisions(paths: &[String]) -> (Vec<String>, usize) {
+    use std::collections::{HashMap, HashSet};
+    let mut first: HashMap<String, String> = HashMap::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut found: Vec<String> = Vec::new();
+    let mut total = 0;
+    for path in paths {
+        let mut end = 0;
+        let mut parent_collides = false;
+        for part in path.split('/') {
+            end += part.len();
+            let prefix = &path[..end];
+            end += 1;
+            if !seen.insert(prefix) {
+                continue;
+            }
+            let key = prefix.to_lowercase();
+            match first.get(&key) {
+                Some(other) if other != prefix => {
+                    if !parent_collides {
+                        total += 1;
+                        if found.len() < MAX_CASE_EXAMPLES {
+                            found.push(format!("{other}  and  {prefix}"));
+                        }
+                    }
+                    parent_collides = true;
+                }
+                Some(_) => {}
+                None => {
+                    first.insert(key, prefix.to_string());
+                }
+            }
+        }
+    }
+    (found, total)
 }
 
 /// The first `limit` bytes of a text file (lossy), and whether the file is longer.
@@ -1237,15 +1507,31 @@ fn tree_lines(files: &[String]) -> Vec<String> {
 
 /// Scan `root` and build the dossier. Nothing is written.
 pub fn scan(root: &Path) -> Result<Dossier, String> {
+    scan_with(root, &ScanOptions::default())
+}
+
+/// [`scan`] with options: a git repository is listed with `git ls-files` (any other folder is
+/// walked), `options.paths` limits what is read, and everything left out is counted per top-level
+/// folder in the dossier.
+pub fn scan_with(root: &Path, options: &ScanOptions) -> Result<Dossier, String> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
     }
     let mut files = Files {
-        list: Vec::new(),
-        sensitive: 0,
-        truncated: false,
+        paths: normalize_paths(&options.paths),
+        ..Files::default()
     };
-    walk(root, root, 0, &mut files);
+    if git_files(root, &mut files).is_none() {
+        files = Files {
+            paths: files.paths,
+            ..Files::default()
+        };
+        walk(root, root, 0, &mut files);
+        files.all = files.list.clone();
+    }
+    let (case_collisions, case_collision_total) = case_collisions(&files.all);
+    let left_out = files.left_out_rows();
+    let truncated = left_out.iter().any(|l| l.why == LEFT_OUT_LIMIT);
     let list = &files.list;
     let mut found = Found {
         commands: Vec::new(),
@@ -1538,7 +1824,14 @@ pub fn scan(root: &Path) -> Result<Dossier, String> {
         tree: tree_lines(list),
         recent_commits: git_subjects(root),
         skipped_sensitive: files.sensitive,
-        truncated: files.truncated,
+        truncated,
+        via_git: files.via_git,
+        paths: files.paths.clone(),
+        total_files: files.total,
+        scanned_files: files.list.len(),
+        left_out,
+        case_collisions,
+        case_collision_total,
     })
 }
 

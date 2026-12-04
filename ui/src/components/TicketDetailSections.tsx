@@ -12,7 +12,7 @@ import type {
 } from '../types/prism';
 import { MarkdownView } from '../markdown/MarkdownView';
 import { MarkdownField } from '../markdown/MarkdownField';
-import { authorLabel, formatClock, formatUsage, kindLabel } from '../utils/format';
+import { authorLabel, formatClock, formatCost, formatUsage, kindLabel } from '../utils/format';
 import { modelDisplayName } from '../utils/words';
 
 /** A titled block of the Details panel. */
@@ -92,6 +92,11 @@ export const CostSection: React.FC<CostProps> = ({ tokens, ticketUsage, ticketRu
       <Typography variant="body2" data-testid="inspector-usage-total">
         <strong>{ticketUsage ? formatUsage(ticketUsage.usage) : 'Nothing yet'}</strong>
       </Typography>
+      {(ticketRunState?.cost_micro_usd ?? 0) > 0 && (
+        <Typography variant="body2" data-testid="inspector-cost">
+          Total for this ticket: <strong>{formatCost((ticketRunState?.cost_micro_usd ?? 0) / 1_000_000)}</strong>
+        </Typography>
+      )}
       <Typography variant="caption" sx={muted} data-testid="inspector-sessions">
         Agent runs: {ticketUsage?.fresh_dispatches ?? 0} new, {ticketUsage?.resumed_dispatches ?? 0}{' '}
         continued
