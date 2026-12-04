@@ -167,13 +167,28 @@ fn promotions(repo: &Path) -> Vec<prism_core::BoardEntry> {
         .collect()
 }
 
+/// Run until the promotion card of `ticket`, approve it, and run on.
+fn run_approving(
+    repo: &Path,
+    reg: &FakeRegistry,
+    gate: &Gate,
+    ticket: &str,
+) -> prism_core::RunState {
+    let state = run_orchestrator_with_registry(repo, &opts(1), reg, gate).unwrap();
+    let ts = &state.tickets[ticket];
+    assert_eq!(ts.status, TicketStatus::Blocked, "{:#?}", state.events);
+    assert_eq!(ts.escalation.as_ref().unwrap().kind, "promotion");
+    assert!(ts.promotion.is_none() && ts.pending_promotion.is_some());
+    prism_core::resolve_ticket_escalation(repo, ticket, "approve", None, None).unwrap();
+    run_orchestrator_with_registry(repo, &opts(1), reg, gate).unwrap()
+}
+
 #[test]
-fn the_agent_reporting_the_same_gate_failure_twice_on_haiku_promotes_to_sonnet_and_the_ticket_is_verified(
-) {
+fn the_agent_reporting_the_same_gate_failure_twice_on_haiku_promotes_to_sonnet_once_approved() {
     let repo = workspace("esc-promote", "", &[("T1", &[])]);
     let reg = registry(0);
     let gate = Gate::new(2, OWN_FAILURE);
-    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    let state = run_approving(&repo, &reg, &gate, "T1");
     assert_eq!(
         state.tickets["T1"].status,
         TicketStatus::Verified,
@@ -248,7 +263,7 @@ fn the_next_ticket_starts_on_haiku_again() {
     let repo = workspace("esc-reset", "", &[("T1", &[]), ("T2", &["T1"])]);
     let reg = registry(0);
     let gate = Gate::new(2, OWN_FAILURE);
-    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    let state = run_approving(&repo, &reg, &gate, "T1");
     assert_eq!(state.tickets["T1"].status, TicketStatus::Verified);
     assert_eq!(state.tickets["T2"].status, TicketStatus::Verified);
     assert!(state.tickets["T1"].promotion.is_some());
@@ -259,7 +274,8 @@ fn the_next_ticket_starts_on_haiku_again() {
 
 #[test]
 fn a_missing_same_failure_report_never_promotes_however_often_the_gate_fails() {
-    let repo = workspace("esc-never", "", &[("T1", &[])]);
+    // A bound above the failures, so the anti-spiral card does not stop the ticket first.
+    let repo = workspace("esc-never", "max_qa_rounds = 5", &[("T1", &[])]);
     let reg = registry_reporting(0, false);
     let gate = Gate::new(3, OWN_FAILURE);
     let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
@@ -282,7 +298,7 @@ fn a_missing_same_failure_report_never_promotes_however_often_the_gate_fails() {
 }
 
 #[test]
-fn a_promotion_the_run_cap_cannot_pay_for_raises_a_card_instead() {
+fn a_promotion_card_weighs_the_estimate_against_the_rest_of_the_run_cap() {
     let repo = workspace("esc-cap", "max_run_usd = 0.45", &[("T1", &[])]);
     // Prices so that Sonnet costs three times Haiku: one more pass is estimated at $0.60.
     fs::create_dir_all(repo.join(".prism")).unwrap();
@@ -296,7 +312,7 @@ fn a_promotion_the_run_cap_cannot_pay_for_raises_a_card_instead() {
     let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
     let ticket = &state.tickets["T1"];
     assert_eq!(ticket.status, TicketStatus::Blocked, "{:#?}", state.events);
-    assert_eq!(ticket.escalation.as_ref().unwrap().kind, "promotion_cap");
+    assert_eq!(ticket.escalation.as_ref().unwrap().kind, "promotion");
     assert!(ticket.promotion.is_none());
     assert!(
         models_of(&reg, "T1", "implement")
@@ -305,18 +321,14 @@ fn a_promotion_the_run_cap_cannot_pay_for_raises_a_card_instead() {
         "nothing ran on Sonnet"
     );
     let reason = &ticket.escalation.as_ref().unwrap().reason;
+    assert!(reason.contains("Promote T1 to claude-sonnet?"), "{reason}");
+    // Three Haiku passes at $0.10 so far, at three times the price.
+    assert!(reason.contains("estimated at $0.90"), "{reason}");
     assert!(reason.contains("spending cap"), "{reason}");
-    assert!(reason.contains("claude-sonnet"), "{reason}");
+    assert!(reason.contains("raise the cap"), "{reason}");
     assert!(
         promotions(&repo).is_empty(),
         "no promotion record without a promotion"
-    );
-    let board = read_board(&repo).unwrap();
-    assert!(
-        board
-            .iter()
-            .any(|e| e.body.contains("spending cap") && e.body.contains("stronger model")),
-        "{board:#?}"
     );
 }
 
@@ -349,4 +361,243 @@ fn a_denied_top_model_is_never_promoted_to_and_the_normal_path_continues() {
     assert!(models_of(&reg, "T1", "implement")
         .iter()
         .all(|m| m == "claude-haiku"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// A person approves promotions; the anti-spiral bound; agent logs
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_trigger_raises_a_card_and_switches_no_model_until_a_person_answers() {
+    let repo = workspace("esc-card", "", &[("T1", &[]), ("T2", &[])]);
+    let reg = registry(0);
+    let gate = Gate::new(2, OWN_FAILURE);
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    let ts = &state.tickets["T1"];
+    assert_eq!(ts.status, TicketStatus::Blocked);
+    let esc = ts.escalation.as_ref().unwrap();
+    assert_eq!(esc.kind, "promotion");
+    assert!(
+        esc.reason.contains("Promote T1 to claude-sonnet?")
+            && esc
+                .reason
+                .contains("the agent reports the same failure as last time")
+            && esc.reason.contains("(no spending cap)"),
+        "{}",
+        esc.reason
+    );
+    let pending = ts.pending_promotion.as_ref().unwrap();
+    assert_eq!(pending.to_pair.model, "claude-sonnet");
+    assert!(ts.promotion.is_none());
+    assert!(
+        reg.get("claude")
+            .dispatches()
+            .iter()
+            .all(|c| c.model == "claude-haiku"),
+        "nothing ran on the stronger model"
+    );
+    assert!(promotions(&repo).is_empty());
+    // The other ticket carried on while the card waited.
+    assert_eq!(state.tickets["T2"].status, TicketStatus::Verified);
+}
+
+#[test]
+fn an_approved_promotion_whose_model_is_gone_by_the_next_dispatch_says_so_and_takes_the_decline_path(
+) {
+    let repo = workspace("esc-gone", "", &[("T1", &[])]);
+    let reg = registry(0);
+    let gate = Gate::new(2, OWN_FAILURE);
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    assert_eq!(
+        state.tickets["T1"].escalation.as_ref().unwrap().kind,
+        "promotion"
+    );
+    prism_core::resolve_ticket_escalation(&repo, "T1", "approve", None, None).unwrap();
+    // Between the approval and the next dispatch, Sonnet stops being usable.
+    let path = repo.join("prism.config.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        text.replace("denied = []", "denied = [\"claude-sonnet\"]"),
+    )
+    .unwrap();
+    run_git(&repo, &["commit", "-q", "-am", "deny sonnet"]);
+
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    let ts = &state.tickets["T1"];
+    assert_eq!(ts.status, TicketStatus::Verified, "{:#?}", state.events);
+    assert!(ts.promotion.is_none());
+    assert_eq!(ts.declined_promotions, vec!["same_failure".to_string()]);
+    assert_eq!(state.lineage_promotions.get("T1").copied().unwrap_or(0), 0);
+    assert!(
+        reg.get("claude")
+            .dispatches()
+            .iter()
+            .all(|c| c.model == "claude-haiku"),
+        "nothing ran on the model that is gone"
+    );
+    let board = read_board(&repo).unwrap();
+    let note = board
+        .iter()
+        .find(|e| e.meta_str("outcome") == Some("promotion_unavailable"))
+        .expect("a note says the promotion could not be carried out");
+    assert!(
+        note.body
+            .contains("claude-sonnet is no longer available, so T1 continues on claude-haiku"),
+        "{}",
+        note.body
+    );
+    assert!(
+        promotions(&repo).len() == 1,
+        "the approval itself was recorded"
+    );
+}
+
+#[test]
+fn declining_a_promotion_takes_the_normal_path_and_the_trigger_does_not_ask_again() {
+    let repo = workspace("esc-decline", "", &[("T1", &[])]);
+    let reg = registry(0);
+    let gate = Gate::new(2, OWN_FAILURE);
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    assert_eq!(
+        state.tickets["T1"].escalation.as_ref().unwrap().kind,
+        "promotion"
+    );
+    prism_core::resolve_ticket_escalation(&repo, "T1", "decline", None, None).unwrap();
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    let ts = &state.tickets["T1"];
+    assert_eq!(ts.status, TicketStatus::Verified, "{:#?}", state.events);
+    assert!(ts.promotion.is_none() && ts.pending_promotion.is_none());
+    assert_eq!(ts.declined_promotions, vec!["same_failure".to_string()]);
+    assert!(models_of(&reg, "T1", "implement")
+        .iter()
+        .all(|m| m == "claude-haiku"));
+    assert!(!state.lineage_promotions.contains_key("T1"));
+    let board = read_board(&repo).unwrap();
+    assert!(
+        board
+            .iter()
+            .any(|e| e.meta_str("outcome") == Some("promotion_declined")),
+        "{board:#?}"
+    );
+}
+
+#[test]
+fn a_step_failing_as_often_in_a_row_as_the_round_limit_stops_with_a_card_whatever_the_agent_says() {
+    // The agent never reports the same failure, so no promotion is ever asked for.
+    let repo = workspace("esc-spiral", "", &[("T1", &[])]);
+    let reg = registry_reporting(0, false);
+    let gate = Gate::new(5, OWN_FAILURE);
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    let ts = &state.tickets["T1"];
+    assert_eq!(ts.status, TicketStatus::Blocked, "{:#?}", state.events);
+    let esc = ts.escalation.as_ref().unwrap();
+    assert_eq!(esc.kind, "spiral");
+    // The default limit is three rounds: one line per failure, with its gate and exit code.
+    for round in 1..=3 {
+        assert!(
+            esc.reason
+                .contains(&format!("- Round {round}: `gate-cmd`, exit code 1")),
+            "{}",
+            esc.reason
+        );
+    }
+    assert!(esc.reason.contains("'Gate' failed 3 times in a row"));
+    assert_eq!(ts.failure_streak("gate").len(), 3);
+    assert_eq!(models_of(&reg, "T1", "implement").len(), 3);
+    // Not the planner's: only a person answers it.
+    assert!(!prism_core::PLANNER_RESOLVABLE_KINDS.contains(&"spiral"));
+
+    // Retry: a person answered, so the count starts again; the gate fails twice more and passes.
+    prism_core::resolve_ticket_escalation(&repo, "T1", "Look at the parser first.", None, None)
+        .unwrap();
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    assert_eq!(
+        state.tickets["T1"].status,
+        TicketStatus::Verified,
+        "{:#?}",
+        state.events
+    );
+}
+
+#[test]
+fn stop_on_a_spiral_card_hands_the_ticket_to_the_person() {
+    let repo = workspace("esc-spiral-stop", "", &[("T1", &[])]);
+    let reg = registry_reporting(0, false);
+    let gate = Gate::new(9, OWN_FAILURE);
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    assert_eq!(
+        state.tickets["T1"].escalation.as_ref().unwrap().kind,
+        "spiral"
+    );
+    prism_core::resolve_ticket_escalation(&repo, "T1", "stop", None, None).unwrap();
+    let dag: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.join(".prism/tickets-dag.json")).unwrap())
+            .unwrap();
+    assert_eq!(dag["tickets"][0]["assignee"], "human");
+    let dispatched = reg.get("claude").dispatches().len();
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    assert_eq!(state.tickets["T1"].status, TicketStatus::AwaitingHuman);
+    assert_eq!(
+        reg.get("claude").dispatches().len(),
+        dispatched,
+        "no agent works on it any more"
+    );
+}
+
+#[test]
+fn every_dispatch_saves_the_agent_output_and_status_lists_the_runs_with_their_logs() {
+    let repo = workspace("esc-logs", "", &[("T1", &[])]);
+    let reg = registry_reporting(0, false);
+    let gate = Gate::new(1, OWN_FAILURE);
+    let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
+    let ts = &state.tickets["T1"];
+    assert_eq!(ts.status, TicketStatus::Verified, "{:#?}", state.events);
+    let steps: Vec<(&str, u32, &str)> = ts
+        .runs
+        .iter()
+        .map(|r| (r.state_id.as_str(), r.round, r.result.as_str()))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            ("implement", 1, "advance"),
+            ("gate", 1, "failed"),
+            ("implement", 2, "advance"),
+            ("gate", 2, "passed"),
+            ("perform_qa", 1, "advance"),
+        ]
+    );
+    assert!(ts.runs[1].failed && !ts.runs[3].failed);
+    for run in ts.runs.iter().filter(|r| r.model != "commands") {
+        assert_eq!(run.model, "claude-haiku");
+        let log = run.log.as_deref().expect("every agent run has a log");
+        assert_eq!(
+            log,
+            format!(
+                ".prism/state/logs/T1/{}-{}-agent.log",
+                run.state_id, run.round
+            )
+        );
+        assert!(
+            fs::read_to_string(repo.join(log))
+                .unwrap()
+                .contains("\"signal\""),
+            "{log}"
+        );
+    }
+    let status = prism_core::cli::run_cli(["status", "T1"], &repo).unwrap();
+    assert!(status.contains("Runs of T1:"), "{status}");
+    assert!(
+        status.contains(
+            "  - implement round 2 on claude-haiku: advance; log: .prism/state/logs/T1/implement-2-agent.log"
+        ),
+        "{status}"
+    );
+    assert!(
+        status.contains(
+            "  - gate round 1 on commands: failed: `gate-cmd` (exit 1); log: (none saved)"
+        ),
+        "{status}"
+    );
 }

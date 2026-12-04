@@ -466,6 +466,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "reasons",
+        "reasons/spiral",
+        "Escalation: a step failed too many times in a row (card for a person)",
+        false
+    ),
+    prompt!(
+        "reasons",
         "reasons/required-command-failed",
         "Escalation: a required command failed",
         false

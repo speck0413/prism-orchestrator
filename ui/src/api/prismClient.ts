@@ -73,6 +73,7 @@ import type {
   ActiveStep,
   RunControlStatus,
   RunPhase,
+  StepRun,
   Ticket,
   TicketDag,
   TicketRunState,
@@ -1369,6 +1370,56 @@ if (!isTauriRuntime() && previewScenario() === 'scopenarrow') {
         tier: 'change',
       },
     };
+    record.run_state.status = 'running';
+  }
+}
+
+/**
+ * `?preview=promotion`: T05 waits for a person to approve a stronger model, T06 failed its gate
+ * three times in a row; both list their runs with saved logs.
+ */
+if (!isTauriRuntime() && previewScenario() === 'promotion') {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    const log = (ticket: string, name: string, text: string) => {
+      const path = `.prism/state/logs/${ticket}/${name}.log`;
+      record.files[path] = { relative_path: path, language: 'plaintext', content: text };
+      return path;
+    };
+    const block = (id: string, kind: string, reason: string, runs: StepRun[]) => {
+      const ticket = record.dag.tickets.find((t) => t.id === id);
+      const ts = record.run_state.tickets[id];
+      if (!ticket || !ts) return;
+      ticket.status = 'blocked';
+      ts.status = 'blocked';
+      ts.escalation = { ticket_id: id, kind, target_planning_state: null, reason, resolved: false, resolution_note: null };
+      ts.runs = runs;
+    };
+    block(
+      'T05',
+      'promotion',
+      "Promote T05 to claude-sonnet? Why: the agent reports the same failure as last time (the agent reports the same gate failure 2 rounds in a row). Approving runs 'Implement' again on claude / claude-sonnet (now claude / claude-haiku) in a fresh session, and the rest of the ticket stays there. One more pass is estimated at $0.42, with $3.10 left under the run's spending cap. Declining keeps the model and the normal path.",
+      [
+        { state_id: 'implement', round: 1, model: 'claude-haiku', result: 'advance', log: log('T05', 'implement-1-agent', 'Implemented the search index.\n{"signal":"advance","summary":"index built"}\n') },
+        { state_id: 'gate', round: 1, model: 'commands', result: 'failed', command: 'npm test', exit_code: 1, failed: true },
+        { state_id: 'implement', round: 2, model: 'claude-haiku', result: 'advance', log: log('T05', 'implement-2-agent', 'Fixed the tokenizer.\n{"signal":"advance","summary":"tokenizer fixed","same_failure_as_last":true}\n') },
+      ],
+    );
+    record.run_state.tickets['T05'].pending_promotion = {
+      trigger: 'same_failure',
+      from_pair: { harness: 'claude', model: 'claude-haiku' },
+      to_pair: { harness: 'claude', model: 'claude-sonnet' },
+      state_id: 'implement',
+    };
+    block(
+      'T06',
+      'spiral',
+      "'Gate' failed 3 times in a row for T06; PRISM stopped it instead of starting another round.\n- Round 1: `npm test`, exit code 1\n- Round 2: `npm test`, exit code 1\n- Round 3: `npm test`, exit code 1, log `.prism/state/logs/T06/required-command-1.log`",
+      [1, 2, 3].flatMap((round) => [
+        { state_id: 'implement', round, model: 'claude-haiku', result: 'advance', log: log('T06', `implement-${round}-agent`, `Round ${round} of the OCR fix.\n`) },
+        { state_id: 'gate', round, model: 'commands', result: 'failed', command: 'npm test', exit_code: 1, failed: true },
+      ]),
+    );
     record.run_state.status = 'running';
   }
 }

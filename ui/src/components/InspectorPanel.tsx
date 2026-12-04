@@ -17,6 +17,7 @@ import {
   DoneWhenSection,
   EvidenceSection,
   InternalsDisclosure,
+  RunsSection,
   YourWorkSection,
 } from './TicketDetailSections';
 import { MarkdownView } from '../markdown/MarkdownView';
@@ -307,7 +308,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         {request && (
           <RequestCard
             tokens={tokens}
-            request={request}
+            // The runs have their own section here.
+            request={{ ...request, runs: undefined }}
             budget={budget}
             ids={request.kind === 'approval' ? GATE_IDS : request.kind === 'stuck' ? STUCK_IDS : undefined}
             onResolveTicket={async (id, note) => (onResolveEscalation ? await onResolveEscalation(id, note) : undefined)}
@@ -501,6 +503,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </DetailsSection>
 
         <CostSection tokens={tokens} ticketUsage={ticketUsage} ticketRunState={ticketRunState} />
+        <RunsSection tokens={tokens} ticketRunState={ticketRunState} />
 
         {isHuman && (
           <YourWorkSection

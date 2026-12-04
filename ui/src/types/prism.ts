@@ -1038,6 +1038,34 @@ export interface TicketRunState {
   awaiting_request?: string | null;
   /** What the harnesses reported as cost for this ticket's dispatches, in millionths of a dollar. */
   cost_micro_usd?: number;
+  /** The promotion a card asks a person to approve (escalation kind `promotion`). */
+  pending_promotion?: TicketPromotion | null;
+  /** Every run of a step of this ticket, oldest first. */
+  runs?: StepRun[];
+}
+
+/** One run of a step of a ticket. */
+export interface StepRun {
+  state_id: string;
+  round: number;
+  /** The model that ran it; `commands` for a commands step. */
+  model: string;
+  /** `passed`/`failed` for a commands step; the agent's signal or `error`. */
+  result: string;
+  command?: string;
+  exit_code?: number | null;
+  /** The file with the run's full output, relative to the project. */
+  log?: string | null;
+  failed?: boolean;
+}
+
+/** A move of a ticket to a stronger model (`[escalation]`). */
+export interface TicketPromotion {
+  trigger: string;
+  from_pair: AgentPair;
+  to_pair: AgentPair;
+  state_id: string;
+  evidence?: string;
 }
 
 /** An add-on pack that needs a person (`pack_needs_approval`, `pack_changed`, `pack_failing`). */

@@ -389,6 +389,80 @@ pub struct TicketRunState {
     /// The last failure of a commands step and how often in a row it came back the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_failure: Option<crate::escalation::GateFailureRecord>,
+    /// The promotion a trigger asks for while its card waits for a person (escalation kind
+    /// `promotion`): Approve puts it on the ticket, Decline drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_promotion: Option<crate::escalation::TicketPromotion>,
+    /// Triggers a person declined for this ticket; they do not ask again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declined_promotions: Vec<String>,
+    /// Every run of a step of this ticket, oldest first (see [`StepRun`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<StepRun>,
+    /// Runs before this index of `runs` no longer count toward a failure streak: a person
+    /// answered since.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub streak_from: usize,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+/// One run of a step of a ticket: what the spiral and promotion cards, ticket Details and
+/// `prism status <ticket>` list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRun {
+    pub state_id: String,
+    /// The how-manyth run of this step for the ticket (from 1).
+    pub round: u32,
+    /// The model that ran it; `commands` for a commands step.
+    pub model: String,
+    /// `passed` or `failed` for a commands step; the signal (`advance`, `regress`, ...) or
+    /// `error` for an agent.
+    pub result: String,
+    /// The command that failed (a commands step).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// The file with the run's full output, relative to the workspace, when one was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// The step failed in this run: it sent the ticket back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+}
+
+impl TicketRunState {
+    /// Record a run of `run.state_id` (its round is counted here); returns the round.
+    pub(crate) fn push_run(&mut self, mut run: StepRun) -> u32 {
+        run.round = self
+            .runs
+            .iter()
+            .filter(|r| r.state_id == run.state_id)
+            .count() as u32
+            + 1;
+        let round = run.round;
+        self.runs.push(run);
+        round
+    }
+
+    /// The failed runs of `state_id` in a row, oldest first: since the step last passed and
+    /// since a person last answered. A run that neither passed nor failed (a harness retry)
+    /// does not break the row.
+    pub fn failure_streak(&self, state_id: &str) -> Vec<&StepRun> {
+        let from = self.streak_from.min(self.runs.len());
+        let mut streak: Vec<&StepRun> = self.runs[from..]
+            .iter()
+            .rev()
+            .filter(|r| r.state_id == state_id)
+            .take_while(|r| r.failed || !matches!(r.result.as_str(), "advance" | "passed"))
+            .filter(|r| r.failed)
+            .collect();
+        streak.reverse();
+        streak
+    }
 }
 
 /// The root of the lineage `subject` belongs to (itself when it was never split from anything).
@@ -460,6 +534,10 @@ pub fn new_ticket_run_state(
         cost_micro_usd: 0,
         promotion: None,
         gate_failure: None,
+        pending_promotion: None,
+        declined_promotions: Vec::new(),
+        runs: Vec::new(),
+        streak_from: 0,
     })
 }
 
@@ -720,21 +798,8 @@ impl CommandTracker<'_> {
         log.tool_logs = files_written(dir, &crate::cmdspec::logs_of(command));
         let full = format!("{}\n{}", log.stdout, log.stderr);
         if full.trim().lines().count() > OUTPUT_TAIL_LINES {
-            let folder = self
-                .workspace_root
-                .join(".prism/state/logs")
-                .join(crate::scratch::folder_name(&self.subject));
-            let name = crate::scratch::folder_name(self.label);
-            let number = std::fs::read_dir(&folder)
-                .map(|d| {
-                    d.flatten()
-                        .filter(|e| e.file_name().to_string_lossy().starts_with(&name))
-                        .count()
-                })
-                .unwrap_or(0)
-                + 1;
-            let file = folder.join(format!("{name}-{number}.log"));
-            if std::fs::create_dir_all(&folder).is_ok() && std::fs::write(&file, &full).is_ok() {
+            if let Some(file) = save_log(self.workspace_root, &self.subject, self.label, "", &full)
+            {
                 log.stdout = last_lines(&log.stdout, OUTPUT_TAIL_LINES);
                 log.stderr = last_lines(&log.stderr, OUTPUT_TAIL_LINES);
                 log.log_file = Some(file.display().to_string());
@@ -1200,6 +1265,62 @@ fn end_of(s: &str, max_len: usize) -> &str {
         start += 1;
     }
     &s[start..]
+}
+
+/// Save `text` as `.prism/state/logs/<subject>/<stem>-<n><suffix>.log`, `n` one more than the
+/// files of that name already there. Returns the file, or `None` when it could not be written.
+fn save_log(
+    workspace_root: &Path,
+    subject: &str,
+    stem: &str,
+    suffix: &str,
+    text: &str,
+) -> Option<PathBuf> {
+    let folder = workspace_root
+        .join(".prism/state/logs")
+        .join(crate::scratch::folder_name(subject));
+    let name = crate::scratch::folder_name(stem);
+    let (head, tail) = (format!("{name}-"), format!("{suffix}.log"));
+    let number = std::fs::read_dir(&folder)
+        .map(|d| {
+            d.flatten()
+                .filter(|e| {
+                    let file = e.file_name().to_string_lossy().to_string();
+                    file.strip_prefix(&head)
+                        .and_then(|rest| rest.strip_suffix(&tail))
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+        + 1;
+    let file = folder.join(format!("{head}{number}{tail}"));
+    (std::fs::create_dir_all(&folder).is_ok() && std::fs::write(&file, text).is_ok())
+        .then_some(file)
+}
+
+/// What one dispatch printed: its stdout and stderr, or what the error kept of them.
+fn agent_output_text(invoked: &Result<HarnessOutput, HarnessError>) -> String {
+    let (stdout, stderr) = match invoked {
+        Ok(out) => (out.stdout.as_str(), out.stderr.as_str()),
+        Err(HarnessError::NonZeroExit { stdout, stderr, .. }) => (stdout.as_str(), stderr.as_str()),
+        Err(HarnessError::MissingSignal { stdout }) => (stdout.as_str(), ""),
+        Err(HarnessError::InvalidSignal { raw, .. }) => (raw.as_str(), ""),
+        Err(err) => return err.to_string(),
+    };
+    if stderr.trim().is_empty() {
+        stdout.to_string()
+    } else {
+        format!("{stdout}\n--- stderr ---\n{stderr}")
+    }
+}
+
+/// `path` relative to the workspace, with forward slashes (unchanged when it is outside).
+fn workspace_relative(workspace_root: &Path, path: &str) -> String {
+    Path::new(path)
+        .strip_prefix(workspace_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| path.to_string())
 }
 
 /// The last `n` lines of `s` (all of it when it is shorter).
@@ -2668,8 +2789,32 @@ fn apply_escalation_resolution(
             .map(|t| t.state_machine.current_state().id.clone());
         return record_event(workspace_root, state, event);
     }
+    let open_kind = state
+        .tickets
+        .get(ticket_id)
+        .and_then(|t| t.escalation.as_ref())
+        .filter(|e| !e.resolved)
+        .map(|e| e.kind.clone());
+    if open_kind.as_deref() == Some(escalate::KIND_PROMOTION) {
+        return escalate::answer(workspace_root, state, dag, ticket_id, resolution_note);
+    }
+    // A spiral card answered with `stop`: the person takes the ticket over.
+    if open_kind.as_deref() == Some(KIND_SPIRAL)
+        && resolution_note.trim().eq_ignore_ascii_case("stop")
+    {
+        if let Some(ticket) = dag.tickets.iter_mut().find(|t| t.id == ticket_id) {
+            ticket.assignee = Assignee::Human;
+        }
+        if let Some(ts) = state.tickets.get_mut(ticket_id) {
+            ts.sessions.clear();
+        }
+    }
     let next_state_id =
         resolve_escalation_in_memory(state, dag, ticket_id, resolution_note, resume_state)?;
+    // A person answered: earlier failures no longer count toward the anti-spiral bound.
+    if let Some(ts) = state.tickets.get_mut(ticket_id) {
+        ts.streak_from = ts.runs.len();
+    }
     // A human decision gives the planner a fresh allowance for this ticket.
     state.replan_attempts.remove(ticket_id);
     state.restricted_passes.remove(ticket_id);
@@ -7975,6 +8120,7 @@ where
             }
             StepKind::Commands => {
                 let mut failure: Option<String> = None;
+                let mut failed_log: Option<CommandExecutionLog> = None;
                 ts.last_command_logs.clear();
                 let commands = current_state
                     .required_commands
@@ -8103,9 +8249,30 @@ where
                                 .set("step.label", current_state.display_label())
                                 .set("output", command_output_note(workspace_root, &log)),
                         ));
+                        failed_log = Some(log);
                         break;
                     }
                 }
+                ts.push_run(StepRun {
+                    state_id: current_state.id.clone(),
+                    model: "commands".into(),
+                    result: if failed_log.is_some() {
+                        "failed"
+                    } else {
+                        "passed"
+                    }
+                    .into(),
+                    command: failed_log
+                        .as_ref()
+                        .map(|l| l.command.clone())
+                        .unwrap_or_default(),
+                    exit_code: failed_log.as_ref().and_then(|l| l.exit_code),
+                    log: failed_log
+                        .as_ref()
+                        .and_then(|l| l.log_file.as_deref())
+                        .map(|f| workspace_relative(workspace_root, f)),
+                    ..StepRun::default()
+                });
                 let signal = match failure {
                     None => AgentSignal::Advance {
                         setup_commands_add: Vec::new(),
@@ -8172,6 +8339,7 @@ where
             {
                 return Ok(());
             }
+            escalate::drop_if_unusable(&escalation_ctx, &mut ts, &current_state)?;
             let agent = escalate::apply_to_agent(
                 &escalation_ctx,
                 &ts,
@@ -8473,6 +8641,30 @@ where
                 let _ = save_run_state(workspace_root, &guard.0);
             }
             let invoked = adapter.invoke(&invocation);
+            // The agent's whole output, for the person to review: one file per dispatch.
+            let agent_log = save_log(
+                workspace_root,
+                &ticket.id,
+                &current_state.id,
+                "-agent",
+                &agent_output_text(&invoked),
+            )
+            .map(|file| workspace_relative(workspace_root, &file.display().to_string()));
+            ts.push_run(StepRun {
+                log: agent_log,
+                state_id: current_state.id.clone(),
+                model: state_model.clone(),
+                result: match &invoked {
+                    Ok(out) => out.signal.kind().to_string(),
+                    Err(_) => "error".into(),
+                },
+                exit_code: match &invoked {
+                    Ok(out) => out.exit_code,
+                    Err(HarnessError::NonZeroExit { exit_code, .. }) => *exit_code,
+                    Err(_) => None,
+                },
+                ..StepRun::default()
+            });
             warn_oversized_scratch(workspace_root, config, &ticket.id, &ticket.id);
             {
                 let mut guard = lock_state(state_lock);
@@ -8761,7 +8953,7 @@ where
 
                     // Model escalation. A review step that lost its signal twice (the retry asking
                     // for only the JSON line failed too), or a local model that crashed or timed
-                    // out twice on this step, runs again on the next rung, in a fresh session.
+                    // out twice on this step, asks a person to run it on the next rung.
                     {
                         let lost_signal = matches!(
                             err,
@@ -8795,20 +8987,10 @@ where
                                 state_lock,
                                 &ticket,
                             );
-                            match escalate::consider(
-                                &escalation_ctx,
-                                &mut ts,
-                                &current_state,
-                                event,
-                            )? {
-                                escalate::Outcome::Promoted => {
-                                    signal_format_retries = 0;
-                                    harness_failures = 0;
-                                    ts.attempts = ts.attempts.saturating_sub(1);
-                                    continue;
-                                }
-                                escalate::Outcome::Card => return Ok(()),
-                                escalate::Outcome::Kept => {}
+                            if escalate::consider(&escalation_ctx, &mut ts, &current_state, event)?
+                                == escalate::Outcome::Card
+                            {
+                                return Ok(());
                             }
                         }
                     }
@@ -9427,8 +9609,8 @@ where
         }
 
         // Model escalation, T3: an implementer's advance that says this is the same failure as
-        // last time, after the same gate failed in consecutive rounds, is not accepted: the same
-        // step runs again on the next rung of its ladder, in a fresh session.
+        // last time, after the same gate failed in consecutive rounds, waits for a person to
+        // approve running the same step again on the next rung of its ladder.
         if step_kind == StepKind::Agent
             && current_state.is_rework_target()
             && ts.gate_failure.as_ref().is_some_and(|g| g.repeats >= 2)
@@ -9449,7 +9631,7 @@ where
                 &ticket,
             );
             let gate_repeats = ts.gate_failure.as_ref().map(|g| g.repeats).unwrap_or(0);
-            match escalate::consider(
+            if escalate::consider(
                 &escalation_ctx,
                 &mut ts,
                 &current_state,
@@ -9457,10 +9639,9 @@ where
                     same_failure_as_last: true,
                     gate_repeats,
                 },
-            )? {
-                escalate::Outcome::Promoted => continue,
-                escalate::Outcome::Card => return Ok(()),
-                escalate::Outcome::Kept => {}
+            )? == escalate::Outcome::Card
+            {
+                return Ok(());
             }
         }
 
@@ -10072,6 +10253,11 @@ where
             } => {
                 let from_id = current_state.id.clone();
                 let reason_clone = reason.clone();
+                if step_kind != StepKind::HumanGate {
+                    if let Some(run) = ts.runs.iter_mut().rev().find(|r| r.state_id == from_id) {
+                        run.failed = true;
+                    }
+                }
                 // Where the failure sends the ticket: an earlier state the agent named (already
                 // checked against the transition policy), else this state's `on_fail`, else the
                 // nearest earlier rework target.
@@ -10166,7 +10352,7 @@ where
                     StepKind::HumanGate => reason_clone.clone(),
                 });
                 // Rounds: how often this state has failed for the ticket.
-                let mut rounds = if current_state.has_role(StateRole::Qa) {
+                let rounds = if current_state.has_role(StateRole::Qa) {
                     ts.qa_rounds += 1;
                     ts.qa_rounds
                 } else {
@@ -10175,9 +10361,9 @@ where
                     *counter
                 };
                 // Model escalation: a review that says a test was weakened or the proof stubbed (T1)
-                // promotes the state the ticket goes back to. The stronger model gets this round
-                // for free. A repeated gate failure is counted here; the implementer's report of
-                // it (T3) is read when it advances.
+                // asks a person to promote the state the ticket goes back to (approved, the
+                // stronger model gets this round for free). A repeated gate failure is counted
+                // here; the implementer's report of it (T3) is read when it advances.
                 if ticket.assignee != Assignee::Human {
                     let target_state = ts.state_machine.states[target_index].clone();
                     let escalation_ctx = escalate::Ctx::new(
@@ -10199,31 +10385,18 @@ where
                         // healthy on a clean integration checkout.
                         escalate::note_gate_failure(&mut ts, &current_state.id, &log.command);
                     }
-                    let outcome = match (step_kind, failed_log) {
-                        (StepKind::Agent, _) if current_state.has_role(StateRole::Qa) => {
-                            Some(escalate::consider(
-                                &escalation_ctx,
-                                &mut ts,
-                                &target_state,
-                                crate::escalation::Event::Rejected {
-                                    reason: &reason_clone,
-                                },
-                            )?)
-                        }
-                        _ => None,
-                    };
-                    match outcome {
-                        Some(escalate::Outcome::Promoted) => {
-                            rounds = rounds.saturating_sub(1);
-                            if current_state.has_role(StateRole::Qa) {
-                                ts.qa_rounds = ts.qa_rounds.saturating_sub(1);
-                            } else if let Some(c) = ts.fail_rounds.get_mut(&current_state.id) {
-                                *c = c.saturating_sub(1);
-                            }
-                            ts.gate_failure = None;
-                        }
-                        Some(escalate::Outcome::Card) => return Ok(()),
-                        _ => {}
+                    if step_kind == StepKind::Agent
+                        && current_state.has_role(StateRole::Qa)
+                        && escalate::consider(
+                            &escalation_ctx,
+                            &mut ts,
+                            &target_state,
+                            crate::escalation::Event::Rejected {
+                                reason: &reason_clone,
+                            },
+                        )? == escalate::Outcome::Card
+                    {
+                        return Ok(());
                     }
                 }
                 if step_kind == StepKind::Agent && current_state.is_merge_gate() {
@@ -10311,6 +10484,27 @@ where
                     persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
                     return Ok(());
                 }
+
+                // Anti-spiral bound: the same step failed as many times in a row as its round
+                // limit (`[runner].max_qa_rounds` for a step without one). A person decides,
+                // whatever the agent reports about the failure; the planner does not get it.
+                let bound = if max_rounds > 0 {
+                    max_rounds
+                } else {
+                    runner_cfg.max_qa_rounds
+                } as usize;
+                let streak = ts.failure_streak(&from_id).len();
+                if ticket.assignee != Assignee::Human && bound > 0 && streak >= bound {
+                    raise_spiral_card(
+                        workspace_root,
+                        dag_path,
+                        state_lock,
+                        &ticket,
+                        &mut ts,
+                        &current_state,
+                    )?;
+                    return Ok(());
+                }
             }
         }
     }
@@ -10355,6 +10549,65 @@ where
         }),
     )?;
     Ok(())
+}
+
+/// Escalation kind of a ticket stopped by the anti-spiral bound (never the planner's to answer).
+pub const KIND_SPIRAL: &str = "spiral";
+
+/// Stop a ticket whose `state` failed too many times in a row: blocked with a card for a person
+/// that lists the failures (round, gate, exit code, log).
+fn raise_spiral_card(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: &Ticket,
+    ts: &mut TicketRunState,
+    state: &StateDefinition,
+) -> Result<(), RunnerError> {
+    let failures: Vec<crate::prompts::Row> = ts
+        .failure_streak(&state.id)
+        .into_iter()
+        .map(|r| {
+            crate::prompts::row([
+                ("round", r.round.to_string()),
+                (
+                    "gate",
+                    if r.command.is_empty() {
+                        format!("{} ({})", r.model, r.result)
+                    } else {
+                        format!("`{}`", r.command)
+                    },
+                ),
+                (
+                    "exit_code",
+                    r.exit_code.map(|c| c.to_string()).unwrap_or_default(),
+                ),
+                ("log", r.log.clone().unwrap_or_default()),
+            ])
+        })
+        .collect();
+    let reason = render_note(
+        workspace_root,
+        "reasons/spiral",
+        &PromptData::new()
+            .set("ticket.id", ticket.id.clone())
+            .set("state.label", state.display_label())
+            .set("count", failures.len().to_string())
+            .rows("failures", failures),
+    );
+    ts.status = TicketStatus::Blocked;
+    ts.escalation = Some(EscalationRecord {
+        ticket_id: ticket.id.clone(),
+        kind: KIND_SPIRAL.into(),
+        target_planning_state: None,
+        reason: reason.clone(),
+        resolved: false,
+        resolution_note: None,
+    });
+    let mut event = info_event(Some(&ticket.id), "escalation", reason);
+    event.milestone_id = ticket.milestone_id.clone();
+    event.state = Some(state.id.clone());
+    persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))
 }
 
 /// Park a ticket at a human gate: it waits (without blocking the run) for

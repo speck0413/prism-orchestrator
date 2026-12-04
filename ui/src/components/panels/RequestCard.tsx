@@ -7,6 +7,7 @@ import TaskAltIcon from '@mui/icons-material/TaskAlt';
 import RuleFolderOutlinedIcon from '@mui/icons-material/RuleFolderOutlined';
 import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
 import ExtensionOutlinedIcon from '@mui/icons-material/ExtensionOutlined';
+import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import type { FacetTokens } from '../../theme/facetTheme';
 import { STATUS_VAR } from '../../theme/tokens';
 import type { BudgetView, ControlResult, GateBrief } from '../../types/prism';
@@ -22,6 +23,7 @@ import { formatUsd, parseAmount } from '../BudgetControls';
 import { MarkdownView } from '../../markdown/MarkdownView';
 import { MarkdownField } from '../../markdown/MarkdownField';
 import { BusyButton } from '../BusyButton';
+import { RunsList } from '../TicketDetailSections';
 import type { NeedsRequest, RequestKind } from './needsYouModel';
 
 const KIND_ICON: Record<RequestKind, React.ElementType> = {
@@ -30,6 +32,8 @@ const KIND_ICON: Record<RequestKind, React.ElementType> = {
   decision: PersonOutlineIcon,
   scope: RuleFolderOutlinedIcon,
   stuck: ErrorOutlineIcon,
+  spiral: ErrorOutlineIcon,
+  promotion: TrendingUpIcon,
   milestone: ErrorOutlineIcon,
   approval: TaskAltIcon,
   'your-turn': PersonOutlineIcon,
@@ -433,6 +437,82 @@ export const RequestCard: React.FC<RequestCardProps> = ({
           </Box>
         );
       }
+      case 'spiral':
+        return (
+          <>
+            {noteField(r.key, 'A note for the agent when it retries (optional)', ids.note ?? `spiral-note-${sub}`)}
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+              <BusyButton
+                size="small"
+                variant="contained"
+                busy={isBusy}
+                busyLabel="Retrying…"
+                data-testid={`spiral-retry-${sub}`}
+                onClick={() =>
+                  void run(r.key, async () => {
+                    const result = await onResolveTicket(sub, noteOf(r.key) || 'Retry.');
+                    onAnswered?.('resolve', result);
+                  })
+                }
+              >
+                Retry
+              </BusyButton>
+              {r.ticketId && onOpenTicket && (
+                <Button
+                  size="small"
+                  disabled={isBusy}
+                  data-testid={`spiral-edit-${sub}`}
+                  onClick={() => onOpenTicket(r.ticketId as string)}
+                >
+                  Edit the ticket
+                </Button>
+              )}
+              <Button
+                size="small"
+                disabled={isBusy}
+                data-testid={`spiral-stop-${sub}`}
+                onClick={() =>
+                  void run(r.key, async () => {
+                    const result = await onResolveTicket(sub, 'stop');
+                    onAnswered?.('resolve', result);
+                  })
+                }
+              >
+                Stop and take it over
+              </Button>
+            </Box>
+          </>
+        );
+      case 'promotion': {
+        const answer = (word: 'approve' | 'decline') =>
+          void run(r.key, async () => {
+            const result = await onResolveTicket(sub, word);
+            onAnswered?.('resolve', result);
+          });
+        return (
+          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+            <BusyButton
+              size="small"
+              variant="contained"
+              busy={isBusy}
+              busyLabel="Approving…"
+              data-testid={`promotion-approve-${sub}`}
+              onClick={() => answer('approve')}
+            >
+              Approve
+            </BusyButton>
+            <Button
+              size="small"
+              disabled={isBusy}
+              data-testid={`promotion-decline-${sub}`}
+              onClick={() => answer('decline')}
+            >
+              Decline
+            </Button>
+            {open}
+          </Box>
+        );
+      }
       case 'other':
         return <Box sx={{ display: 'flex', gap: 1 }}>{open}</Box>;
       default:
@@ -459,7 +539,8 @@ export const RequestCard: React.FC<RequestCardProps> = ({
   };
 
   const card = (r: NeedsRequest) => {
-    const tone = r.kind === 'stuck' || r.kind === 'milestone' ? STATUS_VAR.error : STATUS_VAR.needsYou;
+    const tone =
+      r.kind === 'stuck' || r.kind === 'spiral' || r.kind === 'milestone' ? STATUS_VAR.error : STATUS_VAR.needsYou;
     const Icon = KIND_ICON[r.kind];
     const testId =
       r.kind === 'budget' && r.budgetRequest
@@ -526,6 +607,14 @@ export const RequestCard: React.FC<RequestCardProps> = ({
           >
             <MarkdownView source={r.detail} variant="message" compact testId="request-detail-text" />
           </Typography>
+        )}
+        {r.runs && r.runs.length > 0 && (
+          <Box component="section" aria-label={`Runs of ${r.ticketId ?? r.subject ?? 'this ticket'}`}>
+            <Typography variant="caption" component="h4" sx={{ fontWeight: 600, color: tokens.textMuted }}>
+              Runs ({r.runs.length})
+            </Typography>
+            <RunsList tokens={tokens} runs={r.runs} testId={`needs-runs-${r.subject ?? r.key}`} />
+          </Box>
         )}
         {renderActions(r)}
         {errors[r.key] && (

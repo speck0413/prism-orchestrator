@@ -2,9 +2,10 @@
 //! ticket to the next rung.
 //!
 //! "Haiku doesn't decide, it performs": a small model is never asked whether it needs a bigger
-//! one. PRISM decides, from run state alone, after a step ends. To promote is to re-dispatch the
-//! same step of the same ticket on the next rung of a ladder, in a fresh session; the promotion
-//! then holds for the rest of that ticket.
+//! one. PRISM decides, from run state alone, after a step ends, that a promotion is called for;
+//! a person approves it (a Needs-you card) before anything changes. To promote is to re-dispatch
+//! the same step of the same ticket on the next rung of a ladder, in a fresh session; the
+//! promotion then holds for the rest of that ticket.
 //!
 //! * **Ladders** (`[ladders]`, `[roles.<role>].ladder`): ordered `harness:model` rungs, cheapest
 //!   first. Claude has a default ladder; any other harness has one only when configured. A ladder

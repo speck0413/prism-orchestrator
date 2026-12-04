@@ -1,7 +1,7 @@
 // The list behind the Needs-you panel: one entry per request for a person, in the order the
 // header counts them. Pure, so the kinds and their wording can be tested without a browser.
 import { plainText } from '../../markdown/plainText';
-import type { BudgetRequest, RunControlStatus, RunState, Ticket } from '../../types/prism';
+import type { BudgetRequest, RunControlStatus, RunState, StepRun, Ticket } from '../../types/prism';
 import { activeUsageWaits, type Attention } from '../shell/runAttention';
 
 export type RequestKind =
@@ -10,6 +10,8 @@ export type RequestKind =
   | 'decision'
   | 'scope'
   | 'stuck'
+  | 'spiral'
+  | 'promotion'
   | 'milestone'
   | 'approval'
   | 'your-turn'
@@ -46,6 +48,8 @@ export interface NeedsRequest {
   gateStep?: string;
   /** Budget request id. */
   budgetRequest?: BudgetRequest;
+  /** The ticket's runs, each with its log (promotion and spiral cards). */
+  runs?: StepRun[];
 }
 
 export const KIND_LABEL: Record<RequestKind, string> = {
@@ -54,6 +58,8 @@ export const KIND_LABEL: Record<RequestKind, string> = {
   decision: 'Your decision',
   scope: 'Scope too narrow',
   stuck: 'Stuck',
+  spiral: 'Keeps failing',
+  promotion: 'Stronger model',
   milestone: 'Milestone check',
   approval: 'Your approval',
   'your-turn': 'Your turn to build',
@@ -155,6 +161,25 @@ export function buildNeedsRequests(input: NeedsInput): NeedsRequest[] {
         label: KIND_LABEL.stuck,
         question: `${ticketName(tickets, first)} could not pass its checks`,
         detail: item.reason,
+      });
+    } else if (item.kind === 'spiral') {
+      out.push({
+        ...base,
+        kind: 'spiral',
+        label: KIND_LABEL.spiral,
+        question: `${ticketName(tickets, first)} failed the same step again and again`,
+        detail: item.reason,
+        runs: runState?.tickets[first]?.runs ?? [],
+      });
+    } else if (item.kind === 'promotion') {
+      const model = runState?.tickets[first]?.pending_promotion?.to_pair.model;
+      out.push({
+        ...base,
+        kind: 'promotion',
+        label: KIND_LABEL.promotion,
+        question: `Promote ${ticketName(tickets, first)} to ${model ?? 'a stronger model'}?`,
+        detail: item.reason,
+        runs: runState?.tickets[first]?.runs ?? [],
       });
     } else {
       out.push({

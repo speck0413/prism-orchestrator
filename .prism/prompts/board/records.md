@@ -191,8 +191,10 @@ scope_widen_done: Widened the scope "{{scope}}": {{paths}} added to its `{{tier}
 # Model escalation (promotion to a stronger model). Placeholders for the promotion_* keys:
 # {{ticket_id}}, {{step}} (the step's label), {{state_id}}, {{from_pair}} and {{to_pair}} (harness / model),
 # {{from_model}}, {{to_model}}, {{trigger}} (the rule's name), {{trigger_label}} (the promotion_trigger_* text),
-# {{evidence}} (what was seen), {{spent}} (USD the ticket cost so far); promotion_cap_card also has
-# {{estimate}} and {{remaining}} (USD). promotion_trigger_* only has {{evidence}}.
+# {{evidence}} (what was seen), {{spent}} (USD the ticket cost so far); promotion_card also has
+# {{estimate}} and {{remaining}} (USD; remaining is empty without a spending cap) and {{over_cap}}
+# (set when the estimate is more than is left). promotion_trigger_* only has {{evidence}};
+# promotion_declined only {{ticket_id}} and {{to_model}}; promotion_unavailable those and {{from_model}}.
 promotion_trigger_weakened_test: a test was weakened or the proof was stubbed ({{evidence}})
 promotion_trigger_missing_signal: a review step ended without a valid signal twice
 promotion_trigger_same_failure: the agent reports the same failure as last time ({{evidence}})
@@ -201,4 +203,6 @@ promotion_trigger_start_above: this kind of step starts on a stronger model
 promotion_trigger_local_crash: the local model crashed or timed out twice ({{evidence}})
 promotion_applied: Promoted {{ticket_id}} from {{from_pair}} to {{to_pair}} for '{{step}}': {{trigger_label}}. It runs again in a fresh session; the rest of this ticket stays on the stronger model. Spent on this ticket so far: ${{spent}}.
 promotion_chip: Promoted to {{to_model}}: {{trigger_label}}
-promotion_cap_card: {{ticket_id}} needs a stronger model ({{from_pair}} to {{to_pair}}: {{trigger_label}}), but one more pass at that price is estimated at ${{estimate}} and only ${{remaining}} is left under the run's spending cap. Raise the cap (`prism budget` or `max_run_usd`) and resolve this card to try the stronger model, or take the ticket over yourself.
+promotion_card: Promote {{ticket_id}} to {{to_model}}? Why: {{trigger_label}}. Approving runs '{{step}}' again on {{to_pair}} (now {{from_pair}}) in a fresh session, and the rest of the ticket stays there. One more pass is estimated at ${{estimate}}{{#if remaining}}, with ${{remaining}} left under the run's spending cap{{#if over_cap}}: more than is left, so raise the cap (`prism budget` or `max_run_usd`) first{{/if}}{{else}} (no spending cap){{/if}}. Declining keeps the model and the normal path. From the command line: `prism ticket resolve {{ticket_id}} --note approve` or `--note decline`.
+promotion_declined: A person declined promoting {{ticket_id}} to {{to_model}}; it carries on as before.
+promotion_unavailable: {{to_model}} is no longer available, so {{ticket_id}} continues on {{from_model}} as if the promotion had been declined.

@@ -165,7 +165,12 @@ fn a_failing_command_saves_its_full_output_and_the_prompt_gets_the_path_and_the_
         esc.reason
     );
     let folder = repo.join(".prism/state/logs/T01");
-    let saved: Vec<_> = fs::read_dir(&folder).unwrap().flatten().collect();
+    // The agents' own logs (`<step>-<n>-agent.log`) sit next to it.
+    let saved: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().ends_with("-agent.log"))
+        .collect();
     assert_eq!(saved.len(), 1, "{saved:?}");
     let saved = fs::read_to_string(saved[0].path()).unwrap();
     assert!(

@@ -7,14 +7,16 @@ import type {
   BoardEntry,
   EvidenceRow,
   ControlResult,
+  StepRun,
   Ticket,
   TicketRunState,
   TicketUsage,
 } from '../types/prism';
 import { MarkdownView } from '../markdown/MarkdownView';
 import { MarkdownField } from '../markdown/MarkdownField';
+import { OpenFileContext } from '../markdown/openFileContext';
 import { authorLabel, formatClock, formatCost, formatUsage, kindLabel } from '../utils/format';
-import { modelDisplayName } from '../utils/words';
+import { modelDisplayName, stepNoun } from '../utils/words';
 
 /** A titled block of the Details panel. */
 export const DetailsSection: React.FC<{
@@ -71,6 +73,81 @@ export const EvidenceSection: React.FC<{ tokens: FacetTokens; rows: EvidenceRow[
           </Typography>
         ))}
       </Box>
+    </DetailsSection>
+  );
+};
+
+/** What one run ended with, in words. */
+function runResult(run: StepRun): string {
+  if (run.model === 'commands') {
+    return run.failed || run.result === 'failed'
+      ? `failed${run.command ? `: ${run.command}` : ''}${run.exit_code != null ? ` (exit ${run.exit_code})` : ''}`
+      : 'passed';
+  }
+  const said: Record<string, string> = {
+    advance: 'finished',
+    regress: 'sent it back',
+    blocked: 'stopped: blocked',
+    escalate_to_planning: 'asked the planner',
+    error: 'ended with an error',
+  };
+  const words = said[run.result] ?? run.result;
+  return run.failed && run.result !== 'regress' ? `${words}, then failed` : words;
+}
+
+/**
+ * Every run of the ticket's steps (step, round, model, result), each with an "Open log" link that
+ * opens its saved output in the app. Nothing without any run.
+ */
+export const RunsList: React.FC<{ tokens: FacetTokens; runs: StepRun[]; testId: string }> = ({
+  tokens,
+  runs,
+  testId,
+}) => {
+  const openFile = React.useContext(OpenFileContext);
+  if (runs.length === 0) return null;
+  return (
+    <Box component="ol" data-testid={testId} sx={{ m: 0, pl: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+      {runs.map((run, idx) => (
+        <Box
+          component="li"
+          key={idx}
+          data-testid={`${testId}-row`}
+          sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}
+        >
+          <Typography variant="body2" component="span">
+            {stepNoun(run.state_id)}, round {run.round}
+          </Typography>
+          <Typography variant="body2" component="span" sx={{ color: tokens.textMuted }}>
+            {run.model === 'commands' ? 'checks' : run.model}: {runResult(run)}
+          </Typography>
+          {run.log && openFile && (
+            <Button
+              size="small"
+              sx={{ minWidth: 0, py: 0 }}
+              data-testid={`${testId}-open-${idx}`}
+              aria-label={`Open log: ${stepNoun(run.state_id)}, round ${run.round}`}
+              onClick={() => openFile(run.log as string, '')}
+            >
+              Open log
+            </Button>
+          )}
+        </Box>
+      ))}
+    </Box>
+  );
+};
+
+/** The ticket's runs, in Details. */
+export const RunsSection: React.FC<{ tokens: FacetTokens; ticketRunState: TicketRunState | null }> = ({
+  tokens,
+  ticketRunState,
+}) => {
+  const runs = ticketRunState?.runs ?? [];
+  if (runs.length === 0) return null;
+  return (
+    <DetailsSection tokens={tokens} title={`Runs (${runs.length})`} testId="inspector-runs">
+      <RunsList tokens={tokens} runs={runs} testId="inspector-runs-list" />
     </DetailsSection>
   );
 };

@@ -16,7 +16,7 @@ export interface AttentionItem {
   /** The refused command of a permission card (one click allows it). */
   permissionCommand?: string;
   /** What kind of request this is, so the Needs-you panel can build the right card. */
-  kind: 'permission' | 'environment' | 'decision' | 'stuck' | 'milestone' | 'scope';
+  kind: 'permission' | 'environment' | 'decision' | 'stuck' | 'spiral' | 'promotion' | 'milestone' | 'scope';
   /** A scope request: the paths asked for, the tier they would join and the scope's id. */
   scopePaths?: string[];
   scopeTier?: string;
@@ -57,7 +57,7 @@ export function computeAttention(
         needsHuman[ticket.id] ??
         escalation?.reason ??
         'This ticket is stuck and waits for a decision.',
-      kind: 'stuck',
+      kind: escalation?.kind === 'spiral' || escalation?.kind === 'promotion' ? escalation.kind : 'stuck',
       tickets: [ticket.id],
     };
     const plannerCanTry =

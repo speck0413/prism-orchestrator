@@ -2308,6 +2308,216 @@ def run_uat_u10() -> dict[str, Any]:
             shutil.rmtree(d, ignore_errors=True)
 
 
+_STUB_HARNESS = """#!/bin/sh
+# A stand-in for a model: it marks the worktree (so the gate fails there and passes on a clean
+# checkout) and says the failure is the same as last time.
+echo "stub agent on $PRISM_MODEL for $PRISM_STATE_ID in $(pwd)"
+touch stub-was-here
+echo '{"signal": "advance", "summary": "stub work", "same_failure_as_last": true}'
+"""
+
+
+def _promotion_config(stub: Path, lister: Path) -> str:
+    return f"""[harness]
+active = "custom"
+binary_path = "{stub}"
+
+[planning]
+default_model = "stub-small"
+default_execution_model = "stub-small"
+ui_default_profile = "facet-mui-vscode-dense"
+
+[context_limits]
+default = 100000
+
+[models]
+allowed = []
+denied = []
+list_models_command = ["{lister}"]
+
+[ladders]
+custom = ["custom:stub-small", "custom:stub-large"]
+
+[runner]
+max_replans_per_subject = 0
+max_human_wait_secs = 0
+
+[git]
+use_worktrees = true
+worktree_root = ".prism/worktrees"
+stable_tag_prefix = "prism-stable-"
+
+[ui]
+theme = "dark+"
+chrome_budget_px = 122
+command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
+orthogonal_gantt_connectors = true
+
+[acceptance]
+enabled = false
+
+[state_machines.planning]
+policy = "back_any_forward_one"
+[[state_machines.planning.states]]
+id = "discovery"
+label = "Discovery"
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+[[state_machines.implementation.states]]
+id = "implement"
+role = "implement"
+label = "Implement"
+agent_spec = ".prism/agents/implementer.md"
+[[state_machines.implementation.states]]
+id = "gate"
+role = "check"
+label = "Gate"
+kind = "commands"
+required_commands = ["test ! -f stub-was-here"]
+[[state_machines.implementation.states]]
+id = "perform_qa"
+role = "qa"
+label = "QA"
+agent_spec = ".prism/agents/qa-style-reviewer.md"
+"""
+
+
+def run_uat_u11() -> dict[str, Any]:
+    """A promotion waits for a person, in the real app. `prism run` with a stub harness: its gate
+    fails twice and the agent reports the same failure, so the ticket stops with a "Promote T01
+    to stub-large?" card instead of switching models. The app shows the card with every run of
+    the ticket; Open log opens a saved agent log in the editor; Approve (real backend) puts the
+    promotion on the ticket. A second run fails the gate three times in a row on the stronger
+    model and the ticket stops with the spiral card, which the app shows too."""
+    from .common import PRISM_BIN
+
+    ws = make_temp_dir("uat-u11-promote")
+    stub_dir = make_temp_dir("uat-u11-stub")
+    try:
+        stub = stub_dir / "stub-agent.sh"
+        stub.write_text(_STUB_HARNESS, encoding="utf-8")
+        stub.chmod(0o755)
+        # The app caches the harness's model list; both rungs must be on it to stay usable.
+        lister = stub_dir / "list-models.sh"
+        lister.write_text("#!/bin/sh\necho stub-small\necho stub-large\n", encoding="utf-8")
+        lister.chmod(0o755)
+        dag = _simple_dag("promote-fixture", "Promote Fixture", "T01", "Count the words")
+        ticket = dag["tickets"][0]
+        ticket.update(status="queued", implementation_state="implement")
+        ticket["model_assignment"]["model"] = "stub-small"
+        dag["milestones"][0]["vision_e2e_passed"] = False
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _promotion_config(stub, lister),
+                ".prism/tickets-dag.json": json.dumps(dag, indent=2),
+                "docs/PRD.md": SPEC_TEXT,
+            },
+        )
+        state_file = ws / ".prism" / "state" / "run-state.json"
+
+        def run_once(label: str) -> dict[str, Any]:
+            res = run_cmd([str(PRISM_BIN), "run", "--max-parallel", "1"], cwd=ws, timeout=300)
+            write_evidence("UAT-U11", f"{label}.txt", res.stdout + "\n--- stderr ---\n" + res.stderr)
+            return json.loads(state_file.read_text(encoding="utf-8"))
+
+        state = run_once("run-1")
+        ts = state["tickets"]["T01"]
+        assert ts["status"] == "blocked", json.dumps(state["events"][-6:], indent=1)
+        assert ts["escalation"]["kind"] == "promotion", ts["escalation"]
+        assert ts["pending_promotion"]["to_pair"]["model"] == "stub-large", ts
+        assert not ts.get("promotion"), "a trigger never switches the model by itself"
+        assert {r["model"] for r in ts["runs"] if r["model"] != "commands"} == {"stub-small"}, ts["runs"]
+        agent_logs = [r["log"] for r in ts["runs"] if r.get("log")]
+        assert ".prism/state/logs/T01/implement-1-agent.log" in agent_logs, agent_logs
+        assert "stub agent on stub-small" in (ws / agent_logs[0]).read_text(encoding="utf-8")
+        status = run_cmd([str(PRISM_BIN), "status", "T01"], cwd=ws).stdout
+        assert "Runs of T01:" in status and "implement-1-agent.log" in status, status
+
+        def text_of(app: TauriDesktopSession, testid: str) -> str:
+            return app.execute_sync(
+                "const e = document.querySelector('[data-testid=\"' + arguments[0] + '\"]');"
+                " return e ? e.innerText.trim() : '';",
+                [testid],
+            )
+
+        with TauriDesktopSession(ws, width=1280, height=900) as app:
+            _run_word(app, "Waiting for you", timeout=30.0)
+            app.execute_sync(
+                "document.querySelector('[data-testid=\"run-primary\"] button').click(); return true;"
+            )
+            app.wait_for_testid("needs-panel", timeout=10.0)
+            card = text_of(app, "run-status-needs-T01")
+            assert "Stronger model" in card and "Promote T01" in card and "stub-large?" in card, card
+            assert "One more pass is estimated" in card, card
+            app.wait_for_testid("needs-runs-T01", timeout=10.0)
+            rows = app.execute_sync(
+                "return document.querySelectorAll('[data-testid=\"needs-runs-T01-row\"]').length;"
+            )
+            assert rows == len(ts["runs"]), (rows, ts["runs"])
+            shot_card = app.screenshot_png(write_evidence("UAT-U11", "promotion-card.png", b""))
+
+            app.click_testid("needs-runs-T01-open-0")
+            app.wait_for_testid("file-tab-.prism/state/logs/T01/implement-1-agent.log", timeout=15.0)
+            deadline = time.time() + 20.0
+            shown = ""
+            while time.time() < deadline and "stub agent on stub-small" not in shown:
+                # The editor draws spaces as no-break spaces.
+                shown = text_of(app, "monaco-code-editor-view").replace(" ", " ")
+                time.sleep(0.3)
+            assert "stub agent on stub-small" in shown, shown
+            shot_log = app.screenshot_png(write_evidence("UAT-U11", "agent-log.png", b""))
+
+            app.execute_sync(
+                "document.querySelector('[data-testid=\"run-primary\"] button').click(); return true;"
+            )
+            app.wait_for_testid("promotion-approve-T01", timeout=10.0)
+            app.click_testid("promotion-approve-T01")
+            deadline = time.time() + 20.0
+            approved: dict[str, Any] = {}
+            while time.time() < deadline:
+                approved = json.loads(state_file.read_text(encoding="utf-8"))["tickets"]["T01"]
+                if approved.get("promotion"):
+                    break
+                time.sleep(0.3)
+            assert approved.get("promotion", {}).get("to_pair", {}).get("model") == "stub-large", approved
+            assert approved["status"] == "queued" and not approved.get("pending_promotion"), approved
+        state = run_once("run-2")
+        ts = state["tickets"]["T01"]
+        assert ts["escalation"]["kind"] == "spiral", ts["escalation"]
+        assert "'Gate' failed 3 times in a row" in ts["escalation"]["reason"], ts["escalation"]
+        assert any(r["model"] == "stub-large" for r in ts["runs"]), ts["runs"]
+        with TauriDesktopSession(ws, width=1280, height=900) as app:
+            _run_word(app, "Waiting for you", timeout=30.0)
+            app.execute_sync(
+                "document.querySelector('[data-testid=\"run-primary\"] button').click(); return true;"
+            )
+            app.wait_for_testid("spiral-retry-T01", timeout=10.0)
+            card = text_of(app, "run-status-needs-T01")
+            assert "Keeps failing" in card and "Round 3" in card, card
+            assert text_of(app, "spiral-stop-T01") == "Stop and take it over"
+            shot_spiral = app.screenshot_png(write_evidence("UAT-U11", "spiral-card.png", b""))
+
+        ev_path = write_evidence(
+            "UAT-U11",
+            "evidence.json",
+            {
+                "runs": ts["runs"],
+                "status": status.splitlines(),
+                "screenshots": [str(shot_card), str(shot_log), str(shot_spiral)],
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "prism run with a stub harness stopped T01 with a promotion card instead of switching models; the app listed every run, Open log showed the saved agent log in the editor, Approve put stub-large on the ticket, and the next run stopped with the spiral card after three failures in a row",
+        }
+    finally:
+        for d in (ws, stub_dir):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 SCENARIOS = {
     "UAT-U01": run_uat_u01,
     "UAT-U02": run_uat_u02,
@@ -2319,4 +2529,5 @@ SCENARIOS = {
     "UAT-U08": run_uat_u08,
     "UAT-U09": run_uat_u09,
     "UAT-U10": run_uat_u10,
+    "UAT-U11": run_uat_u11,
 }

@@ -322,6 +322,19 @@
       ]
     },
     {
+      "id": "UAT-U11",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: A promotion waits for a person (stub harness, no model): the card, the runs with their agent logs, Approve, and the spiral card",
+      "target": "prism-desktop",
+      "assertions": [
+        "prism run with a stub harness whose agent reports the same gate failure stops the ticket with a promotion card; no model is switched",
+        "Every agent dispatch saved its output under .prism/state/logs/<ticket>/<step>-<n>-agent.log and prism status <ticket> lists the runs with the paths",
+        "The app's Needs-you card asks 'Promote T01 to stub-large?', lists every run, and Open log shows the saved log in the editor",
+        "Approve in the app puts the promotion on the ticket through the real backend",
+        "The next run fails the gate three times in a row on the stronger model and the app shows the spiral card with Retry and Stop"
+      ]
+    },
+    {
       "id": "UAT-P01",
       "category": "execution_and_recovery",
       "title": "Domain add-on pack in the real app: approval card, gate brief, required evidence",

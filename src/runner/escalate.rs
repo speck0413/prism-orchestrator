@@ -4,8 +4,10 @@
 //! * [`apply_to_agent`] moves a step's agent up its ladder while the ticket carries a promotion
 //!   (sticky for the rest of the ticket; sessions never resume across models, so the first
 //!   dispatch on the new rung is a fresh agent).
-//! * [`consider`] asks the rules whether the ticket should be promoted now. A promotion that the
-//!   run's spending cap cannot pay for raises a card for a person instead.
+//! * [`consider`] asks the rules whether the ticket should be promoted now. A trigger never
+//!   switches the model itself: it raises a card ("Promote to <model>?", with the cost estimate
+//!   against the rest of the run's cap) and the ticket waits; [`answer`] carries out the person's
+//!   Approve or Decline. A rung start (T5) is the plan, not a promotion, and needs no card.
 //! * [`note_gate_failure`] collects the run state the rules read.
 //!
 //! The wording of every record is in `board/records.md` (`promotion_*` keys) and
@@ -176,6 +178,101 @@ pub(super) fn apply_to_agent(
     agent
 }
 
+/// A promotion whose rung cannot be used any more (the model was denied, dropped from the
+/// harness's model list, or its harness is gone since a person approved it) is not carried on
+/// quietly on the old model: it takes the Decline path, with a note on the board saying so.
+/// Checked before each dispatch with the same availability the dispatch uses.
+pub(super) fn drop_if_unusable(
+    ctx: &Ctx<'_>,
+    ts: &mut TicketRunState,
+    state: &StateDefinition,
+) -> Result<(), RunnerError> {
+    let config = ctx.config;
+    let Some(promotion) = &ts.promotion else {
+        return Ok(());
+    };
+    let esc = config.escalation_config();
+    if !esc.enabled
+        || promotion
+            .only_role
+            .as_deref()
+            .is_some_and(|role| role != state.role_key())
+    {
+        return Ok(());
+    }
+    let agent = resolve_state_agent(config, state, ctx.ticket);
+    let Some(ladder) = config.ladder_for(&agent.role, &agent.pair) else {
+        return Ok(());
+    };
+    let (Some(current), Some(target)) = (
+        config.rung_index(&ladder, &agent.pair),
+        config.rung_index(&ladder, &promotion.to_pair),
+    ) else {
+        return Ok(());
+    };
+    if target <= current {
+        return Ok(());
+    }
+    let usable = with_availability(ctx, |avail| {
+        escalation::usable_ladder(
+            config,
+            &ladder,
+            Some(&agent.pair),
+            esc.allow_cloud_from_local,
+            avail,
+        )
+    });
+    if usable.rungs.contains(&ladder[target]) {
+        return Ok(());
+    }
+    let Some(promotion) = ts.promotion.take() else {
+        return Ok(());
+    };
+    if promotion.trigger == Trigger::SameFailure.as_str() {
+        // The note told a stronger model it was taking over; it is not coming.
+        ts.pending_resolution_note = None;
+    }
+    ts.declined_promotions.push(promotion.trigger.clone());
+    if promotion.counted {
+        let mut guard = lock_state(ctx.state_lock);
+        let root_id = lineage_root_of(&guard.0, &ctx.ticket.id);
+        if let Some(used) = guard.0.lineage_promotions.get_mut(&root_id) {
+            *used = used.saturating_sub(1);
+        }
+    }
+    let message = rec(
+        ctx.workspace_root,
+        "promotion_unavailable",
+        &[
+            ("ticket_id", ctx.ticket.id.clone()),
+            ("to_model", promotion.to_pair.model.clone()),
+            ("from_model", agent.pair.model.clone()),
+        ],
+    );
+    post_board(
+        ctx.workspace_root,
+        BoardEntry::new(
+            ctx.ticket.id.clone(),
+            BoardKind::Decision,
+            ORCHESTRATOR_ROLE,
+            message.clone(),
+        )
+        .state(state.id.clone())
+        .meta("outcome", "promotion_unavailable")
+        .meta("trigger", promotion.trigger.clone()),
+    );
+    let mut event = info_event(Some(&ctx.ticket.id), "escalation", message);
+    event.milestone_id = ctx.ticket.milestone_id.clone();
+    event.state = Some(state.id.clone());
+    persist_ticket_update(
+        ctx.workspace_root,
+        ctx.dag_path,
+        ctx.state_lock,
+        ts,
+        Some(event),
+    )
+}
+
 /// Count a failure of a commands step against the ticket: the number of rounds in a row (this
 /// one included) that the same command of the same step failed. Only called for a command that
 /// passes on a clean integration checkout.
@@ -308,75 +405,16 @@ pub(super) fn consider(
         return Ok(Outcome::Kept);
     };
     let trigger = decision.trigger;
-
-    let root = ctx.workspace_root;
-    let data = |extra: &[(&str, String)]| -> Vec<(String, String)> {
-        let mut pairs = vec![
-            ("ticket_id".to_string(), ctx.ticket.id.clone()),
-            ("step".to_string(), state.display_label().to_string()),
-            ("state_id".to_string(), state.id.clone()),
-            ("from_pair".to_string(), agent.pair.label()),
-            ("to_pair".to_string(), next.label()),
-            ("from_model".to_string(), agent.pair.model.clone()),
-            ("to_model".to_string(), next.model.clone()),
-            ("trigger".to_string(), trigger.as_str().to_string()),
-            ("evidence".to_string(), decision.evidence.clone()),
-        ];
-        pairs.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
-        pairs
-    };
-    let label_pairs = [("evidence".to_string(), decision.evidence.clone())];
-    let trigger_label = rec(
-        root,
-        &format!("promotion_trigger_{}", trigger.as_str()),
-        &as_refs(&label_pairs),
-    );
-
-    // The next rung is paid for out of the run's cap: when the rest of the cap cannot cover one
-    // more pass at that price, a person decides. A rung start is the plan itself and is not
-    // second-guessed here (the cap pauses the run between tickets as ever).
-    if decision.counts_toward_cap {
-        if let Some(remaining) = remaining {
-            let estimate = estimated_cost_micro(ctx, ts, &agent.pair, &next);
-            if estimate > remaining {
-                let reason = rec(
-                    root,
-                    "promotion_cap_card",
-                    &as_refs(&data(&[
-                        ("trigger_label", trigger_label.clone()),
-                        ("estimate", format!("{:.2}", estimate as f64 / 1e6)),
-                        ("remaining", format!("{:.2}", remaining as f64 / 1e6)),
-                    ])),
-                );
-                ts.status = TicketStatus::Blocked;
-                ts.escalation = Some(EscalationRecord {
-                    ticket_id: ctx.ticket.id.clone(),
-                    kind: "promotion_cap".into(),
-                    target_planning_state: None,
-                    reason: reason.clone(),
-                    resolved: false,
-                    resolution_note: None,
-                });
-                let mut event = info_event(Some(&ctx.ticket.id), "escalation", reason);
-                event.milestone_id = ctx.ticket.milestone_id.clone();
-                event.state = Some(state.id.clone());
-                persist_ticket_update(
-                    ctx.workspace_root,
-                    ctx.dag_path,
-                    ctx.state_lock,
-                    ts,
-                    Some(event),
-                )?;
-                return Ok(Outcome::Card);
-            }
-        }
+    // A person declined this trigger for the ticket: it takes the normal path from now on.
+    if ts.declined_promotions.iter().any(|t| t == trigger.as_str()) {
+        return Ok(Outcome::Kept);
     }
 
-    let now = now_epoch_secs();
-    ts.promotion = Some(TicketPromotion {
+    let root = ctx.workspace_root;
+    let promotion = TicketPromotion {
         rung: ctx.config.rung_index(&full, &next).unwrap_or(rung + 1),
         trigger: trigger.as_str().to_string(),
-        at: now,
+        at: now_epoch_secs(),
         from_pair: agent.pair.clone(),
         to_pair: next.clone(),
         evidence: decision.evidence.clone(),
@@ -384,62 +422,60 @@ pub(super) fn consider(
         churn_answered: interventions + rejected,
         only_role: (trigger == Trigger::StartAbove).then(|| state.role_key()),
         counted: decision.counts_toward_cap,
-    });
-    // A new model starts fresh; a session never resumes across models.
-    ts.sessions.clear();
-    if decision.counts_toward_cap {
-        let mut guard = lock_state(ctx.state_lock);
-        let root_id = lineage_root_of(&guard.0, &ctx.ticket.id);
-        *guard.0.lineage_promotions.entry(root_id).or_insert(0) += 1;
-    }
-    if matches!(event, Event::Advanced { .. }) {
-        // The same step runs again: say why, in the words of its fresh agent's prompt.
-        ts.pending_resolution_note = Some(render_note(
-            root,
-            "notes/promotion",
-            &PromptData::new()
-                .set("state.id", state.id.clone())
-                .set("trigger_label", trigger_label.clone())
-                .set("evidence", decision.evidence.clone()),
-        ));
+    };
+
+    // A rung start is the plan itself, not a response to trouble: it needs no card.
+    if !decision.counts_toward_cap {
+        let event = install(root, ctx.ticket, ts, promotion);
+        persist_ticket_update(
+            ctx.workspace_root,
+            ctx.dag_path,
+            ctx.state_lock,
+            ts,
+            Some(event),
+        )?;
+        return Ok(Outcome::Promoted);
     }
 
-    let message = rec(
+    // Every other trigger asks a person first: the ticket waits with a card, the other tickets
+    // carry on. The estimate is one more pass at the next rung's price, against the rest of the
+    // run's cap.
+    let estimate = estimated_cost_micro(ctx, ts, &agent.pair, &next);
+    let usd = |micro: u64| format!("{:.2}", micro as f64 / 1e6);
+    let mut extra = vec![
+        ("estimate".to_string(), usd(estimate)),
+        (
+            "remaining".to_string(),
+            remaining.map(usd).unwrap_or_default(),
+        ),
+    ];
+    if remaining.is_some_and(|left| estimate > left) {
+        extra.push(("over_cap".to_string(), "true".to_string()));
+    }
+    let reason = rec(
         root,
-        "promotion_applied",
-        &as_refs(&data(&[
-            ("trigger_label", trigger_label.clone()),
-            ("spent", format!("{:.2}", ts.cost_micro_usd as f64 / 1e6)),
-        ])),
+        "promotion_card",
+        &as_refs(&record_data(
+            root,
+            &ctx.ticket.id,
+            &promotion,
+            state.display_label(),
+            &extra,
+        )),
     );
-    let chip = rec(
-        root,
-        "promotion_chip",
-        &as_refs(&data(&[("trigger_label", trigger_label)])),
-    );
-    post_board(
-        root,
-        BoardEntry::new(
-            ctx.ticket.id.clone(),
-            BoardKind::Decision,
-            ORCHESTRATOR_ROLE,
-            message.clone(),
-        )
-        .model(next.model.clone())
-        .state(state.id.clone())
-        .meta("outcome", "promotion")
-        .meta("trigger", trigger.as_str())
-        .meta("from_pair", agent.pair.label())
-        .meta("to_pair", next.label())
-        .meta("evidence", decision.evidence.clone())
-        .meta("chip", chip)
-        .meta("spent_micro_usd", ts.cost_micro_usd),
-    );
-    let mut event = info_event(Some(&ctx.ticket.id), "promotion", message);
+    ts.pending_promotion = Some(promotion);
+    ts.status = TicketStatus::Blocked;
+    ts.escalation = Some(EscalationRecord {
+        ticket_id: ctx.ticket.id.clone(),
+        kind: KIND_PROMOTION.into(),
+        target_planning_state: None,
+        reason: reason.clone(),
+        resolved: false,
+        resolution_note: None,
+    });
+    let mut event = info_event(Some(&ctx.ticket.id), "escalation", reason);
     event.milestone_id = ctx.ticket.milestone_id.clone();
     event.state = Some(state.id.clone());
-    event.model = Some(next.model.clone());
-    event.agent = Some(AgentUse::new(&next, false));
     persist_ticket_update(
         ctx.workspace_root,
         ctx.dag_path,
@@ -447,7 +483,202 @@ pub(super) fn consider(
         ts,
         Some(event),
     )?;
-    Ok(Outcome::Promoted)
+    Ok(Outcome::Card)
+}
+
+/// Escalation kind of a ticket that waits for a person to approve a promotion.
+pub const KIND_PROMOTION: &str = "promotion";
+
+/// The placeholders of the `promotion_*` records for `promotion` of the step labelled `step`.
+fn record_data(
+    root: &Path,
+    ticket_id: &str,
+    promotion: &TicketPromotion,
+    step: &str,
+    extra: &[(String, String)],
+) -> Vec<(String, String)> {
+    let trigger_label = rec(
+        root,
+        &format!("promotion_trigger_{}", promotion.trigger),
+        &[("evidence", promotion.evidence.clone())],
+    );
+    let mut pairs = vec![
+        ("ticket_id".to_string(), ticket_id.to_string()),
+        ("step".to_string(), step.to_string()),
+        ("state_id".to_string(), promotion.state_id.clone()),
+        ("from_pair".to_string(), promotion.from_pair.label()),
+        ("to_pair".to_string(), promotion.to_pair.label()),
+        ("from_model".to_string(), promotion.from_pair.model.clone()),
+        ("to_model".to_string(), promotion.to_pair.model.clone()),
+        ("trigger".to_string(), promotion.trigger.clone()),
+        ("evidence".to_string(), promotion.evidence.clone()),
+        ("trigger_label".to_string(), trigger_label),
+    ];
+    pairs.extend(extra.iter().cloned());
+    pairs
+}
+
+/// Put `promotion` on the ticket: from its next dispatch the ticket's steps run on the higher
+/// rung, in fresh sessions. Posts the board record; returns the `promotion` event to record.
+/// The caller counts it against the lineage's cap.
+fn install(
+    root: &Path,
+    ticket: &Ticket,
+    ts: &mut TicketRunState,
+    promotion: TicketPromotion,
+) -> RunEvent {
+    let step = ts
+        .state_machine
+        .states
+        .iter()
+        .find(|s| s.id == promotion.state_id)
+        .map(|s| s.display_label().to_string())
+        .unwrap_or_else(|| promotion.state_id.clone());
+    let data = |extra: &[(&str, String)]| {
+        let extra: Vec<(String, String)> = extra
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        record_data(root, &ticket.id, &promotion, &step, &extra)
+    };
+    if promotion.trigger == Trigger::SameFailure.as_str() {
+        // The same step runs again: say why, in the words of its fresh agent's prompt.
+        let trigger_label = rec(
+            root,
+            &format!("promotion_trigger_{}", promotion.trigger),
+            &[("evidence", promotion.evidence.clone())],
+        );
+        ts.pending_resolution_note = Some(render_note(
+            root,
+            "notes/promotion",
+            &PromptData::new()
+                .set("state.id", promotion.state_id.clone())
+                .set("trigger_label", trigger_label)
+                .set("evidence", promotion.evidence.clone()),
+        ));
+    }
+    let message = rec(
+        root,
+        "promotion_applied",
+        &as_refs(&data(&[(
+            "spent",
+            format!("{:.2}", ts.cost_micro_usd as f64 / 1e6),
+        )])),
+    );
+    let chip = rec(root, "promotion_chip", &as_refs(&data(&[])));
+    post_board(
+        root,
+        BoardEntry::new(
+            ticket.id.clone(),
+            BoardKind::Decision,
+            ORCHESTRATOR_ROLE,
+            message.clone(),
+        )
+        .model(promotion.to_pair.model.clone())
+        .state(promotion.state_id.clone())
+        .meta("outcome", "promotion")
+        .meta("trigger", promotion.trigger.clone())
+        .meta("from_pair", promotion.from_pair.label())
+        .meta("to_pair", promotion.to_pair.label())
+        .meta("evidence", promotion.evidence.clone())
+        .meta("chip", chip)
+        .meta("spent_micro_usd", ts.cost_micro_usd),
+    );
+    let mut event = info_event(Some(&ticket.id), "promotion", message);
+    event.milestone_id = ticket.milestone_id.clone();
+    event.state = Some(promotion.state_id.clone());
+    event.model = Some(promotion.to_pair.model.clone());
+    event.agent = Some(AgentUse::new(&promotion.to_pair, false));
+    // A new model starts fresh; a session never resumes across models.
+    ts.sessions.clear();
+    ts.promotion = Some(promotion);
+    event
+}
+
+/// A person's answer to a promotion card. `approve` puts the promotion on the ticket (the step
+/// runs again on the stronger model); anything else declines it, and that trigger does not ask
+/// again for this ticket. Either way the ticket resumes at the step the card was raised for.
+pub(super) fn answer(
+    root: &Path,
+    rs: &mut RunState,
+    dag: &mut TicketDag,
+    ticket_id: &str,
+    note: &str,
+) -> Result<(), RunnerError> {
+    let approved = note.trim().to_ascii_lowercase().starts_with("approve");
+    let lineage = lineage_root_of(rs, ticket_id);
+    let ticket = dag
+        .tickets
+        .iter_mut()
+        .find(|t| t.id == ticket_id)
+        .ok_or_else(|| RunnerError::UnknownTicket(ticket_id.to_string()))?;
+    let ts = rs
+        .tickets
+        .get_mut(ticket_id)
+        .ok_or_else(|| RunnerError::UnknownTicket(ticket_id.to_string()))?;
+    let pending = ts.pending_promotion.take();
+    ts.state_machine.clear_escalation();
+    if let Some(index) = pending
+        .as_ref()
+        .and_then(|p| ts.state_machine.index_of(&p.state_id).ok())
+    {
+        ts.state_machine.current_index = index;
+    }
+    if let Some(esc) = ts.escalation.as_mut() {
+        esc.resolved = true;
+        esc.resolution_note = Some(note.trim().to_string());
+    }
+    ts.status = TicketStatus::Queued;
+    ticket.status = TicketStatus::Queued;
+    ticket.implementation_state = ts.state_machine.current_state().id.clone();
+    let mut counted = false;
+    let event = match pending {
+        Some(promotion) if approved => {
+            counted = promotion.counted;
+            if promotion.trigger == Trigger::WeakenedTest.as_str() {
+                // The stronger model gets the review round that called for it for free.
+                ts.qa_rounds = ts.qa_rounds.saturating_sub(1);
+            }
+            ts.gate_failure = None;
+            ts.streak_from = ts.runs.len();
+            install(root, ticket, ts, promotion)
+        }
+        Some(promotion) => {
+            ts.declined_promotions.push(promotion.trigger.clone());
+            let message = rec(
+                root,
+                "promotion_declined",
+                &[
+                    ("ticket_id", ticket_id.to_string()),
+                    ("to_model", promotion.to_pair.model.clone()),
+                ],
+            );
+            post_board(
+                root,
+                BoardEntry::new(ticket_id, BoardKind::Decision, "human", message.clone())
+                    .state(promotion.state_id.clone())
+                    .meta("outcome", "promotion_declined")
+                    .meta("trigger", promotion.trigger.clone()),
+            );
+            let mut event = info_event(Some(ticket_id), "escalation", message);
+            event.state = Some(promotion.state_id);
+            event
+        }
+        None => info_event(
+            Some(ticket_id),
+            "escalation",
+            format!("Promotion card of {ticket_id} closed: {}", note.trim()),
+        ),
+    };
+    if counted {
+        *rs.lineage_promotions.entry(lineage).or_insert(0) += 1;
+    }
+    rs.needs_human.remove(ticket_id);
+    if rs.status == RunStatus::Blocked {
+        rs.status = RunStatus::Paused;
+    }
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    record_event(root, rs, event)
 }
 
 /// A list of owned placeholder pairs as the borrowed pairs `rec` takes.

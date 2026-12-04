@@ -22,7 +22,7 @@ PRISM (IDE 2.0) — Deterministic Rust orchestrator CLI
 Usage:
   prism init [--config <path>]
   prism dag validate <file>
-  prism status [--workspace <path>] [--config <path>] [--dag <path>]
+  prism status [<ticket>] [--workspace <path>] [--config <path>] [--dag <path>]
   prism worktree prepare <ticket_id> [--config <path>]
   prism worktree clean <ticket_id> [--config <path>]
   prism run [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]
@@ -520,6 +520,7 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let mut config_arg: Option<&str> = None;
     let mut dag_arg: Option<&str> = None;
     let mut workspace_arg: Option<&str> = None;
+    let mut ticket_arg: Option<&str> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -566,9 +567,13 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
                 dag_arg = Some(val);
                 i += 2;
             }
+            ticket if ticket_arg.is_none() && !ticket.starts_with('-') => {
+                ticket_arg = Some(ticket);
+                i += 1;
+            }
             unexpected => {
                 return Err(CliError::Usage(format!(
-                    "unexpected argument '{unexpected}' for `prism status`; expected `prism status [--workspace <path>] [--config <path>] [--dag <path>]`"
+                    "unexpected argument '{unexpected}' for `prism status`; expected `prism status [<ticket>] [--workspace <path>] [--config <path>] [--dag <path>]`"
                 )));
             }
         }
@@ -766,6 +771,13 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         if config.budget_enabled() {
             write_ticket_cost_lines(&mut out, &run_state);
         }
+    }
+    if let Some(ticket) = ticket_arg {
+        write_run_lines(
+            &mut out,
+            ticket,
+            load_run_state(workspace_root).ok().flatten().as_ref(),
+        );
     }
 
     let _ = writeln!(out, "Context limits:");
@@ -5161,6 +5173,39 @@ pub fn estimate_text(e: &crate::budget::BaselineEstimate) -> String {
 }
 
 /// Tickets carrying a promotion to a stronger model (`prism status`).
+/// `prism status <ticket>`: every run of the ticket's steps, with the file of its full output.
+fn write_run_lines(out: &mut String, ticket: &str, run_state: Option<&crate::runner::RunState>) {
+    let runs = run_state
+        .and_then(|rs| rs.tickets.get(ticket))
+        .map(|t| t.runs.as_slice())
+        .unwrap_or_default();
+    if runs.is_empty() {
+        let _ = writeln!(out, "Runs of {ticket}: (none yet)");
+        return;
+    }
+    let _ = writeln!(out, "Runs of {ticket}:");
+    for run in runs {
+        let mut result = run.result.clone();
+        if run.failed && result != "failed" {
+            result.push_str(", failed");
+        }
+        if !run.command.is_empty() {
+            result.push_str(&format!(": `{}`", run.command));
+        }
+        if let Some(code) = run.exit_code.filter(|c| *c != 0) {
+            result.push_str(&format!(" (exit {code})"));
+        }
+        let _ = writeln!(
+            out,
+            "  - {} round {} on {}: {result}; log: {}",
+            run.state_id,
+            run.round,
+            run.model,
+            run.log.as_deref().unwrap_or("(none saved)")
+        );
+    }
+}
+
 fn write_promotion_lines(out: &mut String, run_state: &crate::runner::RunState) {
     let mut promoted: Vec<&crate::runner::TicketRunState> = run_state
         .tickets
