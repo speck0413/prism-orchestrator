@@ -2205,3 +2205,25 @@ fn every_child_process_is_started_without_a_console_window() {
         "use prism_core::process_util::command instead of Command::new in: {offenders:?}"
     );
 }
+
+/// Two tracked paths that differ only by letter case break checkouts and builds on Windows and
+/// macOS (rc3's first release build failed on exactly that). PRISM's own repo must have none.
+#[test]
+fn the_repository_has_no_paths_that_differ_only_by_case() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = prism_core::process_util::command("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .expect("git ls-files");
+    if !out.status.success() {
+        return; // not a git checkout (e.g. a source tarball)
+    }
+    let paths: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    let (collisions, _) = prism_core::import::case_collisions(&paths);
+    assert!(collisions.is_empty(), "paths differing only by case: {collisions:?}");
+}

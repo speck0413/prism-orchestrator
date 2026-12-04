@@ -130,7 +130,7 @@ import {
 import { STARTER_HARNESS } from './api/starterDefaults';
 import { SettingsView, SETTINGS_COMMAND_EVENT, SETTINGS_STATE_EVENT } from './components/SettingsView';
 import { SETTINGS_DIRTY_KEY, saveSettingsPage } from './components/settings/settingsSave';
-import { OPEN_SETTINGS_EVENT, requestSettingsSection } from './components/settings/settingsNav';
+import { OPEN_SETTINGS_EVENT, requestSettingsSection } from './components/settings/settingsSections';
 import { EngineeringDrawer } from './components/EngineeringDrawer';
 import { FILE_SAVE_EVENT, isDocumentFile } from './editor/events';
 import { shellShouldIgnore } from './editor/scope';

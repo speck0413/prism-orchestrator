@@ -56,7 +56,7 @@ import {
   SETTINGS_SECTION_EVENT,
   takePendingSettingsSection,
   type SettingsSectionId,
-} from './settings/settingsNav';
+} from './settings/settingsSections';
 import type { FacetTokens } from '../theme/facetTheme';
 import type {
   AgentSpecFile,

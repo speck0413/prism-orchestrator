@@ -9,7 +9,7 @@ import AltRouteOutlinedIcon from '@mui/icons-material/AltRouteOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import WebAssetOutlinedIcon from '@mui/icons-material/WebAssetOutlined';
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
-import type { SettingsSectionId } from './settingsNav';
+import type { SettingsSectionId } from './settingsSections';
 
 export const SETTINGS_NAV: {
   id: SettingsSectionId;

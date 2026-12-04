@@ -1,6 +1,6 @@
 // Which Settings sections have unsaved changes: the draft against what was last saved, key by key.
 import type { PrismConfig } from '../../types/prism';
-import type { SettingsSectionId } from './settingsNav';
+import type { SettingsSectionId } from './settingsSections';
 import { DEFAULT_RUNNER, DEFAULT_TOOLS } from '../AutomationSettingsSection';
 
 const differs = (a: unknown, b: unknown) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);

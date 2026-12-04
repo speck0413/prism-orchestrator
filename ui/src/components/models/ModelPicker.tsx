@@ -10,7 +10,7 @@ import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import { STATUS_VAR } from '../../theme/tokens';
 import type { HarnessInfo, ModelEntry } from '../../types/prism';
 import { harnessWords, modelDisplayName, toolVersionWords } from '../../utils/words';
-import { openSettingsAt } from '../settings/settingsNav';
+import { openSettingsAt } from '../settings/settingsSections';
 import { isTypedModel, rememberTypedModel, useModelCatalog } from './useModelCatalog';
 import { LoadingState } from '../common/LoadingState';
 import { EmptyState } from '../common/EmptyState';
