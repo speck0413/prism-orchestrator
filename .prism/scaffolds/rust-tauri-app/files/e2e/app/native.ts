@@ -32,10 +32,14 @@ export class App {
   }
 
   private async find(testId: string): Promise<string | null> {
+    return this.findCss(`[data-testid="${testId}"]`);
+  }
+
+  private async findCss(selector: string): Promise<string | null> {
     try {
       const value = await webdriver('POST', `/session/${this.session}/element`, {
         using: 'css selector',
-        value: `[data-testid="${testId}"]`,
+        value: selector,
       });
       return value[ELEMENT_KEY] as string;
     } catch {
@@ -57,6 +61,41 @@ export class App {
   async click(testId: string): Promise<void> {
     const id = await this.waitFor(testId);
     await webdriver('POST', `/session/${this.session}/element/${id}/click`, {});
+  }
+
+  /** Click the first element that matches a CSS selector (for example `.p-sheet [data-cmd="view.notes"]`). */
+  async clickCss(selector: string, timeoutMs = 15_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const id = await this.findCss(selector);
+      if (id) {
+        await webdriver('POST', `/session/${this.session}/element/${id}/click`, {});
+        return;
+      }
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${selector}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  /** True when the element exists and is shown (a hidden bottom bar item is not). */
+  async isDisplayed(testId: string): Promise<boolean> {
+    const id = await this.find(testId);
+    if (!id) return false;
+    return (await webdriver('GET', `/session/${this.session}/element/${id}/displayed`)) as boolean;
+  }
+
+  /** Run a script in the page and return what it returns. */
+  async evaluate<T>(script: string): Promise<T> {
+    return (await webdriver('POST', `/session/${this.session}/execute/sync`, {
+      script: `return (${script});`,
+      args: [],
+    })) as T;
+  }
+
+  /** Resize the real window (WebDriver "Set Window Rect"); returns the size the window took. */
+  async resize(width: number, height: number): Promise<{ width: number; height: number }> {
+    const rect = await webdriver('POST', `/session/${this.session}/window/rect`, { width, height });
+    return { width: rect.width as number, height: rect.height as number };
   }
 
   async text(testId: string): Promise<string> {

@@ -54,12 +54,14 @@ never reaches a shell.
 ### UI scaffolds and the `shell` parameter
 
 A scaffold for a graphical app (`project_types = ["ui_ux_app"]`) carries the PRISM UI kit with `[[design_files]]`
-and gates on `node scripts/check-ui-style.mjs`. `typescript-web-app` also declares `shell` (`identifier`, default
+and gates on `node scripts/check-ui-style.mjs`. `typescript-web-app` and `rust-tauri-app` both declare `shell` (`identifier`, default
 `simple`): the shell of the UI guide (UI-20), `simple`, `workspace` or `data`, chosen by the planner from the
 specification's "Design" section and rendered into `ui/src/app.config.ts` as a typed constant, so a wrong value
 fails `tsc` in the gate. Its starter shell (`ui/src/shell/`, from `.prism/design/prism/shell/`) is phone-ready: a
 command registry, a command row on wide windows, a 48 px top bar and a 56 px bottom bar with a "More" sheet below
-600 px, state helpers (`emptyState`, `loadingState`, `inlineError`, `toast`, `busy`) and layout and theme specs.
+600 px, state helpers (`emptyState`, `loadingState`, `inlineError`, `toast`, `busy`) and layout and theme specs. In
+`rust-tauri-app` those specs are component specs with the stand-in backend (`e2e/component/`), the window's minimum
+size is 320 x 480 and `e2e/app/native.ts` can `resize` the real window.
 
 ### Templates
 

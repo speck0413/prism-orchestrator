@@ -675,6 +675,11 @@ function makeDefaultFiles(projectName: string, dag: TicketDag): Record<string, W
       language: 'ini',
       content: `[harness]\nactive = "opencode"\n\n[planning]\ndefault_model = "claude-opus"\n`,
     },
+    '.prism/design/prism/ui-guide.md': {
+      relative_path: '.prism/design/prism/ui-guide.md',
+      language: 'markdown',
+      content: '# PRISM UI guide\n\nThe look and feel rules agents follow when they build an app with a screen.\n',
+    },
     '.prism/tickets-dag.json': {
       relative_path: '.prism/tickets-dag.json',
       language: 'json',
@@ -1854,6 +1859,15 @@ export async function loadFullConfig(workspaceRoot?: string): Promise<PrismConfi
   return structuredClone(getBrowserWorkspace(workspaceRoot).config);
 }
 
+/** Browser preview: prism.config.toml carries the saved `[design]` section, as the real file does. */
+function writePreviewDesignSection(record: BrowserWorkspaceRecord, config: PrismConfig) {
+  const file = record.files['prism.config.toml'];
+  if (!file || !config.design) return;
+  const section = `[design]\nsystem = ${JSON.stringify(config.design.system)}\nphone = ${config.design.phone}\n`;
+  const without = file.content.replace(/^\[design\]\n(?:(?!\[).*\n?)*/m, '').replace(/\n+$/, '\n');
+  file.content = `${without}\n${section}`;
+}
+
 export async function saveFullConfig(
   config: PrismConfig,
   workspaceRoot?: string,
@@ -1870,6 +1884,7 @@ export async function saveFullConfig(
   if (failure) throw new Error(failure);
   const record = getBrowserWorkspace(workspaceRoot);
   record.config = structuredClone(config);
+  writePreviewDesignSection(record, config);
   const configured = configuredFallbackModels(record.config);
   record.model_cache = {
     ...record.model_cache,

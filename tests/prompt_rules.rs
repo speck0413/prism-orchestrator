@@ -161,7 +161,11 @@ fn ui_prompts(root: &std::path::Path, design: &DesignContext) -> Vec<(&'static s
             .flag("is_gui", true)
             .set("scratch", "/tmp/s"),
     );
-    let outline = data(Data::new().set("project_name", "Folio"));
+    let outline = data(
+        Data::new()
+            .set("project_name", "Folio")
+            .flag("has_scaffolds", true),
+    );
     let area = data(
         Data::new()
             .set("project_name", "Folio")
@@ -243,6 +247,7 @@ fn ui_prompts_cite_the_guide_and_its_rule_ids_when_the_project_has_prisms_guide(
     let outline = find(&all, "plan/outline");
     assert!(outline.contains("\"Design\" section") && outline.contains("glossary"));
     assert!(outline.contains("every capability also works at phone width"));
+    assert!(outline.contains("`shell` parameter is exactly `simple`, `workspace` or `data`"));
     assert!(find(&all, "planner/intervention").contains("UI-33"));
     assert!(find(&all, "plan/spec-design").contains("`UI-01` to `UI-99`"));
     let _ = std::fs::remove_dir_all(&root);

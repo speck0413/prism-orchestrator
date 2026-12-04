@@ -586,7 +586,27 @@ def run_uat_u03() -> dict[str, Any]:
             wait_until(lambda: theme_mode() == "dark", "the Dark theme to apply after Save")
             assert not present("settings-unsaved-bar"), "the bar stays after Save"
 
+            # How work flows > How apps look: "None" is part of the same save and lands in [design].
+            app.click_testid("settings-nav-flow")
+            app.wait_for_testid("settings-section-design")
+            app.click_testid("settings-design-none")
+            app.wait_for_testid("settings-unsaved-bar")
+            assert "[design]" not in (ws / "prism.config.toml").read_text(encoding="utf-8"), (
+                "the design choice was written before Save"
+            )
+            app.click_testid("settings-save-all-btn")
+            deadline = time.time() + 20.0
+            design_cfg: dict = {}
+            while time.time() < deadline:
+                design_cfg = tomllib.loads((ws / "prism.config.toml").read_text(encoding="utf-8")).get("design", {})
+                if design_cfg.get("system") == "none":
+                    break
+                time.sleep(0.3)
+            assert design_cfg.get("system") == "none", design_cfg
+            assert design_cfg.get("phone", True) is True, design_cfg
+
         cfg_text = (ws / "prism.config.toml").read_text(encoding="utf-8")
+        assert 'system = "none"' in cfg_text, f"[design] system none not persisted:\n{cfg_text}"
         assert 'active = "claude"' in cfg_text, f"Harness switch not persisted:\n{cfg_text}"
         assert 'policy = "next_previous_only"' in cfg_text, f"next_previous_only not persisted:\n{cfg_text}"
         assert 'policy = "to_any"' in cfg_text, f"to_any not persisted:\n{cfg_text}"
@@ -602,7 +622,7 @@ def run_uat_u03() -> dict[str, Any]:
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Live Settings UI switched harness to claude and persisted next_previous_only & to_any policies",
+            "summary": "Live Settings UI switched harness to claude, persisted next_previous_only & to_any policies and [design] system = none",
         }
     finally:
         shutil.rmtree(ws, ignore_errors=True)

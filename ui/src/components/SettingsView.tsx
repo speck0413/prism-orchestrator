@@ -39,6 +39,7 @@ import { PermissionsSettingsSection } from './PermissionsSettingsSection';
 import { AgentsSettingsSection } from './AgentsSettingsSection';
 import { PromptFilesSection } from './PromptFilesSection';
 import { WorkflowSettingsSection } from './WorkflowSettingsSection';
+import { DesignSettingsCard, designProblem } from './settings/DesignSettingsCard';
 import { StateStepOptions } from './StateStepOptions';
 import { WINDOW_PREFS_EVENT, WindowSettingsSection } from './WindowSettingsSection';
 import { AiToolsCard } from './settings/AiToolsCard';
@@ -524,6 +525,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setSaveErrors({ spending: priceProblem });
       return false;
     }
+    const guideProblem = designProblem(draft);
+    if (guideProblem) {
+      setSaveErrors({ flow: guideProblem });
+      return false;
+    }
     setSavingConfig(true);
     const errors: Partial<Record<SettingsSectionId, string>> = {};
     const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -688,7 +694,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Typography sx={{ fontSize: '14px', color: tokens.textMuted }}>{sectionInfo.lead}</Typography>
             </Box>
             {sectionError && (
-              <InlineError testId="settings-section-error" error={sectionError} doing="saving these settings" />
+              sectionError === designProblem(draft) ? (
+                <InlineError
+                  testId="settings-section-error"
+                  words={{
+                    kind: 'unknown',
+                    sentence: `The settings were not saved. ${sectionError}`,
+                    suggestion: 'Fix the guide file under "How apps look", then save again.',
+                    details: sectionError,
+                  }}
+                />
+              ) : (
+                <InlineError testId="settings-section-error" error={sectionError} doing="saving these settings" />
+              )
             )}
 
             {section === 'ai' && (
@@ -851,6 +869,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   stepLabels={draft.state_machines.implementation.states.map((st) => st.label)}
                   onApplied={() => void stepsWrittenNow()}
                 />
+                <DesignSettingsCard workspaceRoot={workspaceRoot} draft={draft} setDraft={setDraftSaved} />
                 <AutomationSettingsSection tokens={tokens} draft={draft} setDraft={setDraftSaved} sectionSx={sectionCardSx} part="flow" />
               </>
             )}

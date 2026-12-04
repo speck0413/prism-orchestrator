@@ -519,7 +519,7 @@ fn app_scaffolds_declare_the_fake_backend_lint_and_the_tauri_scaffold_the_smoke(
 /// Slow: generates each scaffold into a temp directory (network allowed: npm and cargo fetch
 /// packages) and runs its gate commands. Run with
 /// `cargo test --test scaffolds -- --ignored real_scaffolds`; narrow it with
-/// `PRISM_SCAFFOLDS=rust-cli,python-cli`.
+/// `PRISM_SCAFFOLDS=rust-cli,python-cli`; `PRISM_SHELL=simple|workspace|data` picks the UI shell.
 #[test]
 #[ignore]
 fn real_scaffolds_generate_and_pass_their_own_gates() {
@@ -531,7 +531,14 @@ fn real_scaffolds_generate_and_pass_their_own_gates() {
         if only.as_ref().is_some_and(|o| !o.contains(&s.spec.id)) {
             continue;
         }
-        let resolved = sample(s, &["Search", "Notes list", "Type"]);
+        // `PRISM_SHELL=workspace` generates the UI scaffolds with that shell (default: simple).
+        let mut given = params(&["Search", "Notes list", "Type"]);
+        if let Ok(shell) = std::env::var("PRISM_SHELL") {
+            given.insert("shell".into(), shell.into());
+        }
+        given.retain(|k, _| s.spec.parameters.iter().any(|p| &p.name == k));
+        let resolved =
+            scaffold::resolve_params(&s.spec, &given).expect("sample parameters are valid");
         let dir = temp_dir(&format!("real-{}", s.spec.id));
         eprintln!("== {}: generating into {}", s.spec.id, dir.display());
         if let Err(e) = scaffold::apply(s, &resolved, &dir, &ShellCommandRunner) {
@@ -653,11 +660,11 @@ fn ui_scaffolds_ship_the_design_kit_and_gate_on_the_style_check() {
         assert!(main.contains("./theme/tokens.css") && main.contains("initTheme"));
         let guide = scaffold::render_guide(s, &resolved).unwrap();
         assert!(guide.contains("docs/ui-guide.md") && guide.contains("check-ui-style"));
-        // The starter shell and its `shell` parameter are the web scaffold's for now.
-        assert_eq!(
-            s.spec.parameters.iter().any(|p| p.name == "shell"),
-            *id == "typescript-web-app"
-        );
+        // Both ship the starter shell and its `shell` parameter.
+        assert!(s.spec.parameters.iter().any(|p| p.name == "shell"), "{id}");
+        for path in ["ui/src/shell/shell.ts", "ui/src/app.config.ts"] {
+            get(path);
+        }
     }
 }
 
@@ -675,6 +682,22 @@ fn the_shell_parameter_is_rendered_into_a_typed_constant() {
         .unwrap();
     let text = String::from_utf8(config.bytes.clone()).unwrap();
     assert!(text.contains("SHELL: ShellKind = 'workspace'"), "{text}");
+    // The Tauri scaffold has the same parameter and constant.
+    let tauri = registry.get("rust-tauri-app").unwrap();
+    let resolved = scaffold::resolve_params(&tauri.spec, &given).unwrap();
+    let files = scaffold::render_files(tauri, &resolved).unwrap();
+    let config = files
+        .iter()
+        .find(|f| f.path == "ui/src/app.config.ts")
+        .unwrap();
+    let text = String::from_utf8(config.bytes.clone()).unwrap();
+    assert!(text.contains("SHELL: ShellKind = 'workspace'"), "{text}");
+    let conf = files
+        .iter()
+        .find(|f| f.path == "src-tauri/tauri.conf.json")
+        .unwrap();
+    let conf = String::from_utf8(conf.bytes.clone()).unwrap();
+    assert!(conf.contains("\"minWidth\": 320") && conf.contains("\"minHeight\": 480"));
     // The default is the simple tool.
     let simple = sample(web, &["Search"]);
     let default = scaffold::render_files(web, &simple).unwrap();
@@ -754,9 +777,7 @@ fn design_system_none_copies_nothing_and_a_custom_guide_copies_the_kit_without_t
         for path in ["docs/ui-guide.md", "docs/ui-guide-markdown.md"] {
             assert!(!files.iter().any(|f| f.path == path), "{id}: {path}");
         }
-        if *id == "typescript-web-app" {
-            assert!(files.iter().any(|f| f.path == "ui/src/shell/shell.ts"));
-        }
+        assert!(files.iter().any(|f| f.path == "ui/src/shell/shell.ts"));
         let defaults = scaffold::plan_defaults(&s, &resolved).unwrap();
         assert!(defaults.conventions.ui_guide.is_empty(), "{id}");
         assert!(defaults

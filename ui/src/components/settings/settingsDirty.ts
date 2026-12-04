@@ -28,6 +28,7 @@ export function normalizeConfig(cfg: PrismConfig): PrismConfig {
       reviewers: cfg.permissions?.reviewers ?? 'allow_everything',
       allowed_commands: cfg.permissions?.allowed_commands ?? [],
     },
+    design: { system: cfg.design?.system ?? 'prism', phone: cfg.design?.phone !== false },
     planning: { ...cfg.planning, test_strategy: cfg.planning.test_strategy ?? 'e2e_only', spec_path: cfg.planning.spec_path ?? 'docs/PRD.md' },
   };
 }
@@ -74,7 +75,8 @@ export function dirtySections(
   );
   mark(
     'flow',
-    differs(without(draft.runner, RUNNER_SPENDING), without(saved.runner, RUNNER_SPENDING)) ||
+    differs(draft.design, saved.design) ||
+      differs(without(draft.runner, RUNNER_SPENDING), without(saved.runner, RUNNER_SPENDING)) ||
       differs(draft.harness.claude_lean, saved.harness.claude_lean) ||
       differs(
         without(draft.planning, ['default_model', 'default_execution_model']),

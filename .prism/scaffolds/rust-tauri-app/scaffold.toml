@@ -1,6 +1,6 @@
 id = "rust-tauri-app"
 name = "Rust + Tauri desktop app"
-description = "A cargo workspace (core crate, one feature crate per capability behind one registry, thin Tauri app crate) with a Vite + TypeScript UI (one feature folder per capability, found automatically) with PRISM UI tokens and a style check, an isolated component harness and a Playwright end-to-end harness that drives the real built app through tauri-driver."
+description = "A cargo workspace (core crate, one feature crate per capability behind one registry, thin Tauri app crate) with a Vite + TypeScript UI (one feature folder per capability, found automatically) with PRISM UI tokens, a phone-ready shell (simple, workspace or data) and a style check, an isolated component harness and a Playwright end-to-end harness that drives the real built app through tauri-driver."
 languages = ["rust", "typescript"]
 project_types = ["ui_ux_app"]
 size = "large"
@@ -28,6 +28,12 @@ name = "areas"
 type = "list"
 min_items = 1
 description = "The capability areas, one feature crate and one UI feature folder each (names; the first epic's skeleton is not an area)"
+
+[[parameters]]
+name = "shell"
+type = "identifier"
+default = "simple"
+description = "The shell of the UI guide (UI-20): \"simple\" (one job, up to 5 sections), \"workspace\" (a document or project with a command row and a command palette) or \"data\" (collections of records); it becomes the typed SHELL constant of ui/src/app.config.ts"
 
 [[prerequisites]]
 name = "cargo"
@@ -75,7 +81,16 @@ module_naming = "Backend: one feature crate per capability, crates/feature-<slug
 test_location = "crates/feature-<slug>/tests/ for Rust; e2e/component/ (one feature alone) and e2e/app/ (the real app) for the UI."
 test_naming = "Rust: tests/<behaviour>.rs per feature crate, through its public API (the component harness). UI: e2e/app/<slug>.spec.ts through the real built app (WebDriver); e2e/component/<slug>.spec.ts only for a component alone at /harness.html?feature=<slug>."
 entry_points = ["src-tauri/src/main.rs", "crates/registry/src/lib.rs", "ui/src/main.ts", "ui/src/harness.ts"]
-shared_files = ["crates/registry/Cargo.toml", "crates/registry/src/lib.rs", "crates/core/src/lib.rs", "src-tauri/src/main.rs", "src-tauri/tauri.conf.json", "src-tauri/capabilities/default.json", "Cargo.toml", "package.json", "index.html", "harness.html", "ui/src/main.ts", "ui/src/harness.ts", "ui/src/registry.ts", "ui/src/feature.ts", "ui/src/api.ts", "{{#if design_kit}}ui/src/theme/tokens.css{{/if}}", "{{#if design_kit}}ui/src/theme/tokens.ts{{/if}}", "{{#if design_kit}}ui/src/theme/base.css{{/if}}", "{{#if design_kit}}scripts/check-ui-style.mjs{{/if}}", "vite.config.ts", "tsconfig.json", "playwright.config.ts", "playwright.app.config.ts", "scripts/e2e-app.mjs"]
+shared_files = [
+  "crates/registry/Cargo.toml", "crates/registry/src/lib.rs", "crates/core/src/lib.rs", "src-tauri/src/main.rs", "src-tauri/tauri.conf.json", "src-tauri/capabilities/default.json", "Cargo.toml", "package.json", "index.html", "harness.html", "ui/src/main.ts", "ui/src/harness.ts", "ui/src/registry.ts", "ui/src/feature.ts", "ui/src/api.ts", "ui/src/app.config.ts",
+  "{{#if design_kit}}ui/src/theme/tokens.css{{/if}}", "{{#if design_kit}}ui/src/theme/tokens.ts{{/if}}",
+  "{{#if design_kit}}ui/src/theme/base.css{{/if}}", "{{#if design_kit}}scripts/check-ui-style.mjs{{/if}}",
+  "{{#if design_kit}}ui/src/shell/commands.ts{{/if}}", "{{#if design_kit}}ui/src/shell/icons.ts{{/if}}",
+  "{{#if design_kit}}ui/src/shell/states.ts{{/if}}", "{{#if design_kit}}ui/src/shell/sheet.ts{{/if}}",
+  "{{#if design_kit}}ui/src/shell/shell.ts{{/if}}", "{{#if design_kit}}e2e/support/ui-checks.ts{{/if}}",
+  "{{#if design_kit}}e2e/support/viewports.ts{{/if}}", "{{#if design_kit}}e2e/component/layout.spec.ts{{/if}}",
+  "{{#if design_kit}}e2e/component/theme.spec.ts{{/if}}", "e2e/app/native.ts", "vite.config.ts", "tsconfig.json", "playwright.config.ts", "playwright.app.config.ts", "scripts/e2e-app.mjs",
+]
 registration_points = ["crates/registry/Cargo.toml", "crates/registry/src/lib.rs"]
 # PRISM scans these files itself at every merge gate: the app tests must drive the real app, never a
 # fake of its backend (component tests under e2e/component/ may stand in for it, so they are not listed).
@@ -88,7 +103,7 @@ ui_guide = "docs/ui-guide.md"
 
 # PRISM UI kit: copied byte for byte from .prism/design/prism/ (the workspace's own copy first).
 # With [design] system = "none" none of these is copied; with a project's own guide the two guide
-# documents are left out and the rest is copied. (The phone-ready shell comes to this scaffold later.)
+# documents are left out and the rest is copied.
 [[design_files]]
 from = "ui-guide.md"
 to = "docs/ui-guide.md"
@@ -114,6 +129,42 @@ to = "ui/src/theme/base.css"
 [[design_files]]
 from = "check-ui-style.mjs"
 to = "scripts/check-ui-style.mjs"
+
+[[design_files]]
+from = "shell/commands.ts"
+to = "ui/src/shell/commands.ts"
+
+[[design_files]]
+from = "shell/icons.ts"
+to = "ui/src/shell/icons.ts"
+
+[[design_files]]
+from = "shell/states.ts"
+to = "ui/src/shell/states.ts"
+
+[[design_files]]
+from = "shell/sheet.ts"
+to = "ui/src/shell/sheet.ts"
+
+[[design_files]]
+from = "shell/shell.ts"
+to = "ui/src/shell/shell.ts"
+
+[[design_files]]
+from = "e2e/ui-checks.ts"
+to = "e2e/support/ui-checks.ts"
+
+[[design_files]]
+from = "e2e/viewports.ts"
+to = "e2e/support/viewports.ts"
+
+[[design_files]]
+from = "e2e/tauri-layout.spec.ts"
+to = "e2e/component/layout.spec.ts"
+
+[[design_files]]
+from = "e2e/tauri-theme.spec.ts"
+to = "e2e/component/theme.spec.ts"
 
 [launch.stable]
 command = "npm"

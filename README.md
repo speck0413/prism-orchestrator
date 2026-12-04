@@ -45,6 +45,21 @@ Works the same for a run started from a terminal and from the desktop app (same 
   temporary files and logs. `[roles.skeleton]` in `prism.config.toml` may name a stronger agent for
   skeleton slices, which never use a fallback agent unless that role names one.
 
+## How apps look
+Apps PRISM builds with a screen follow a UI guide: PRISM's own (`.prism/design/prism/ui-guide.md`, with colour
+tokens, a phone-ready starter shell and a style check that new projects copy), none, or a markdown file of
+your own. Choose in **Settings > How work flows > How apps look**, or in `prism.config.toml`:
+
+```toml
+[design]
+system = "prism"   # "prism" (default), "none", or a markdown file inside the project, e.g. "docs/design-system.md"
+phone = true       # also check every screen at phone width (390 x 844, touch)
+```
+
+A path must be relative, stay inside the project and end in `.md`. With `"none"` no look and feel guidance
+reaches the agents and new apps get no starter styling; with your own file the agents follow it and the starter
+styling is still generated. The older `[planning] ui_default_profile` key is ignored; old configs still load.
+
 ## Build
 See [docs/BUILD.md](docs/BUILD.md). In short:
 

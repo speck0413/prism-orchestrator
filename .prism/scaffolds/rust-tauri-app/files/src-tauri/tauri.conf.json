@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [
-      { "title": "{{project_lit}}", "width": 1100, "height": 760, "label": "main" }
+      { "title": "{{project_lit}}", "width": 1100, "height": 760, "minWidth": 320, "minHeight": 480, "label": "main" }
     ],
     "security": { "csp": null }
   },

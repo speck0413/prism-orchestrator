@@ -124,6 +124,7 @@ Two layers, plus Rust.
 
 - `surfaces.ts` is the list of every view, panel, dialog, wizard step and Settings section. `wording.spec.ts` and `a11y.spec.ts` walk it; add a surface there and both check it.
 - `parity.spec.ts` walks the feature-parity checklist (`parity-rows.ts`, from the redesign spec's section P): each row's control must be reachable in its new home, or be named by another spec that asserts it, or be listed as real-app-only with the UAT scenario that covers it. A row with no home fails.
+- `settings-design.spec.ts` covers Settings > How work flows > "How apps look" (`[design]`: the guide choice, path rules, the phone pass, Save and Open the guide). The preview mirrors the saved section into its `prism.config.toml`, readable through `window.__prismPreviewDisk`.
 - `theme-contrast.spec.ts`, `error-words.spec.ts`, `run-headline.spec.ts`, `ribbon.spec.ts` guard the rules above.
 - Tests find things by `data-testid` and `data-cmd`, never by position or colour. New controls get a test id named for what they are.
 
