@@ -51,7 +51,7 @@ task:
 - A slice may depend on an existing ticket (use its id exactly as in the existing plan, preferably a verified one) when it needs that work. Never depend on an id that is not in the existing plan.
 - `owned_paths` name the existing files and folders a slice changes or the new files next to them, all under a source root. Never recreate or restructure what exists.
 - `gate_commands` (optional, per slice): only the checks this slice owns, such as the one test file it adds, one exact command per entry (no `&&`, pipes or `$VAR`). Give them for every slice or none.
-- `prompt_flags` (optional, per slice): `nav` when the slice has no `owned_paths` or its paths span several top-level folders; `setup` when it adds files every worktree must fetch with a committed script.
+- `prompt_flags` (optional, per slice): `setup` when it adds files every worktree must fetch with a committed script.
 - `kind` (every slice): `component`, `integration` or `vertical`. An integration slice lists in `integrates` the keys of the component slices it wires, depends on each of them, and owns the shell files. A small area may use `vertical` throughout.
 {{#if design_guide}}
 - UI slices follow `{{design_guide}}`: a slice that adds or changes a screen says in its `description` where it sits in the shell and cites the rules that shape it{{#if design_prism}} by id ("empty state per UI-48, table per UI-52"){{/if}}; never restate the guide in a criterion. A component slice uses the shared components unchanged and never edits the shell.

@@ -86,34 +86,6 @@ pub fn configured_near(dir: &Path) -> NavConfig {
         .unwrap_or_default()
 }
 
-/// Sets `nav` and `nav_bin` for the prompts that tell agents about `prism nav`: on when the
-/// planner flagged the ticket (`prompt_flags` has `nav`, passed as `wanted`) and `[nav] enabled`
-/// is not false. Off by default: most tickets do not need it.
-pub fn apply_prompt_data(
-    workspace_root: &Path,
-    data: crate::prompts::Data,
-    wanted: bool,
-) -> crate::prompts::Data {
-    let on = wanted && configured(workspace_root).is_enabled();
-    let bin = prism_binary().display().to_string();
-    data.flag("nav", on)
-        .set("nav_bin", if on { bin } else { String::new() })
-}
-
-/// The allowlist prefix of `prism nav` for agents (a rule `<prism> nav`), when it is on.
-pub fn allow_prefixes(cfg: &NavConfig) -> Vec<String> {
-    if !cfg.is_enabled() {
-        return Vec::new();
-    }
-    let bin = prism_binary().display().to_string();
-    vec![
-        "prism nav".to_string(),
-        format!("{bin} nav"),
-        "prism context".to_string(),
-        format!("{bin} context"),
-    ]
-}
-
 /// The `prism` command line program: this executable when it is one, else the one beside it (the
 /// desktop app lives next to it), else the first on `PATH`.
 pub fn prism_binary() -> PathBuf {

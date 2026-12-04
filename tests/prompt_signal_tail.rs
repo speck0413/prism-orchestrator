@@ -33,8 +33,6 @@ fn ticket(d: Data) -> Data {
         .set("spec_path", "docs/PRD.md")
         .set("thread", "")
         .set("scratch", "/tmp/scratch/T03")
-        .set("nav", "true")
-        .set("nav_bin", "/usr/local/bin/prism")
         .set("agent_spec", "You are an engineer.")
         .set("regress_target", "implement")
 }
@@ -180,45 +178,13 @@ fn every_agent_prompt_ends_with_the_signal_instruction() {
     }
 }
 
-/// The `prism` subcommands the agent allowlist in `src/permissions.rs` permits: exactly the
-/// prefixes `nav::allow_prefixes` adds (`prism nav` and `prism context`).
-fn allowed_subcommands() -> Vec<String> {
-    let cfg = prism_core::nav::NavConfig::default();
-    let mut subs: Vec<String> = prism_core::nav::allow_prefixes(&cfg)
-        .iter()
-        .filter_map(|p| p.rsplit(' ').next().map(str::to_string))
-        .collect();
-    subs.sort();
-    subs.dedup();
-    subs
-}
-
+/// Agents get no code navigation: the allowlist has no `prism nav` or `prism context`, so no
+/// agent prompt may name them.
 #[test]
-fn no_agent_prompt_names_a_prism_command_outside_the_agent_allowlist() {
-    let allowed = allowed_subcommands();
-    assert_eq!(
-        allowed,
-        vec!["context", "nav"],
-        "allowlist changed: {allowed:?}"
-    );
+fn no_agent_prompt_names_prism_nav_or_context() {
     for (name, text) in agent_prompts() {
-        for (i, _) in text.match_indices("prism ") {
-            let before = &text[..i];
-            // A `prism <word>` is a command in code ticks or quotes, not in a sentence.
-            if !(before.ends_with('`') || before.ends_with('"')) {
-                continue;
-            }
-            let sub = text[i + 6..]
-                .split(|c: char| !c.is_ascii_alphabetic())
-                .next()
-                .unwrap_or("");
-            if sub.is_empty() {
-                continue;
-            }
-            assert!(
-                allowed.iter().any(|a| a == sub),
-                "{name} mentions `prism {sub}`, which is not on the agent allowlist"
-            );
+        for banned in ["prism nav", "prism context", "\" nav ", "\" context "] {
+            assert!(!text.contains(banned), "{name} mentions `{banned}`");
         }
     }
 }

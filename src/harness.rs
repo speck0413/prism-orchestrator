@@ -1088,7 +1088,7 @@ impl CliHarnessAdapter {
         spec: &mut HarnessCommandSpec,
         effective_model: Option<&str>,
     ) {
-        self.apply_claude_runtime_flags_for(spec, effective_model, false);
+        self.apply_claude_runtime_flags_for(spec, effective_model, false, None);
     }
 
     pub fn apply_claude_runtime_flags_for(
@@ -1096,12 +1096,20 @@ impl CliHarnessAdapter {
         spec: &mut HarnessCommandSpec,
         effective_model: Option<&str>,
         reviewer: bool,
+        working_dir: Option<&Path>,
     ) {
         let (permission_mode, allowed) = self.claude_permission_args_for(reviewer);
         spec.args.push("--permission-mode".to_string());
         spec.args.push(permission_mode);
         spec.args
             .extend(crate::permissions::claude_allowed_tools_args(&allowed));
+        // An allowlist (not bypass): the agent's own worktree may be read with `git -C <path>`.
+        if let (Some(dir), false) = (working_dir, allowed.is_empty()) {
+            for rule in crate::permissions::git_worktree_read_rules(dir) {
+                spec.args.push("--allowedTools".to_string());
+                spec.args.push(rule);
+            }
+        }
         if let Some(ref advisor) = self.advisor_model {
             let same_model = effective_model
                 .map(|m| m.trim().eq_ignore_ascii_case(advisor.trim()))
@@ -1469,7 +1477,12 @@ impl HarnessAdapter for CliHarnessAdapter {
             }
             spec.args.push("--output-format".to_string());
             spec.args.push("json".to_string());
-            self.apply_claude_runtime_flags_for(&mut spec, effective.model.as_deref(), is_reviewer);
+            self.apply_claude_runtime_flags_for(
+                &mut spec,
+                effective.model.as_deref(),
+                is_reviewer,
+                Some(&effective.working_dir),
+            );
             // A scratch folder outside the working folder (milestone, planner, acceptance): Claude
             // Code may write there only when it is an added directory. It is not an allowlist
             // entry. A ticket's scratch folder is inside its worktree and needs nothing.
@@ -2807,6 +2820,37 @@ Running tests... ok
             .windows(2)
             .any(|w| w == ["--permission-mode", "acceptEdits"]));
         assert!(!spec_sonnet.args.iter().any(|a| a == "--advisor"));
+    }
+
+    #[test]
+    fn claude_allowlist_lets_an_agent_read_only_its_own_worktree_with_git_dash_c() {
+        let adapter = CliHarnessAdapter::new(HarnessKind::Claude, None, "prism").with_permissions(
+            &PrismConfig::load_from_file(concat!(env!("CARGO_MANIFEST_DIR"), "/prism.config.toml"))
+                .unwrap(),
+            None,
+        );
+        let inv = HarnessInvocation {
+            working_dir: PathBuf::from("/work/wt-1"),
+            prompt: "p".into(),
+            model: None,
+            skill_file: None,
+            env: vec![],
+            resume_session: None,
+        };
+        let mut spec = adapter.build_command(&inv);
+        adapter.apply_claude_runtime_flags_for(&mut spec, None, false, Some(&inv.working_dir));
+        let rules: Vec<&str> = spec
+            .args
+            .windows(2)
+            .filter(|w| w[0] == "--allowedTools")
+            .map(|w| w[1].as_str())
+            .collect();
+        for verb in ["status", "diff", "log", "show"] {
+            let rule = format!("Bash(git -C /work/wt-1 {verb}:*)");
+            assert!(rules.contains(&rule.as_str()), "{rule} in {rules:?}");
+        }
+        assert!(!rules.iter().any(|r| r.contains("git -C /work/other")));
+        assert!(!rules.iter().any(|r| r.contains("git -C /work/wt-1 push")));
     }
 
     #[test]

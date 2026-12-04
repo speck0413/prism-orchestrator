@@ -61,7 +61,7 @@ caller's `PRISM_*` variables. A reply of `{exit_code, stdout, stderr}` is printe
 stderr to stderr) and `prism` exits with `exit_code`, so a tool works in a gate command or as
 `eval "$(prism pack run sv ticket-env)"`. Any other reply is printed as JSON. A pack that is not approved, or
 has no such tool, exits 2 with a plain sentence. Agents may run `prism pack run <pack> ...` without asking, only
-for packs a person approved and the project uses (next to `prism nav` in the command allowlist).
+for packs a person approved and the project uses (in the command allowlist).
 
 ## `prism pack install <pack> [--param name=value]...`
 

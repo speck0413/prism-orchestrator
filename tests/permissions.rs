@@ -95,6 +95,13 @@ fn allowed(args: &[String]) -> Vec<String> {
         .collect()
 }
 
+fn without_worktree_rules(rules: Vec<String>) -> Vec<String> {
+    rules
+        .into_iter()
+        .filter(|r| !r.contains("git -C "))
+        .collect()
+}
+
 #[test]
 fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_tools() {
     let (ws, args_file) = workspace("perm-default", "");
@@ -126,8 +133,6 @@ fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_t
         "git ls-files",
         "git blame",
         "git describe",
-        "prism nav",
-        "prism context",
         "git add",
         "git commit",
         "git restore",
@@ -165,6 +170,11 @@ fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_t
         expected.push("--allowedTools".into());
         expected.push(format!("Bash({r}:*)"));
     }
+    // The agent's own worktree, read-only through `git -C <exact path>`.
+    for verb in ["status", "diff", "log", "show"] {
+        expected.push("--allowedTools".into());
+        expected.push(format!("Bash(git -C {} {verb}:*)", ws.display()));
+    }
     expected.extend(
         [
             "--strict-mcp-config",
@@ -184,7 +194,7 @@ fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_t
 fn approved_list_adds_the_users_commands_and_project_commands_mode_merges_them_too() {
     let section = "[permissions]\nmode = \"approved_list\"\nallowed_commands = [\"make lint\", \"docker compose up:*\"]\n";
     let (ws, args_file) = workspace("perm-approved", section);
-    let rules = allowed(&invoke_args(&ws, &args_file));
+    let rules = without_worktree_rules(allowed(&invoke_args(&ws, &args_file)));
     assert!(
         rules.contains(&"Bash(cargo test:*)".to_string()),
         "{rules:?}"
@@ -199,7 +209,7 @@ fn approved_list_adds_the_users_commands_and_project_commands_mode_merges_them_t
     let section =
         "[permissions]\nmode = \"project_commands\"\nallowed_commands = [\"make lint\"]\n";
     let (ws2, args_file2) = workspace("perm-merged", section);
-    let rules = allowed(&invoke_args(&ws2, &args_file2));
+    let rules = without_worktree_rules(allowed(&invoke_args(&ws2, &args_file2)));
     assert_eq!(rules.last().unwrap(), "Bash(make lint:*)");
     for d in [ws, ws2] {
         let _ = fs::remove_dir_all(d);

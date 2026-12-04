@@ -466,7 +466,7 @@ struct SliceSpec {
     /// Checks this slice owns (optional; for every slice or for none).
     #[serde(default)]
     gate_commands: Vec<String>,
-    /// Optional prompt pieces for this slice's agents (`nav`, `setup`, `pack:<id>`).
+    /// Optional prompt pieces for this slice's agents (`setup`, `pack:<id>`).
     #[serde(default)]
     prompt_flags: Vec<String>,
     /// Prerequisite names this slice cannot be built without.
@@ -3054,7 +3054,10 @@ fn merge_plan(
                     .filter(|f| !f.is_empty())
                     .map(str::to_string),
                 domain: None,
-                prompt_flags: clean(&slice.prompt_flags),
+                prompt_flags: clean(&slice.prompt_flags)
+                    .into_iter()
+                    .filter(|f| f != "nav")
+                    .collect(),
                 id: id.clone(),
                 title: slice.title.clone(),
                 description: slice.description.trim().to_string(),

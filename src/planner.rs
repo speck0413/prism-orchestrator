@@ -1768,13 +1768,5 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
             },
         );
     let data = input.design.apply_reporting(input.workspace_root, data);
-    // Code navigation only when the subject ticket was flagged for it.
-    let nav_wanted = matches!(input.subject, PlanSubject::Ticket(_))
-        && input
-            .dag
-            .tickets
-            .iter()
-            .any(|t| &t.id == id && t.has_prompt_flag("nav"));
-    let data = crate::nav::apply_prompt_data(input.workspace_root, data, nav_wanted);
     crate::prompts::render(input.workspace_root, "planner/intervention", &data)
 }

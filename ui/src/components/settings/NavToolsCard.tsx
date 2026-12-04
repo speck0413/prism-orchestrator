@@ -111,7 +111,7 @@ export const NavToolsCard: React.FC<NavToolsCardProps> = ({ draft, setDraft }) =
             inputProps={{ 'data-testid': 'settings-nav-enabled' } as React.InputHTMLAttributes<HTMLInputElement>}
           />
         }
-        label="Agents use code navigation"
+        label="Enable the prism nav command"
       />
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
         <Typography sx={{ fontSize: '13px', color: 'text.secondary' }}>

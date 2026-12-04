@@ -153,15 +153,15 @@ pub struct Ticket {
     /// The domain pack this ticket belongs to (e.g. `sv`); none for ordinary software work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    /// Optional prompt pieces the planner switched on for this ticket: `nav` (code navigation
-    /// lines), `setup` (how to register a setup command), `pack:<id>` (a domain pack's text).
+    /// Optional prompt pieces the planner switched on for this ticket: `setup` (how to register a setup command),
+    /// `pack:<id>` (a domain pack's text). Unknown values (an old `nav`) are ignored.
     /// Everything else in a prompt follows from state PRISM already has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompt_flags: Vec<String>,
 }
 
 impl Ticket {
-    /// The planner switched prompt piece `flag` on for this ticket (`nav`, `setup`, `pack:<id>`).
+    /// The planner switched prompt piece `flag` on for this ticket (`setup`, `pack:<id>`).
     pub fn has_prompt_flag(&self, flag: &str) -> bool {
         self.prompt_flags.iter().any(|f| f.trim() == flag)
     }

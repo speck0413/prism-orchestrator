@@ -60,9 +60,6 @@ guardrails:
 {{#if design_guide}}
 {{> shared/ui}}
 {{/if}}
-{{#if nav}}
-{{> shared/nav}}
-{{/if}}
 {{#if is_review}}
 {{#if can_regress}}
 {{> shared/regress}}

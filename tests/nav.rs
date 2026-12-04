@@ -629,28 +629,25 @@ mod stubs {
 }
 
 #[test]
-fn agents_may_run_prism_nav_unless_navigation_is_off() {
+fn agents_are_never_allowed_prism_nav_or_context() {
     use prism_core::permissions::{effective, PermissionsConfig};
     let base =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/prism.config.toml")).unwrap();
-    let load = |extra: &str| {
-        let ws = temp_dir("cfg");
-        write(&ws, "prism.config.toml", &format!("{base}\n{extra}\n"));
-        prism_core::PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap()
-    };
-    let entries = |c: &prism_core::PrismConfig| {
-        effective(c, &PermissionsConfig::default(), None, None)
-            .entries
-            .into_iter()
-            .map(|e| e.command)
-            .collect::<Vec<_>>()
-    };
-    let on = entries(&load(""));
-    assert!(on.iter().any(|c| c == "prism nav"), "{on:?}");
-    assert!(on.iter().any(|c| c == "prism context"), "{on:?}");
-    let off = entries(&load("[nav]\nenabled = false\nanswer_tokens = 900"));
-    assert!(!off.iter().any(|c| c.ends_with("nav")), "{off:?}");
-    assert!(!off.iter().any(|c| c.ends_with("context")), "{off:?}");
+    let ws = temp_dir("cfg");
+    write(&ws, "prism.config.toml", &format!("{base}\n"));
+    let c = prism_core::PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
+    let entries: Vec<String> = effective(&c, &PermissionsConfig::default(), None, None)
+        .entries
+        .into_iter()
+        .map(|e| e.command)
+        .collect();
+    assert!(!entries.is_empty());
+    assert!(
+        !entries
+            .iter()
+            .any(|c| c.ends_with(" nav") || c.ends_with(" context")),
+        "{entries:?}"
+    );
 }
 
 #[path = "support/tempdir.rs"]

@@ -1,1 +1,0 @@
-- To find where a name is defined or used, run `"{{nav_bin}}" nav def <name>` or `"{{nav_bin}}" nav refs <name>`, then read only the lines it names. Exit code 1 means nothing was found.

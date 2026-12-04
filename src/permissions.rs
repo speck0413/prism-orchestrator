@@ -653,14 +653,6 @@ pub fn project_entries(
     for g in GIT_READ_ONLY {
         add(&mut out, g.to_string(), AllowSource::Git, "git (read-only)");
     }
-    for n in crate::nav::allow_prefixes(&config.nav.clone().unwrap_or_default()) {
-        add(
-            &mut out,
-            n,
-            AllowSource::Project,
-            "code navigation (prism nav)",
-        );
-    }
     // Tools of add-on packs that a person approved: `prism pack run <pack> ...` only (never
     // `pack approve`, and never a pack that is new or changed).
     for p in crate::pack_run::approved_allow_prefixes(workspace, config) {
@@ -966,6 +958,16 @@ pub fn claude_allowed_tools_args(entries: &[AllowEntry]) -> Vec<String> {
     entries
         .iter()
         .flat_map(|e| ["--allowedTools".to_string(), claude_rule(&e.command)])
+        .collect()
+}
+
+/// Claude rules that let an agent read its own worktree with `git -C <exact path> <verb>`
+/// (status, diff, log, show). Built from that dispatch's worktree path, so no other folder matches.
+pub fn git_worktree_read_rules(worktree: &Path) -> Vec<String> {
+    let dir = worktree.display();
+    ["status", "diff", "log", "show"]
+        .iter()
+        .map(|verb| claude_rule(&format!("git -C {dir} {verb}")))
         .collect()
 }
 

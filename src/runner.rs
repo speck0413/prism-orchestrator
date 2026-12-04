@@ -14032,13 +14032,8 @@ fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
         // Relative to the worktree the agent works in (see `scratch::worktree_dir`).
         .set("scratch", crate::scratch::WORKTREE_SCRATCH_REL_DIR);
     let data = p.design.apply_reporting(p.root, data);
-    let data = crate::nav::apply_prompt_data(p.root, data, ticket.has_prompt_flag("nav"));
     // For retrospectives: the optional inline pieces this prompt showed.
     for (piece, on) in [
-        (
-            "nav",
-            ticket.has_prompt_flag("nav") && crate::nav::configured(p.root).is_enabled(),
-        ),
         ("setup", ticket.has_prompt_flag("setup")),
         ("rework", p.is_rework),
     ] {
@@ -14277,55 +14272,39 @@ mod tests {
     }
 
     #[test]
-    fn the_slice_prompt_tells_agents_about_prism_nav_only_when_the_ticket_is_flagged_and_navigation_is_on(
-    ) {
-        let plain = fixture_ticket();
-        let mut flagged = fixture_ticket();
-        flagged.prompt_flags = vec!["nav".into()];
+    fn the_slice_prompt_never_mentions_prism_nav_even_for_an_old_ticket_flagged_nav() {
+        let mut old = fixture_ticket();
+        old.prompt_flags = vec!["nav".into()];
         let machine =
             StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
-        let render = |ticket: &Ticket, config: Option<&str>| {
-            let root = crate::test_tmp::registered(format!(
-                "prism-nav-prompt-{}-{}",
-                std::process::id(),
-                now_epoch_secs()
-            ));
-            std::fs::create_dir_all(&root).unwrap();
-            if let Some(text) = config {
-                std::fs::write(root.join("prism.config.toml"), text).unwrap();
-            }
-            build_slice_prompt(&SlicePrompt {
-                root: &root,
-                ticket,
-                state: &machine.states[0],
-                agent_spec: None,
-                domain_profile: "cli_script",
-                project_summary: "A tool.",
-                resolution_note: None,
-                implement_state_id: "implement",
-                can_regress: false,
-                is_rework: false,
-                check: &[],
-                regress_targets: &[],
-                spec_path: None,
-                thread: "",
-                design: &crate::design::DesignContext::none(),
-            })
-        };
-        let on = render(&flagged, None);
-        assert!(
-            on.contains("nav def <name>") && on.contains("nav refs <name>"),
-            "{on}"
-        );
-        assert!(!on.contains("{{"), "no placeholder is left: {on}");
-        assert!(render(&flagged, Some("[nav]\nenabled = true\n")).contains("nav def <name>"));
-        // Off by default: only the planner's `nav` flag turns it on, and config can veto it.
-        for off in [
-            render(&plain, None),
-            render(&flagged, Some("[nav]\nenabled = false\n")),
-        ] {
-            assert!(!off.contains("nav def"), "{off}");
-        }
+        let root = crate::test_tmp::registered(format!(
+            "prism-nav-prompt-{}-{}",
+            std::process::id(),
+            now_epoch_secs()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let text = build_slice_prompt(&SlicePrompt {
+            root: &root,
+            ticket: &old,
+            state: &machine.states[0],
+            agent_spec: None,
+            domain_profile: "cli_script",
+            project_summary: "A tool.",
+            resolution_note: None,
+            implement_state_id: "implement",
+            can_regress: false,
+            is_rework: false,
+            check: &[],
+            regress_targets: &[],
+            spec_path: None,
+            thread: "",
+            design: &crate::design::DesignContext::none(),
+        });
+        assert!(!text.contains("nav def") && !text.contains("{{"), "{text}");
+        // The flag still loads from a saved ticket.
+        let json = serde_json::to_string(&old).unwrap();
+        let back: Ticket = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.prompt_flags, vec!["nav".to_string()]);
     }
 
     #[test]

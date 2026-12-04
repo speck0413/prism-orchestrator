@@ -69,9 +69,6 @@ Never solve an `environment_blocker` or a `declared_deviation` by changing the t
 
 guardrails:
 - Read code if you need to, but do not change any file: this checkout is thrown away.
-{{#if nav}}
-{{> shared/nav}}
-{{/if}}
 
 output_format:
 Write one fenced JSON block with the plan. The last line of your reply must be exactly the JSON signal below, with nothing after it.

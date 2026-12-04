@@ -1,6 +1,6 @@
 ---
 name: {{skill_name}}
-description: Read PRISM's ticket board and navigate code with PRISM's CLI from inside a ticket.
+description: Read PRISM's ticket board with PRISM's CLI from inside a ticket.
 ---
 
 # PRISM Orchestrator CLI Skill
@@ -23,12 +23,6 @@ description: Read PRISM's ticket board and navigate code with PRISM's CLI from i
 # Read the ticket board (attempts, reviews, gates, handoffs, notes); subject = ticket ID,
 # `milestone:<id>` or `general`
 "{{bin}}" board show [<subject>] [--limit <n>]
-
-# Code navigation: capped, sorted answers that name their source (exit 1 = nothing found)
-"{{bin}}" nav def|symbol|refs|callers|callees|outline|includes|files|symbols|map <name-or-path> [--path <dir>] [--json]
-
-# Part of a file in your scope (a path outside it is refused: see the reason it prints)
-"{{bin}}" context show <path>[:<from>-<to>]
 ```
 
 PRISM itself owns orchestration (starting runs, worktrees, merges, tags). Do not start runs or

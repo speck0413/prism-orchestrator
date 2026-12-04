@@ -2,6 +2,16 @@
 
 Earlier release notes are the tag annotations (`git tag -n99`).
 
+## [0.1.0-rc.6]
+
+Changes since rc.5.
+
+### Agents and code navigation
+- Agents no longer get `prism nav`: the planner's `nav` prompt flag, `shared/nav.md` and the `prism nav`
+  and `prism context` allowlist rules are gone (benchmarks showed more input tokens and no better
+  searches). Old tickets that carry `nav` still load. `prism nav` stays a command for people.
+- Claude agents may run read-only `git -C <their own worktree> status|diff|log|show`; no other folder.
+
 ## [0.1.0-rc.5]
 
 Changes since rc.4.

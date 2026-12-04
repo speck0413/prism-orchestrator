@@ -48,7 +48,7 @@ pub struct ConfigRecord {
     /// The full per-file map; only on `run_config` events.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PromptFileHash>,
-    /// The optional prompt pieces this dispatch showed (`nav`, `setup`, `rework`, `resume`, ...;
+    /// The optional prompt pieces this dispatch showed (`setup`, `rework`, `resume`, ...;
     /// see [`crate::prompts::mark_shown`]), for retrospectives. Not part of the fingerprint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shown: Vec<String>,
