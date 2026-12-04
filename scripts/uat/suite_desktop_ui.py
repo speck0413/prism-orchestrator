@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Category 4: Live prism-desktop UI & Tauri IPC Seams (UAT-U01..U08)."""
+"""Category 4: Live prism-desktop UI & Tauri IPC Seams (UAT-U01..U10)."""
 
 from __future__ import annotations
 
@@ -173,6 +173,12 @@ def _wizard_draft_roundtrip(app: TauriDesktopSession) -> dict[str, Any]:
     assert draft_file.exists(), "Keep draft and close did not write the draft file"
     saved = json.loads(draft_file.read_text(encoding="utf-8"))
     assert saved["project_name"] == name and saved["target_user"] == who and saved["core_workflows"] == what, saved
+    # The file is written before the dialog closes: wait for it to go, then open it again.
+    deadline = time.time() + 10.0
+    while time.time() < deadline and app.execute_sync(
+        "return !!document.querySelector('[data-testid=\"setup-wizard-modal\"]');"
+    ):
+        time.sleep(0.2)
     app.click_testid("home-new-project-btn")
     app.wait_for_testid("wizard-draft-strip", timeout=15.0)
     got = app.execute_sync(
@@ -1916,6 +1922,230 @@ def run_uat_u09() -> dict[str, Any]:
         shutil.rmtree(models_dir, ignore_errors=True)
 
 
+# A planner for a new project that never calls a model: canned JSON for the outline, one area and
+# the budget step. The wizard's "custom" tool runs this program (`PRISM_WIZARD_CUSTOM_BINARY`).
+_STUB_NEW_PROJECT_PLANNER = r"""#!/usr/bin/env bash
+step="${PRISM_PLAN_STEP:-}"
+emit() { echo '```json'; cat; echo '```'; echo '{"signal": "advance", "summary": "planned"}'; }
+case "$step" in
+  outline*) emit <<'JSON'
+{"spec_markdown": "# Line Counter\n\nCounts the lines of text files.\n\n## What people can do\n\n- Count the lines of a file\n- See a report\n\n## Stack\nA shell script, because it is the simplest thing that fits.\n",
+ "stack": "a shell script", "stack_justification": "It is the simplest stack that satisfies the constraints.",
+ "project_id": "line-counter", "project_summary": "A command-line tool that counts the lines of text files, for developers.",
+ "domain_profile": "cli_script",
+ "architectural_layers": ["Core", "Command line"], "output_layers": ["Command line"],
+ "gate_commands": ["run-checks", "run-e2e"],
+ "conventions": {"source_roots": ["."], "test_location": "t/", "shared_files": []},
+ "launch_config": {"stable": {"command": "run-it", "args": ["--smoke"], "cwd": ".", "env": {}, "description": "smoke"},
+                   "experimental": {"command": "run-it", "args": ["--smoke"], "cwd": ".", "env": {}, "description": "smoke"}},
+ "milestones": [{"id": "m1", "version": "v0.1.0", "label": "Counting"}],
+ "epics": [{"id": "E1", "title": "Counting", "scope": "Count the lines of a file and report them.", "milestone_id": "m1", "depends_on": []}]}
+JSON
+  ;;
+  epic:*) emit <<'JSON'
+{"slices": [
+ {"key": "skeleton", "title": "Count the lines of a file", "description": "Read a file and print how many lines it has.",
+  "acceptance_criteria": ["Running it on a three-line file prints 3"], "owned_paths": ["count.sh", "t/"],
+  "layers_impacted": ["Core", "Command line"], "depends_on": []},
+ {"key": "report", "title": "Print a report", "description": "Print the count with the file name.",
+  "acceptance_criteria": ["The report names the file and its line count"], "owned_paths": ["lib/report.sh"],
+  "layers_impacted": ["Core", "Command line"], "depends_on": ["skeleton"]}
+]}
+JSON
+  ;;
+  budget*) emit <<'JSON'
+{"budget": null}
+JSON
+  ;;
+  *) echo "unexpected planner step: $step" >&2; exit 2 ;;
+esac
+"""
+
+
+def run_uat_u10() -> dict[str, Any]:
+    """New project in the real app, from Start to Review, with a stub planner (no model is ever
+    called): Start, Describe it, How it's built, Planning (it starts by itself and its stages show),
+    Review, then "Just create it, I'll start later". The project folder exists with the plan, the
+    specification and a commit, the header reads Not started, and no draft is left behind."""
+    ws_open = make_temp_dir("uat-u10-open")
+    stub_dir = make_temp_dir("uat-u10-planner")
+    cache_dir = make_temp_dir("uat-u10-cache")
+    parent = make_temp_dir("uat-u10-parent")
+    new_root = parent / "line-counter"
+    saved_env = {
+        k: os.environ.get(k) for k in ("PRISM_PRICING_OFFLINE", "PRISM_CACHE_DIR", "PRISM_WIZARD_CUSTOM_BINARY")
+    }
+    try:
+        stub = stub_dir / "stub-planner.sh"
+        stub.write_text(_STUB_NEW_PROJECT_PLANNER, encoding="utf-8")
+        stub.chmod(0o755)
+        # The project that is open when New project is chosen uses the stub tool; the wizard takes
+        # its tool from it and plans with the stub, whatever project is open.
+        config = _base_config().replace(
+            '[harness]\nactive = "opencode"',
+            f'[harness]\nactive = "custom"\nbinary_path = "{stub}"',
+            1,
+        )
+        git_init_workspace(
+            ws_open,
+            {
+                "prism.config.toml": config,
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-open", "Open project", "A01", "First ticket"), indent=2
+                ),
+            },
+        )
+        os.environ["PRISM_PRICING_OFFLINE"] = "1"
+        os.environ["PRISM_CACHE_DIR"] = str(cache_dir)
+        os.environ["PRISM_WIZARD_CUSTOM_BINARY"] = str(stub)
+
+        def text_of(app: TauriDesktopSession, testid: str) -> str:
+            return app.execute_sync(
+                "const e = document.querySelector('[data-testid=\"' + arguments[0] + '\"]');"
+                " return e ? e.innerText.trim() : '';",
+                [testid],
+            )
+
+        def attr_of(app: TauriDesktopSession, testid: str, attr: str) -> str | None:
+            return app.execute_sync(
+                "const e = document.querySelector('[data-testid=\"' + arguments[0] + '\"]');"
+                " return e ? e.getAttribute(arguments[1]) : null;",
+                [testid, attr],
+            )
+
+        def wait_enabled(app: TauriDesktopSession, testid: str, timeout: float, what: str) -> None:
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                if app.execute_sync(
+                    "const b = document.querySelector('[data-testid=\"' + arguments[0] + '\"]');"
+                    " return !!b && !b.disabled;",
+                    [testid],
+                ):
+                    return
+                failed = text_of(app, "wizard-plan-failed")
+                assert not failed, f"Planning failed: {failed}"
+                time.sleep(0.3)
+            raise AssertionError(f"{what} never turned on: " + text_of(app, "wizard-body"))
+
+        with TauriDesktopSession(ws_open, width=1280, height=900) as app:
+            app.wait_for_testid("kanban-card-A01", timeout=20.0)
+            app.click_testid("activity-home-btn")
+            app.wait_for_testid("home-new-project-btn", timeout=10.0)
+            app.click_testid("home-new-project-btn")
+
+            # Start: the computer check never calls a model; this machine passes it.
+            app.wait_for_testid("wizard-start-cards", timeout=15.0)
+            wait_enabled(app, "wizard-next-btn", 30.0, "Continue on Start")
+            app.click_testid("wizard-next-btn")
+
+            # Describe it, with the folder pointed at an empty place in the temp area.
+            app.wait_for_testid("wizard-project-name", timeout=10.0)
+            app.set_input_value("wizard-project-name", "Line Counter")
+            app.set_input_value("wizard-workspace-root", str(new_root))
+            app.set_input_value("wizard-q1-user", "Developers with text files")
+            app.set_input_value("wizard-q2-workflows", "Count the lines of a file, see a report")
+            time.sleep(0.4)
+            app.click_testid("wizard-next-btn")
+
+            # How it's built: the usual setup; the primary says what comes next.
+            app.wait_for_testid("wizard-step-2", timeout=10.0)
+            assert text_of(app, "wizard-next-btn") == "Write the plan", text_of(app, "wizard-next-btn")
+            app.click_testid("wizard-next-btn")
+
+            # Planning starts by itself and shows its stages and bar; the stub answers at once.
+            app.wait_for_testid("plan-progress", timeout=15.0)
+            titles = [text_of(app, f"plan-stage-{k}") for k in ("outline", "areas", "checking")]
+            assert "Writing the outline" in titles[0], titles
+            assert "Breaking each area into tickets" in titles[1], titles
+            assert "Checking the plan fits together" in titles[2], titles
+            assert text_of(app, "wizard-step-count") == "Step 4 of 5", text_of(app, "wizard-step-count")
+            wait_enabled(app, "wizard-next-btn", 90.0, "Review the plan")
+            states = [attr_of(app, f"plan-stage-{k}", "data-state") for k in ("outline", "areas", "checking")]
+            assert states == ["done", "done", "done"], states
+            outline_detail = text_of(app, "plan-stage-outline-detail")
+            assert outline_detail.startswith("1 area, 1 milestone"), outline_detail
+            assert text_of(app, "plan-stage-checking-detail").startswith("2 tickets"), text_of(
+                app, "plan-stage-checking-detail"
+            )
+            assert text_of(app, "wizard-planning-heading") == "The plan is ready", text_of(app, "wizard-planning-heading")
+            shot_planning = app.screenshot_png(write_evidence("UAT-U10", "planning.png", b""))
+
+            # Review: the numbers, the specification and the suggested limit.
+            app.click_testid("wizard-next-btn")
+            app.wait_for_testid("wizard-create-btn", timeout=15.0)
+            assert text_of(app, "wizard-stat-tickets") == "2", text_of(app, "wizard-plan-stats")
+            assert text_of(app, "wizard-stat-milestones") == "1", text_of(app, "wizard-plan-stats")
+            spec_text = text_of(app, "wizard-prd-preview")
+            assert "Counts the lines of text files." in spec_text and "**" not in spec_text, spec_text
+            checked = app.execute_sync(
+                "const r = document.querySelector('[data-testid=\"plan-cap-suggested\"]'); return !!r && r.checked;"
+            )
+            assert checked, "The suggested spending limit is not chosen: " + text_of(app, "plan-budget-proposal")
+            assert text_of(app, "wizard-create-btn") == "Create and start building", text_of(app, "wizard-create-btn")
+            shot_review = app.screenshot_png(write_evidence("UAT-U10", "review.png", b""))
+
+            # Just create it: nothing starts.
+            app.execute_sync(
+                "document.querySelector('[data-testid=\"wizard-just-create-checkbox\"]').click(); return true;"
+            )
+            assert text_of(app, "wizard-create-btn") == "Create project", text_of(app, "wizard-create-btn")
+            app.click_testid("wizard-create-btn")
+            deadline = time.time() + 60.0
+            while time.time() < deadline:
+                if not app.execute_sync(
+                    "return !!document.querySelector('[data-testid=\"setup-wizard-modal\"]');"
+                ):
+                    break
+                time.sleep(0.4)
+            else:
+                raise AssertionError("The wizard stayed open after creating: " + text_of(app, "wizard-create-error"))
+            _run_word(app, "Not started", timeout=30.0)
+            shot_after = app.screenshot_png(write_evidence("UAT-U10", "after.png", b""))
+            leftover = sorted(p.name for p in app.draft_dir.glob("wizard-*.json"))
+
+        assert new_root.is_dir(), f"The project folder was not created: {new_root}"
+        dag = json.loads((new_root / ".prism" / "tickets-dag.json").read_text(encoding="utf-8"))
+        assert len(dag["tickets"]) == 2 and len(dag["milestones"]) == 1, dag["milestones"]
+        spec_file = next(
+            (p for p in (new_root / "docs" / "PRD.md", new_root / "PRD.md") if p.exists()),
+            None,
+        )
+        assert spec_file is not None, sorted(str(p.relative_to(new_root)) for p in new_root.rglob("*") if ".git/" not in str(p))
+        spec_on_disk = spec_file.read_text(encoding="utf-8")
+        assert "Counts the lines of text files." in spec_on_disk, spec_on_disk
+        assert (new_root / "prism.config.toml").exists()
+        log = run_cmd(["git", "log", "--format=%s"], cwd=new_root)
+        assert log.stdout.strip(), "The new project has no commit"
+        status = run_cmd(["git", "status", "--porcelain"], cwd=new_root)
+        assert status.stdout.strip() == "", f"Uncommitted changes after creating: {status.stdout}"
+        assert leftover == [], f"The wizard left its draft behind: {leftover}"
+
+        ev_path = write_evidence(
+            "UAT-U10",
+            "evidence.json",
+            {
+                "outline_detail": outline_detail,
+                "tickets": [t["id"] for t in dag["tickets"]],
+                "spec_file": str(spec_file.relative_to(new_root)),
+                "commit_log": log.stdout.splitlines(),
+                "screenshots": [str(shot_planning), str(shot_review), str(shot_after)],
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(ev_path),
+            "summary": "New project in the real app with a stub planner: Start, Describe it and How it's built, then Planning started by itself and showed its three stages done; the review listed 2 tickets in 1 milestone with the specification and the suggested limit; 'Just create it' made the folder with the plan, the specification and the config in a commit, the header read Not started and no draft was left behind",
+        }
+    finally:
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        for d in (ws_open, stub_dir, cache_dir, parent):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 SCENARIOS = {
     "UAT-U01": run_uat_u01,
     "UAT-U02": run_uat_u02,
@@ -1926,4 +2156,5 @@ SCENARIOS = {
     "UAT-U07": run_uat_u07,
     "UAT-U08": run_uat_u08,
     "UAT-U09": run_uat_u09,
+    "UAT-U10": run_uat_u10,
 }

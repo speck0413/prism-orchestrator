@@ -1143,9 +1143,19 @@ fn model_cache_root(workspace_root: &Path, harness_override: Option<&str>) -> Pa
     }
     let safe: String = h
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
-    workspace_root.join(".prism").join("cache").join("harness").join(safe)
+    workspace_root
+        .join(".prism")
+        .join("cache")
+        .join("harness")
+        .join(safe)
 }
 
 /// The models PRISM already knows (the cache when there is one, the configured ones otherwise);
@@ -1710,12 +1720,32 @@ pub fn detect_extras_in(root: &Path, home: Option<&Path>) -> DetectedExtras {
             }
         }
     };
-    add(&mut out.skills, skill_names(&root.join(".claude").join("skills")), "project");
-    add(&mut out.mcp_servers, json_keys(&root.join(".mcp.json"), "mcpServers"), "project");
-    add(&mut out.mcp_servers, json_keys(&root.join("opencode.json"), "mcp"), "project");
+    add(
+        &mut out.skills,
+        skill_names(&root.join(".claude").join("skills")),
+        "project",
+    );
+    add(
+        &mut out.mcp_servers,
+        json_keys(&root.join(".mcp.json"), "mcpServers"),
+        "project",
+    );
+    add(
+        &mut out.mcp_servers,
+        json_keys(&root.join("opencode.json"), "mcp"),
+        "project",
+    );
     if let Some(home) = home {
-        add(&mut out.skills, skill_names(&home.join(".claude").join("skills")), "tool");
-        add(&mut out.mcp_servers, json_keys(&home.join(".claude.json"), "mcpServers"), "tool");
+        add(
+            &mut out.skills,
+            skill_names(&home.join(".claude").join("skills")),
+            "tool",
+        );
+        add(
+            &mut out.mcp_servers,
+            json_keys(&home.join(".claude.json"), "mcpServers"),
+            "tool",
+        );
     }
     out
 }
@@ -3182,7 +3212,13 @@ pub fn generate_workspace_project_plan(
     req: &GenerateProjectPlanRequest,
     progress: &(dyn Fn(PlanProgress) + Sync),
 ) -> Result<GeneratedProjectPlan, String> {
-    generate_workspace_project_plan_with(workspace_root, req, false, progress)
+    generate_workspace_project_plan_with(
+        workspace_root,
+        req,
+        false,
+        progress,
+        &prism_core::clone::CancelFlag::new(),
+    )
 }
 
 /// [`generate_workspace_project_plan`]; `resume` continues from the stage results an earlier
@@ -3193,6 +3229,7 @@ pub fn generate_workspace_project_plan_with(
     req: &GenerateProjectPlanRequest,
     resume: bool,
     progress: &(dyn Fn(PlanProgress) + Sync),
+    cancel: &prism_core::clone::CancelFlag,
 ) -> Result<GeneratedProjectPlan, String> {
     let cfg = load_full_prism_config(workspace_root)?;
     // Plan generation runs as role `planner`: `[roles.planner]` may name its own harness.
@@ -3217,11 +3254,46 @@ pub fn generate_workspace_project_plan_with(
             stage_dir: Some(&stage_dir),
             resume,
             registry: Some(&registry),
+            cancel: Some(cancel),
         },
     )
-    .map_err(|e| {
-        format!("{e}. What was finished is kept; choose \"Continue\" to pick up from there.")
-    })
+    .map_err(|e| plan_error_text(&e))
+}
+
+/// What the planner could not do, in one line. A cancel is plain; anything else says what was
+/// kept and that Continue picks it up.
+fn plan_error_text(err: &prism_core::plan_gen::PlanGenError) -> String {
+    if matches!(err, prism_core::plan_gen::PlanGenError::Cancelled) {
+        return CANCELLED_PLANNING.to_string();
+    }
+    format!("{err}. What was finished is kept; choose \"Continue\" to pick up from there.")
+}
+
+/// The words of a cancelled plan; the window looks for them to tell a cancel from a failure.
+pub const CANCELLED_PLANNING: &str = "Planning was cancelled. Nothing was created.";
+
+/// Settings for the planner calls the wizard makes: the built-in defaults with the harness the
+/// person chose in the wizard, whatever project happens to be open.
+pub fn wizard_planner_config(harness: &str) -> PrismConfig {
+    // `PRISM_WIZARD_CUSTOM_BINARY` names the program of a "custom" harness, for the desktop tests
+    // that stand a stub planner in for a model.
+    let custom = std::env::var("PRISM_WIZARD_CUSTOM_BINARY").ok();
+    wizard_planner_config_with(harness, custom.as_deref())
+}
+
+/// [`wizard_planner_config`] with the "custom" harness's program given.
+pub fn wizard_planner_config_with(harness: &str, custom_binary: Option<&str>) -> PrismConfig {
+    let mut cfg = default_prism_config();
+    cfg.harness.active = harness.trim().to_string();
+    cfg.harness.binary_path = if cfg.harness.active.eq_ignore_ascii_case("custom") {
+        custom_binary
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(str::to_string)
+    } else {
+        None
+    };
+    cfg
 }
 
 /// Plan generation with the wizard's own choices: `req.harness` and the models in the request,
@@ -3232,10 +3304,9 @@ pub fn generate_wizard_project_plan(
     req: &GenerateProjectPlanRequest,
     resume: bool,
     progress: &(dyn Fn(PlanProgress) + Sync),
+    cancel: &prism_core::clone::CancelFlag,
 ) -> Result<GeneratedProjectPlan, String> {
-    let mut cfg = default_prism_config();
-    cfg.harness.active = req.harness.trim().to_string();
-    cfg.harness.binary_path = None;
+    let cfg = wizard_planner_config(&req.harness);
     let planner = prism_core::planner_agent(&cfg);
     let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
         .with_workspace_root(plan_home);
@@ -3259,11 +3330,10 @@ pub fn generate_wizard_project_plan(
             stage_dir: Some(&stage_dir),
             resume,
             registry: Some(&registry),
+            cancel: Some(cancel),
         },
     )
-    .map_err(|e| {
-        format!("{e}. What was finished is kept; choose \"Continue\" to pick up from there.")
-    })
+    .map_err(|e| plan_error_text(&e))
 }
 
 /// What the wizard shows after the plan: the person's checks and answers go into the
@@ -3295,8 +3365,99 @@ pub fn apply_workspace_plan_decisions(
             stage_dir: None,
             resume: false,
             registry: Some(&registry),
+            cancel: None,
         },
     ))
+}
+
+/// The wizard's own planner for the calls after the plan (the person's answers, sharper
+/// wording): the harness the person chose in the wizard, the built-in prompts and default
+/// settings, never the open project's. Returns its settings, harness registry and the harness
+/// name the planner role uses.
+pub fn wizard_planner(
+    plan_home: &Path,
+    harness: &str,
+) -> (PrismConfig, prism_core::CliHarnessRegistry, String) {
+    let cfg = wizard_planner_config(harness);
+    let registry = prism_core::CliHarnessRegistry::from_prism_config(&cfg, resolve_prism_binary())
+        .with_workspace_root(plan_home);
+    let name = prism_core::planner_agent(&cfg).pair.harness;
+    (cfg, registry, name)
+}
+
+/// [`apply_workspace_plan_decisions`] with the wizard's harness (the plan itself names the model
+/// that wrote it, and that model carries the answers into the slices).
+pub fn apply_wizard_plan_decisions(
+    plan_home: &Path,
+    harness: &str,
+    plan: GeneratedProjectPlan,
+    decisions: &prism_core::decisions::PlanDecisions,
+) -> Result<GeneratedProjectPlan, String> {
+    let (cfg, registry, name) = wizard_planner(plan_home, harness);
+    let adapter = registry.cli_adapter(&name).map_err(|e| e.to_string())?;
+    let scratch = ScratchDir::create()
+        .map_err(|e| format!("failed to create a scratch directory for the planner: {e}"))?;
+    let prompt_root = plan_home.join("prompts-home");
+    std::fs::create_dir_all(&prompt_root).map_err(|e| e.to_string())?;
+    Ok(prism_core::plan_gen::apply_plan_decisions_with(
+        &cfg,
+        adapter.as_ref(),
+        plan,
+        decisions,
+        scratch.path(),
+        &|_| {},
+        &prism_core::PlanOptions {
+            prompt_root: &prompt_root,
+            stage_dir: None,
+            resume: false,
+            registry: Some(&registry),
+            cancel: None,
+        },
+    ))
+}
+
+/// [`suggest_workspace_rewrites`] with the wizard's harness and planning model.
+pub fn suggest_wizard_rewrites(
+    plan_home: &Path,
+    harness: &str,
+    planning_model: &str,
+    project_name: &str,
+    answers: &[prism_core::decisions::VagueAnswer],
+    already_used: usize,
+) -> Result<Vec<prism_core::decisions::RewriteSuggestion>, String> {
+    let prompt_root = plan_home.join("prompts-home");
+    std::fs::create_dir_all(&prompt_root).map_err(|e| e.to_string())?;
+    let words = prism_core::decisions::VagueWords::load(&prompt_root);
+    if words
+        .vague_answers(
+            answers,
+            prism_core::decisions::MAX_REWRITES_PER_SESSION.saturating_sub(already_used),
+        )
+        .is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let (cfg, registry, name) = wizard_planner(plan_home, harness);
+    let adapter = registry.cli_adapter(&name).map_err(|e| e.to_string())?;
+    let scratch = ScratchDir::create()
+        .map_err(|e| format!("failed to create a scratch directory for the planner: {e}"))?;
+    prism_core::plan_gen::suggest_rewrites_on(
+        &cfg,
+        adapter.as_ref(),
+        project_name,
+        answers,
+        already_used,
+        planning_model,
+        scratch.path(),
+        &prism_core::PlanOptions {
+            prompt_root: &prompt_root,
+            stage_dir: None,
+            resume: false,
+            registry: Some(&registry),
+            cancel: None,
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Sharper versions of vague discovery answers (at most 3 per wizard session).
@@ -3338,6 +3499,7 @@ pub fn suggest_workspace_rewrites(
             stage_dir: None,
             resume: false,
             registry: Some(&registry),
+            cancel: None,
         },
     )
     .map_err(|e| e.to_string())
@@ -3345,30 +3507,57 @@ pub fn suggest_workspace_rewrites(
 
 #[tauri::command]
 async fn apply_plan_decisions(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     plan: GeneratedProjectPlan,
     decisions: prism_core::decisions::PlanDecisions,
+    harness: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<GeneratedProjectPlan, String> {
     let root = state.resolve_root(workspace_root)?;
+    let plan_home = wizard_plan_home(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        apply_workspace_plan_decisions(&root, plan, &decisions)
+        // The wizard names its harness: the answers are written in with it, not the open project's.
+        match harness.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+            Some(harness) => apply_wizard_plan_decisions(&plan_home, harness, plan, &decisions),
+            None => apply_workspace_plan_decisions(&root, plan, &decisions),
+        }
     })
     .await
     .map_err(|e| format!("applying the decisions failed: {e}"))?
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn suggest_rewrites(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     project_name: String,
     answers: Vec<prism_core::decisions::VagueAnswer>,
     already_used: Option<usize>,
+    harness: Option<String>,
+    planning_model: Option<String>,
     workspace_root: Option<String>,
 ) -> Result<Vec<prism_core::decisions::RewriteSuggestion>, String> {
     let root = state.resolve_root(workspace_root)?;
+    let plan_home = wizard_plan_home(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        suggest_workspace_rewrites(&root, &project_name, &answers, already_used.unwrap_or(0))
+        match harness.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+            Some(harness) => suggest_wizard_rewrites(
+                &plan_home,
+                harness,
+                planning_model.as_deref().unwrap_or(""),
+                &project_name,
+                &answers,
+                already_used.unwrap_or(0),
+            ),
+            None => suggest_workspace_rewrites(
+                &root,
+                &project_name,
+                &answers,
+                already_used.unwrap_or(0),
+            ),
+        }
     })
     .await
     .map_err(|e| format!("suggesting rewrites failed: {e}"))?
@@ -3574,12 +3763,16 @@ async fn generate_project_plan(
 ) -> Result<GeneratedProjectPlan, String> {
     let root = state.resolve_root(workspace_root)?;
     let resume = resume.unwrap_or(false);
-    let plan_home = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("wizard-plan");
-    tauri::async_runtime::spawn_blocking(move || {
+    let plan_home = wizard_plan_home(&app)?;
+    let cancel = prism_core::clone::CancelFlag::new();
+    {
+        let mut slot = ACTIVE_WIZARD_PLAN.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err("PRISM is already planning a new project.".to_string());
+        }
+        *slot = Some(cancel.clone());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let emit = |progress: PlanProgress| {
             let _ = app.emit(
                 PLAN_PROGRESS_EVENT,
@@ -3591,7 +3784,7 @@ async fn generate_project_plan(
         };
         // The wizard names its harness: plan with its choices, not the open project's settings.
         if !request.harness.trim().is_empty() {
-            return generate_wizard_project_plan(&plan_home, &request, resume, &emit);
+            return generate_wizard_project_plan(&plan_home, &request, resume, &emit, &cancel);
         }
         // Fresh prices for the cost estimate (best effort, bounded; planning itself reads the
         // cache, and with cost tracking off nothing is fetched).
@@ -3605,10 +3798,43 @@ async fn generate_project_plan(
                 );
             }
         }
-        generate_workspace_project_plan_with(&root, &request, resume, &emit)
+        generate_workspace_project_plan_with(&root, &request, resume, &emit, &cancel)
     })
     .await
-    .map_err(|e| format!("plan generation task failed: {e}"))?
+    .map_err(|e| format!("plan generation task failed: {e}"))?;
+    *ACTIVE_WIZARD_PLAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+/// The cancel flag of the new project being planned, if any (one at a time).
+static ACTIVE_WIZARD_PLAN: std::sync::Mutex<Option<prism_core::clone::CancelFlag>> =
+    std::sync::Mutex::new(None);
+
+/// Stop planning the new project: it ends before its next planner call and nothing is written
+/// (no effect when none is being planned). A planner call already running finishes first.
+#[tauri::command]
+async fn cancel_project_plan() -> Result<(), String> {
+    if let Some(flag) = ACTIVE_WIZARD_PLAN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        flag.cancel();
+    }
+    Ok(())
+}
+
+/// Where the wizard keeps what it plans with: the prompts it reads and the stage results (the
+/// outline and each finished area) a failed attempt leaves for "Continue". `PRISM_WIZARD_DRAFT_DIR`
+/// moves it with the draft, for the desktop tests.
+fn wizard_plan_home(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("PRISM_WIZARD_DRAFT_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("wizard-plan"));
+    }
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("wizard-plan"))
+        .map_err(|e| e.to_string())
 }
 
 /// Plan an increment ("Add to this project") with the harness adapter supplied by the caller (the
@@ -4688,6 +4914,14 @@ fn wizard_draft_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The finished plan kept with the draft: `wizard-plan.json` next to `wizard-draft.json`.
+fn wizard_plan_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    wizard_draft_path(app).map(|p| p.with_file_name("wizard-plan.json"))
+}
+
+/// Largest plan kept with a draft.
+const MAX_WIZARD_PLAN_BYTES: usize = 16 * 1024 * 1024;
+
 /// Largest draft kept (the answers are text; this only guards against a runaway value).
 const MAX_WIZARD_DRAFT_BYTES: usize = 1024 * 1024;
 
@@ -4705,9 +4939,10 @@ async fn check_computer(
             .resolve_root(workspace_root)
             .ok()
             .and_then(|root| PrismConfig::load_from_file(root.join("prism.config.toml")).ok());
-        Ok(prism_core::check_computer(fresh.unwrap_or(false), &|name| {
-            config.as_ref().and_then(|c| c.harness_binary_path(name))
-        }))
+        Ok(prism_core::check_computer(
+            fresh.unwrap_or(false),
+            &|name| config.as_ref().and_then(|c| c.harness_binary_path(name)),
+        ))
     })
     .await
 }
@@ -4741,16 +4976,51 @@ async fn load_wizard_draft(app: tauri::AppHandle) -> Result<Option<serde_json::V
     .await
 }
 
-/// Deletes the kept draft.
+/// Keeps the finished plan (and what the person decided about it) next to the draft, so closing
+/// the wizard on the review step does not lose it.
+#[tauri::command]
+async fn save_wizard_plan(app: tauri::AppHandle, plan: serde_json::Value) -> Result<(), String> {
+    blocking(move || {
+        let body = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
+        if body.len() > MAX_WIZARD_PLAN_BYTES {
+            return Err("The plan is too large to keep.".to_string());
+        }
+        let path = wizard_plan_file(&app)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        prism_core::fs_util::atomic_write(&path, body.as_bytes()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The kept plan, or `None` when there is none (or it cannot be read).
+#[tauri::command]
+async fn load_wizard_plan(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
+    blocking(move || {
+        let path = wizard_plan_file(&app)?;
+        Ok(std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok()))
+    })
+    .await
+}
+
+/// Deletes the kept draft, the plan kept with it and the stage results of an unfinished plan.
 #[tauri::command]
 async fn clear_wizard_draft(app: tauri::AppHandle) -> Result<(), String> {
     blocking(move || {
-        let path = wizard_draft_path(&app)?;
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.to_string()),
+        for path in [wizard_draft_path(&app)?, wizard_plan_file(&app)?] {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
         }
+        if let Ok(home) = wizard_plan_home(&app) {
+            let _ = std::fs::remove_dir_all(home.join("plan-gen"));
+        }
+        Ok(())
     })
     .await
 }
@@ -4790,9 +5060,10 @@ async fn detect_harnesses(
             .resolve_root(workspace_root)
             .ok()
             .and_then(|root| PrismConfig::load_from_file(root.join("prism.config.toml")).ok());
-        Ok(prism_core::detect_harnesses_for(fresh.unwrap_or(false), &|name| {
-            config.as_ref().and_then(|c| c.harness_binary_path(name))
-        }))
+        Ok(prism_core::detect_harnesses_for(
+            fresh.unwrap_or(false),
+            &|name| config.as_ref().and_then(|c| c.harness_binary_path(name)),
+        ))
     })
     .await
 }
@@ -4934,6 +5205,9 @@ pub fn run() {
             list_model_entries,
             create_project_workspace,
             generate_project_plan,
+            cancel_project_plan,
+            save_wizard_plan,
+            load_wizard_plan,
             plan_project_increment,
             cancel_project_increment,
             apply_project_increment,
@@ -6742,11 +7016,24 @@ mod app_settings_tests {
         std::fs::write(home.join(".claude/skills/to-spec/SKILL.md"), "x").unwrap();
         std::fs::write(home.join(".claude.json"), r#"{"mcpServers":{"sqlite":{}}}"#).unwrap();
         let found = detect_extras_in(&root, Some(&home));
-        let names = |l: &[ExtraItem]| l.iter().map(|i| format!("{}:{}", i.name, i.source)).collect::<Vec<_>>();
-        assert_eq!(names(&found.skills), vec!["grill-me:project", "to-spec:tool"]);
-        assert_eq!(names(&found.mcp_servers), vec!["filesystem:project", "sqlite:tool"]);
+        let names = |l: &[ExtraItem]| {
+            l.iter()
+                .map(|i| format!("{}:{}", i.name, i.source))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&found.skills),
+            vec!["grill-me:project", "to-spec:tool"]
+        );
+        assert_eq!(
+            names(&found.mcp_servers),
+            vec!["filesystem:project", "sqlite:tool"]
+        );
         assert!(!serde_json::to_string(&found).unwrap().contains("secret"));
-        assert_eq!(detect_extras_in(&base.join("none"), None), DetectedExtras::default());
+        assert_eq!(
+            detect_extras_in(&base.join("none"), None),
+            DetectedExtras::default()
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -240,6 +240,7 @@ fn apply(planner: &FakePlanner, plan: GeneratedPlan, decisions: &PlanDecisions) 
             stage_dir: None,
             resume: false,
             registry: None,
+            cancel: None,
         },
     );
     let _ = std::fs::remove_dir_all(&scratch);
@@ -686,6 +687,7 @@ fn suggest(
             stage_dir: None,
             resume: false,
             registry: None,
+            cancel: None,
         },
     )
     .unwrap();

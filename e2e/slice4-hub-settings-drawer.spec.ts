@@ -93,11 +93,11 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await page.getByRole('option', { name: /Claude Code/ }).click();
     await page.getByTestId('wizard-next-btn').click();
 
-    // Planning: the summary block; Review: the specification and the slices.
+    // Planning starts at once; Review: the summary block, the specification and the tickets.
     await expect(page.getByTestId('wizard-step-3')).toBeVisible();
+    await toReview(page);
     await expect(page.getByTestId('wizard-ai-summary')).toContainText('Vector Notes');
     await expect(page.getByTestId('wizard-ai-summary')).toContainText('inkling-2-mini');
-    await toReview(page);
     await expect(page.getByTestId('wizard-prd-preview')).toContainText('PRD — Vector Notes');
 
     // Create & open workspace
@@ -105,7 +105,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
     await page.getByTestId('side-tab-files').click();
     await expect(page.getByTestId('side-panel-explorer')).toContainText('Vector Notes');
-    await expect(page.getByTestId('kanban-card-S01')).toBeVisible();
+    await expect(page.getByTestId('kanban-card-T01')).toBeVisible();
     await expect(page.getByTestId('facet-status-bar')).toContainText('AI tool: Claude Code');
     await assertChromeBudget(page);
   });

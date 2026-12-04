@@ -153,12 +153,11 @@ test.describe('formatted text in every read-only place', () => {
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-generate-spec-btn').click();
     await toReview(page);
     await expect(page.getByTestId('wizard-prd-preview')).toBeVisible();
     await expectFullFormatted(page, page.getByTestId('wizard-prd-preview-text'));
     await expectOneLine(page, page.getByTestId('wizard-plan-warning-0'));
-    await page.getByTestId('wizard-slice-list').locator('[data-testid^="wizard-slice-toggle-"], button').first().click();
+    await page.getByTestId('wizard-slice-list').locator('[data-testid^="wizard-slice-toggle-"]').first().click();
     await expectFullFormatted(page, page.getByTestId('wizard-slice-list').locator('[data-testid^="wizard-slice-description-"]').first());
     await expectOneLine(page, page.getByTestId('wizard-slice-list').locator('[data-testid^="wizard-slice-criteria-"] ol > li').first());
   });

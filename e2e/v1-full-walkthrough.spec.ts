@@ -118,10 +118,10 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
 
       // Steps 4 and 5: planning, then the plan and the slice confirmation
       await expect(page.getByTestId('wizard-step-3')).toBeVisible();
+      await toReview(page);
       await expect(page.getByTestId('wizard-ai-summary')).toContainText(
         'Pulse Audio Studio',
       );
-      await toReview(page);
       await expect(page.getByTestId('wizard-prd-preview')).toContainText(
         'PRD — Pulse Audio Studio',
       );
@@ -133,7 +133,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await expect(page.getByTestId('side-panel-explorer')).toContainText(
         'Pulse Audio Studio',
       );
-      await expect(page.getByTestId('kanban-card-S01')).toBeVisible();
+      await expect(page.getByTestId('kanban-card-T01')).toBeVisible();
       await pause(page, 650);
 
       // Return to Acrobat Reader Clone to showcase the full 7-ticket / 3-milestone DAG

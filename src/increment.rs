@@ -685,6 +685,7 @@ where
             stage_dir: None,
             resume: false,
             registry,
+            cancel: Some(cancel),
         },
         cancel,
     )

@@ -3372,6 +3372,7 @@ export async function loadWizardDraft(): Promise<WizardDraft | null> {
 export async function clearWizardDraft(): Promise<void> {
   if (isTauriRuntime()) return invoke<void>('clear_wizard_draft');
   previewWizardDraft = null;
+  previewWizardPlanFile = null;
 }
 
 /** The recent projects and the last-opened one. */
@@ -3409,6 +3410,24 @@ export async function generateProjectPlan(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewWizardPlan.requests.push({ request: structuredClone(request), resume });
+  const mode = previewWizardPlanMode();
+  if (mode === 'manual') {
+    return new Promise<GeneratedProjectPlan>((resolve, reject) => {
+      previewWizardPlan.pending = { resolve, reject, request };
+    });
+  }
+  if (mode === 'fail') {
+    throw new Error('Claude Code ran out of usage while breaking down area 5 of 6.');
+  }
+  return previewGeneratedPlan(request, workspaceRoot);
+}
+
+/** The plan the browser preview's planner returns for a wizard request. */
+function previewGeneratedPlan(
+  request: GenerateProjectPlanRequest,
+  workspaceRoot?: string,
+): GeneratedProjectPlan {
   const record = getBrowserWorkspace(workspaceRoot);
   const projectId =
     request.project_name
@@ -3501,6 +3520,85 @@ export async function generateProjectPlan(
 }
 
 
+/**
+ * Browser preview: the new-project wizard's planner. `?plan=manual` leaves planning running until a
+ * test finishes or fails it through `window.__PRISM_PREVIEW_PLAN`; `?plan=fail` fails at once.
+ */
+interface PreviewWizardPlanState {
+  requests: { request: GenerateProjectPlanRequest; resume: boolean }[];
+  cancelCalls: number;
+  pending: {
+    resolve: (plan: GeneratedProjectPlan) => void;
+    reject: (err: Error) => void;
+    request: GenerateProjectPlanRequest;
+  } | null;
+  /** Calls of the planner after the plan (the answers written in, sharper wording), with the tool they named. */
+  later: { kind: 'decisions' | 'rewrites'; harness: string | null; planningModel?: string | null }[];
+}
+const previewWizardPlan: PreviewWizardPlanState = { requests: [], cancelCalls: 0, pending: null, later: [] };
+let previewWizardPlanFile: unknown = null;
+
+function previewWizardPlanMode(): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get('plan');
+  } catch {
+    return null;
+  }
+}
+
+if (!isTauriRuntime() && typeof window !== 'undefined') {
+  (window as unknown as { __PRISM_PREVIEW_PLAN?: unknown }).__PRISM_PREVIEW_PLAN = {
+    get requests() {
+      return previewWizardPlan.requests;
+    },
+    get cancelCalls() {
+      return previewWizardPlan.cancelCalls;
+    },
+    get later() {
+      return previewWizardPlan.later;
+    },
+    get kept() {
+      return previewWizardPlanFile;
+    },
+    emit: (progress: PlanProgressEvent['progress']) => emitPreviewProgress(progress),
+    finish: (overrides?: Partial<GeneratedProjectPlan>) => {
+      const pending = previewWizardPlan.pending;
+      if (!pending) return;
+      previewWizardPlan.pending = null;
+      pending.resolve({ ...previewGeneratedPlan(pending.request), ...overrides });
+    },
+    fail: (message: string) => {
+      const pending = previewWizardPlan.pending;
+      if (!pending) return;
+      previewWizardPlan.pending = null;
+      pending.reject(new Error(message));
+    },
+  };
+}
+
+/** Stop planning the new project: it ends before its next planner call and nothing is written. */
+export async function cancelProjectPlan(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('cancel_project_plan');
+    return;
+  }
+  previewWizardPlan.cancelCalls += 1;
+  const pending = previewWizardPlan.pending;
+  previewWizardPlan.pending = null;
+  pending?.reject(new Error('Planning was cancelled.'));
+}
+
+/** Keeps the finished plan next to the wizard's draft. */
+export async function saveWizardPlan(plan: unknown): Promise<void> {
+  if (isTauriRuntime()) return invoke<void>('save_wizard_plan', { plan });
+  previewWizardPlanFile = JSON.parse(JSON.stringify(plan));
+}
+
+export async function loadWizardPlan(): Promise<unknown | null> {
+  if (isTauriRuntime()) return invoke<unknown | null>('load_wizard_plan');
+  return previewWizardPlanFile;
+}
+
 /** Browser preview (`?preview=suggestions`): what the planner proposes for the person to look at. */
 function previewProposals(): PlanProposals {
   return {
@@ -3540,15 +3638,24 @@ export async function suggestRewrites(
   answers: VagueAnswer[],
   alreadyUsed: number,
   workspaceRoot?: string,
+  /** The wizard's own tool and planning model: set, they are used instead of the open project's. */
+  wizard?: { harness: string; planningModel: string },
 ): Promise<RewriteSuggestion[]> {
   if (isTauriRuntime()) {
     return invoke<RewriteSuggestion[]>('suggest_rewrites', {
       projectName,
       answers,
       alreadyUsed,
+      harness: wizard?.harness ?? null,
+      planningModel: wizard?.planningModel ?? null,
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewWizardPlan.later.push({
+    kind: 'rewrites',
+    harness: wizard?.harness ?? null,
+    planningModel: wizard?.planningModel ?? null,
+  });
   if (previewScenario() !== 'suggestions') return [];
   const room = Math.max(0, 3 - alreadyUsed);
   return answers
@@ -3886,14 +3993,18 @@ export async function applyPlanDecisions(
   plan: GeneratedProjectPlan,
   decisions: PlanDecisions,
   workspaceRoot?: string,
+  /** The wizard's own tool: set, it is used instead of the open project's. */
+  wizard?: { harness: string },
 ): Promise<GeneratedProjectPlan> {
   if (isTauriRuntime()) {
     return invoke<GeneratedProjectPlan>('apply_plan_decisions', {
       plan,
       decisions,
+      harness: wizard?.harness ?? null,
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewWizardPlan.later.push({ kind: 'decisions', harness: wizard?.harness ?? null });
   const next = structuredClone(plan);
   const lines: string[] = [];
   if (decisions.checks.length > 0) {

@@ -2333,6 +2333,7 @@ export const App: React.FC = () => {
           onCreateProject={handleCreateProject}
           onDispatchPlanningChat={handleDispatchPlanningChat}
           onGenerateProjectPlan={handleGenerateProjectPlan}
+          onNotice={setAddNotice}
           onCheckPrerequisites={(items) => checkPrerequisites(items, snapshot?.workspace_root)}
         />
 

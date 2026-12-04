@@ -58,7 +58,6 @@ test.describe('New project wizard: frame, start, describe, how it is built', () 
     await toPlanning(page);
     await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 4 of 5');
     await expect(page.getByTestId('wizard-next-btn')).toHaveText('Review the plan');
-    await page.getByTestId('wizard-generate-spec-btn').click();
     await toReview(page);
     await expect(page.getByTestId('wizard-step-count')).toHaveText('Step 5 of 5');
     await expect(page.getByTestId('wizard-create-btn')).toHaveText('Create and start building');

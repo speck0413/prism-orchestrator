@@ -112,7 +112,6 @@ test.describe('What agents may run', () => {
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-generate-spec-btn').click();
     await toReview(page);
     const line = page.getByTestId('wizard-agents-may-run');
     await expect(line).toBeVisible();
@@ -131,7 +130,6 @@ test.describe('What agents may run', () => {
     await page.getByTestId('wizard-q3-constraints').fill('Keep notes opening fast');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-generate-spec-btn').click();
     await toReview(page);
     await expect(page.getByTestId('wizard-agents-may-run')).toContainText(
       'project commands (change in Settings)',

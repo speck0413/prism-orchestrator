@@ -15,7 +15,6 @@ async function reachReview(page: Page) {
   await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
   await page.getByTestId('wizard-next-btn').click();
   await page.getByTestId('wizard-next-btn').click();
-  await page.getByTestId('wizard-generate-spec-btn').click();
   await toReview(page);
   await expect(page.getByTestId('wizard-create-btn')).toBeEnabled();
 }
@@ -87,7 +86,6 @@ test.describe('Quick wins', () => {
     await page.getByTestId('wizard-q2-workflows').fill('Save a recipe, search recipes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-generate-spec-btn').click();
     await toReview(page);
     const create = page.getByTestId('wizard-create-btn');
     await expect(create).toBeEnabled();

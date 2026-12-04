@@ -139,8 +139,14 @@ mod tests {
 
     #[test]
     fn reads_only_logged_in() {
-        assert_eq!(parse_claude_auth_status(r#"{"loggedIn": true, "x": 1}"#), Some(true));
-        assert_eq!(parse_claude_auth_status("{\"loggedIn\": false}\n"), Some(false));
+        assert_eq!(
+            parse_claude_auth_status(r#"{"loggedIn": true, "x": 1}"#),
+            Some(true)
+        );
+        assert_eq!(
+            parse_claude_auth_status("{\"loggedIn\": false}\n"),
+            Some(false)
+        );
         assert_eq!(parse_claude_auth_status("not json"), None);
         assert_eq!(parse_claude_auth_status("{}"), None);
         assert_eq!(parse_claude_auth_status(""), None);
@@ -149,7 +155,10 @@ mod tests {
     #[test]
     fn trims_versions() {
         assert_eq!(tool_version("git version 2.47.0", "git"), "2.47.0");
-        assert_eq!(tool_version("gh version 2.62.0 (2024-11-06)", "gh"), "2.62.0");
+        assert_eq!(
+            tool_version("gh version 2.62.0 (2024-11-06)", "gh"),
+            "2.62.0"
+        );
         assert_eq!(tool_version("weird", "git"), "weird");
     }
 

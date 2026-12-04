@@ -123,11 +123,7 @@ pub fn build_model_entries(
         .collect();
     let typed_set: HashSet<&str> = typed.iter().map(|t| t.trim()).collect();
     let mut ids: Vec<String> = Vec::new();
-    for id in catalog
-        .effective_models
-        .iter()
-        .chain(typed.iter())
-    {
+    for id in catalog.effective_models.iter().chain(typed.iter()) {
         let id = id.trim();
         if !id.is_empty() && !ids.iter().any(|i| i == id) {
             ids.push(id.to_string());

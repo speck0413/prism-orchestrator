@@ -281,6 +281,18 @@
         "Allow answers the request through the real backend: the card and the panel disappear, the status-bar count goes and the header leaves Waiting for you",
         "The ticket is queued again, the request is gone from the run state and the command is on the project's allowed list"
       ]
+    },
+    {
+      "id": "UAT-U10",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: New project from Start to Review with a stub planner (no model): the plan stages, the review, and 'Just create it, I'll start later'",
+      "target": "prism-desktop",
+      "assertions": [
+        "The new-project wizard goes from Start through Describe it and How it's built to Planning, which starts by itself and shows its three stages and its bar until the plan is ready",
+        "The review shows the ticket and milestone numbers, the specification and the suggested spending limit",
+        "'Just create it, I'll start later' creates the project folder with the plan, the specification and the config, committed, and the project reads Not started",
+        "The wizard's draft and kept plan are gone afterwards"
+      ]
     }
   ]
 }

@@ -3872,6 +3872,7 @@ where
             stage_dir: keep_stages.then_some(stage_dir.as_path()),
             resume: parsed.resume,
             registry,
+            cancel: None,
         },
     )
     .inspect_err(|_| {
@@ -3898,6 +3899,7 @@ where
                 stage_dir: None,
                 resume: false,
                 registry,
+                cancel: None,
             },
         );
     }

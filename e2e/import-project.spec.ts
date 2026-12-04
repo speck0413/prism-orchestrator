@@ -63,13 +63,11 @@ test.describe('Import an existing project', () => {
     await page.getByTestId('wizard-next-btn').click();
     await expect(page.getByTestId('wizard-step-3')).toBeVisible();
     await expect(page.getByTestId('wizard-import-gates-card')).toHaveCount(0);
-    await page.getByTestId('wizard-generate-spec-btn').click();
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('3 slices');
     await toReview(page);
 
     // The first change builds the harness the project lacks; no stack change is offered.
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('3 slices');
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('(existing)');
+    await expect(page.getByTestId('wizard-stat-tickets')).toHaveText('3');
+    await expect(page.getByTestId('wizard-ai-summary')).toContainText('(existing)');
     await expect(page.getByTestId('wizard-stack-change-btn')).toHaveCount(0);
     await page.getByTestId('wizard-slice-toggle-T01').click();
     await expect(page.getByTestId('wizard-step-3')).toContainText(
@@ -128,8 +126,8 @@ test.describe('Import an existing project', () => {
     await page.getByTestId('wizard-q2-workflows').fill('Tag notes');
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-generate-spec-btn').click();
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('1 slice ');
+    await toReview(page);
+    await expect(page.getByTestId('wizard-stat-tickets')).toHaveText('1');
   });
 
   test('the new-project path is unchanged', async ({ page }) => {

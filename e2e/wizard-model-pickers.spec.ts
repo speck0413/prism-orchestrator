@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { gotoSection } from './settings-nav';
-import { next, openSection, passStart, toPlanning } from './wizard-nav';
+import { next, openSection, passStart, toPlanning, toReview } from './wizard-nav';
 
 // The wizard must never swap the intended model for another one, and must say which models will
 // plan/review and which will build before the project is created.
@@ -40,6 +40,7 @@ test.describe('Wizard model pickers keep the intended model', () => {
 
     // Walk to the review step.
     await toPlanning(page);
+    await toReview(page);
     const summary = page.getByTestId('wizard-model-summary');
     await expect(summary).toContainText('Planned and reviewed by');
     await expect(summary).toContainText('Built by claude-haiku-5-5');

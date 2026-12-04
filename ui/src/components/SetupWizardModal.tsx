@@ -1,9 +1,7 @@
 import { MarkdownView } from '../markdown/MarkdownView';
-import { PlanBudgetProposal } from './BudgetControls';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Checkbox, FormControlLabel, Typography, TextField } from '@mui/material';
 import { MarkdownField, focusField } from '../markdown/MarkdownField';
-import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import {
   STARTER_EXECUTION_MODEL,
   STARTER_HARNESS,
@@ -21,7 +19,6 @@ import type {
   PermissionPreview,
   PrismConfig,
   TestStrategy,
-  TicketDag,
   Prerequisite,
   PrerequisiteStatus,
   ProjectDossier,
@@ -32,14 +29,17 @@ import type {
 } from '../types/prism';
 import {
   applyPlanDecisions,
+  cancelProjectPlan,
   clearWizardDraft,
   defaultProjectsFolder,
   getWindowPrefs,
   inspectFolder,
   listWorkflows,
   loadWizardDraft,
+  loadWizardPlan,
   previewAgentPermissions,
   saveWizardDraft,
+  saveWizardPlan,
   scanImportFolder,
   setWindowPrefs,
   suggestRewrites,
@@ -62,11 +62,28 @@ import {
   WIZARD_PATHS,
   isAnswersStep,
   makeDraft,
+  isSavedPlan,
   resumeKey,
+  type SavedWizardPlan,
   type StepKey,
   type WizardSource,
 } from './wizard/wizardModel';
 import type { ComputerStatus } from './wizard/ComputerCheckCard';
+import { StepPlanning } from './wizard/StepPlanning';
+import { StepReview } from './wizard/StepReview';
+import { formatClock } from './increment/logic';
+import {
+  EMPTY_WIZARD_TRACK,
+  capValue,
+  describeFailure,
+  harnessLabel,
+  requestKey,
+  trackWizardEvent,
+  wizardBar,
+  wizardStages,
+  type CapChoice,
+  type WizardTrack,
+} from './wizard/planModel';
 
 interface SetupWizardModalProps {
   open: boolean;
@@ -105,6 +122,8 @@ interface SetupWizardModalProps {
     contextKind?: string,
     importDir?: string,
   ) => Promise<PlanningChatResponse | null>;
+  /** A short message for the app's toast ("Planning cancelled. Nothing was created."). */
+  onNotice?: (text: string) => void;
   onGenerateProjectPlan?: (
     request: GenerateProjectPlanRequest,
     /** Continue from what an earlier, failed attempt for the same request finished. */
@@ -149,6 +168,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   onCreateProject,
   onDispatchPlanningChat,
   onGenerateProjectPlan,
+  onNotice,
   onCheckPrerequisites,
   onSubscribePlanProgress,
 }) => {
@@ -171,14 +191,22 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [planningError, setPlanningError] = useState<string | null>(null);
   const [wizardPlanningResponse, setWizardPlanningResponse] =
     useState<PlanningChatResponse | null>(null);
-  const [generatingPlan, setGeneratingPlan] = useState(false);
-  const [planProgress, setPlanProgress] = useState<string[]>([]);
-  const [planError, setPlanError] = useState<string | null>(null);
+  /** Planning: `running` while the planner works, `failed` when it stopped part-way, `done` with a plan. */
+  const [planStatus, setPlanStatus] = useState<'idle' | 'running' | 'done' | 'failed'>('idle');
+  const [track, setTrack] = useState<WizardTrack>(EMPTY_WIZARD_TRACK);
+  const [startedAt, setStartedAt] = useState(0);
+  const [now, setNow] = useState(0);
+  const [planFailure, setPlanFailure] = useState<string | null>(null);
+  /** What the plan in `livePlan` was planned for; another request plans again. */
+  const [planKey, setPlanKey] = useState<string | null>(null);
+  /** Bumped by every planning run and by a cancel: an older run's answer is dropped. */
+  const planRun = useRef(0);
   const [createError, setCreateError] = useState<string | null>(null);
   const [livePlan, setLivePlan] = useState<GeneratedProjectPlan | null>(null);
-  /** The spending cap the person approved on the review step (-1 = unlimited). */
-  const [approvedCap, setApprovedCap] = useState<number | null>(null);
-  const [openSlices, setOpenSlices] = useState<Record<string, boolean>>({});
+  /** The spending limit on the review step: the suggestion, an amount of the person's own, or none. */
+  const [capChoice, setCapChoice] = useState<CapChoice>('suggested');
+  const [capAmount, setCapAmount] = useState('');
+  const [tightenOpen, setTightenOpen] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [workspaceRoot, setWorkspaceRoot] = useState(`${baseFolder}/new-project`);
   const [workspaceRootTouched, setWorkspaceRootTouched] = useState(false);
@@ -455,11 +483,16 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 
   /** Every answer back to what a new project starts with. */
   const resetForm = (config: PrismConfig, from: { source: WizardSource; root?: string }) => {
+    planRun.current += 1;
     setLivePlan(null);
-    setPlanError(null);
+    setPlanStatus('idle');
+    setPlanFailure(null);
+    setPlanKey(null);
+    setTrack(EMPTY_WIZARD_TRACK);
+    setCapChoice('suggested');
+    setCapAmount('');
+    setTightenOpen(false);
     setCreateError(null);
-    setPlanProgress([]);
-    setOpenSlices({});
     setPlanningError(null);
     setWizardPlanningResponse(null);
     setRewriteQueue([]);
@@ -541,8 +574,12 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     // Plain "New project": pick up the draft that was kept, if there is one.
     let cancelled = false;
     void loadWizardDraft()
-      .then((draft) => {
+      .then(async (draft) => {
         if (cancelled || !draft) return;
+        // A finished plan kept with the draft comes back with it: the wizard resumes on Review.
+        const saved = draft.step_key === 'review' ? await loadWizardPlan().catch(() => null) : null;
+        if (cancelled) return;
+        const kept = isSavedPlan(saved) ? saved : null;
         setSource(draft.source);
         setProjectName(draft.project_name);
         setWorkspaceRoot(draft.workspace_root);
@@ -558,7 +595,18 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         setTestStrategy(draft.test_strategy as TestStrategy);
         setRunWithoutAsking(draft.run_without_asking);
         setGenericDueDiligence(draft.generic_due_diligence);
-        const key = resumeKey(draft.source, draft.step_key);
+        if (kept) {
+          setLivePlan(kept.plan);
+          setPlanKey(kept.key);
+          setPlanStatus('done');
+          setCapChoice(kept.cap_choice);
+          setCapAmount(kept.cap_amount);
+          setGateText((kept.plan.qa_required_commands ?? []).join('\n'));
+          setAppliedStackChange(kept.stack_change);
+          setSuggestionsApplied(kept.suggestions_applied);
+          startSuggestions(kept.plan);
+        }
+        const key = resumeKey(draft.source, draft.step_key, kept !== null);
         setStep(Math.max(0, WIZARD_PATHS[draft.source].indexOf(key)));
         setDraftBanner(true);
         if (draft.source !== 'new' && draft.workspace_root) void scanFolder(draft.workspace_root);
@@ -570,103 +618,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, importProp, initialConfig, initialWorkspaceRoot, initialSource]);
 
-  const workflowItems = useMemo(
-    () =>
-      coreWorkflows
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    [coreWorkflows],
-  );
-
-  // Browser preview only: a placeholder outline so the screens can be shown without a planner.
-  // The desktop app never creates a project from it (see `requireGeneratedPlan`).
-  const placeholderDag = useMemo<TicketDag>(() => {
-    const projectId = slugify(projectName);
-    const execModel =
-      initialConfig?.planning.default_execution_model ?? 'claude-haiku';
-    const slice1Title = workflowItems[0]
-      ? `Core ${workflowItems[0]}`
-      : `${projectName} vertical slice bootstrap`;
-    const slice2Title = workflowItems[1]
-      ? `End-to-end ${workflowItems[1]}`
-      : `${projectName} verification & export`;
-
-    return {
-      project_id: projectId,
-      project_name: projectName.trim() || 'Untitled Project',
-      architectural_layers: ['Core Domain', 'Persistence', 'UI / Viewport'],
-      output_layers: ['UI / Viewport'],
-      tickets: [
-        {
-          id: 'S01',
-          title: slice1Title,
-          description: `First thin vertical slice for ${projectName} targeting ${targetUser}.`,
-          status: 'queued',
-          depends_on: [],
-          layers_impacted: ['Core Domain', 'UI / Viewport'],
-          implementation_state: 'make_it_red',
-          model_assignment: {
-            model: execModel,
-            rationale: 'Smallest-model-first initial vertical slice.',
-            user_override: false,
-            context_tokens: 16000,
-          },
-          worktree_branch: null,
-          milestone_id: 'm1-mvp',
-        },
-        {
-          id: 'S02',
-          title: slice2Title,
-          description: `Second vertical slice building on S01 under constraints: ${constraints}.`,
-          status: 'queued',
-          depends_on: ['S01'],
-          layers_impacted: ['Persistence', 'UI / Viewport'],
-          implementation_state: 'make_it_red',
-          model_assignment: {
-            model: planningModel,
-            rationale: 'Selected planning model for integration slice.',
-            user_override: false,
-            context_tokens: 28000,
-          },
-          worktree_branch: null,
-          milestone_id: 'm1-mvp',
-        },
-      ],
-      milestones: [
-        {
-          id: 'm1-mvp',
-          version: 'v0.1.0',
-          label: 'Initial Vertical Release',
-          required_tickets: ['S01', 'S02'],
-          vision_e2e_passed: false,
-          stable_git_tag: null,
-          standup_review_artifact: null,
-        },
-      ],
-    };
-  }, [projectName, workflowItems, targetUser, constraints, planningModel, initialConfig]);
-
-  const placeholderPrdMarkdown = useMemo(() => {
-    const bulletWorkflows =
-      workflowItems.length > 0
-        ? workflowItems.map((w) => `- ${w}`).join('\n')
-        : '- (not described yet)';
-    return [
-      `# PRD — ${projectName.trim() || 'Untitled Project'}`,
-      '',
-      '## Who it is for',
-      targetUser.trim() || '(not described yet)',
-      '',
-      '## What people can do with it',
-      bulletWorkflows,
-      '',
-      '## Must and must not',
-      constraints.trim() || '(nothing stated)',
-    ].join('\n');
-  }, [projectName, targetUser, workflowItems, constraints]);
-
-  const activeDag = livePlan?.dag ?? placeholderDag;
   const previewGateCommands = importMode
     ? gateText
         .split('\n')
@@ -678,8 +629,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   useEffect(() => {
     if (!open || (stepKey !== 'planning' && stepKey !== 'review')) return;
     let cancelled = false;
+    if (!livePlan) return;
     void previewAgentPermissions(
-      activeDag,
+      livePlan.dag,
       previewGateKey ? previewGateKey.split('\n') : [],
       runWithoutAsking,
       harness,
@@ -695,11 +647,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, stepKey, activeDag, previewGateKey, runWithoutAsking, harness, workflowId]);
-  const activePrdMarkdown = livePlan?.prd_markdown ?? placeholderPrdMarkdown;
-  const warnings = livePlan?.warnings ?? [];
-  const briefReady = importMode ? dossier !== null : coreWorkflows.trim().length > 0;
-  const canCreate = !requireGeneratedPlan || livePlan !== null;
+  }, [open, stepKey, livePlan, previewGateKey, runWithoutAsking, harness, workflowId]);
 
   const toggleItem = (
     list: string[],
@@ -744,6 +692,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         answers,
         rewritesShown,
         currentWorkspaceRoot,
+        // The wizard's own tool and planning model write the sharper wording.
+        { harness, planningModel },
       );
       const usable = found.filter((f) => f.rewrites.length > 0).slice(0, 3 - rewritesShown);
       if (usable.length > 0) {
@@ -789,8 +739,11 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     nextRewrite(true);
   };
 
-  // ---- Questions and checks after the plan (step 3) ----
+  // ---- Questions and checks after the plan ("Tighten the plan" on the review step) ----
 
+  const [suggestionsApplied, setSuggestionsApplied] = useState(false);
+
+  /** What "Tighten the plan" holds for this plan: the cards are built, shown when the section is opened. */
   const startSuggestions = (plan: GeneratedProjectPlan) => {
     const proposals = plan.proposals;
     setAnsweredDecisions([]);
@@ -805,18 +758,28 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         self: false,
       })),
     );
-    const hasQuestions = (proposals?.questions.length ?? 0) > 0;
-    const hasChecks = (proposals?.checks.length ?? 0) > 0;
-    setReviewPhase(
-      skipSuggestions || !(hasQuestions || hasChecks)
-        ? 'idle'
-        : hasQuestions
-          ? 'questions'
-          : 'checks',
-    );
+    setReviewPhase('idle');
   };
 
-  /** What the person confirmed goes into the specification and the slices' criteria. */
+  const suggestionCount = (() => {
+    const proposals = livePlan?.proposals;
+    if (!proposals || skipSuggestions || suggestionsApplied) return 0;
+    return proposals.questions.length + Math.min(5, proposals.checks.length);
+  })();
+
+  /** Opening "Tighten the plan" starts the cards: the questions first, then the checks. */
+  const toggleTighten = () => {
+    const open = !tightenOpen;
+    setTightenOpen(open);
+    if (open && reviewPhase === 'idle' && livePlan && !suggestionsApplied) {
+      const hasQuestions = (livePlan.proposals?.questions.length ?? 0) > 0;
+      setQuestionIndex(0);
+      setCheckPage(0);
+      setReviewPhase(hasQuestions ? 'questions' : checkRows.length > 0 ? 'checks' : 'idle');
+    }
+  };
+
+  /** What the person confirmed goes into the specification and the tickets' criteria. */
   const finishSuggestions = async (decisions: EdgeDecision[], rows: CheckRow[]) => {
     const checks: SpecCheck[] = rows
       .filter((r) => r.include && r.text.trim())
@@ -827,14 +790,16 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       }));
     if (!livePlan || (checks.length === 0 && decisions.length === 0)) {
       setReviewPhase('idle');
+      setSuggestionsApplied(true);
       return;
     }
     setReviewPhase('applying');
     try {
-      const updated = await applyPlanDecisions(livePlan, { checks, decisions }, currentWorkspaceRoot);
+      // The wizard's own tool writes the answers in, not the open project's.
+      const updated = await applyPlanDecisions(livePlan, { checks, decisions }, currentWorkspaceRoot, { harness });
       setLivePlan({ ...updated, proposals: livePlan.proposals });
     } catch (err) {
-      // The answers are still kept with the project; the slices simply were not rewritten.
+      // The answers are still kept with the project; the tickets simply were not rewritten.
       setApplyNote(err instanceof Error ? err.message : String(err));
       setLivePlan({
         ...livePlan,
@@ -846,6 +811,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       });
     } finally {
       setReviewPhase('idle');
+      setSuggestionsApplied(true);
     }
   };
 
@@ -876,83 +842,167 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 
   const reviewing = reviewPhase !== 'idle';
 
-  /** `stackInstruction` regenerates the whole plan with that instruction added to the constraints. */
-  const handleGeneratePlan = async (options?: { resume?: boolean; stackInstruction?: string }) => {
+  /** What the planner is asked for, from what the person said and chose. */
+  const planRequest = (stackInstruction?: string): GenerateProjectPlanRequest => {
+    const instruction = (stackInstruction ?? appliedStackChange).trim();
+    return {
+      project_name: projectName.trim() || 'Untitled Project',
+      target_user: targetUser.trim(),
+      core_workflows: coreWorkflows.trim(),
+      constraints: [
+        constraints.trim(),
+        importMode && runHow.trim() ? `How to run and verify it: ${runHow.trim()}` : '',
+        instruction ? `Change requested to the stack: ${instruction}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      import_root: importMode ? workspaceRoot.trim() : null,
+      // The wizard's own tool and models plan, whatever project is open.
+      harness,
+      planning_model: planningModel,
+      execution_model: executionModel,
+      discovery_summary: wizardPlanningResponse?.summary ?? null,
+      clarifications,
+    };
+  };
+
+  /** Start planning (on arriving at the Planning step, "Start over", "Continue" and a changed technology). */
+  const startPlanning = async (options?: { resume?: boolean; stackInstruction?: string }) => {
     if (!onGenerateProjectPlan) return;
-    const instruction = (options?.stackInstruction ?? appliedStackChange).trim();
-    setGeneratingPlan(true);
-    setPlanError(null);
+    const request = planRequest(options?.stackInstruction);
+    const mine = ++planRun.current;
+    const t0 = Date.now();
+    setPlanStatus('running');
+    setPlanFailure(null);
+    setTrack(EMPTY_WIZARD_TRACK);
+    setStartedAt(t0);
+    setNow(t0);
     setReviewPhase('idle');
+    setSuggestionsApplied(false);
     setApplyNote(null);
     setPrerequisites(null);
-    setPlanProgress(['Starting…']);
     let unsubscribe: (() => void) | null = null;
     try {
       if (onSubscribePlanProgress) {
         unsubscribe = await onSubscribePlanProgress((event) => {
-          setPlanProgress((prev) => [...prev.slice(-5), event.message]);
+          if (planRun.current === mine) setTrack((tr) => trackWizardEvent(tr, event));
         });
       }
-      const plan = await onGenerateProjectPlan({
-        project_name: projectName.trim() || 'Untitled Project',
-        target_user: targetUser.trim(),
-        core_workflows: coreWorkflows.trim(),
-        constraints: [
-          constraints.trim(),
-          importMode && runHow.trim() ? `How to run and verify it: ${runHow.trim()}` : '',
-          instruction ? `Change requested to the stack: ${instruction}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        import_root: importMode ? workspaceRoot.trim() : null,
-        planning_model: planningModel,
-        execution_model: executionModel,
-        discovery_summary: wizardPlanningResponse?.summary ?? null,
-        clarifications,
-      }, options?.resume ?? false);
-      if (plan) {
-        setLivePlan(plan);
-        setGateText((plan.qa_required_commands ?? []).join('\n'));
-        startSuggestions(plan);
-        setApprovedCap(null);
-        setOpenSlices({});
-        setAppliedStackChange(instruction);
-        setStackChangeOpen(false);
-        setStackChange('');
-        if (onCheckPrerequisites && (plan.prerequisites ?? []).length > 0) {
-          try {
-            setPrerequisites(await onCheckPrerequisites(plan.prerequisites ?? []));
-          } catch {
-            setPrerequisites(null);
-          }
-        } else {
-          setPrerequisites([]);
-        }
-      }
+      const plan = await onGenerateProjectPlan(request, options?.resume ?? false);
+      if (planRun.current !== mine) return;
+      if (!plan) throw new Error('The planner did not return a plan.');
+      setLivePlan(plan);
+      setPlanKey(requestKey(request));
+      setGateText((plan.qa_required_commands ?? []).join('\n'));
+      startSuggestions(plan);
+      setCapChoice('suggested');
+      setCapAmount(plan.budget ? String(plan.budget.proposed_usd) : '');
+      setAppliedStackChange(options?.stackInstruction?.trim() ?? appliedStackChange);
+      setStackChangeOpen(false);
+      setStackChange('');
+      setTightenOpen(false);
+      setPlanStatus('done');
+      void checkPlanPrerequisites(plan, mine);
     } catch (err) {
-      setPlanError(err instanceof Error ? err.message : String(err));
+      if (planRun.current !== mine) return;
+      setPlanFailure(err instanceof Error ? err.message : String(err));
+      setPlanStatus('failed');
     } finally {
       if (unsubscribe) unsubscribe();
-      setGeneratingPlan(false);
     }
   };
 
+  const checkPlanPrerequisites = async (plan: GeneratedProjectPlan, mine: number) => {
+    if (onCheckPrerequisites && (plan.prerequisites ?? []).length > 0) {
+      try {
+        const found = await onCheckPrerequisites(plan.prerequisites ?? []);
+        if (planRun.current === mine || mine === -1) setPrerequisites(found);
+      } catch {
+        setPrerequisites(null);
+      }
+    } else {
+      setPrerequisites([]);
+    }
+  };
+
+  /** Planning stops before its next planner call, nothing is written, and the wizard is back on How it's built. */
+  const cancelPlanning = () => {
+    planRun.current += 1;
+    void cancelProjectPlan().catch(() => undefined);
+    setPlanStatus('idle');
+    setPlanFailure(null);
+    setStep(steps.indexOf('setup'));
+    onNotice?.('Planning cancelled. Nothing was created.');
+  };
+
+  // Planning starts on arriving at its step, unless the plan already answers this request.
+  useEffect(() => {
+    if (!open || stepKey !== 'planning') return;
+    if (planStatus === 'running') return;
+    if (livePlan && planKey === requestKey(planRequest())) {
+      if (planStatus !== 'done') setPlanStatus('done');
+      return;
+    }
+    if (planStatus === 'failed') return;
+    void startPlanning();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, stepKey]);
+
+  // Leaving the Planning step while it works (Back, the stepper) stops it; a failure is forgotten.
+  useEffect(() => {
+    if (stepKey === 'planning' || stepKey === 'review') return;
+    if (planStatus === 'running') {
+      planRun.current += 1;
+      void cancelProjectPlan().catch(() => undefined);
+    }
+    if (planStatus === 'running' || planStatus === 'failed') setPlanStatus('idle');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepKey]);
+
+  // The timer ticks while planning runs.
+  useEffect(() => {
+    if (planStatus !== 'running') return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [planStatus]);
+
+  // The plan is ready: the primary button takes the focus.
+  useEffect(() => {
+    if (planStatus === 'done' && stepKey === 'planning') {
+      document.querySelector<HTMLElement>('[data-testid="wizard-next-btn"]')?.focus();
+    }
+  }, [planStatus, stepKey]);
+
+  // A plan that came back from the draft: its prerequisites are checked again on this computer.
+  useEffect(() => {
+    if (open && livePlan && prerequisites === null && planStatus === 'done') {
+      void checkPlanPrerequisites(livePlan, -1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, livePlan, planStatus]);
+
+  const cap = capValue(capChoice, livePlan?.budget, capAmount);
   const handleConfirmCreate = async () => {
+    if (!livePlan) return;
+    if (cap === undefined) {
+      document.querySelector<HTMLElement>('[data-testid="plan-budget-amount"]')?.focus();
+      return;
+    }
     setSubmitting(true);
     setCreateError(null);
     try {
       await onCreateProject({
         workspace_root: workspaceRoot.trim() || `${baseFolder}/${slugify(projectName)}`,
-        project_id: activeDag.project_id,
-        project_name: activeDag.project_name,
+        project_id: livePlan.dag.project_id,
+        project_name: livePlan.dag.project_name,
         harness,
         planning_model: planningModel,
         execution_model: executionModel,
         skills,
         mcp_servers: mcpServers,
         generic_prompt_due_diligence: genericDueDiligence,
-        prd_markdown: activePrdMarkdown,
-        dag: activeDag,
+        prd_markdown: livePlan.prd_markdown,
+        dag: livePlan.dag,
         qa_required_commands: importMode
           ? gateText
               .split('\n')
@@ -968,7 +1018,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         advisor_model: null,
         planning_calls: livePlan?.planning_calls ?? [],
         budget: livePlan?.budget ?? null,
-        run_cap_usd: approvedCap,
+        run_cap_usd: cap ?? null,
         spec_record: livePlan?.spec_record ?? null,
       }, { startBuilding: startAfterCreate });
       void clearWizardDraft().catch(() => undefined);
@@ -1067,9 +1117,29 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     if (dirty) setGuardOpen(true);
     else onClose();
   };
+  const stopPlanning = () => {
+    if (planStatus !== 'running') return;
+    planRun.current += 1;
+    void cancelProjectPlan().catch(() => undefined);
+    setPlanStatus('idle');
+  };
   const keepAndClose = async () => {
+    // A plan still being written is stopped (nothing is created); a finished one is kept with the draft.
+    stopPlanning();
     try {
       await saveWizardDraft(currentDraft());
+      if (livePlan && planKey && stepKey === 'review') {
+        const saved: SavedWizardPlan = {
+          version: 1,
+          key: planKey,
+          plan: livePlan,
+          cap_choice: capChoice,
+          cap_amount: capAmount,
+          stack_change: appliedStackChange,
+          suggestions_applied: suggestionsApplied,
+        };
+        await saveWizardPlan(saved);
+      }
     } catch {
       // A draft that cannot be written is simply not kept.
     }
@@ -1077,6 +1147,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     onClose();
   };
   const discardAndClose = async () => {
+    stopPlanning();
     await clearWizardDraft().catch(() => undefined);
     setGuardOpen(false);
     onClose();
@@ -1402,418 +1473,161 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     </Box>
   );
 
-  const reviewOnly = stepKey === 'review';
-  const planView = (
-    <Box data-testid="wizard-step-3" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Box
-              data-testid="wizard-ai-summary"
-              sx={{
-                p: 2,
-                bgcolor: tokens.selectionBg,
-                color: tokens.selectionFg,
-                borderRadius: '3px',
-                border: `1px solid ${tokens.accent}`,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 1,
-              }}
-            >
-              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <AutoAwesomeOutlinedIcon sx={{ fontSize: 15 }} />
-                  <Typography sx={{ fontSize: '13px', fontWeight: 700, color: 'inherit' }}>
-                    {livePlan ? `The plan (written by ${livePlan.model})` : 'The plan'}
-                  </Typography>
-                </Box>
-                {onGenerateProjectPlan && (
-                  <BusyButton
-                    size="small"
-                    variant="contained"
-                    data-testid="wizard-generate-spec-btn"
-                    busy={generatingPlan}
-                    busyLabel="Planning…"
-                    disabled={requireGeneratedPlan && !briefReady}
-                    onClick={() => void handleGeneratePlan()}
-                    sx={{ height: 26, fontSize: '12px', flexShrink: 0 }}
-                  >
-                    {livePlan ? 'Build the plan again' : 'Build the plan'}
-                  </BusyButton>
-                )}
-              </Box>
-              <Typography sx={{ fontSize: '13px', color: 'inherit' }}>
-                <strong>{activeDag.project_name}</strong> will be built with{' '}
-                <strong>{harness}</strong>.
-              </Typography>
-              <Typography
-                data-testid="wizard-model-summary"
-                sx={{ fontSize: '13px', color: 'inherit' }}
-              >
-                Planned and reviewed by <strong>{planningModel}</strong> · Built by{' '}
-                <strong>{executionModel}</strong>
-              </Typography>
-              {permissionPreview && (
-                <Typography
-                  data-testid="wizard-agents-may-run"
-                  sx={{ fontSize: '13px', color: 'inherit' }}
-                >
-                  {permissionPreview.mode === 'allow_everything'
-                    ? 'Agents may run: any command (change in Settings)'
-                    : `Agents may run: ${permissionPreview.project_commands} project commands (change in Settings)`}
-                </Typography>
-              )}
-              {livePlan?.stats && (
-                <Typography data-testid="wizard-plan-structure" sx={{ fontSize: '13px', color: 'inherit' }}>
-                  {livePlan.stats.skeleton} skeleton · {livePlan.stats.component} component ·{' '}
-                  {livePlan.stats.integration} integration · {livePlan.stats.vertical} vertical ·
-                  critical path <strong>{livePlan.stats.critical_path}</strong> ·{' '}
-                  {livePlan.stats.waves} wave{livePlan.stats.waves === 1 ? '' : 's'} (widest{' '}
-                  {livePlan.stats.max_wave_width}, average{' '}
-                  {livePlan.stats.average_wave_width.toFixed(1)})
-                </Typography>
-              )}
-              {livePlan ? (
-                <Typography data-testid="wizard-plan-stats" sx={{ fontSize: '13px', color: 'inherit' }}>
-                  <strong>{activeDag.milestones.length}</strong> milestone
-                  {activeDag.milestones.length === 1 ? '' : 's'} ·{' '}
-                  <strong>{activeDag.tickets.length}</strong> slice
-                  {activeDag.tickets.length === 1 ? '' : 's'} ·{' '}
-                  <strong>{warnings.length}</strong> warning{warnings.length === 1 ? '' : 's'}
-                  {livePlan.stack ? ` · built with ${livePlan.stack}` : ''}
-                  {livePlan.stack && !importMode && (
-                    <>
-                      {' '}
-                      <Box
-                        component="button"
-                        type="button"
-                        data-testid="wizard-stack-change-btn"
-                        onClick={() => setStackChangeOpen((prev) => !prev)}
-                        sx={{
-                          border: 'none',
-                          bgcolor: 'transparent',
-                          color: tokens.focusRing,
-                          cursor: 'pointer',
-                          fontSize: '13px',
-                          textDecoration: 'underline',
-                          p: 0,
-                        }}
-                      >
-                        Change
-                      </Box>
-                    </>
-                  )}
-                </Typography>
-              ) : (
-                <Typography data-testid="wizard-plan-pending" sx={{ fontSize: '13px', color: 'inherit' }}>
-                  {requireGeneratedPlan
-                    ? briefReady
-                      ? 'Press “Build the plan”. The planner writes the specification and splits the work into small steps (slices). This can take a few minutes for a large project.'
-                      : 'Go back to the first step and say what people should be able to do with it.'
-                    : 'Preview outline. In the desktop app the planner writes the real plan here.'}
-                </Typography>
-              )}
-            </Box>
-            {reviewOnly && importMode && livePlan && (
-              <Box data-testid="wizard-import-gates-card" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-                <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-                  Checks that run before a change is merged
-                </Typography>
-                <Typography sx={helpSx}>
-                  These come from the project&rsquo;s own build files. Change them if you check the
-                  project differently; one command per line.
-                </Typography>
-                <TextField
-                  size="small"
-                  fullWidth
-                  multiline
-                  minRows={2}
-                  value={gateText}
-                  onChange={(e) => setGateText(e.target.value)}
-                  inputProps={{ 'data-testid': 'wizard-import-gates', style: { fontFamily: 'monospace', fontSize: '13px' } }}
-                />
-              </Box>
-            )}
-            {reviewPhase === 'questions' && livePlan?.proposals?.questions[questionIndex] && (
-              <EdgeCaseCard
-                key={`q-${questionIndex}`}
-                tokens={tokens}
-                question={livePlan.proposals.questions[questionIndex]}
-                index={questionIndex}
-                total={livePlan.proposals.questions.length}
-                skipSuggestions={skipSuggestions}
-                onSkipChange={changeSkipSuggestions}
-                onChoose={answerQuestion}
-              />
-            )}
-            {reviewPhase === 'checks' && (
-              <ChecksCard
-                key={`c-${checkPage}`}
-                tokens={tokens}
-                rows={checkRows}
-                page={checkPage}
-                skipSuggestions={skipSuggestions}
-                onSkipChange={changeSkipSuggestions}
-                onChange={setCheckRows}
-                onContinue={continueChecks}
-              />
-            )}
-            {reviewPhase === 'applying' && (
-              <Box data-testid="wizard-suggestions-applying" sx={cardSx}>
-                <Typography sx={{ fontSize: '13px' }}>
-                  Adding your answers to the plan…
-                </Typography>
-              </Box>
-            )}
-            {applyNote && !reviewing && (
-              <Alert severity="warning" data-testid="wizard-suggestions-note" sx={{ py: 0.5, fontSize: '13px' }}>
-                Your answers are kept, but the planner could not write them into the steps: {applyNote}
-              </Alert>
-            )}
-      {reviewOnly && !reviewing && (
-        <>
-            {livePlan?.budget && (
-              <PlanBudgetProposal
-                tokens={tokens}
-                proposal={livePlan.budget}
-                approved={approvedCap}
-                onApprove={setApprovedCap}
-              />
-            )}
-            {stackChangeOpen && livePlan && (
-              <Box data-testid="wizard-stack-change" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                <Typography sx={{ fontSize: '13px' }}>
-                  Say what it should be built with instead. The whole plan is built again with
-                  your instruction added to the constraints.
-                </Typography>
-                <Box sx={{ display: 'flex', gap: 1 }}>
-                  <TextField
-                    size="small"
-                    fullWidth
-                    placeholder="for example: use Electron instead"
-                    value={stackChange}
-                    onChange={(e) => setStackChange(e.target.value)}
-                    inputProps={{ 'data-testid': 'wizard-stack-change-input' }}
-                    sx={{ '& .MuiInputBase-root': { fontSize: '13px', height: 28 } }}
-                  />
-                  <Button
-                    size="small"
-                    variant="contained"
-                    data-testid="wizard-stack-change-apply"
-                    disabled={generatingPlan || !stackChange.trim()}
-                    onClick={() => void handleGeneratePlan({ stackInstruction: stackChange })}
-                    sx={{ height: 28, flexShrink: 0, fontSize: '12px' }}
-                  >
-                    Build the plan again
-                  </Button>
-                </Box>
-              </Box>
-            )}
-            {livePlan && prerequisites && prerequisites.length > 0 && (
-              <Box data-testid="wizard-prerequisites" sx={cardSx}>
-                <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>
-                  What this project needs on your computer
-                </Typography>
-                {prerequisites.map((item) => (
-                  <Typography
-                    key={item.name}
-                    data-testid={`wizard-prerequisite-${item.present ? 'ok' : 'missing'}`}
-                    sx={{ fontSize: '13px', color: item.present ? 'inherit' : tokens.errorText }}
-                  >
-                    {item.present ? '✓' : '✗'} <strong>{item.name}</strong>
-                    {item.present ? ' is installed.' : ` is not installed. ${item.install_hint}`}
-                  </Typography>
-                ))}
-                {prerequisites.some((item) => !item.present) && (
-                  <Typography data-testid="wizard-prerequisites-missing-note" sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                    You can create the project now: the steps that need a missing tool wait for
-                    you, everything else is built meanwhile.
-                  </Typography>
-                )}
-              </Box>
-            )}
-        </>
-      )}
-      {!reviewing && (
-        <>
-            {generatingPlan && (
-              <Box data-testid="wizard-plan-progress" sx={cardSx}>
-                {planProgress.map((line, idx) => (
-                  <Typography
-                    key={`${idx}-${line}`}
-                    data-testid={idx === planProgress.length - 1 ? 'wizard-plan-progress-latest' : undefined}
-                    sx={{
-                      fontSize: '13px',
-                      color: idx === planProgress.length - 1 ? tokens.textPrimary : tokens.textMuted,
-                    }}
-                  >
-                    {idx === planProgress.length - 1 ? '▸ ' : '✓ '}
-                    {line}
-                  </Typography>
-                ))}
-              </Box>
-            )}
-            {planError && (
-              <Alert severity="error" data-testid="wizard-plan-error" sx={{ py: 0.5, fontSize: '13px' }}>
-                The plan could not be built: {planError}{' '}
-                <Button
-                  size="small"
-                  data-testid="wizard-plan-continue"
-                  disabled={generatingPlan}
-                  onClick={() => void handleGeneratePlan({ resume: true })}
-                  sx={{ height: 22, fontSize: '12px' }}
-                >
-                  Continue from what was finished
-                </Button>
-              </Alert>
-            )}
-        </>
-      )}
-      {reviewOnly && !reviewing && (
-        <>
-            {warnings.length > 0 && (
-              <Alert
-                severity="warning"
-                data-testid="wizard-plan-warnings"
-                sx={{ py: 0.5, fontSize: '13px', '& .MuiAlert-message': { width: '100%' } }}
-              >
-                The planner could not fix {warnings.length} thing{warnings.length === 1 ? '' : 's'}{' '}
-                automatically. You can still create the project, or build the plan again.
-                <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5, maxHeight: 120, overflowY: 'auto' }}>
-                  {warnings.map((warning, idx) => (
-                    <li key={idx} data-testid={`wizard-plan-warning-${idx}`}>
-                      <strong>{warning.subject}</strong>: <MarkdownView source={warning.message} variant="inline" />
-                    </li>
-                  ))}
-                </Box>
-              </Alert>
-            )}
-            <Box
-              data-testid="wizard-prd-preview"
-              sx={{
-                p: 2,
-                maxHeight: 180,
-                overflowY: 'auto',
-                border: `1px solid ${tokens.border}`,
-                borderRadius: '3px',
-              }}
-            >
-              <MarkdownView source={activePrdMarkdown} variant="document" compact testId="wizard-prd-preview-text" />
-            </Box>
-            <Box>
-              <Typography sx={{ fontSize: '13px', fontWeight: 700, mb: 0.5 }}>
-                The steps ({activeDag.tickets.length} slice{activeDag.tickets.length === 1 ? '' : 's'})
-              </Typography>
-              <Typography sx={{ ...helpSx, mb: 1 }}>
-                Click a step to see what &ldquo;done&rdquo; means for it.
-              </Typography>
-              <Box
-                data-testid="wizard-slice-list"
-                sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, maxHeight: 240, overflowY: 'auto' }}
-              >
-                {activeDag.milestones.map((milestone) => (
-                  <React.Fragment key={milestone.id}>
-                    <Typography
-                      data-testid={`wizard-milestone-${milestone.id}`}
-                      sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted, mt: 0.5 }}
-                    >
-                      {milestone.version} — {milestone.label} ({milestone.required_tickets.length})
-                    </Typography>
-                    {activeDag.tickets
-                      .filter((t) => t.milestone_id === milestone.id)
-                      .map((t) => {
-                        const isOpen = openSlices[t.id] ?? false;
-                        const criteria = t.acceptance_criteria ?? [];
-                        const paths = t.owned_paths ?? [];
-                        return (
-                          <Box
-                            key={t.id}
-                            data-testid={`wizard-slice-row-${t.id}`}
-                            sx={{
-                              px: 1.5,
-                              py: 0.75,
+  const planFailureView = planFailure !== null && {
+    view: describeFailure(planFailure, track, harnessLabel(harness)),
+    details: planFailure,
+  };
+  const planDone = planStatus === 'done' && livePlan !== null;
+  const stages = wizardStages(track, planDone);
+  const bar = wizardBar(track, planDone);
 
-                              border: `1px solid ${tokens.border}`,
-                              borderRadius: '3px',
-                            }}
-                          >
-                            <Box
-                              component="button"
-                              type="button"
-                              data-testid={`wizard-slice-toggle-${t.id}`}
-                              aria-expanded={isOpen}
-                              onClick={() =>
-                                setOpenSlices((prev) => ({ ...prev, [t.id]: !isOpen }))
-                              }
-                              sx={{
-                                width: '100%',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 1,
-                                border: 'none',
-                                bgcolor: 'transparent',
-                                color: 'inherit',
-                                cursor: 'pointer',
-                                textAlign: 'left',
-                                fontSize: '13px',
-                                p: 0,
-                              }}
-                            >
-                              <span>{isOpen ? '▾' : '▸'}</span>
-                              <strong>{t.id}</strong>
-                              <span style={{ flex: 1 }}>{t.title}</span>
-                              <span style={{ color: tokens.textMuted, flexShrink: 0 }}>
-                                {criteria.length} check{criteria.length === 1 ? '' : 's'}
-                                {t.depends_on.length > 0 ? ` · after ${t.depends_on.join(', ')}` : ''}
-                              </span>
-                            </Box>
-                            {isOpen && (
-                              <Box
-                                data-testid={`wizard-slice-criteria-${t.id}`}
-                                sx={{ mt: 0.75, pl: 2.5, fontSize: '13px' }}
-                              >
-                                <Box sx={{ fontSize: '13px', color: tokens.textMuted }}>
-                                  <MarkdownView source={t.description} variant="message" compact testId={`wizard-slice-description-${t.id}`} />
-                                </Box>
-                                <Typography sx={{ fontSize: '13px', fontWeight: 600, mt: 0.5 }}>
-                                  Done when
-                                </Typography>
-                                {criteria.length === 0 ? (
-                                  <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
-                                    No checks listed.
-                                  </Typography>
-                                ) : (
-                                  <Box component="ol" sx={{ m: 0, pl: 2.5 }}>
-                                    {criteria.map((criterion, idx) => (
-                                      <li key={idx}>
-                                        <MarkdownView source={criterion} variant="inline" />
-                                      </li>
-                                    ))}
-                                  </Box>
-                                )}
-                                {paths.length > 0 && (
-                                  <Typography sx={{ fontSize: '12px', color: tokens.textMuted, mt: 0.5 }}>
-                                    Files: {paths.join(', ')}
-                                  </Typography>
-                                )}
-                                <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                                  Built by {t.model_assignment.model} · touches{' '}
-                                  {t.layers_impacted.join(', ')}
-                                </Typography>
-                              </Box>
-                            )}
-                          </Box>
-                        );
-                      })}
-                  </React.Fragment>
-                ))}
-              </Box>
-            </Box>
-            {createError && (
-              <Alert severity="error" data-testid="wizard-create-error" sx={{ py: 0.5, fontSize: '13px' }}>
-                The project could not be created: {createError}
-              </Alert>
-            )}
-        </>
+  const planningView = (
+    <Box data-testid="wizard-step-3" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <StepPlanning
+        stages={stages}
+        bar={bar}
+        elapsed={formatClock(((planDone ? now || startedAt : now) - startedAt) / 1000)}
+        done={planDone}
+        failure={planFailureView || null}
+        canResume={track.epics !== null}
+        onCancel={cancelPlanning}
+        onStartOver={() => void startPlanning()}
+        onContinue={() => void startPlanning({ resume: true })}
+      />
+    </Box>
+  );
+
+  const tightenView = (
+    <>
+      {reviewPhase === 'questions' && livePlan?.proposals?.questions[questionIndex] && (
+        <EdgeCaseCard
+          key={`q-${questionIndex}`}
+          tokens={tokens}
+          question={livePlan.proposals.questions[questionIndex]}
+          index={questionIndex}
+          total={livePlan.proposals.questions.length}
+          skipSuggestions={skipSuggestions}
+          onSkipChange={changeSkipSuggestions}
+          onChoose={answerQuestion}
+        />
       )}
+      {reviewPhase === 'checks' && (
+        <ChecksCard
+          key={`c-${checkPage}`}
+          tokens={tokens}
+          rows={checkRows}
+          page={checkPage}
+          skipSuggestions={skipSuggestions}
+          onSkipChange={changeSkipSuggestions}
+          onChange={setCheckRows}
+          onContinue={continueChecks}
+        />
+      )}
+      {reviewPhase === 'applying' && (
+        <Box data-testid="wizard-suggestions-applying" sx={cardSx}>
+          <Typography sx={{ fontSize: '13px' }}>Adding your answers to the plan…</Typography>
+        </Box>
+      )}
+    </>
+  );
+
+  const stackView =
+    livePlan && !importMode ? (
+      <>
+        <Typography sx={{ fontSize: '13px' }}>
+          <Box
+            component="button"
+            type="button"
+            data-testid="wizard-stack-change-btn"
+            onClick={() => setStackChangeOpen((prev) => !prev)}
+            sx={{ border: 'none', bgcolor: 'transparent', color: tokens.focusRing, cursor: 'pointer', fontSize: '13px', textDecoration: 'underline', p: 0, fontFamily: 'inherit' }}
+          >
+            Change the technology
+          </Box>
+        </Typography>
+        {stackChangeOpen && (
+          <Box data-testid="wizard-stack-change" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <Typography sx={{ fontSize: '13px' }}>
+              Say what it should be built with instead. The whole plan is written again with your instruction added to the
+              constraints.
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 1 }}>
+              <TextField
+                size="small"
+                fullWidth
+                placeholder="for example: use Electron instead"
+                value={stackChange}
+                onChange={(e) => setStackChange(e.target.value)}
+                inputProps={{ 'data-testid': 'wizard-stack-change-input' }}
+                sx={{ '& .MuiInputBase-root': { fontSize: '13px', height: 28 } }}
+              />
+              <Button
+                size="small"
+                variant="contained"
+                data-testid="wizard-stack-change-apply"
+                disabled={!stackChange.trim()}
+                onClick={() => {
+                  const instruction = stackChange.trim();
+                  setStep(steps.indexOf('planning'));
+                  void startPlanning({ stackInstruction: instruction });
+                }}
+                sx={{ height: 28, flexShrink: 0, fontSize: '12px' }}
+              >
+                Write the plan again
+              </Button>
+            </Box>
+          </Box>
+        )}
+      </>
+    ) : null;
+
+  const gatesView =
+    importMode && livePlan ? (
+      <Box data-testid="wizard-import-gates-card" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+        <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>Checks that run before a change is merged</Typography>
+        <Typography sx={helpSx}>
+          These come from the project&rsquo;s own build files. Change them if you check the project differently; one command per line.
+        </Typography>
+        <TextField
+          size="small"
+          fullWidth
+          multiline
+          minRows={2}
+          value={gateText}
+          onChange={(e) => setGateText(e.target.value)}
+          inputProps={{ 'data-testid': 'wizard-import-gates', style: { fontFamily: 'monospace', fontSize: '13px' } }}
+        />
+      </Box>
+    ) : null;
+
+  const reviewView = livePlan && (
+    <Box data-testid="wizard-step-3" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <StepReview
+        plan={livePlan}
+        projectName={projectName}
+        importMode={importMode}
+        harness={harness}
+        planningModel={planningModel}
+        executionModel={executionModel}
+        permissionPreview={permissionPreview}
+        capChoice={capChoice}
+        capAmount={capAmount}
+        capInvalid={cap === undefined}
+        onCap={(choice, amount) => {
+          setCapChoice(choice);
+          setCapAmount(amount);
+        }}
+        prerequisites={prerequisites}
+        suggestions={suggestionCount}
+        tightenDone={suggestionsApplied && (livePlan.proposals?.questions.length ?? 0) + (livePlan.proposals?.checks.length ?? 0) > 0}
+        tightenOpen={tightenOpen}
+        onTightenToggle={toggleTighten}
+        tighten={tightenView}
+        stack={stackView}
+        gates={gatesView}
+        createError={createError}
+        applyNote={reviewing ? null : applyNote}
+      />
     </Box>
   );
 
@@ -1839,13 +1653,25 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       case 'planning':
         return {
           label: 'Review the plan',
-          disabled: generatingPlan || reviewing || (requireGeneratedPlan && livePlan === null),
+          disabled: !planDone,
           busy: false,
           testId: 'wizard-next-btn',
           run: () => void goOn(),
         };
       default:
-        return { label: startAfterCreate ? 'Create and start building' : 'Create project', disabled: generatingPlan || reviewing || !projectName.trim() || !canCreate, busy: submitting, testId: 'wizard-create-btn', run: () => void handleConfirmCreate() };
+        return {
+          label: importMode
+            ? startAfterCreate
+              ? 'Set up and start building'
+              : 'Set up project'
+            : startAfterCreate
+              ? 'Create and start building'
+              : 'Create project',
+          disabled: !livePlan || reviewing || !projectName.trim() || cap === undefined,
+          busy: submitting,
+          testId: 'wizard-create-btn',
+          run: () => void handleConfirmCreate(),
+        };
     }
   })();
 
@@ -1861,11 +1687,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         onRequestClose={requestClose}
         footer={
           <>
-            {stepKey === 'planning' && !canCreate && (
-              <Typography data-testid="wizard-create-hint" sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                Build the plan first.
-              </Typography>
-            )}
             {stepKey === 'review' && (
               <FormControlLabel
                 sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: '12px' } }}
@@ -1878,7 +1699,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     inputProps={{ 'data-testid': 'wizard-just-create-checkbox' } as React.InputHTMLAttributes<HTMLInputElement>}
                   />
                 }
-                label="Just create it, I'll start later"
+                label={importMode ? "Just set it up, I'll start later" : "Just create it, I'll start later"}
               />
             )}
             {step > 0 && (
@@ -1887,7 +1708,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 variant="outlined"
                 data-testid="wizard-back-btn"
                 disabled={githubState.cloning || submitting}
-                onClick={() => setStep((s) => s - 1)}
+                onClick={() => setStep((s) => (stepKey === 'review' ? Math.min(s - 1, steps.indexOf('setup')) : s - 1))}
               >
                 Back
               </Button>
@@ -1944,6 +1765,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           />
         )}
         {stepKey === 'found' && !rewriteActive && foundView}
+        {stepKey === 'setup' && draftStrip}
         {stepKey === 'setup' && (
           <StepSetup
             tokens={tokens}
@@ -1971,7 +1793,13 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             onToggleMcp={(id) => toggleItem(mcpServers, setMcpServers, id)}
           />
         )}
-        {(stepKey === 'planning' || stepKey === 'review') && planView}
+        {stepKey === 'planning' && planningView}
+        {stepKey === 'review' && (
+          <>
+            {draftStrip}
+            {reviewView}
+          </>
+        )}
       </WizardFrame>
       <CloseGuard
         open={open && guardOpen}

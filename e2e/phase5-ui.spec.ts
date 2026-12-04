@@ -129,16 +129,16 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
     await expect(page.getByTestId('wizard-step-3')).toBeVisible();
-    await page.getByTestId('wizard-generate-spec-btn').click();
     await toReview(page);
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('built with Rust with Tauri');
+    await expect(page.getByTestId('wizard-ai-summary')).toContainText('using Rust with Tauri');
 
     // Prerequisites and what is missing, before "Create project".
     const prerequisites = page.getByTestId('wizard-prerequisites');
-    await expect(prerequisites).toContainText('Rust toolchain is installed.');
+    await expect(prerequisites).toContainText('Rust toolchain is installed');
     await expect(page.getByTestId('wizard-prerequisite-missing')).toContainText(
-      'WebView libraries is not installed. Install the WebKitGTK development package',
+      'WebView libraries is missing',
     );
+    await expect(page.getByTestId('wizard-prerequisite-missing')).toContainText('Install the WebKitGTK development package');
     await expect(page.getByTestId('wizard-prerequisites-missing-note')).toContainText('wait for you');
     await expect(page.getByTestId('wizard-create-btn')).toBeVisible();
 
@@ -147,7 +147,8 @@ test.describe('PRISM Phase 5 — prompts on disk, environment, window', () => {
     await expect(page.getByTestId('wizard-stack-change-apply')).toBeDisabled();
     await page.getByTestId('wizard-stack-change-input').fill('use Electron instead');
     await page.getByTestId('wizard-stack-change-apply').click();
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('built with Electron');
+    await toReview(page);
+    await expect(page.getByTestId('wizard-ai-summary')).toContainText('using Electron');
     await expect(page.getByTestId('wizard-stack-change')).toHaveCount(0);
   });
 

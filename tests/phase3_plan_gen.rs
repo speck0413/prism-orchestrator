@@ -3,8 +3,9 @@
 
 use prism_core::cli::{run_cli, run_plan_generate_with_adapter};
 use prism_core::plan_gen::{
-    apply_project_setup, generate_plan, starter_config, write_project_workspace, PlanGenError,
-    PlanProgress, PlanRequest, ProjectFiles, ProjectSetup,
+    apply_project_setup, generate_plan, generate_plan_with, starter_config,
+    write_project_workspace, PlanGenError, PlanOptions, PlanProgress, PlanRequest, ProjectFiles,
+    ProjectSetup,
 };
 use prism_core::{
     AgentSignal, HarnessAdapter, HarnessCommandSpec, HarnessError, HarnessInvocation,
@@ -2267,4 +2268,160 @@ fn plan_generate_in_a_new_folder_commits_everything_too() {
     .expect("plan written");
     assert_project_committed(&ws);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+// ---- Cancel and resume (the new-project wizard's Planning step) ----
+
+fn count_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(Result::ok).count())
+        .unwrap_or(0)
+}
+
+#[test]
+fn cancelling_before_the_first_stage_calls_no_planner_and_writes_nothing() {
+    let planner = FakePlanner::new(|_, _, _| panic!("no planner call after a cancel"));
+    let scratch = temp_dir("cancel-first");
+    let stages = scratch.join("stages");
+    let flag = prism_core::clone::CancelFlag::new();
+    flag.cancel();
+    let err = generate_plan_with(
+        &config(),
+        &planner,
+        &request("Tool", "Two things"),
+        &scratch,
+        2,
+        &no_progress,
+        &PlanOptions {
+            prompt_root: &scratch,
+            stage_dir: Some(&stages),
+            resume: false,
+            registry: None,
+            cancel: Some(&flag),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, PlanGenError::Cancelled), "{err}");
+    assert!(planner.steps().is_empty());
+    assert!(!stages.join("outline.json").exists());
+    assert!(!scratch.join("docs").exists());
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn cancelling_between_areas_stops_before_the_next_area_and_writes_no_plan() {
+    let flag = std::sync::Arc::new(prism_core::clone::CancelFlag::new());
+    let inner = flag.clone();
+    let planner = FakePlanner::new(move |step, _prompt, _nth| match step {
+        "outline" => Ok(outline_json(
+            &[
+                ("E1", "m1", &[]),
+                ("E2", "m1", &["E1"]),
+                ("E3", "m1", &["E1"]),
+            ],
+            &["m1"],
+        )),
+        // The person cancels while the first area is being broken down.
+        "epic:E1" => {
+            inner.cancel();
+            Ok(slices_json(vec![slice("a", &["a"], &[], 1)]))
+        }
+        other => panic!("{other} ran after the cancel"),
+    });
+    let scratch = temp_dir("cancel-mid");
+    let stages = scratch.join("stages");
+    let err = generate_plan_with(
+        &config(),
+        &planner,
+        &request("Tool", "Three things"),
+        &scratch,
+        1,
+        &no_progress,
+        &PlanOptions {
+            prompt_root: &scratch,
+            stage_dir: Some(&stages),
+            resume: false,
+            registry: None,
+            cancel: Some(&flag),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, PlanGenError::Cancelled), "{err}");
+    assert_eq!(planner.steps(), vec!["outline", "epic:E1"]);
+    // No project files exist; only the planner's own stage notes are in its stage folder.
+    assert!(!scratch.join("prism.config.toml").exists());
+    assert!(!scratch.join("docs").exists());
+    assert_eq!(count_files(&stages), 3, "request, outline, area E1");
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn a_failed_area_keeps_the_outline_and_finished_areas_and_resume_redoes_only_the_rest() {
+    let outline = || {
+        outline_json(
+            &[
+                ("E1", "m1", &[]),
+                ("E2", "m1", &["E1"]),
+                ("E3", "m1", &["E1"]),
+            ],
+            &["m1"],
+        )
+    };
+    let planner = FakePlanner::new(move |step, _prompt, _nth| match step {
+        "outline" => Ok(outline()),
+        "epic:E2" => Err(HarnessError::MissingSignal {
+            stdout: "provider hiccup".into(),
+        }),
+        _ => Ok(slices_json(vec![slice("a", &["a"], &[], 1)])),
+    });
+    let scratch = temp_dir("resume");
+    let stages = scratch.join("stages");
+    let req = request("Tool", "Three things");
+    let options = |resume: bool| PlanOptions {
+        prompt_root: &scratch,
+        stage_dir: Some(&stages),
+        resume,
+        registry: None,
+        cancel: None,
+    };
+    let err = generate_plan_with(
+        &config(),
+        &planner,
+        &req,
+        &scratch,
+        1,
+        &no_progress,
+        &options(false),
+    )
+    .unwrap_err();
+    assert!(matches!(err, PlanGenError::Epics(_)), "{err}");
+    assert!(stages.join("outline.json").exists());
+    assert!(stages.join("area-E1.json").exists());
+    assert!(stages.join("area-E3.json").exists());
+    assert!(!stages.join("area-E2.json").exists());
+
+    // The usage is back: only the area that failed is asked again.
+    let planner = FakePlanner::new(move |step, _prompt, _nth| match step {
+        "epic:E2" => Ok(slices_json(vec![slice("b", &["b"], &[], 1)])),
+        other => panic!("{other} was asked again on resume"),
+    });
+    let events: Mutex<Vec<PlanProgress>> = Mutex::new(Vec::new());
+    let plan = generate_plan_with(
+        &config(),
+        &planner,
+        &req,
+        &scratch,
+        1,
+        &|p| events.lock().unwrap().push(p),
+        &options(true),
+    )
+    .expect("resumed plan");
+    assert_eq!(plan.dag.tickets.len(), 3);
+    assert_eq!(planner.steps(), vec!["epic:E2"]);
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, PlanProgress::Resumed { .. })));
+    let _ = std::fs::remove_dir_all(&scratch);
 }

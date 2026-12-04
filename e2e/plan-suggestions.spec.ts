@@ -22,10 +22,16 @@ test.describe('Planning suggestions', () => {
     await page.getByTestId('wizard-project-name').fill('Paper Tool');
   }
 
+  /** Describe -> How it's built -> Planning (it starts by itself) -> Review the plan. */
   async function buildPlan(page: Page) {
     await page.getByTestId('wizard-next-btn').click();
     await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-generate-spec-btn').click();
+    await toReview(page);
+  }
+
+  /** Open "Tighten the plan": the questions and checks start. */
+  async function openTighten(page: Page) {
+    await page.getByTestId('wizard-tighten-toggle').click();
   }
 
   async function lastCreate(page: Page) {
@@ -60,13 +66,12 @@ test.describe('Planning suggestions', () => {
     // The chosen words are now the answer; build the plan and create: both texts are kept.
     await page.getByTestId('wizard-back-btn').click();
     await expectFieldValue(page, 'wizard-q3-constraints', /under 2 seconds/);
-    await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-generate-spec-btn').click();
-    // Skip the cards of the plan: say "none" to everything.
+    await buildPlan(page);
+    // The suggestions are optional: open them and skip them for good.
+    await openTighten(page);
     await expect(page.getByTestId('wizard-edge-card')).toBeVisible();
     await page.getByTestId('wizard-skip-suggestions').click();
-    await toReview(page);
+    await expect(page.getByTestId('wizard-edge-card')).toHaveCount(0);
     await expect(page.getByTestId('wizard-create-btn')).toBeEnabled();
     await page.getByTestId('wizard-create-btn').click();
     await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
@@ -133,11 +138,14 @@ test.describe('Planning suggestions', () => {
     await page.getByTestId('wizard-q2-workflows').fill('Open, merge and fill in PDFs');
     await buildPlan(page);
 
-    // One card at a time: the question, not the plan.
+    // The plan is there to read; "Tighten the plan" is closed and says how many suggestions it has.
+    await expect(page.getByTestId('wizard-tighten-toggle')).toContainText('Tighten the plan (optional, 8 suggestions)');
+    await expect(page.getByTestId('wizard-edge-card')).toHaveCount(0);
+    await expect(page.getByTestId('wizard-create-btn')).toBeEnabled();
+    // One card at a time: the question, not the checks.
+    await openTighten(page);
     await expect(page.getByTestId('wizard-edge-card')).toHaveCount(1);
     await expect(page.getByTestId('wizard-checks-card')).toHaveCount(0);
-    await expect(page.getByTestId('wizard-prd-preview')).toHaveCount(0);
-    await expect(page.getByTestId('wizard-next-btn')).toBeDisabled();
     await expect(page.getByTestId('wizard-card-progress')).toHaveText('Question 1 of 3');
     await expect(page.getByTestId('wizard-edge-card')).toContainText('password-protected');
     await expect(page.getByTestId('wizard-edge-why')).toBeVisible();
@@ -165,7 +173,7 @@ test.describe('Planning suggestions', () => {
     await expect(page.getByTestId('wizard-checks-card')).toBeVisible();
     await page.getByTestId('wizard-checks-confirm').click();
     await page.getByTestId('wizard-checks-confirm').click();
-    await toReview(page);
+    await expect(page.getByTestId('wizard-tighten-done')).toBeVisible();
     await expect(page.getByTestId('wizard-prd-preview')).toBeVisible();
     await expect(page.getByTestId('wizard-prd-preview')).toContainText('Decisions and edge cases');
     await expect(page.getByTestId('wizard-prd-preview')).toContainText('Choice: Ask for the password');
@@ -193,6 +201,7 @@ test.describe('Planning suggestions', () => {
     await openWizard(page);
     await page.getByTestId('wizard-q2-workflows').fill('Open, merge and fill in PDFs');
     await buildPlan(page);
+    await openTighten(page);
     for (let i = 0; i < 3; i += 1) {
       await page.getByTestId('wizard-edge-option-0').click();
     }
@@ -227,8 +236,7 @@ test.describe('Planning suggestions', () => {
     await expect(page.getByTestId('wizard-check-self-4')).toBeDisabled();
     await expect(page.getByTestId('wizard-checks-confirm')).toHaveText('Confirm 4 checks');
     await page.getByTestId('wizard-checks-confirm').click();
-
-    await toReview(page);
+    await expect(page.getByTestId('wizard-tighten-done')).toBeVisible();
 
     await expect(page.getByTestId('wizard-prd-preview')).toContainText("How we'll know it works");
     await expect(page.getByTestId('wizard-prd-preview')).toContainText('every page is there, in order.');
@@ -265,8 +273,7 @@ test.describe('Planning suggestions', () => {
     await expect(page.getByTestId('wizard-checks-confirm')).toHaveText('Confirm 1 check');
     await page.getByTestId('wizard-check-self-5').check();
     await page.getByTestId('wizard-checks-confirm').click();
-
-    await toReview(page);
+    await expect(page.getByTestId('wizard-tighten-done')).toBeVisible();
 
     await expect(page.getByTestId('wizard-prd-preview')).toContainText(
       'Dragging a thumbnail moves the page. (source: user-confirmed; the person will check this one',
@@ -306,10 +313,10 @@ test.describe('Planning suggestions', () => {
     await openSection(page, 'wizard-advanced-toggle');
     await expect(page.getByTestId('wizard-suggest-checkbox')).not.toBeChecked();
     await page.getByTestId('wizard-next-btn').click();
-    await page.getByTestId('wizard-generate-spec-btn').click();
-    // No questions or checks either: the plan is simply there.
+    // No questions or checks either: the plan is simply there and "Tighten the plan" is not offered.
     await toReview(page);
     await expect(page.getByTestId('wizard-prd-preview')).toBeVisible();
+    await expect(page.getByTestId('wizard-tighten')).toHaveCount(0);
     await expect(page.getByTestId('wizard-edge-card')).toHaveCount(0);
     await expect(page.getByTestId('wizard-checks-card')).toHaveCount(0);
     await expect(page.getByTestId('wizard-create-btn')).toBeEnabled();
@@ -349,10 +356,10 @@ test.describe('Planning suggestions', () => {
     await openWizard(page);
     await page.getByTestId('wizard-q2-workflows').fill('Open PDFs');
     await buildPlan(page);
+    await openTighten(page);
     await expect(page.getByTestId('wizard-edge-card')).toBeVisible();
     await page.getByTestId('wizard-skip-suggestions').click();
     await expect(page.getByTestId('wizard-edge-card')).toHaveCount(0);
-    await toReview(page);
     await expect(page.getByTestId('wizard-prd-preview')).toBeVisible();
     await expect(page.getByTestId('wizard-prd-preview')).not.toContainText('Decisions and edge cases');
     await page.getByTestId('wizard-create-btn').click();
@@ -365,8 +372,8 @@ test.describe('Planning suggestions', () => {
     await openWizard(page, 'none');
     await page.getByTestId('wizard-q2-workflows').fill('A fast, easy editor');
     await buildPlan(page);
-    await toReview(page);
     await expect(page.getByTestId('wizard-prd-preview')).toBeVisible();
+    await expect(page.getByTestId('wizard-tighten')).toHaveCount(0);
     await expect(page.getByTestId('wizard-rewrite-card')).toHaveCount(0);
     await expect(page.getByTestId('wizard-edge-card')).toHaveCount(0);
     await expect(page.getByTestId('wizard-create-btn')).toBeEnabled();

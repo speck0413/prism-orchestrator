@@ -237,6 +237,7 @@ fn plan(planner: &FakePlanner) -> Outcome {
             stage_dir: None,
             resume: false,
             registry: None,
+            cancel: None,
         },
     );
     let _ = std::fs::remove_dir_all(&scratch);
@@ -410,6 +411,7 @@ fn cancelling_between_stages_stops_planning_and_writes_nothing() {
             stage_dir: None,
             resume: false,
             registry: None,
+            cancel: None,
         },
         &cancel,
     );

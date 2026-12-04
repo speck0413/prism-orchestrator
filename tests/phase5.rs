@@ -446,6 +446,7 @@ fn with_every_template_a_sentinel_no_dispatch_kind_carries_text_from_rust() {
             stage_dir: None,
             resume: false,
             registry: None,
+            cancel: None,
         },
     )
     .expect("plan");
@@ -931,6 +932,7 @@ fn plan_options<'a>(root: &'a Path, stage: Option<&'a Path>, resume: bool) -> Pl
         stage_dir: stage,
         resume,
         registry: None,
+        cancel: None,
     }
 }
 
@@ -1342,6 +1344,7 @@ fn a_usage_limit_during_plan_generation_waits_and_continues_or_falls_back() {
             stage_dir: None,
             resume: false,
             registry: Some(&registry),
+            cancel: None,
         },
     )
     .expect("the fallback pair plans");

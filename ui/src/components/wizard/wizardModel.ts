@@ -1,6 +1,6 @@
 // The new-project wizard's steps: which come in what order for each way of starting, and what
 // each is called.
-import type { WizardDraft } from '../../types/prism';
+import type { GeneratedProjectPlan, WizardDraft } from '../../types/prism';
 
 export type WizardSource = 'new' | 'import' | 'github';
 export type StepKey = 'start' | 'describe' | 'repo' | 'found' | 'setup' | 'planning' | 'review';
@@ -37,12 +37,40 @@ export function isAnswersStep(key: StepKey): boolean {
   return key === 'describe' || key === 'found';
 }
 
-/** A draft step that has nothing to restore into (the plan is not kept) resumes one step earlier. */
-export function resumeKey(source: WizardSource, key: string): StepKey {
+/** Where a kept draft resumes: the review when its finished plan was kept too, else one step before Planning. */
+export function resumeKey(source: WizardSource, key: string, hasPlan = false): StepKey {
   const steps = WIZARD_PATHS[source];
   const found = steps.find((s) => s === key);
+  if (found === 'review' && hasPlan) return 'review';
   if (!found || found === 'planning' || found === 'review') return 'setup';
   return found;
+}
+
+/** The finished plan the wizard keeps next to its draft, with what the person decided about it. */
+export interface SavedWizardPlan {
+  version: 1;
+  /** The planning request the plan answers; a different request plans again. */
+  key: string;
+  plan: GeneratedProjectPlan;
+  cap_choice: 'suggested' | 'other' | 'none';
+  cap_amount: string;
+  /** The change of technology that was planned in, if any. */
+  stack_change: string;
+  /** The checks and answers of "Tighten the plan" are already in the plan. */
+  suggestions_applied: boolean;
+}
+
+export function isSavedPlan(value: unknown): value is SavedWizardPlan {
+  const v = value as Partial<SavedWizardPlan> | null;
+  return (
+    !!v &&
+    v.version === 1 &&
+    typeof v.key === 'string' &&
+    !!v.plan &&
+    typeof v.plan === 'object' &&
+    !!(v.plan as GeneratedProjectPlan).dag &&
+    Array.isArray((v.plan as GeneratedProjectPlan).dag.tickets)
+  );
 }
 
 export type DraftAnswers = Omit<WizardDraft, 'version' | 'updated_at'>;

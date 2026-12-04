@@ -125,13 +125,12 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
     );
     await page.getByTestId('wizard-next-btn').click();
 
-    // Planning, then review: build the plan, see counts, open a slice.
-    await expect(page.getByTestId('wizard-plan-pending')).toBeVisible();
-    await page.getByTestId('wizard-generate-spec-btn').click();
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('1 milestone');
+    // Planning starts at once; then review: see the counts, open a ticket.
+    await expect(page.getByTestId('plan-progress')).toBeVisible();
     await toReview(page);
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('2 slices');
-    await expect(page.getByTestId('wizard-plan-stats')).toContainText('0 warnings');
+    await expect(page.getByTestId('wizard-stat-milestones')).toHaveText('1');
+    await expect(page.getByTestId('wizard-stat-tickets')).toHaveText('2');
+    await expect(page.getByTestId('wizard-plan-warnings')).toHaveCount(0);
     await page.getByTestId('wizard-slice-toggle-T01').click();
     await expect(page.getByTestId('wizard-slice-criteria-T01')).toContainText('Done when');
     await expect(page.getByTestId('wizard-create-btn')).toBeEnabled();

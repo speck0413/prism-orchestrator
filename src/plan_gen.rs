@@ -2291,6 +2291,7 @@ struct Caller<'a> {
     calls: Mutex<Vec<PlanningCall>>,
     exhausted: Mutex<Vec<PlanWait>>,
     progress: &'a (dyn Fn(PlanProgress) + Sync),
+    cancel: Option<&'a crate::clone::CancelFlag>,
 }
 
 fn epoch_now() -> u64 {
@@ -2301,6 +2302,10 @@ fn epoch_now() -> u64 {
 }
 
 impl Caller<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(|c| c.is_cancelled())
+    }
+
     fn record(&self, label: &str, model: &str, usage: TokenUsage) {
         self.calls
             .lock()
@@ -2338,6 +2343,9 @@ impl Caller<'_> {
         while epoch_now() < wake {
             if crate::process_util::shutdown_requested() {
                 return Err("interrupted while waiting for usage".to_string());
+            }
+            if self.cancelled() {
+                return Err("planning was cancelled".to_string());
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
@@ -2390,6 +2398,9 @@ impl Caller<'_> {
     fn call(&self, label: &str, prompt: String) -> Result<String, String> {
         let runner_cfg = self.config.runner_config();
         loop {
+            if self.cancelled() {
+                return Err("planning was cancelled".to_string());
+            }
             let (pair, _fallback) = match self.choose() {
                 Ok(choice) => choice,
                 Err((waiting_on, wake)) => {
@@ -2496,6 +2507,9 @@ impl Caller<'_> {
     ) -> Result<T, String> {
         let mut last = String::new();
         for attempt in 0..2 {
+            if self.cancelled() {
+                return Err("planning was cancelled".to_string());
+            }
             if attempt == 1 {
                 (self.progress)(PlanProgress::Retry {
                     subject: label.to_string(),
@@ -2556,6 +2570,10 @@ pub struct PlanOptions<'a> {
     /// Adapters for the planner's pair and its fallbacks; `None` uses the adapter passed to
     /// [`generate_plan_with`] for every harness.
     pub registry: Option<&'a dyn HarnessRegistry>,
+    /// Set to stop planning: checked before each planner call and between the stages and areas,
+    /// so a call already running finishes first. A stopped plan returns
+    /// [`PlanGenError::Cancelled`].
+    pub cancel: Option<&'a crate::clone::CancelFlag>,
 }
 
 fn parse_outline(text: &str) -> Result<Outline, String> {
@@ -3236,6 +3254,7 @@ where
             stage_dir: None,
             resume: false,
             registry: None,
+            cancel: None,
         },
     )
 }
@@ -3309,6 +3328,7 @@ where
         calls: Mutex::new(Vec::new()),
         exhausted: Mutex::new(Vec::new()),
         progress,
+        cancel: options.cancel,
     };
     // Stage results on disk belong to one request; another request starts over.
     let stage_dir = options.stage_dir;
@@ -3339,6 +3359,10 @@ where
         outline
     };
 
+    let cancelled = || options.cancel.is_some_and(|c| c.is_cancelled());
+    if cancelled() {
+        return Err(PlanGenError::Cancelled);
+    }
     // Stage 1: specification and outline (reused when resuming).
     let mut outline = match resumed_outline {
         Some(outline) => {
@@ -3355,8 +3379,17 @@ where
             let mut outline = with_import(
                 caller
                     .call_parsed("outline", &outline_prompt, parse_outline)
-                    .map_err(PlanGenError::Outline)?,
+                    .map_err(|e| {
+                        if cancelled() {
+                            PlanGenError::Cancelled
+                        } else {
+                            PlanGenError::Outline(e)
+                        }
+                    })?,
             );
+            if cancelled() {
+                return Err(PlanGenError::Cancelled);
+            }
             let findings = lint_all(&outline);
             if !findings.is_empty() {
                 progress(PlanProgress::Repair {
@@ -3398,7 +3431,7 @@ where
             scope.spawn(|| {
                 crate::prompts::with_root(options.prompt_root, || loop {
                     let idx = next.fetch_add(1, Ordering::SeqCst);
-                    if idx >= total || crate::process_util::shutdown_requested() {
+                    if idx >= total || cancelled() || crate::process_util::shutdown_requested() {
                         break;
                     }
                     let epic = &outline.epics[idx];
@@ -3502,6 +3535,9 @@ where
         }
     });
 
+    if cancelled() {
+        return Err(PlanGenError::Cancelled);
+    }
     let mut per_epic: Vec<Vec<SliceSpec>> = Vec::with_capacity(total);
     let mut failed: Vec<String> = Vec::new();
     for (idx, result) in results
@@ -3560,6 +3596,9 @@ where
         })
         .cloned()
         .collect();
+    if cancelled() {
+        return Err(PlanGenError::Cancelled);
+    }
     if !repairable.is_empty() {
         progress(PlanProgress::Repair {
             subject: "the merged plan".into(),
@@ -3674,6 +3713,9 @@ where
     // The cost: a deterministic estimate from the plan, then the planner's judgement of it. With
     // cost tracking and limits off (`[budget] enabled = false`) this whole step is skipped: no
     // estimate, no planner call, no proposed cap, no prices read.
+    if cancelled() {
+        return Err(PlanGenError::Cancelled);
+    }
     let (budget, estimate) = if config.budget_enabled() {
         let defaults = crate::budget::Defaults::load(&source.root);
         // Prices from the cache only: planning never waits for the network (the app and the
@@ -3956,6 +3998,7 @@ where
         calls: Mutex::new(Vec::new()),
         exhausted: Mutex::new(Vec::new()),
         progress,
+        cancel: options.cancel,
     };
     let out = crate::prompts::with_root(options.prompt_root, || f(&caller));
     let calls = caller.calls.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -4060,6 +4103,33 @@ pub fn suggest_rewrites_with<A>(
 where
     A: HarnessAdapter + Sync,
 {
+    suggest_rewrites_on(
+        config,
+        adapter,
+        project_name,
+        answers,
+        already_used,
+        "",
+        working_dir,
+        options,
+    )
+}
+
+/// [`suggest_rewrites_with`] on the named planning model (empty: the planner role's own).
+#[allow(clippy::too_many_arguments)]
+pub fn suggest_rewrites_on<A>(
+    config: &PrismConfig,
+    adapter: &A,
+    project_name: &str,
+    answers: &[crate::decisions::VagueAnswer],
+    already_used: usize,
+    planning_model: &str,
+    working_dir: &Path,
+    options: &PlanOptions<'_>,
+) -> Result<Vec<crate::decisions::RewriteSuggestion>, PlanGenError>
+where
+    A: HarnessAdapter + Sync,
+{
     let room = crate::decisions::MAX_REWRITES_PER_SESSION.saturating_sub(already_used);
     let words = crate::decisions::VagueWords::load(options.prompt_root);
     let asked = words.vague_answers(answers, room);
@@ -4089,7 +4159,13 @@ where
                 .collect(),
         );
     let prompt = crate::prompts::render(options.prompt_root, "plan/rewrite", &data);
-    let (model, _) = resolve_plan_models(config, &PlanRequest::default());
+    let (model, _) = resolve_plan_models(
+        config,
+        &PlanRequest {
+            planning_model: planning_model.to_string(),
+            ..PlanRequest::default()
+        },
+    );
     let (reply, _calls) = with_planner_caller(
         config,
         adapter,
