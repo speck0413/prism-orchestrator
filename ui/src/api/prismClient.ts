@@ -824,7 +824,7 @@ let activeBrowserWorkspaceRoot = primaryWorkspaceRoot;
 const DEFAULT_PREVIEW_RUNNER: RunnerConfig = {
   max_steps_per_ticket: 16,
   backoff_secs: [30, 120, 480],
-  thread_budget_chars: 6000,
+  thread_budget_chars: 2400,
   max_qa_rounds: 3,
   max_replans_per_subject: 3,
   max_budget_usd_per_dispatch: null,

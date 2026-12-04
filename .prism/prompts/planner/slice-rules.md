@@ -1,0 +1,5 @@
+- Every new ticket is a thin slice that spans at least two layers; prefer slices that reach the user-facing layer.
+- Every new ticket MUST have 1 to 3 `acceptance_criteria`, each checkable through the slice's own tests (end to end, or through its public API for a component). PRISM rejects the whole plan otherwise.
+- List in `owned_paths` every file the ticket creates or changes, including the registration and shell files that wire it in.
+- `kind` is `vertical` (the default), `component`, `integration` (with `integrates`) or `skeleton`. A split keeps at least one `vertical` or `integration` ticket.
+- Omit `id` in `add_tickets`; in `split`, name each id yourself.

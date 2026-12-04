@@ -93,12 +93,6 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "shared",
-        "shared/efficiency",
-        "How to spend few tokens",
-        false
-    ),
-    prompt!(
-        "shared",
         "shared/nav",
         "How agents use `prism nav` instead of broad searching (when code navigation is on)",
         false
@@ -168,6 +162,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
         "planner/intervention",
         "Autonomous planner prompt and its action format",
         true
+    ),
+    prompt!(
+        "planner",
+        "planner/slice-rules",
+        "Planner: the slice rules a new or split ticket follows",
+        false
     ),
     prompt!(
         "planner",
@@ -1081,6 +1081,22 @@ fn read_file_inner(workspace_root: &Path, rel_path: &str) -> Option<String> {
 thread_local! {
     static READ_LOG: std::cell::RefCell<BTreeMap<String, crate::fingerprint::PromptFileHash>> =
         const { std::cell::RefCell::new(BTreeMap::new()) };
+    static SHOWN: std::cell::RefCell<std::collections::BTreeSet<String>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// Record that the prompt of this thread's dispatch showed optional piece `piece` (`nav`,
+/// `setup`, `rework`, ...). Included partials are already in the read log; this names the inline
+/// pieces. Cleared by [`begin_read_log`]; read with [`shown`].
+pub fn mark_shown(piece: &str) {
+    SHOWN.with(|s| {
+        s.borrow_mut().insert(piece.to_string());
+    });
+}
+
+/// The pieces marked with [`mark_shown`] since [`begin_read_log`], sorted.
+pub fn shown() -> Vec<String> {
+    SHOWN.with(|s| s.borrow().iter().cloned().collect())
 }
 
 fn log_read(workspace_root: &Path, rel_path: &str, text: &str) {
@@ -1103,6 +1119,7 @@ fn log_read(workspace_root: &Path, rel_path: &str, text: &str) {
 /// [`read_file`] from now on is recorded (path, content hash, status).
 pub fn begin_read_log() {
     READ_LOG.with(|log| log.borrow_mut().clear());
+    SHOWN.with(|s| s.borrow_mut().clear());
 }
 
 /// The files read on this thread since [`begin_read_log`], sorted by path. The log is kept, so a

@@ -86,13 +86,15 @@ pub fn configured_near(dir: &Path) -> NavConfig {
         .unwrap_or_default()
 }
 
-/// Sets `nav` and `nav_bin` for the prompts that tell agents about `prism nav`: on when
-/// `[nav] enabled` is not false.
+/// Sets `nav` and `nav_bin` for the prompts that tell agents about `prism nav`: on when the
+/// planner flagged the ticket (`prompt_flags` has `nav`, passed as `wanted`) and `[nav] enabled`
+/// is not false. Off by default: most tickets do not need it.
 pub fn apply_prompt_data(
     workspace_root: &Path,
     data: crate::prompts::Data,
+    wanted: bool,
 ) -> crate::prompts::Data {
-    let on = configured(workspace_root).is_enabled();
+    let on = wanted && configured(workspace_root).is_enabled();
     let bin = prism_binary().display().to_string();
     data.flag("nav", on)
         .set("nav_bin", if on { bin } else { String::new() })

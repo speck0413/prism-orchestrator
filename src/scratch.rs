@@ -5,8 +5,24 @@
 
 use std::path::{Path, PathBuf};
 
-/// Workspace-relative folder holding every scratch folder.
+/// Workspace-relative folder holding the scratch folders of milestone checks, planner passes and
+/// release acceptance (their checkouts are thrown away).
 pub const SCRATCH_REL_DIR: &str = ".prism/state/scratch";
+/// A ticket's scratch folder, relative to its worktree: inside the folder the agent works in, so
+/// it needs no absolute path and no extra permission. It ignores itself (a `.gitignore` of `*`),
+/// so it is never committed.
+pub const WORKTREE_SCRATCH_REL_DIR: &str = ".prism/tmp";
+
+/// Create (if needed) and return the scratch folder of the worktree at `worktree`.
+pub fn worktree_dir(worktree: &Path) -> PathBuf {
+    let dir = worktree.join(WORKTREE_SCRATCH_REL_DIR);
+    let _ = std::fs::create_dir_all(&dir);
+    let ignore = dir.join(".gitignore");
+    if !ignore.is_file() {
+        let _ = std::fs::write(&ignore, "*\n");
+    }
+    dir
+}
 /// Workspace-relative folder holding the residue kept from finished scratch folders.
 pub const ARCHIVE_REL_DIR: &str = ".prism/state/scratch-archive";
 
@@ -145,6 +161,19 @@ impl Finished {
 /// the folder. With `dry_run` nothing is changed and the result says what would happen.
 pub fn finish(workspace_root: &Path, name: &str, keep_bytes: u64, dry_run: bool) -> Finished {
     let dir = workspace_root.join(SCRATCH_REL_DIR).join(name);
+    finish_dir(workspace_root, &dir, name, keep_bytes, dry_run)
+}
+
+/// [`finish`] for a scratch folder at any path (a worktree's `.prism/tmp`): its residue goes to
+/// `.prism/state/scratch-archive/<name>/`.
+pub fn finish_dir(
+    workspace_root: &Path,
+    dir: &Path,
+    name: &str,
+    keep_bytes: u64,
+    dry_run: bool,
+) -> Finished {
+    let dir = dir.to_path_buf();
     if std::fs::symlink_metadata(&dir).is_err() {
         return Finished::default();
     }
@@ -192,10 +221,15 @@ pub fn finish(workspace_root: &Path, name: &str, keep_bytes: u64, dry_run: bool)
 
 /// Bytes in scratch folder `name` when above `warn_bytes` (0 disables).
 pub fn oversized(workspace_root: &Path, name: &str, warn_bytes: u64) -> Option<u64> {
+    oversized_dir(&workspace_root.join(SCRATCH_REL_DIR).join(name), warn_bytes)
+}
+
+/// Bytes in the scratch folder at `dir` when above `warn_bytes` (0 disables).
+pub fn oversized_dir(dir: &Path, warn_bytes: u64) -> Option<u64> {
     if warn_bytes == 0 {
         return None;
     }
-    let size = dir_size(&workspace_root.join(SCRATCH_REL_DIR).join(name));
+    let size = dir_size(dir);
     (size > warn_bytes).then_some(size)
 }
 

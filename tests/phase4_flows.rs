@@ -465,15 +465,13 @@ fn planner_generator_evaluator_flow_returns_evaluator_failures_to_the_generator(
     assert!(evaluator_calls[0]
         .prompt
         .contains("\"target_state\": \"generate\""));
-    assert!(evaluator_calls[0].prompt.contains("role evaluator"));
     assert!(evaluator_calls[0]
         .prompt
-        .contains("Valid signals for this step: `advance`, `regress`, `escalate_to_planning`"));
+        .contains("{\"signal\": \"escalate_to_planning\""));
     let contract = &harness.dispatches()[0];
     assert!(
-        contract.prompt.contains("there is nothing to `regress` to")
-            && !contract.prompt.contains("\"signal\": \"regress\""),
-        "the first step is told it cannot regress"
+        !contract.prompt.contains("\"signal\": \"regress\""),
+        "the first step is offered no regress"
     );
     assert_no_prism_names(&harness);
     assert_eq!(state.usage_by_role["evaluator"].dispatches, 6);

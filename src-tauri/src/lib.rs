@@ -6341,6 +6341,7 @@ mod tests {
                 tickets: vec![Ticket {
                     flow: None,
                     domain: None,
+                    prompt_flags: Vec::new(),
                     scope: None,
                     id: "S01".into(),
                     title: format!("{name} bootstrap slice"),
@@ -6583,6 +6584,7 @@ mod phase3_tests {
         Ticket {
             flow: None,
             domain: None,
+            prompt_flags: Vec::new(),
             scope: None,
             id: id.into(),
             title: format!("Slice {id}"),

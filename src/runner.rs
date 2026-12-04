@@ -1066,9 +1066,26 @@ fn warn_oversized_scratch(
     scratch_subject: &str,
     board_subject: &str,
 ) {
-    let warn = config.runner_config().scratch_warn_bytes;
     let name = crate::scratch::folder_name(scratch_subject);
-    let Some(size) = crate::scratch::oversized(workspace_root, &name, warn) else {
+    warn_oversized_dir(
+        workspace_root,
+        config,
+        &crate::scratch::folder_path(workspace_root, scratch_subject),
+        &format!(".prism/state/scratch/{name}"),
+        board_subject,
+    );
+}
+
+/// [`warn_oversized_scratch`] for the scratch folder at `dir`, named `label` in the note.
+fn warn_oversized_dir(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    dir: &Path,
+    label: &str,
+    board_subject: &str,
+) {
+    let warn = config.runner_config().scratch_warn_bytes;
+    let Some(size) = crate::scratch::oversized_dir(dir, warn) else {
         return;
     };
     let already = read_board(workspace_root)
@@ -1082,7 +1099,7 @@ fn warn_oversized_scratch(
         workspace_root,
         "scratch_oversized",
         &[
-            ("folder", format!(".prism/state/scratch/{name}")),
+            ("folder", label.to_string()),
             ("size", crate::scratch::human_bytes(size)),
             ("limit", crate::scratch::human_bytes(warn)),
         ],
@@ -5996,6 +6013,7 @@ fn commit_worktree_changes(
         ".prism/skills",
         ".prism/state",
         ".prism/cache",
+        ".prism/tmp",
         ".prism/tickets-dag.json",
     ] {
         let _ = run_git_in(wt_path, &["reset", "-q", "HEAD", "--", excluded]);
@@ -6525,7 +6543,6 @@ fn plan_one_subject(
     );
     let prompt = build_planner_prompt(&PlannerPromptInput {
         workspace_root,
-        planner_guidance: slice_planner_guidance(workspace_root, config),
         subject,
         subject_title,
         kind,
@@ -7956,6 +7973,25 @@ where
                 .map(|s| s.checks.ticket.clone())
                 .unwrap_or_default()
         };
+        // The ticket's one check, shown verbatim to every agent of it: this step's own commands,
+        // else (a build step) the ticket's gate, else the flow's merge gate. A test author's
+        // step has none: its tests must fail.
+        let ticket_check: Vec<String> = if !current_state.required_commands.is_empty()
+            && !(current_state.is_merge_gate() && !step_checks.is_empty())
+        {
+            current_state.required_commands.clone()
+        } else if current_state.has_role(StateRole::TestAuthor) {
+            Vec::new()
+        } else if !step_checks.is_empty() {
+            step_checks.clone()
+        } else {
+            ts.state_machine
+                .states
+                .iter()
+                .find(|s| s.is_merge_gate())
+                .map(|s| s.required_commands.clone())
+                .unwrap_or_default()
+        };
         let current_state = if current_state.is_merge_gate() && !step_checks.is_empty() {
             StateDefinition {
                 required_commands: step_checks,
@@ -8471,6 +8507,9 @@ where
 
             let board = read_board(workspace_root).unwrap_or_default();
             let board_seen = board_cursor(&board);
+            // A build step that ran before for this ticket: a rework round.
+            let is_rework = !current_state.has_role(StateRole::Qa)
+                && ts.runs.iter().any(|r| r.state_id == current_state.id);
             let mut board_ctx = ticket_board_context(state_lock, &ticket);
             let labels = crate::prompts::labels(workspace_root);
             let prompt = match &resume_from {
@@ -8493,6 +8532,7 @@ where
                         resolution_note: delivered_note.as_deref(),
                         implement_state_id: &implement_id,
                         can_regress: failure_route.is_some(),
+                        is_rework,
                         updates: &updates,
                     })
                 }
@@ -8527,6 +8567,9 @@ where
                         resolution_note: delivered_note.as_deref(),
                         implement_state_id: &implement_id,
                         can_regress: failure_route.is_some(),
+                        is_rework,
+                        check: &ticket_check,
+                        regress_targets: &regress_targets(&ts.state_machine),
                         spec_path,
                         thread: &thread_block,
                         design: &design,
@@ -8601,7 +8644,7 @@ where
                     ("PRISM_TICKET_ID".into(), ticket.id.clone()),
                     (
                         "PRISM_SCRATCH".into(),
-                        scratch_dir_for(workspace_root, &ticket.id),
+                        crate::scratch::worktree_dir(&wt_path).display().to_string(),
                     ),
                     ("PRISM_STATE_ID".into(), current_state.id.clone()),
                     (
@@ -8665,7 +8708,17 @@ where
                 },
                 ..StepRun::default()
             });
-            warn_oversized_scratch(workspace_root, config, &ticket.id, &ticket.id);
+            warn_oversized_dir(
+                workspace_root,
+                config,
+                &wt_path.join(crate::scratch::WORKTREE_SCRATCH_REL_DIR),
+                &format!(
+                    "{}/{}",
+                    workspace_relative(workspace_root, &wt_path.display().to_string()),
+                    crate::scratch::WORKTREE_SCRATCH_REL_DIR
+                ),
+                &ticket.id,
+            );
             {
                 let mut guard = lock_state(state_lock);
                 guard.0.dispatching.remove(&ticket.id);
@@ -9739,7 +9792,7 @@ where
                         .set("stderr", command_output_note(workspace_root, &passed))
                         .set(
                             "commands",
-                            current_state.required_failing_commands.join(" && "),
+                            current_state.required_failing_commands.join("`, `"),
                         ),
                 ));
                 persist_ticket_update(
@@ -11147,10 +11200,16 @@ where
             &["merge", "--no-ff", "--no-edit", "-m", &merge_msg, wt_branch],
         ) {
             Ok(_) => {
+                // Verified: keep a small residue of its scratch folder (logs first), then the
+                // worktree goes and the scratch folder with it.
+                crate::scratch::finish_dir(
+                    workspace_root,
+                    &wt_path.join(crate::scratch::WORKTREE_SCRATCH_REL_DIR),
+                    &crate::scratch::folder_name(&ticket.id),
+                    config.runner_config().scratch_keep_bytes,
+                    false,
+                );
                 let _ = worktree_mgr.clean(&ticket.id)?;
-                // Verified and its worktree gone: its scratch folder goes too (a small residue
-                // of logs is archived).
-                finish_scratch(workspace_root, config, &ticket.id);
                 MergeAttemptResult::Merged
             }
             Err(err) => {
@@ -11744,6 +11803,7 @@ fn dispatch_config(
     rs.last_config_fingerprint = Some(full.fingerprint.clone());
     Ok(crate::fingerprint::ConfigRecord {
         files: Vec::new(),
+        shown: crate::prompts::shown(),
         ..full
     })
 }
@@ -13320,11 +13380,13 @@ fn ticket_board_context(
             .iter()
             .map(|d| (d.clone(), ticket_title(dag, d)))
             .collect(),
+        // A ticket that owns its paths cannot collide with the others: no list for it.
         in_progress: dag
             .tickets
             .iter()
             .filter(|t| {
-                t.id != ticket.id
+                ticket.owned_paths.is_empty()
+                    && t.id != ticket.id
                     && matches!(t.status, TicketStatus::InProgress | TicketStatus::InQa)
             })
             .map(|t| (t.id.clone(), t.title.clone()))
@@ -13379,6 +13441,7 @@ fn filter_changed_files(paths: impl Iterator<Item = String>) -> Vec<String> {
             !p.is_empty()
                 && !p.starts_with(".prism/skills/")
                 && !p.starts_with(".prism/state/")
+                && !p.starts_with(".prism/tmp/")
                 && !p.starts_with(".prism/cache/")
                 && !p.starts_with(".prism/worktrees/")
                 && p != ".prism/tickets-dag.json"
@@ -13683,6 +13746,14 @@ struct SlicePrompt<'a> {
     implement_state_id: &'a str,
     /// False in the first state, where there is nothing to regress to.
     can_regress: bool,
+    /// A build step that already ran for this ticket: the agent says whether it hit the same
+    /// failure (`same_failure_as_last`).
+    is_rework: bool,
+    /// The ticket's check commands, one per line in the prompt (see `ticket_check`).
+    check: &'a [String],
+    /// The states this step may send work back to, one `regress` example each (see
+    /// [`regress_targets`]); empty means `implement_state_id`.
+    regress_targets: &'a [String],
     /// `[planning].spec_path`, only when the file exists in the worktree.
     spec_path: Option<&'a str>,
     /// Pre-rendered board sections (see [`ticket_thread_block`]).
@@ -13699,6 +13770,8 @@ struct ResumePrompt<'a> {
     resolution_note: Option<&'a str>,
     implement_state_id: &'a str,
     can_regress: bool,
+    /// See [`SlicePrompt::is_rework`].
+    is_rework: bool,
     /// Pre-rendered board delta (see `render_resume_sections`).
     updates: &'a str,
 }
@@ -13853,6 +13926,10 @@ fn render_note(root: &Path, name: &str, data: &PromptData) -> String {
 /// Delta prompt for an agent that continues its earlier session on the ticket: what happened
 /// since it last spoke, the state it is in, and the output contract (`slice/resume.md`).
 fn build_resume_prompt(p: &ResumePrompt<'_>) -> String {
+    crate::prompts::mark_shown("resume");
+    if p.is_rework {
+        crate::prompts::mark_shown("rework");
+    }
     let note = p.resolution_note.map(str::trim).filter(|s| !s.is_empty());
     let data = step_data(p.ticket, p.state)
         .flag(
@@ -13862,8 +13939,9 @@ fn build_resume_prompt(p: &ResumePrompt<'_>) -> String {
         .opt("note", note)
         .set("updates", p.updates)
         .flag("can_regress", p.can_regress)
+        .flag("is_rework", p.is_rework)
         .set("regress_target", p.implement_state_id)
-        .set("scratch", scratch_path_text(p.root, &p.ticket.id));
+        .set("scratch", crate::scratch::WORKTREE_SCRATCH_REL_DIR);
     render_prompt(p.root, "slice/resume", &data)
 }
 
@@ -13873,6 +13951,23 @@ fn scratch_path_text(root: &Path, subject: &str) -> String {
     crate::scratch::folder_path(root, subject)
         .display()
         .to_string()
+}
+
+/// The earlier agent steps of the flow the current step may `regress` to, in order (milestone
+/// steps excluded): the TDD reviewer gets both the test and the code step, the e2e reviewer
+/// `implement`, the implementer `make_it_red`.
+fn regress_targets(sm: &StateMachine) -> Vec<String> {
+    sm.states
+        .iter()
+        .enumerate()
+        .take(sm.current_index)
+        .filter(|(idx, s)| {
+            sm.can_transition_to(*idx)
+                && s.step_kind() == StepKind::Agent
+                && !s.is_milestone_scope()
+        })
+        .map(|(_, s)| s.id.clone())
+        .collect()
 }
 
 /// The full prompt of a fresh agent step (`slice/frame.md`).
@@ -13900,10 +13995,11 @@ fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
                 .join(", "),
         )
         .opt("spec_path", p.spec_path)
-        .set("required_commands", state.required_commands.join(" && "))
-        .set(
+        // One command per line: agents run each on its own (no shell chaining).
+        .list("check", p.check.iter().cloned())
+        .list(
             "must_fail_commands",
-            state.required_failing_commands.join(" && "),
+            state.required_failing_commands.iter().cloned(),
         )
         .flag(
             "visual_check",
@@ -13916,12 +14012,47 @@ fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
         .set("thread", p.thread)
         .opt("agent_spec", p.agent_spec.map(str::trim))
         .flag("can_regress", p.can_regress)
+        .flag("is_rework", p.is_rework)
+        .list(
+            "regress_targets",
+            if p.regress_targets.is_empty() {
+                vec![p.implement_state_id.to_string()]
+            } else {
+                p.regress_targets.to_vec()
+            },
+        )
+        .flag("setup", ticket.has_prompt_flag("setup"))
+        // A base-fix ticket that may change only test timeouts or configuration.
+        .flag("test_change", ticket.has_prompt_flag("test_change"))
+        // The red step writes failing tests: it is told when to stop, not to wait for a pass.
+        .flag("is_test_author", state.has_role(StateRole::TestAuthor))
         // Reviewers get the review lines of the shared partials, builders the build lines.
         .flag("is_review", state.has_role(StateRole::Qa))
         .set("regress_target", p.implement_state_id)
-        .set("scratch", scratch_path_text(p.root, &p.ticket.id));
+        // Relative to the worktree the agent works in (see `scratch::worktree_dir`).
+        .set("scratch", crate::scratch::WORKTREE_SCRATCH_REL_DIR);
     let data = p.design.apply_reporting(p.root, data);
-    let data = crate::nav::apply_prompt_data(p.root, data);
+    let data = crate::nav::apply_prompt_data(p.root, data, ticket.has_prompt_flag("nav"));
+    // For retrospectives: the optional inline pieces this prompt showed.
+    for (piece, on) in [
+        (
+            "nav",
+            ticket.has_prompt_flag("nav") && crate::nav::configured(p.root).is_enabled(),
+        ),
+        ("setup", ticket.has_prompt_flag("setup")),
+        ("rework", p.is_rework),
+    ] {
+        if on {
+            crate::prompts::mark_shown(piece);
+        }
+    }
+    for flag in ticket
+        .prompt_flags
+        .iter()
+        .filter(|f| f.starts_with("pack:"))
+    {
+        crate::prompts::mark_shown(flag.trim());
+    }
     render_prompt(p.root, "slice/frame", &data)
 }
 
@@ -13948,7 +14079,7 @@ fn build_milestone_vision_prompt(
         .set("required_tickets", milestone.required_tickets.join(", "))
         .opt("spec_path", spec_path)
         .set("commit_sha", commit_sha)
-        .set("required_commands", required_commands.join(" && "))
+        .list("required_commands", required_commands.iter().cloned())
         .set("thread", thread)
         .set(
             "scratch",
@@ -14043,6 +14174,7 @@ mod tests {
             scope: None,
             flow: None,
             domain: None,
+            prompt_flags: Vec::new(),
             id: "T01".into(),
             title: "Open a file".into(),
             description: "Opens a text file".into(),
@@ -14088,6 +14220,9 @@ mod tests {
                 resolution_note: None,
                 implement_state_id: "implement",
                 can_regress: false,
+                is_rework: false,
+                check: &[],
+                regress_targets: &[],
                 spec_path: None,
                 thread: "",
                 design: &crate::design::DesignContext::none(),
@@ -14097,15 +14232,14 @@ mod tests {
         assert!(prompt.contains("Acceptance criteria"), "{prompt}");
         assert!(prompt.contains("1. Running the tool on a file prints its line count"));
         assert!(prompt.contains("2. A missing file prints an error and exits 2"));
-        assert!(prompt.contains("Owned paths"));
-        assert!(prompt.contains("`src/main.pl`, `t/`"));
+        assert!(prompt.contains("Change only `src/main.pl`, `t/`:"));
 
         let mut bare = ticket.clone();
         bare.acceptance_criteria.clear();
         bare.owned_paths.clear();
         let prompt = render(&bare);
         assert!(!prompt.contains("Acceptance criteria"));
-        assert!(!prompt.contains("Owned paths"));
+        assert!(!prompt.contains("Change only"));
     }
 
     fn fixture_ticket() -> Ticket {
@@ -14113,6 +14247,7 @@ mod tests {
             scope: None,
             flow: None,
             domain: None,
+            prompt_flags: Vec::new(),
             id: "T01".into(),
             title: "Open a file".into(),
             description: "Opens a text file and prints its line count".into(),
@@ -14142,11 +14277,14 @@ mod tests {
     }
 
     #[test]
-    fn the_slice_prompt_tells_agents_about_prism_nav_only_when_navigation_is_on() {
-        let ticket = fixture_ticket();
+    fn the_slice_prompt_tells_agents_about_prism_nav_only_when_the_ticket_is_flagged_and_navigation_is_on(
+    ) {
+        let plain = fixture_ticket();
+        let mut flagged = fixture_ticket();
+        flagged.prompt_flags = vec!["nav".into()];
         let machine =
             StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
-        let render = |config: Option<&str>| {
+        let render = |ticket: &Ticket, config: Option<&str>| {
             let root = crate::test_tmp::registered(format!(
                 "prism-nav-prompt-{}-{}",
                 std::process::id(),
@@ -14158,7 +14296,7 @@ mod tests {
             }
             build_slice_prompt(&SlicePrompt {
                 root: &root,
-                ticket: &ticket,
+                ticket,
                 state: &machine.states[0],
                 agent_spec: None,
                 domain_profile: "cli_script",
@@ -14166,21 +14304,28 @@ mod tests {
                 resolution_note: None,
                 implement_state_id: "implement",
                 can_regress: false,
+                is_rework: false,
+                check: &[],
+                regress_targets: &[],
                 spec_path: None,
                 thread: "",
                 design: &crate::design::DesignContext::none(),
             })
         };
-        let on = render(None);
-        assert!(on.contains("Code navigation: before"), "{on}");
-        assert!(on.contains("nav def <name>") && on.contains("nav outline <file>"));
-        assert!(!on.contains("{{"), "no placeholder is left: {on}");
-        assert!(render(Some("[nav]\nenabled = true\n")).contains("Code navigation: before"));
-        let off = render(Some("[nav]\nenabled = false\n"));
+        let on = render(&flagged, None);
         assert!(
-            !off.contains("Code navigation") && !off.contains("nav def"),
-            "{off}"
+            on.contains("nav def <name>") && on.contains("nav refs <name>"),
+            "{on}"
         );
+        assert!(!on.contains("{{"), "no placeholder is left: {on}");
+        assert!(render(&flagged, Some("[nav]\nenabled = true\n")).contains("nav def <name>"));
+        // Off by default: only the planner's `nav` flag turns it on, and config can veto it.
+        for off in [
+            render(&plain, None),
+            render(&flagged, Some("[nav]\nenabled = false\n")),
+        ] {
+            assert!(!off.contains("nav def"), "{off}");
+        }
     }
 
     #[test]
@@ -14204,6 +14349,9 @@ mod tests {
                 resolution_note: None,
                 implement_state_id: "implement",
                 can_regress,
+                is_rework: false,
+                check: &state.required_commands,
+                regress_targets: &[],
                 spec_path: Some("docs/spec.md"),
                 thread: "",
                 design: &crate::design::DesignContext::none(),
@@ -14223,14 +14371,10 @@ mod tests {
             })
             .collect();
             assert!(positions.windows(2).all(|w| w[0] < w[1]), "{prompt}");
-            assert!(prompt.contains("- Product: A command-line tool that counts"));
-            assert!(prompt.contains("no human will answer"));
+            assert!(prompt.contains("Product: A command-line tool that counts"));
+            assert!(prompt.contains("Nobody will answer questions"));
             assert!(!prompt.contains("<task>"), "labels, not XML tags: {prompt}");
-            assert!(prompt.contains(if can_regress {
-                "\"regress\""
-            } else {
-                "first step"
-            }));
+            assert_eq!(prompt.contains("\"regress\""), can_regress, "{prompt}");
         }
     }
 
@@ -14382,6 +14526,298 @@ policy = "to_any"
             "{:#?}",
             rs.events
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Gate commands are listed one per line, never chained with `&&` (agents copy them and the
+    /// allowlist refuses chains); `same_failure_as_last` is asked for on rework rounds only.
+    #[test]
+    fn check_commands_are_one_per_line_and_same_failure_is_asked_on_rework_only() {
+        let root = crate::test_tmp::registered(format!("prism-check-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let ticket = fixture_ticket();
+        let machine =
+            StateMachine::default_implementation_for(crate::state_machine::TestStrategy::Tdd);
+        let render = |idx: usize, is_rework: bool| {
+            let mut state = machine.states[idx].clone();
+            state.required_commands = vec!["cargo build".into(), "cargo test".into()];
+            state.required_failing_commands =
+                vec!["cargo test red".into(), "cargo test red2".into()];
+            build_slice_prompt(&SlicePrompt {
+                root: &root,
+                ticket: &ticket,
+                state: &state,
+                agent_spec: None,
+                domain_profile: "cli_script",
+                project_summary: "A tool.",
+                resolution_note: None,
+                implement_state_id: "make_it_red",
+                can_regress: idx > 0,
+                is_rework,
+                check: &state.required_commands,
+                regress_targets: &[],
+                spec_path: None,
+                thread: "",
+                design: &crate::design::DesignContext::none(),
+            })
+        };
+        for (idx, rework) in [(0, false), (1, true)] {
+            let prompt = render(idx, rework);
+            assert!(!prompt.contains(" && "), "{prompt}");
+            for cmd in [
+                "cargo build",
+                "cargo test",
+                "cargo test red",
+                "cargo test red2",
+            ] {
+                assert!(
+                    prompt.lines().any(|l| l.trim().trim_matches('`') == cmd),
+                    "{cmd} is not on a line of its own: {prompt}"
+                );
+            }
+        }
+        assert!(!render(1, false).contains("same_failure_as_last"));
+        assert!(render(1, true).contains("\"same_failure_as_last\": false}"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A dispatch records which optional prompt pieces it showed (for retrospectives).
+    #[test]
+    fn a_dispatch_records_the_optional_pieces_its_prompt_showed() {
+        let root = crate::test_tmp::registered(format!("prism-shown-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut ticket = fixture_ticket();
+        ticket.prompt_flags = vec!["setup".into(), "pack:sv".into()];
+        let machine =
+            StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
+        crate::prompts::begin_read_log();
+        let prompt = build_slice_prompt(&SlicePrompt {
+            root: &root,
+            ticket: &ticket,
+            state: &machine.states[0],
+            agent_spec: None,
+            domain_profile: "cli_script",
+            project_summary: "A tool.",
+            resolution_note: None,
+            implement_state_id: "implement",
+            can_regress: false,
+            is_rework: true,
+            check: &[],
+            regress_targets: &[],
+            spec_path: None,
+            thread: "",
+            design: &crate::design::DesignContext::none(),
+        });
+        assert!(prompt.contains("setup_commands_add"), "{prompt}");
+        assert_eq!(
+            crate::prompts::shown(),
+            vec!["pack:sv".to_string(), "rework".into(), "setup".into()]
+        );
+        crate::prompts::begin_read_log();
+        assert!(crate::prompts::shown().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Renders every role's prompt for one small fixture ticket and reports its size. The caps
+    /// keep PRISM's own text per dispatch small: it is re-sent on every turn.
+    /// `cargo test -p prism-core prompt_budget -- --nocapture` prints the table.
+    #[test]
+    fn prompt_budget_per_role() {
+        let root = crate::test_tmp::registered(format!("prism-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let ticket = fixture_ticket();
+        let summary = "A command-line tool that counts the lines of text files.";
+        let e2e =
+            StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
+        let tdd = StateMachine::default_implementation_for(crate::state_machine::TestStrategy::Tdd);
+        let spec =
+            |file: &str| crate::prompts::read_agent_spec(&root, &format!(".prism/agents/{file}"));
+        let words = |text: &str| text.split_whitespace().count();
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        let gate: Vec<String> = vec!["cargo clippy -- -D warnings".into(), "cargo test".into()];
+        // As at dispatch: the regress examples name the flow's real earlier steps.
+        let slice = |machine: &StateMachine, idx: usize, file: &str| {
+            let mut sm = machine.clone();
+            sm.current_index = idx;
+            let targets = regress_targets(&sm);
+            let can_regress = !targets.is_empty();
+            let state = &machine.states[idx];
+            let mut state = state.clone();
+            if state.has_role(StateRole::Qa) {
+                state.required_commands = gate.clone();
+            }
+            // As at dispatch: every step but the test author's shows the ticket's check.
+            let check: Vec<String> = if state.has_role(StateRole::TestAuthor) {
+                Vec::new()
+            } else {
+                gate.clone()
+            };
+            let agent_spec = spec(file);
+            build_slice_prompt(&SlicePrompt {
+                root: &root,
+                ticket: &ticket,
+                state: &state,
+                agent_spec: agent_spec.as_deref(),
+                domain_profile: "cli_script",
+                project_summary: summary,
+                resolution_note: None,
+                implement_state_id: targets.last().map(String::as_str).unwrap_or("implement"),
+                can_regress,
+                is_rework: false,
+                check: &check,
+                regress_targets: &targets,
+                spec_path: None,
+                thread: "",
+                design: &crate::design::DesignContext::none(),
+            })
+        };
+        let builder = slice(&e2e, 0, "e2e-implementer.md");
+        rows.push(("builder e2e (implement)", String::from(&*builder)));
+        rows.push((
+            "tdd author (make_it_red)",
+            String::from(&*slice(&tdd, 0, "tdd-author.md")),
+        ));
+        rows.push((
+            "tdd implementer (make_it_green)",
+            String::from(&*slice(&tdd, 1, "implementer.md")),
+        ));
+        let reviewer = slice(&e2e, 1, "e2e-qa-reviewer.md");
+        rows.push(("reviewer e2e (perform_qa)", String::from(&*reviewer)));
+        rows.push((
+            "reviewer tdd (perform_qa)",
+            String::from(&*slice(&tdd, 2, "qa-style-reviewer.md")),
+        ));
+        let resume = build_resume_prompt(&ResumePrompt {
+            root: &root,
+            ticket: &ticket,
+            state: &e2e.states[0],
+            resolution_note: None,
+            implement_state_id: "implement",
+            can_regress: false,
+            is_rework: false,
+            updates: "",
+        });
+        rows.push(("resume (implement)", String::from(&*resume)));
+        let resume_qa = build_resume_prompt(&ResumePrompt {
+            root: &root,
+            ticket: &ticket,
+            state: &e2e.states[1],
+            resolution_note: None,
+            implement_state_id: "implement",
+            can_regress: true,
+            is_rework: false,
+            updates: "",
+        });
+        rows.push(("resume (perform_qa)", String::from(&*resume_qa)));
+        let milestone = ReleaseMilestone {
+            id: "m1".into(),
+            version: "0.1.0".into(),
+            label: "First release".into(),
+            required_tickets: vec!["T01".into()],
+            ..serde_json::from_str(
+                r#"{"id":"m1","version":"0.1.0","label":"x","required_tickets":[]}"#,
+            )
+            .unwrap()
+        };
+        let vision_spec = spec("vision-e2e.md");
+        let verify = build_milestone_vision_prompt(
+            &root,
+            &milestone,
+            vision_spec.as_deref(),
+            "cli_script",
+            summary,
+            "abc1234",
+            &["cargo test".to_string()],
+            None,
+            "",
+            &crate::design::DesignContext::none(),
+        );
+        rows.push(("milestone verify", String::from(&*verify)));
+        let dag: TicketDag = serde_json::from_value(serde_json::json!({
+            "project_id": "p", "project_name": "p", "project_summary": summary,
+            "architectural_layers": ["Core", "CLI"], "output_layers": ["CLI"],
+            "tickets": [ticket], "milestones": []
+        }))
+        .unwrap();
+        for (label, subject, kind) in [
+            (
+                "planner (ticket)",
+                crate::planner::PlanSubject::Ticket("T01".into()),
+                "rework_loop",
+            ),
+            (
+                "planner (base, restricted)",
+                crate::planner::PlanSubject::Base("cargo test".into()),
+                "base_broken",
+            ),
+        ] {
+            let text = crate::planner::build_planner_prompt(&crate::planner::PlannerPromptInput {
+                workspace_root: &root,
+                subject: &subject,
+                subject_title: "Open a file".into(),
+                kind: kind.into(),
+                reason: "QA sent it back three times.".into(),
+                description: Some("Opens a text file".into()),
+                current_state: Some("implement".into()),
+                gate_output: String::new(),
+                thread: String::new(),
+                dag: &dag,
+                state_ids: vec!["implement".into(), "perform_qa".into()],
+                attempt: 1,
+                max_attempts: 3,
+                previous_error: None,
+                rejected_plan: None,
+                signature: None,
+                design: crate::design::DesignContext::none(),
+            });
+            rows.push((label, String::from(&*text)));
+        }
+        // The regress examples name the flow's real steps, and the red step is not told to stop
+        // at a passing check (it has none).
+        let text_of = |label: &str| rows.iter().find(|(l, _)| *l == label).unwrap().1.clone();
+        let tdd_review = text_of("reviewer tdd (perform_qa)");
+        for target in ["make_it_red", "make_it_green"] {
+            assert!(
+                tdd_review.contains(&format!("\"target_state\": \"{target}\"")),
+                "{tdd_review}"
+            );
+        }
+        assert!(text_of("tdd implementer (make_it_green)")
+            .contains("\"target_state\": \"make_it_red\""));
+        assert!(!text_of("tdd author (make_it_red)").contains("check passes"));
+        assert!(text_of("tdd author (make_it_red)").contains("fails for the right reason, stop"));
+        assert!(text_of("builder e2e (implement)").contains("When the check passes"));
+        let print = std::env::var_os("PRISM_PRINT_PROMPTS").is_some();
+        // Static estimate: words x 1.33. Targets (council, 2026-12-04): builder ~350, reviewer
+        // ~450, resume ~120, milestone verify ~350, planner intervention ~600. The caps add the
+        // fixture ticket's own text and the role files' first-principles lines (smallest change,
+        // reuse, errors, secrets; behaviour tests; correctness and security review).
+        let cap = |label: &str| -> usize {
+            match label {
+                l if l.starts_with("builder") || l.starts_with("tdd") => 500,
+                l if l.starts_with("reviewer") => 470,
+                l if l.starts_with("resume") => 80,
+                "milestone verify" => 365,
+                _ => 670,
+            }
+        };
+        for (label, text) in &rows {
+            let w = words(text);
+            let tokens = (w as f64 * 1.33).round() as usize;
+            println!("PROMPT-BUDGET {label}: {w} words, ~{tokens} tokens");
+            if print {
+                println!("----- {label}\n{text}\n-----");
+            }
+            assert!(
+                !text.contains("{{"),
+                "{label}: a placeholder is left:\n{text}"
+            );
+            assert!(
+                tokens <= cap(label),
+                "{label}: ~{tokens} tokens is over its cap of {}:\n{text}",
+                cap(label)
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -944,6 +944,7 @@ mod tests {
             scope: None,
             flow: None,
             domain: None,
+            prompt_flags: Vec::new(),
             id: id.into(),
             title: format!("Slice {id}"),
             description: "Vertical slice".into(),

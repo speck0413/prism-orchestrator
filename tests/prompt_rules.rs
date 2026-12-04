@@ -16,18 +16,11 @@ fn text(path: &str) -> &'static str {
 fn the_regress_format_demands_one_fix_per_defect_with_evidence_how_to_and_donts() {
     let regress = text(".prism/prompts/shared/regress.md");
     for needle in [
-        "ONE required fix",
+        "work order",
+        "for each defect",
+        "the ONE fix",
         "never \"A or B\"",
-        "if X cannot run because Y, then Z",
-        "the evidence that must exist when done",
-        "drives the real app through <flow> and fails if <behaviour> is wrong",
-        "commands, env vars, harness paths, setup",
-        "operator notes",
-        "do not stub the backend",
-        "do not edit tests outside your owned paths",
-        "do not weaken or skip a test",
-        "discloses a gap against an acceptance criterion",
-        "never approved",
+        "the test that must pass afterwards",
     ] {
         assert!(
             regress.contains(needle),
@@ -38,21 +31,18 @@ fn the_regress_format_demands_one_fix_per_defect_with_evidence_how_to_and_donts(
 
 #[test]
 fn every_prompt_that_can_end_in_a_regress_carries_the_format() {
-    for path in [
-        ".prism/prompts/slice/frame.md",
-        ".prism/prompts/slice/resume.md",
-    ] {
-        let t = text(path);
-        let at = t
-            .find("{{> shared/regress}}")
-            .unwrap_or_else(|| panic!("{path}"));
-        // Inside the block that only exists when a regress is possible.
-        let before = &t[..at];
-        assert!(
-            before.rfind("{{#if can_regress}}") > before.rfind("{{/if}}"),
-            "{path}: the regress format must sit inside `can_regress`"
-        );
-    }
+    // A resumed session keeps what it was told: the format is not sent again.
+    assert!(!text(".prism/prompts/slice/resume.md").contains("{{> shared/regress}}"));
+    let t = text(".prism/prompts/slice/frame.md");
+    let at = t
+        .find("{{> shared/regress}}")
+        .expect("frame includes the format");
+    // Inside the block that only exists when a regress is possible (reviewers only).
+    let before = &t[..at];
+    assert!(
+        before.rfind("{{#if can_regress}}") > before.rfind("{{/if}}"),
+        "the regress format must sit inside `can_regress`"
+    );
 }
 
 #[test]
@@ -63,7 +53,6 @@ fn the_reviewer_roles_reject_a_disclosed_gap_and_never_offer_alternatives() {
         ".prism/agents/qa-style-reviewer.md",
     ] {
         let t = text(path);
-        assert!(t.contains("never alternatives"), "{path}");
         assert!(t.contains("gap against"), "{path}");
         assert!(
             t.contains("never `advance`") || t.contains("never an `advance`"),
@@ -73,21 +62,30 @@ fn the_reviewer_roles_reject_a_disclosed_gap_and_never_offer_alternatives() {
     }
     let qa = text(".prism/agents/e2e-qa-reviewer.md");
     assert!(qa.contains("UI tests still use the IPC stand-in"));
-    assert!(qa.contains("single required fix") || qa.contains("one fix that closes it"));
+    // The one-fix rule is stated once, in the regress format every reviewer gets.
+    let regress = text(".prism/prompts/shared/regress.md");
+    assert!(regress.contains("the ONE fix") && regress.contains("never \"A or B\""));
 }
 
 #[test]
 fn the_implementer_rule_is_one_instruction_not_a_decision_tree() {
     let rules = text(".prism/prompts/shared/rules.md");
-    assert!(rules.contains("Never edit, skip or weaken a test you do not own to get green"));
+    assert!(rules.contains("Never edit, skip or weaken a test to get green"));
     assert!(rules.contains("`blocked` with `\"kind\": \"environment\"`"));
-    assert!(rules.contains("clean-base result"));
+    assert!(
+        !rules.contains("clean-base"),
+        "the agent has no clean base to report"
+    );
+    // Unattended: an open choice is taken, not blocked on.
     for role in [
         ".prism/agents/implementer.md",
         ".prism/agents/e2e-implementer.md",
     ] {
-        assert!(text(role).contains("`\"kind\": \"decision\"`"), "{role}");
-        assert!(text(role).contains("up to 3 numbered options"), "{role}");
+        assert!(
+            text(role).contains("take the simplest option and note it"),
+            "{role}"
+        );
+        assert!(!text(role).contains("\"decision\""), "{role}");
     }
     let gate = text(".prism/prompts/notes/merge-gate-failure.md");
     assert!(gate.contains("Never edit, skip, weaken or delete a test outside your owned paths"));
@@ -242,7 +240,7 @@ fn ui_prompts_cite_the_guide_and_its_rule_ids_when_the_project_has_prisms_guide(
         "{review}"
     );
     assert!(frame.contains("390 x 844"));
-    assert!(frame.contains("do one quick visual self-check at 1280 x 800 and at 390 x 844"));
+    assert!(frame.contains("look at it once at 1280 x 800 and at 390 x 844"));
     for name in ["milestone/verify", "acceptance/walkthrough"] {
         let t = find(&all, name);
         assert!(
@@ -298,7 +296,7 @@ fn ui_prompts_carry_nothing_of_the_guide_when_the_design_system_is_none() {
         assert!(!text.contains("{{design"), "{name}");
     }
     // The visual self-check line stays, without the sizes.
-    assert!(find(&all, "slice/frame").contains("do one quick visual self-check; the full check"));
+    assert!(find(&all, "slice/frame").contains("look at it once; the full check"));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&baseline_root);
 }

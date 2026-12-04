@@ -1721,15 +1721,23 @@ agent_spec = ".prism/agents/vision-e2e.md"
     // The prompt is stack-neutral: no Node/Vite bootstrap text for the test-author state.
     let red_prompt = &by_state("write_tests").prompt;
     assert!(!red_prompt.contains("Bootstrap Note") && !red_prompt.contains("npm install"));
-    // Prompts name the implement-role state as the regress target, not a hardcoded legacy ID.
-    // (The first state has nothing to regress to, so its prompt offers no regress signal.)
+    // Prompts name the flow's own earlier steps as regress targets, never a hardcoded legacy ID:
+    // the first state has nothing to regress to, the builder can send a wrong test back to the
+    // test step, the reviewer can send work to either.
+    let targets = |state: &str| -> Vec<&str> {
+        ["write_tests", "build"]
+            .into_iter()
+            .filter(|t| {
+                by_state(state)
+                    .prompt
+                    .contains(&format!("\"target_state\": \"{t}\""))
+            })
+            .collect()
+    };
+    assert!(targets("write_tests").is_empty());
+    assert_eq!(targets("build"), vec!["write_tests"]);
+    assert_eq!(targets("review"), vec!["write_tests", "build"]);
     for call in calls.iter().filter(|c| c.ticket == "T01") {
-        assert_eq!(
-            call.prompt.contains("\"target_state\": \"build\""),
-            call.state != "write_tests",
-            "{}",
-            call.prompt
-        );
         assert!(!call.prompt.contains("make_it_green"), "{}", call.prompt);
     }
     // The QA-role state's required commands are also the default merge gate: QA pass + gate.
@@ -1792,7 +1800,7 @@ fn d13_advance_out_of_test_author_state_is_refused_until_failing_commands_fail()
         "the test-author state is dispatched again instead of advancing"
     );
     let calls = harness.calls();
-    assert!(calls[0].prompt.contains("Must-fail gate"));
+    assert!(calls[0].prompt.contains("each must fail"));
     assert!(calls[0].prompt.contains("run-new-tests"));
     assert!(!calls[0].prompt.contains("ADVANCE REFUSED"));
     assert!(

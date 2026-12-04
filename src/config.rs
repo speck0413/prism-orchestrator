@@ -602,7 +602,7 @@ pub const DEFAULT_MAX_STEPS_PER_TICKET: usize = 16;
 pub const DEFAULT_BACKOFF_SECS: [u64; 3] = [30, 120, 480];
 
 /// Default character budget for the board sections injected into each agent prompt.
-pub const DEFAULT_THREAD_BUDGET_CHARS: usize = 6000;
+pub const DEFAULT_THREAD_BUDGET_CHARS: usize = 2400;
 
 /// Default number of QA regressions of one ticket before it escalates with `rework_loop`.
 pub const DEFAULT_MAX_QA_ROUNDS: u32 = 3;

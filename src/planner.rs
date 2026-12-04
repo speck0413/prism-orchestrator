@@ -511,6 +511,12 @@ fn build_ticket(
         scope: None,
         flow: None,
         domain: None,
+        // Its reviewers get the test-change rule (`slice/frame.md`).
+        prompt_flags: if spec.config_only_test_change().is_some() {
+            vec!["test_change".to_string()]
+        } else {
+            Vec::new()
+        },
         id: id.clone(),
         title: spec.title.trim().to_string(),
         description,
@@ -1529,8 +1535,6 @@ pub fn apply_plan(
 pub struct PlannerPromptInput<'a> {
     /// Workspace whose templates are read.
     pub workspace_root: &'a std::path::Path,
-    /// The workspace's planner markdown (see `runner::planner_guidance`).
-    pub planner_guidance: String,
     pub subject: &'a PlanSubject,
     /// Title/label line of the subject.
     pub subject_title: String,
@@ -1697,7 +1701,6 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
         )
         .set("gate_output", input.gate_output.trim())
         .set("thread", input.thread.clone())
-        .set("planner_guidance", input.planner_guidance.trim())
         .set("project.summary", input.dag.summary_for_prompts())
         .set("layers", input.dag.architectural_layers.join(", "))
         .set("output_layers", input.dag.output_layers.join(", "))
@@ -1765,6 +1768,13 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
             },
         );
     let data = input.design.apply_reporting(input.workspace_root, data);
-    let data = crate::nav::apply_prompt_data(input.workspace_root, data);
+    // Code navigation only when the subject ticket was flagged for it.
+    let nav_wanted = matches!(input.subject, PlanSubject::Ticket(_))
+        && input
+            .dag
+            .tickets
+            .iter()
+            .any(|t| &t.id == id && t.has_prompt_flag("nav"));
+    let data = crate::nav::apply_prompt_data(input.workspace_root, data, nav_wanted);
     crate::prompts::render(input.workspace_root, "planner/intervention", &data)
 }

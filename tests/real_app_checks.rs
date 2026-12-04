@@ -584,10 +584,8 @@ fn md(rel: &str) -> String {
 
 #[test]
 fn every_implementer_role_says_to_escalate_instead_of_substituting() {
+    // PRISM's own roles get it once, from `shared/rules.md` in every ticket prompt.
     for rel in [
-        ".prism/agents/implementer.md",
-        ".prism/agents/e2e-implementer.md",
-        ".prism/agents/tdd-author.md",
         ".prism/workflows/anthropic-feature-list/agents/feature-coder.md",
         ".prism/workflows/anthropic-generator-evaluator/agents/ge-generator.md",
         ".prism/workflows/classic-code-review/agents/classic-implement.md",
@@ -631,7 +629,8 @@ fn every_reviewer_role_regresses_deviations_and_checks_for_wrong_results() {
 #[test]
 fn the_milestone_prompt_and_the_planner_prompt_say_what_the_incident_taught() {
     let verify = md(".prism/prompts/milestone/verify.md");
-    assert!(verify.contains("Question the harness") && verify.contains("declared deviation"));
+    // The real-app rule lives once, in the role file; the frame only says to use the product.
+    assert!(verify.contains("launch it and use it"));
     let role = md(".prism/agents/vision-e2e.md");
     assert!(role.contains("fake of its backend") && role.contains("declared deviation"));
     let planner = md(".prism/prompts/planner/intervention.md");

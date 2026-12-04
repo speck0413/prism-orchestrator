@@ -2101,7 +2101,9 @@ impl Walkthrough<'_> {
             .as_ref()
             .map(|s| s.command.clone())
             .unwrap_or_default();
-        let agent_spec = crate::prompts::read_agent_spec(root, HIGH_STAKES_AGENT_FILE);
+        // The walkthrough's own role line: the high-stakes reviewer's regress/scope signals are
+        // not valid here.
+        let agent_spec: Option<String> = None;
         // What the person confirmed as "how we will know it works": the reviewer exercises the
         // checks and leaves the ones the person keeps for themselves to them.
         let record = crate::decisions::SpecRecord::load(root);

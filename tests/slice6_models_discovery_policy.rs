@@ -586,6 +586,7 @@ fn dag_validate_with_policy_rejects_disallowed_or_unavailable_models() {
         tickets: vec![Ticket {
             flow: None,
             domain: None,
+            prompt_flags: Vec::new(),
             scope: None,
             id: "T01".into(),
             title: "Slice".into(),

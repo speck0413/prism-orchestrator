@@ -1078,7 +1078,6 @@ fn cli_plan_generate_writes_an_unattended_ready_workspace_and_records_planner_us
     let verifier = std::fs::read_to_string(ws.join(".prism/agents/vision-e2e.md")).unwrap();
     assert!(verifier.contains("release verifier"));
     assert!(verifier.contains("every acceptance criterion"));
-    assert!(verifier.contains("`ui_ux_app` or `tui_app`"));
     assert!(!verifier.contains("make_it_green") && !verifier.contains("make_it_red"));
     assert!(!verifier.contains("120") && !verifier.contains("Gantt"));
 

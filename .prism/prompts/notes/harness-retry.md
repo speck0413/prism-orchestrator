@@ -2,4 +2,4 @@ Harness retry ({{attempt}}/{{max_attempts}}): your previous invocation in '{{sta
 - {"signal": "advance", "summary": "concise summary of verified work"}{{#if can_regress}}
 - {"signal": "regress", "target_state": "{{regress_target}}", "reason": "specific actionable defects to fix"}{{/if}}
 - {"signal": "escalate_to_planning", "reason": "what is missing or should be split"}
-- {"signal": "blocked", "kind": "environment", "reason": "the command, its output and the clean-base result"}
+- {"signal": "blocked", "kind": "environment", "reason": "the command and its output"}

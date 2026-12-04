@@ -463,7 +463,6 @@ fn multi_wave_parallel_execution_merges_worktrees_and_runs_milestone_only_vision
     for call in &slice_calls {
         assert_eq!(call.model.as_deref(), Some("inkling-2-mini"));
         assert_eq!(call.domain_profile.as_deref(), Some("cli_script"));
-        assert!(call.prompt.contains("Domain profile: cli_script"));
         assert_ne!(
             call.state_id.as_deref(),
             Some("vision_e2e"),

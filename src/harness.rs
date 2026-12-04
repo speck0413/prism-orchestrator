@@ -1470,13 +1470,15 @@ impl HarnessAdapter for CliHarnessAdapter {
             spec.args.push("--output-format".to_string());
             spec.args.push("json".to_string());
             self.apply_claude_runtime_flags_for(&mut spec, effective.model.as_deref(), is_reviewer);
-            // The scratch folder is outside the worktree: Claude Code may write there only when
-            // it is an added directory. It is not an allowlist entry.
+            // A scratch folder outside the working folder (milestone, planner, acceptance): Claude
+            // Code may write there only when it is an added directory. It is not an allowlist
+            // entry. A ticket's scratch folder is inside its worktree and needs nothing.
             if let Some(scratch) = effective
                 .env
                 .iter()
                 .find(|(k, v)| k == "PRISM_SCRATCH" && !v.trim().is_empty())
                 .map(|(_, v)| v.clone())
+                .filter(|v| !std::path::Path::new(v).starts_with(&effective.working_dir))
             {
                 spec.args.push("--add-dir".to_string());
                 spec.args.push(scratch);

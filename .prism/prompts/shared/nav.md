@@ -1,2 +1,1 @@
-- Code navigation: before reading files to find where a name is defined or used, run `"{{nav_bin}}" nav def <name>` or `"{{nav_bin}}" nav refs <name>`, then read only the line ranges the capped answer names. Other verbs: `nav symbols <text>`, `nav outline <file>`, `nav includes <file>`, `nav files '<glob>'`, `nav map [dir]`, `nav callers <fn>` and `nav callees <fn>` (name-based: confirm by reading).
-- An answer ending "N more": add `--path <dir>`. Exit code 1: nothing found; search the text with the search tool.
+- To find where a name is defined or used, run `"{{nav_bin}}" nav def <name>` or `"{{nav_bin}}" nav refs <name>`, then read only the lines it names. Exit code 1 means nothing was found.

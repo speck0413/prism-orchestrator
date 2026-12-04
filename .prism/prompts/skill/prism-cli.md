@@ -42,7 +42,7 @@ contract for your step. The common shapes:
 
 - `{"signal": "advance", "summary": "<what changed and passed>"}`
 - `{"signal": "escalate_to_planning", "reason": "<what is missing>"}`
-- `{"signal": "blocked", "kind": "environment", "reason": "<command, output, clean-base result>"}`
+- `{"signal": "blocked", "kind": "environment", "reason": "<command and its output>"}`
 
 Every signal accepts an optional `"notes"` string. PRISM records it on the
 ticket board, where dependent and parallel tickets read it: use it for API contracts you

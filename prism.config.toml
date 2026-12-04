@@ -131,8 +131,9 @@ auto_decide = "recommended"
 backoff_secs = [30, 120, 480]
 # Hard character budget for the ticket-board sections injected into every agent prompt ("Ticket
 # thread", "Parent handoffs", "In progress elsewhere"). Oldest thread entries are elided first; the
-# latest review and gate result are always kept. 0 disables the injection.
-thread_budget_chars = 6000
+# latest review and gate result are always kept. 0 disables the injection. It is re-sent on every
+# turn of the agent, so it stays small.
+thread_budget_chars = 2400
 # QA regressions of one ticket before it escalates with kind "rework_loop" (the planner then
 # re-scopes it) instead of being dispatched for another round. 0 disables the limit. It is also the
 # anti-spiral limit: a step that failed this many times in a row stops with a card for you.

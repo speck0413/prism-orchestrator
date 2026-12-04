@@ -316,7 +316,7 @@ fn exit_codes_in_messages_are_a_number_or_no_exit_code_never_a_debug_option() {
 }
 
 #[test]
-fn every_dispatch_gets_a_scratch_folder_outside_the_worktree_and_the_prompt_says_to_use_it() {
+fn every_dispatch_gets_a_scratch_folder_inside_its_worktree_and_the_prompt_says_to_use_it() {
     let repo = init_workspace(
         "scratch",
         &Cfg::default(),
@@ -344,19 +344,21 @@ fn every_dispatch_gets_a_scratch_folder_outside_the_worktree_and_the_prompt_says
     assert!(!seen.is_empty());
     for (scratch, prompt, worktree, existed) in seen.iter() {
         let scratch = Path::new(scratch);
-        assert!(scratch.ends_with(".prism/state/scratch/T01"), "{scratch:?}");
+        assert!(scratch.ends_with(".prism/tmp"), "{scratch:?}");
         assert!(existed, "created for the agent");
-        assert!(!scratch.starts_with(worktree), "outside the worktree");
-        assert!(prompt.contains(&scratch.display().to_string()), "{prompt}");
-        assert!(prompt.contains("never `/tmp`"), "{prompt}");
+        assert!(
+            scratch.starts_with(worktree),
+            "inside the worktree: no extra permission"
+        );
+        // A relative path: no absolute path for the agent to copy.
+        assert!(prompt.contains("`.prism/tmp`"), "{prompt}");
+        assert!(prompt.contains("never in `/tmp`"), "{prompt}");
     }
-    // Never tracked: the state folder is ignored.
-    // (The folder itself is deleted when the ticket is verified.)
-    assert!(!repo.join(".prism/state/scratch/T01").exists());
-    fs::create_dir_all(repo.join(".prism/state/scratch/T01")).unwrap();
-    fs::write(repo.join(".prism/state/scratch/T01/build.log"), "log").unwrap();
+    // Never tracked: the folder ignores itself.
+    let dir = prism_core::scratch::worktree_dir(&repo);
+    fs::write(dir.join("build.log"), "log").unwrap();
     assert!(
-        !run_git(&repo, &["status", "--porcelain"]).contains("scratch"),
+        !run_git(&repo, &["status", "--porcelain"]).contains(".prism/tmp"),
         "the scratch folder is ignored"
     );
     let _ = fs::remove_dir_all(&repo);

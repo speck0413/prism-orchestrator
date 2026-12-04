@@ -675,7 +675,7 @@ fn board_1_runner_records_attempts_reviews_gates_notes_and_handoff_without_agent
 
     // The output contract documents `notes`.
     assert!(calls[0].prompt.contains("\"notes\""));
-    assert!(calls[0].prompt.contains("API contracts"));
+    assert!(calls[0].prompt.contains("what other tickets must know"));
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -1291,7 +1291,7 @@ fn planner_2_rework_loop_is_raised_instead_of_another_round_and_resume_guidance_
         p.contains("- T01 [blocked] milestone - deps - — Slice T01"),
         "{p}"
     );
-    assert!(p.contains("do NOT modify files"));
+    assert!(p.contains("do not change any file"));
     assert!(p.contains("\"action\": \"split\"") && p.contains("Intervention 1 of 3"));
 
     // The resumed implementer got the planner's guidance; counters were reset.
@@ -2184,7 +2184,10 @@ fn strategy_3_repo_config_defaults_to_e2e_only_and_its_tdd_alternative_also_vali
     let implementer = fs::read_to_string(root.join(".prism/agents/e2e-implementer.md")).unwrap();
     assert!(implementer.contains("No unit tests") && implementer.contains("No mocks"));
     let qa = fs::read_to_string(root.join(".prism/agents/e2e-qa-reviewer.md")).unwrap();
-    assert!(qa.contains("would fail without the feature") && qa.contains("Never weaken tests"));
+    assert!(
+        qa.contains("would fail without the feature")
+            && qa.contains("weakened, skipped or deleted a test")
+    );
 
     let raw = fs::read_to_string(root.join("prism.config.toml")).unwrap();
     let config: PrismConfig = toml::from_str(&raw).unwrap();
@@ -2209,7 +2212,7 @@ fn strategy_3_repo_config_defaults_to_e2e_only_and_its_tdd_alternative_also_vali
         "measured numbers are in the comment"
     );
     let runner = config.runner_config();
-    assert_eq!(runner.thread_budget_chars, 6000);
+    assert_eq!(runner.thread_budget_chars, 2400);
     assert_eq!(runner.max_qa_rounds, 3);
     assert_eq!(runner.max_replans_per_subject, 3);
     assert!(runner.max_budget_usd_per_dispatch.is_none());
@@ -2290,32 +2293,30 @@ fn tokens_4_slice_prompt_is_stack_neutral_frugal_and_points_at_the_configured_sp
     // The spec is mentioned only when the file exists.
     assert!(!first.contains("SPEC.md"), "{first}");
     for advice in [
-        "file tools",
-        "`cat`/`sed` in the shell",
-        "quietest reporter",
-        "no pipes",
-        "full copy of the project",
-        "Read the ticket thread above before re-reading files",
-        "Do not re-run a gate that already passed",
-        "as soon as the acceptance criteria are met",
+        "without pipes, `&&`, `;` or `$VAR`",
+        "When every criterion is met and any refactor is done, stop and signal.",
+        "The last line of your reply must be exactly one of these JSON signals",
     ] {
         assert!(first.contains(advice), "missing `{advice}`:\n{first}");
     }
     // Process-safety rules are preserved.
-    assert!(first.contains("`pkill`/`killall`/`kill 0`"));
-    assert!(first.contains("Do not edit `.prism/tickets-dag.json`"));
-    assert!(first.contains("must stop by itself"));
-    assert!(first.contains("Domain profile: cli_script"));
-    // Fixed part (everything but the one-line agent spec, with the code navigation lines) stays small.
+    assert!(first.contains("`pkill` or `killall`"));
+    assert!(first.contains("Never edit `.prism/tickets-dag.json`"));
+    assert!(first.contains("Stop every process you start."));
+    // Commands are never chained: the check is one command per line.
+    assert!(!first.contains(" && "), "{first}");
+    // Fixed part (everything but the one-line agent spec) stays small: it is re-sent every turn.
     assert!(
-        first.len() < 4300,
+        first.len() < 2000,
         "fixed prompt is {} chars:\n{first}",
         first.len()
     );
     assert!(
-        !first.contains("visual self-check"),
+        !first.contains("look at it once"),
         "no UI advice for a CLI profile"
     );
+    // Code navigation is off unless the planner flagged the ticket.
+    assert!(!first.contains("nav def"), "{first}");
     let _ = fs::remove_dir_all(&repo);
 
     let repo = init_workspace(
@@ -2334,7 +2335,7 @@ fn tokens_4_slice_prompt_is_stack_neutral_frugal_and_points_at_the_configured_sp
     run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
     let calls = harness.calls();
     assert!(
-        calls[0].prompt.contains("- Specification: `SPEC.md`"),
+        calls[0].prompt.contains("Specification: `SPEC.md`"),
         "{}",
         calls[0].prompt
     );

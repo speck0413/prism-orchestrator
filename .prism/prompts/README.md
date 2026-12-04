@@ -44,8 +44,10 @@ set for the prompts that build, review or plan UI (`slice/frame.md`, `milestone/
 
 ## Code navigation values and the `[nav]` section
 
-`nav` is on when code navigation is on for the project (`[nav] enabled`, default true) and turns
-the `shared/nav.md` lines on in `slice/frame.md` and `planner/intervention.md`. `nav_bin` is the
+`nav` is off by default. It is on for a ticket whose `prompt_flags` (set by the planner) include
+`nav`, when code navigation is on for the project (`[nav] enabled`, default true), and turns the
+`shared/nav.md` lines on in that ticket's `slice/frame.md` and in a `planner/intervention.md` about
+it. `nav_bin` is the
 full path of the `prism` program the agent runs (`"{{nav_bin}}" nav def <name>`); PRISM allows
 `prism nav` for every harness, so agents are not asked to approve it.
 
@@ -103,14 +105,19 @@ tags, not strict YAML) in this order:
 
 ```
 role:                 who the agent is in this step and its expertise; the role file from .prism/agents/
-intent_and_context:   the product ({{project.summary}}), unattended run (ask nothing), how the output is used
+intent_and_context:   the product ({{project.summary}}), the subject, unattended run (ask nothing)
 task:                 the complete job and what "done" means (criteria, owned paths, gates, ticket thread)
-guardrails:           every constraint with its reason in a few words (shared/rules.md, shared/efficiency.md)
-output_format:        the exact signal JSON, one example per valid signal
+guardrails:           the constraints, one short plain sentence each (shared/rules.md)
+output_format:        "the last line must be exactly one JSON signal", then one example per valid signal
 ```
 
-Write a rule as `- do X — reason`: an agent that knows why follows a rule more reliably and
-spends fewer tokens on guessing. Multi-line data (the ticket thread, gate output) simply follows
+Write each line as a short plain sentence, not packed telegraph style (`a | b | c`): small local
+models follow plain sentences more reliably. Keep the exact one-line JSON examples, since models
+copy them. A line earns its place only when it changes what agents do; the size of every role's
+prompt is pinned by `prompt_budget_per_role` in `src/runner.rs` (run it with `-- --nocapture` to
+see the sizes, and `PRISM_PRINT_PROMPTS=1` to see the prompts). After a run, `python3 scripts/retro.py <workspace>` (a developer
+script, not part of PRISM) counts denials, repeated commands and tokens per prompt hash and per
+optional piece shown, to decide which lines to keep. Multi-line data (the ticket thread, gate output) simply follows
 under its label. Keep text terse: prompts are paid for on every dispatch. The short injected notes
 (`notes/*`, `probe/*`) do not need the labels. A role file starts with the role itself (who you are,
 your expertise); the frame supplies the label, so do not repeat the signal format or the shared
@@ -121,25 +128,26 @@ rules in it. `{{project.summary}}` is the planner's `project_summary` stored in
 
 | File | Used for | Placeholders |
 | --- | --- | --- |
-| `slice/frame.md` | prompt of a fresh agent step | `project.summary`, `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `domain_profile`, `layers`, `description`, `criteria` (list), `owned_paths`, `spec_path`, `required_commands`, `must_fail_commands`, `visual_check`, `note`, `thread`, `agent_spec`, `can_regress`, `is_review` (on for a review step: the build-only lines are left out), `regress_target`, `design_guide`, `design_prism`, `design_phone`, `nav`, `nav_bin` |
-| `slice/resume.md` | short prompt of a resumed session | `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `has_updates`, `note`, `updates`, `can_regress`, `regress_target` |
-| `shared/rules.md`, `shared/efficiency.md` | included by the frames | `scratch`, `ticket.id` (set only in a ticket's step: the worktree lines are left out of the milestone check and release acceptance), `is_review` |
+| `slice/frame.md` | prompt of a fresh agent step | `project.summary`, `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `domain_profile`, `layers` (these last three are set but unused by default), `description`, `criteria` (list), `owned_paths`, `spec_path`, `check` (list, one command per line, never joined with `&&`: this step's own commands, else the ticket's `gate_commands`, else the flow's merge gate; empty for a test author), `must_fail_commands` (list), `visual_check`, `note`, `thread`, `agent_spec`, `can_regress`, `is_review` (on for a review step: the build-only lines are left out), `is_rework` (a build step that already ran for this ticket: the advance example asks for `same_failure_as_last`), `regress_target`, `design_guide`, `design_prism`, `design_phone`, `nav`, `nav_bin`, `setup` (the ticket's `prompt_flags` include `setup`: how to register a setup command), `is_test_author` (the red step: its stop line is about failing tests), `regress_targets` (list: the earlier steps of the flow this step may send work back to, one `regress` example each), `test_change` (the ticket's `prompt_flags` include `test_change`, set by PRISM on a base-fix ticket that may change only test timeouts or configuration: its reviewers get that rule) |
+| `slice/resume.md` | short prompt of a resumed session: what changed and a reminder of the signal, never the rules or schemas again | `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `has_updates`, `note`, `updates`, `can_regress`, `is_rework`, `regress_target` |
+| `shared/rules.md` | the shared rules, included by the frames | `scratch` (a ticket's step: `.prism/tmp`, inside its worktree and ignored by Git; otherwise an absolute folder under `.prism/state/scratch/`), `ticket.id` (set only in a ticket's step: the worktree lines are left out of the milestone check and release acceptance), `is_review` |
 | `shared/ui.md` | the UI guide rule for agents that build or review UI (included by `slice/frame.md` when the project has a guide) | `design_guide`, `design_prism`, `design_phone`, `is_review` |
 | `shared/ui-review.md` | how the milestone check and release acceptance review the UI, the phone-width pass included | `design_guide`, `design_prism`, `design_phone` |
-| `shared/nav.md` | how agents use `prism nav` instead of searching broadly (included by `slice/frame.md` and `planner/intervention.md` when code navigation is on) | `nav_bin` |
-| `shared/regress.md` | what a `regress` reason must contain: one required fix per defect, the evidence, the how-to and the don'ts (included by the frames where a regress is possible) | none |
+| `shared/nav.md` | how agents use `prism nav` instead of searching broadly (included by `slice/frame.md` and `planner/intervention.md` for a ticket flagged `nav`) | `nav_bin` |
+| `shared/regress.md` | what a `regress` reason must contain: one required fix per defect and the test that must pass (included for reviewers only) | none |
 | `shared/deviation-markers.md` | the phrases PRISM looks for in an agent's summary and notes (`kind: phrase` lines, several per kind; `#` lines are comments): `deviation` (an `advance` containing one becomes an `escalate_to_planning` of kind `declared_deviation`), `environment` (a `blocked` or `escalate_to_planning` containing one, or `"kind": "environment"`, goes straight to a person as `environment_blocker`), `host_error` (a failing gate whose output contains one is the machine's fault: it goes to a person and never back to the implementer), `negation` (a word before a deviation phrase that cancels it, as in "no deviation") | none |
 | `reasons/declared-deviation.md` | escalation text of a declared deviation | `role`, `state.id`, `marker`, `text` |
 | `reasons/environment-blocker.md`, `reasons/environment-blocker-detail.md` | the one line shown to a person ("Needs you — environment: ...") and the explanation stored with the escalation | `reason`; `marker`, `reason` |
 | `shared/board-labels.md` | headings of the board sections (`key: text` lines) | none |
-| `milestone/verify.md` | milestone verification | `project.summary`, `milestone.id`, `milestone.version`, `milestone.label`, `domain_profile`, `required_tickets`, `spec_path`, `commit_sha`, `required_commands`, `thread`, `agent_spec`, `design_guide`, `design_prism`, `design_phone` |
-| `acceptance/walkthrough.md` | release acceptance: the reviewer walks through every capability of the specification in the real running application (the `high_stakes_review` role file is added under `role:`) and returns the JSON report PRISM validates | `project.summary`, `domain_profile`, `round`, `max_rounds`, `commit_sha`, `spec_path`, `app_smoke`, `shots_dir`, `evidence_dir`, `evidence_rel`, `is_gui`, `checks` (list), `e2e_total`, `e2e_real`, `e2e_stand_in`, `stand_in_files`, `has_previous`, `previous_round`, `previous_percent`, `previous_issues` (list: `id`, `title`, `severity`, `area`, `repro`), `previous_error`, `plan_checks` (list: the checks the person confirmed), `person_checks` (list: the checks the person keeps for themselves), `agent_spec`, `design_guide`, `design_prism`, `design_phone` |
+| `milestone/verify.md` | milestone verification | `project.summary`, `milestone.id`, `milestone.version`, `milestone.label`, `domain_profile`, `required_tickets`, `spec_path`, `commit_sha`, `required_commands` (list), `thread`, `agent_spec`, `design_guide`, `design_prism`, `design_phone` |
+| `acceptance/walkthrough.md` | release acceptance: the reviewer walks through every capability of the specification in the real running application (its own role line: the high-stakes role file is not used, its regress and scope signals are not valid here) and returns the JSON report PRISM validates | `project.summary`, `domain_profile`, `round`, `max_rounds`, `commit_sha`, `spec_path`, `app_smoke`, `shots_dir`, `evidence_dir`, `evidence_rel`, `is_gui`, `checks` (list), `e2e_total`, `e2e_real`, `e2e_stand_in`, `stand_in_files`, `has_previous`, `previous_round`, `previous_percent`, `previous_issues` (list: `id`, `title`, `severity`, `area`, `repro`), `previous_error`, `plan_checks` (list: the checks the person confirmed), `person_checks` (list: the checks the person keeps for themselves), `agent_spec`, `design_guide`, `design_prism`, `design_phone` |
 | `acceptance/report.md` | the report PRISM writes to `.prism/acceptance/round-N/report.md` | `round`, `max_rounds`, `commit_sha`, `generated`, `percent`, `outcome`, `suites` (list: `command`, `result`, `passed`, `failed`), `e2e_total`, `e2e_real`, `e2e_stand_in`, `stand_in_rows` (list: `file`, `matches`), `smoke`, `areas` (list: `name`, `status`, `screenshot`, `check`, `notes`), `previous` (list: `id`, `title`, `status`), `critical`, `major`, `minor`, `issues` (list: `id`, `severity`, `title`, `area`, `origin`, `repro`, `expected`, `actual`, `evidence`, `files`), `backlog` (list: `id`, `title`, `area`), `unverified` (list), `person_checks` (list) |
 | `acceptance/card.md` | the Agent Chat card of an acceptance round | `round`, `max_rounds`, `next_round`, `percent`, `critical`, `major`, `minor`, `fixed`, `report`, `release_tag`, `auto_fix`, `subject`, `open_ids`, `problem`, `is_clean`, `is_fixing`, `is_approval`, `is_open`, `is_failed`, `issues` (list: `id`, `severity`, `area`, `title`) |
 | `acceptance/correction.md` | asks the same walkthrough session to correct a report that failed validation (no second walkthrough) | `round`, `error`, `evidence_dir` |
 | `acceptance/subject.md` | the acceptance issues as the planner reads them | `round`, `percent`, `report`, `issues` (list: `id`, `severity`, `title`, `area`, `origin`, `repro`, `expected`, `actual`, `evidence`, `files`) |
 | `acceptance/messages.md` | wording of acceptance events and of the issues PRISM itself finds (`key: text`) | `allowed`, `area`, `attempt`, `checkout`, `checks`, `command`, `commands_ok`, `commands_total`, `count`, `counts`, `critical`, `detail`, `e2e_summary`, `e2e_total`, `err`, `error`, `exit_code`, `failed`, `field`, `files`, `globs`, `harness`, `head`, `id`, `ids`, `issues`, `major`, `max_rounds`, `minor`, `model`, `name`, `next`, `output`, `pair`, `passed`, `path`, `places`, `percent`, `problem`, `reason`, `report`, `result`, `round`, `shots_dir`, `evidence_dir`, `stand_in`, `status`, `subject`, `tag`, `tickets`, `total`, `until` |
-| `planner/intervention.md` | the autonomous planner (its `planner_guidance` is the slice planner's role file only) | `project.summary`, `is_ticket`, `is_base`, `is_restricted`, `signature`, `is_review`, `is_acceptance`, `subject.id`, `subject.title`, `kind`, `reason`, `description`, `current_state`, `state_ids`, `attempt`, `max_attempts`, `previous_error`, `rejected_plan`, `gate_output`, `thread`, `planner_guidance`, and the values of `planner/plan-summary.md`, `design_guide`, `design_prism`, `design_phone`, `nav`, `nav_bin` |
+| `planner/intervention.md` | the autonomous planner; only the active mode's actions are rendered | `project.summary`, `is_ticket`, `is_base`, `is_restricted`, `signature`, `is_review`, `is_acceptance`, `subject.id`, `subject.title`, `kind`, `reason`, `description`, `current_state`, `state_ids`, `attempt`, `max_attempts`, `previous_error`, `rejected_plan`, `gate_output`, `thread`, and the values of `planner/plan-summary.md`, `design_guide`, `design_prism`, `design_phone`, `nav`, `nav_bin` |
+| `planner/slice-rules.md` | the slice rules a new or split ticket follows (included by `planner/intervention.md`) | none |
 | `planner/host-remedies.md` | remedies for a host-fault signature the planner may apply inside the project (included in the planner prompt when `signature` is set) | `signature` |
 | `planner/plan-summary.md` | the plan as the planner sees it (included) | `layers`, `output_layers`, `milestones` (list: `id`, `version`, `requires`, `passed`), `tickets` (list: `id`, `status`, `human`, `milestone`, `deps`, `title`), `more_tickets` |
 | `plan/outline.md` | plan generation, step 1 | `project_name`, `target_user`, `core_workflows`, `constraints`, `discovery`, `planner_guidance` (the role files of the planning states, shown under `role:`), `scaffolds` (list: `id`, `name`, `description`, `languages`, `project_types`, `size`, `parameters`), `has_scaffolds`, `import` (flag), `import_needs_harness` (flag), `import_dossier`, `findings` (list: `code`, `subject`, `message`), `previous_json`, `design_guide`, `design_prism`, `design_phone` |

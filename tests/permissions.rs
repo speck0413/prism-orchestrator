@@ -978,7 +978,8 @@ fn a_milestone_block_with_its_own_reason_keeps_its_route_even_when_commands_were
 #[test]
 fn claude_gets_the_scratch_folder_as_an_added_directory_and_not_as_an_allowlist_entry() {
     let (ws, args_file) = workspace("perm-scratch", "");
-    let scratch = ws.join(".prism/state/scratch/A");
+    // A scratch folder outside the working folder (a milestone check's checkout works elsewhere).
+    let scratch = temp_dir("perm-scratch-outside").join("A");
     let cfg = PrismConfig::load_from_file(ws.join("prism.config.toml")).unwrap();
     let adapter = CliHarnessAdapter::from_prism_config(&cfg, "prism")
         .unwrap()
@@ -1007,12 +1008,32 @@ fn claude_gets_the_scratch_folder_as_an_added_directory_and_not_as_an_allowlist_
     assert!(
         allowed(&args)
             .iter()
-            .all(|r| !r.contains(".prism/state/scratch")),
+            .all(|r| !r.contains(&scratch.display().to_string())),
         "{args:?}"
     );
     // Without a scratch folder the flag is absent.
     let plain = invoke_args(&ws, &args_file);
     assert!(!plain.iter().any(|a| a == "--add-dir"));
+    // A ticket's scratch folder lies inside its worktree and needs no flag either.
+    adapter
+        .invoke(&HarnessInvocation {
+            working_dir: ws.clone(),
+            prompt: "do it".into(),
+            model: Some("sonnet".into()),
+            skill_file: None,
+            env: vec![(
+                "PRISM_SCRATCH".into(),
+                ws.join(".prism/tmp").display().to_string(),
+            )],
+            resume_session: None,
+        })
+        .expect("fake claude runs");
+    let inside: Vec<String> = fs::read_to_string(&args_file)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert!(!inside.iter().any(|a| a == "--add-dir"), "{inside:?}");
     let _ = fs::remove_dir_all(&ws);
 }
 

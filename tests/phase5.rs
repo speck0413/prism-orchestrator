@@ -394,8 +394,8 @@ fn with_every_template_a_sentinel_no_dispatch_kind_carries_text_from_rust() {
     assert!(
         planner
             .prompt
-            .contains("[[AGENT:.prism/agents/slice-planner.md]]"),
-        "the planner pass reads the workspace's planner markdown"
+            .contains("[[S:.prism/prompts/planner/slice-rules.md]]"),
+        "the planner pass reads the slice rules from the workspace"
     );
     assert_no_rust_text("planner pass", &planner.prompt);
     let probe = codex.iter().find(|c| c.phase == "usage_probe").unwrap();
@@ -721,7 +721,7 @@ fn an_edit_made_while_a_run_is_in_progress_is_used_by_the_very_next_dispatch() {
     // The unknown placeholder is left visible, not dropped and not a crash...
     assert!(next.contains("{{tikcet.id}}"));
     // ...and the removed template was written again from the factory default and then read.
-    assert!(next.contains("Work only in this directory"));
+    assert!(next.contains("Work only in this folder"));
     assert!(rules.is_file());
 
     let board = read_board(&repo).unwrap();
@@ -1460,7 +1460,7 @@ fn setup_runs_once_per_checkout_slice_gates_run_at_review_and_a_missing_tool_hol
         .into_iter()
         .find(|c| c.ticket == "T02" && c.state == "perform_qa")
         .unwrap();
-    assert!(qa.prompt.contains("`test-T02`") && !qa.prompt.contains("full-gate"));
+    assert!(qa.prompt.lines().any(|l| l == "test-T02") && !qa.prompt.contains("full-gate"));
     // Submitting is not how this wait ends.
     assert!(prism_core::submit_ticket(&repo, "T01", "done")
         .unwrap_err()
