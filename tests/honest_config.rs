@@ -78,3 +78,37 @@ fn doctor_warns_about_paths_that_differ_only_by_letter_case() {
     }
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn the_documented_optional_settings_in_the_template_parse() {
+    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("prism.config.toml"))
+        .unwrap();
+    let (head, tail) = text
+        .split_once("# --- Model escalation and prices")
+        .unwrap();
+    let tail = tail.split_once("# --- Alternative").unwrap().0;
+    // Uncomment the setting lines of that closing section; prose lines stay comments.
+    let mut uncommented = String::new();
+    let mut overrides = String::new();
+    for line in tail.lines() {
+        if let Some(rest) = line.strip_prefix("#   ") {
+            overrides.push_str(rest);
+            overrides.push('\n');
+        } else if let Some(rest) = line.strip_prefix("# ") {
+            let is_setting = rest.starts_with('[')
+                || rest
+                    .split_once(" = ")
+                    .is_some_and(|(k, _)| k.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+            if is_setting {
+                uncommented.push_str(rest);
+                uncommented.push('\n');
+            }
+        }
+    }
+    let config: PrismConfig = toml::from_str(&format!("{head}\n{uncommented}")).unwrap();
+    assert_eq!(config.ladders["claude"].len(), 3);
+    assert_eq!(config.escalation_config().max_promotions_per_ticket, 1);
+    assert_eq!(config.runner_config().max_qa_rounds, 3);
+    let prices = prism_core::pricing::parse_overrides(&overrides).unwrap();
+    assert!(prices["anthropic"].contains_key("claude-opus-5-5"));
+}

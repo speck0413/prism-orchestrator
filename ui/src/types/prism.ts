@@ -615,7 +615,7 @@ export interface BudgetConfig {
   enabled: boolean;
 }
 
-export type PricingSource = 'models.dev' | 'url' | 'file' | 'none';
+export type PricingSource = 'models.dev' | 'aws' | 'url' | 'file' | 'none';
 
 export interface PricingConfig {
   source: PricingSource;
@@ -643,7 +643,7 @@ export interface PriceStatus {
   loaded: boolean;
   models: number;
   overrides: number;
-  /** A fallback or problem: offline, a broken overrides file. */
+  /** A fallback or problem: offline, the aws CLI missing, a broken overrides file. */
   note: string | null;
 }
 

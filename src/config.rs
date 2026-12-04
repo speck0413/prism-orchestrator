@@ -226,9 +226,11 @@ impl Default for BudgetConfig {
 pub enum PricingSource {
     /// The public models.dev table (`https://models.dev/api.json`). The default.
     #[default]
-    /// `aws` was a separate source until rc5; old configs that name it read as this default.
-    #[serde(rename = "models.dev", alias = "aws")]
+    #[serde(rename = "models.dev")]
     ModelsDev,
+    /// The `aws` CLI's Bedrock price list, models.dev for everything it does not cover.
+    #[serde(rename = "aws")]
+    Aws,
     /// A custom JSON in the models.dev format at `[pricing] url`.
     #[serde(rename = "url")]
     Url,
@@ -244,6 +246,7 @@ impl PricingSource {
     pub fn as_str(self) -> &'static str {
         match self {
             PricingSource::ModelsDev => "models.dev",
+            PricingSource::Aws => "aws",
             PricingSource::Url => "url",
             PricingSource::File => "file",
             PricingSource::None => "none",
@@ -253,6 +256,7 @@ impl PricingSource {
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
             "models.dev" | "modelsdev" | "models-dev" => Some(PricingSource::ModelsDev),
+            "aws" => Some(PricingSource::Aws),
             "url" => Some(PricingSource::Url),
             "file" => Some(PricingSource::File),
             "none" | "off" => Some(PricingSource::None),

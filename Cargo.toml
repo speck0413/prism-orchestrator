@@ -5,7 +5,7 @@ resolver = "2"
 
 [package]
 name = "prism-core"
-version = "0.1.0"
+version = "0.1.0-rc.5"
 edition = "2021"
 description = "PRISM (IDE 2.0) — Deterministic Rust state-machine and DAG orchestrator core"
 license = "MIT"

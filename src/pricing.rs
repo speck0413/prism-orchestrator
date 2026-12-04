@@ -6,6 +6,8 @@
 //!   `curl` (no new dependency), cached in the user's PRISM cache folder with the fetch time and
 //!   refreshed at most every `refresh_hours`. A fetch has a short timeout and never blocks a run:
 //!   the run itself never fetches; estimates fall back to the cache, then to recorded run costs.
+//! * `aws`: the `aws` CLI's Bedrock price list when the CLI is installed and configured;
+//!   otherwise reported as unavailable and models.dev is used.
 //! * `url`: a JSON in the models.dev format at `[pricing] url`.
 //! * `file`: only `.prism/pricing.toml`. `none`: no prices.
 //!
@@ -24,7 +26,14 @@
 use crate::config::{normalize_harness_name, PricingSource, PrismConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Said in the pricing settings when the AWS prices could not be read.
+pub const AWS_FALLBACK_NOTE: &str =
+    "Couldn't read AWS prices; using estimates. You can type a price for any model below.";
 
 /// The workspace's price overrides.
 pub const OVERRIDES_REL: &str = ".prism/pricing.toml";
@@ -479,15 +488,62 @@ pub fn clear_override(workspace: &Path, harness: &str, model: &str) -> Result<()
 // Fetching and the cache
 // ---------------------------------------------------------------------------------------------
 
-/// How prices are obtained. The default talks to the network; tests inject their own.
+/// How prices are obtained. The default talks to the network and the `aws` CLI; tests inject
+/// their own.
 pub trait PriceFetcher {
     /// The text at `url` (a models.dev-format JSON).
     fn fetch_text(&self, url: &str) -> Result<String, String>;
+    /// Bedrock prices from the `aws` CLI, or why they are unavailable.
+    fn fetch_aws(&self) -> Result<PriceTable, String>;
 }
 
-/// The bundled HTTP client for URLs.
+/// The bundled HTTP client for URLs, the `aws` CLI for `source = "aws"`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CurlFetcher;
+
+/// Run `cmd`, kill it after `secs`, return stdout.
+fn run_with_timeout(mut cmd: Command, secs: u64) -> Result<String, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    let mut stderr = child.stderr.take().ok_or("no stderr")?;
+    let out = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let err = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() > Duration::from_secs(secs) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("timed out after {secs}s"));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    if !status.success() {
+        let msg = String::from_utf8_lossy(&stderr).trim().to_string();
+        return Err(if msg.is_empty() {
+            format!("exited with {status}")
+        } else {
+            msg.lines().next().unwrap_or("").to_string()
+        });
+    }
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
 
 impl PriceFetcher for CurlFetcher {
     fn fetch_text(&self, url: &str) -> Result<String, String> {
@@ -511,6 +567,98 @@ impl PriceFetcher for CurlFetcher {
         }
         Ok(reply.body)
     }
+
+    fn fetch_aws(&self) -> Result<PriceTable, String> {
+        let mut version = crate::process_util::command("aws");
+        version.arg("--version");
+        run_with_timeout(version, 10).map_err(|_| "the `aws` CLI is not installed".to_string())?;
+        let mut cmd = crate::process_util::command("aws");
+        cmd.args([
+            "pricing",
+            "get-products",
+            "--service-code",
+            "AmazonBedrockFoundationModels",
+            "--region",
+            "us-east-1",
+            "--filters",
+            "Type=TERM_MATCH,Field=provider,Value=Anthropic",
+            "--max-results",
+            "100",
+            "--output",
+            "json",
+        ]);
+        let out = run_with_timeout(cmd, 40)
+            .map_err(|e| format!("`aws pricing get-products` failed (is the CLI configured with access to the Price List API?): {e}"))?;
+        parse_aws_products(&out)
+    }
+}
+
+/// Bedrock prices from `aws pricing get-products` output (a `PriceList` of JSON strings): the
+/// on-demand input/output (and cache) token prices per model, as `amazon-bedrock` entries.
+pub fn parse_aws_products(text: &str) -> Result<PriceTable, String> {
+    let root: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("unreadable `aws pricing` output: {e}"))?;
+    let list = root
+        .get("PriceList")
+        .and_then(|l| l.as_array())
+        .ok_or("`aws pricing` returned no PriceList")?;
+    let mut models: BTreeMap<String, Price> = BTreeMap::new();
+    for item in list {
+        let product: serde_json::Value = match item {
+            serde_json::Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
+            other => other.clone(),
+        };
+        let attrs = &product["product"]["attributes"];
+        let (Some(model), Some(kind)) = (
+            attrs.get("model").and_then(|m| m.as_str()),
+            attrs.get("inferenceType").and_then(|m| m.as_str()),
+        ) else {
+            continue;
+        };
+        let kind = kind.to_ascii_lowercase();
+        if kind.contains("batch") || kind.contains("provisioned") {
+            continue;
+        }
+        let Some(terms) = product["terms"]["OnDemand"].as_object() else {
+            continue;
+        };
+        let Some((usd, unit)) = terms
+            .values()
+            .filter_map(|t| t["priceDimensions"].as_object())
+            .flat_map(|d| d.values())
+            .find_map(|d| {
+                let usd = d["pricePerUnit"]["USD"].as_str()?.parse::<f64>().ok()?;
+                Some((usd, d["unit"].as_str().unwrap_or("").to_ascii_lowercase()))
+            })
+        else {
+            continue;
+        };
+        // Per million tokens; the list quotes per 1K tokens unless it says 1M.
+        let per_million = if unit.contains("1m") {
+            usd
+        } else {
+            usd * 1000.0
+        };
+        let id = format!(
+            "anthropic.{}",
+            model.trim().to_ascii_lowercase().replace([' ', '.'], "-")
+        );
+        let entry = models.entry(id).or_default();
+        if kind.contains("cache") && kind.contains("read") {
+            entry.cache_read = per_million;
+        } else if kind.contains("cache") && kind.contains("write") {
+            entry.cache_write = per_million;
+        } else if kind.contains("input") {
+            entry.input = per_million;
+        } else if kind.contains("output") {
+            entry.output = per_million;
+        }
+    }
+    models.retain(|_, p| p.input > 0.0 && p.output > 0.0);
+    if models.is_empty() {
+        return Err("`aws pricing` listed no Bedrock Anthropic token prices".to_string());
+    }
+    Ok(BTreeMap::from([("amazon-bedrock".to_string(), models)]))
 }
 
 /// The user's PRISM cache folder: `$PRISM_CACHE_DIR`, else `$XDG_CACHE_HOME/prism`, else
@@ -596,6 +744,9 @@ impl PriceFetcher for OfflineFetcher {
         }
         Err("offline (PRISM_PRICING_OFFLINE is set)".to_string())
     }
+    fn fetch_aws(&self) -> Result<PriceTable, String> {
+        Err("offline (PRISM_PRICING_OFFLINE is set)".to_string())
+    }
 }
 
 impl Env<'static> {
@@ -622,7 +773,7 @@ impl Env<'static> {
 pub struct PriceStatus {
     /// `[budget] enabled`.
     pub enabled: bool,
-    /// The configured source (`models.dev`, `url`, `file`, `none`).
+    /// The configured source (`models.dev`, `aws`, `url`, `file`, `none`).
     pub source: String,
     pub url: Option<String>,
     pub refresh_hours: u64,
@@ -636,7 +787,7 @@ pub struct PriceStatus {
     pub models: usize,
     /// Entries in `.prism/pricing.toml`.
     pub overrides: usize,
-    /// A problem or fallback worth saying: no network, broken overrides file.
+    /// A problem or fallback worth saying: no network, aws unavailable, broken overrides file.
     pub note: Option<String>,
 }
 
@@ -750,6 +901,24 @@ impl PriceBook {
                     None
                 }
             },
+            PricingSource::Aws => {
+                let base = models_dev(&mut notes, MODELS_DEV_URL, "models.dev");
+                match fetch_aws_cached(env, refresh, p.refresh_hours) {
+                    Ok(Some((aws, at))) => {
+                        let (mut table, base_at) = base.unwrap_or_default();
+                        table.insert(
+                            "amazon-bedrock".to_string(),
+                            aws.get("amazon-bedrock").cloned().unwrap_or_default(),
+                        );
+                        Some((table, at.max(base_at)))
+                    }
+                    Ok(None) => base,
+                    Err(_) => {
+                        notes.push(AWS_FALLBACK_NOTE.to_string());
+                        base
+                    }
+                }
+            }
         };
         if let Some((table, at)) = loaded {
             book.status.models = table.values().map(BTreeMap::len).sum();
@@ -890,6 +1059,44 @@ fn fetch_cached(
             None
         }
     }
+}
+
+/// Bedrock prices from the cache or the `aws` CLI. `Ok(None)` = nothing cached and no fetch was due.
+#[allow(clippy::type_complexity)]
+fn fetch_aws_cached(
+    env: &Env,
+    refresh: Refresh,
+    refresh_hours: u64,
+) -> Result<Option<(PriceTable, u64)>, String> {
+    let name = cache_name("aws", "aws-pricing-api");
+    let cached = read_cache(&env.cache_dir, &name);
+    let fresh = cached
+        .as_ref()
+        .is_some_and(|c| env.now.saturating_sub(c.fetched_at) < refresh_hours.max(1) * 3600);
+    let go = match refresh {
+        Refresh::CacheOnly => false,
+        Refresh::IfStale => !fresh,
+        Refresh::Force => true,
+    };
+    if go {
+        match env.fetcher.fetch_aws() {
+            Ok(table) => {
+                write_cache(
+                    &env.cache_dir,
+                    &name,
+                    &CacheFile {
+                        fetched_at: env.now,
+                        source: "aws".to_string(),
+                        providers: table.clone(),
+                    },
+                );
+                return Ok(Some((table, env.now)));
+            }
+            Err(e) if cached.is_none() => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(cached.map(|c| (c.providers, c.fetched_at)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1342,12 +1549,14 @@ output = 0.1
 
     struct Fake {
         text: Result<String, String>,
+        aws: Result<PriceTable, String>,
         calls: std::cell::Cell<u32>,
     }
     impl Fake {
         fn ok() -> Self {
             Fake {
                 text: Ok(FIXTURE.to_string()),
+                aws: Err("the `aws` CLI is not installed".to_string()),
                 calls: Default::default(),
             }
         }
@@ -1362,6 +1571,10 @@ output = 0.1
         fn fetch_text(&self, _url: &str) -> Result<String, String> {
             self.calls.set(self.calls.get() + 1);
             self.text.clone()
+        }
+        fn fetch_aws(&self) -> Result<PriceTable, String> {
+            self.calls.set(self.calls.get() + 1);
+            self.aws.clone()
         }
     }
 
@@ -1509,6 +1722,86 @@ output = 0.1
                 "{source}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aws_without_the_cli_says_so_and_falls_back_to_models_dev() {
+        let dir = scratch("aws");
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let f = Fake::ok(); // aws = Err(not installed)
+        let b = PriceBook::load(&ws, &cfg_with("aws"), Refresh::IfStale, &env(&dir, 3, &f));
+        let note = b.status.note.clone().unwrap();
+        assert!(
+            note.contains("Couldn't read AWS prices; using estimates"),
+            "{note}"
+        );
+        assert_eq!(price(&b, "claude", "claude-opus-5-5"), Some((4.0, 20.0)));
+        assert_eq!(
+            price(&b, "claude", "us.anthropic.claude-sonnet-5-5").map(|p| p.0),
+            Some(2.2)
+        );
+
+        // With AWS prices available, they replace the Bedrock entries only.
+        let aws_json = r#"{"PriceList":[
+          "{\"product\":{\"attributes\":{\"model\":\"Claude Sonnet 5.5\",\"inferenceType\":\"Input tokens\"}},\"terms\":{\"OnDemand\":{\"a\":{\"priceDimensions\":{\"b\":{\"unit\":\"1K tokens\",\"pricePerUnit\":{\"USD\":\"0.0021\"}}}}}}}",
+          "{\"product\":{\"attributes\":{\"model\":\"Claude Sonnet 5.5\",\"inferenceType\":\"Output tokens\"}},\"terms\":{\"OnDemand\":{\"a\":{\"priceDimensions\":{\"b\":{\"unit\":\"1K tokens\",\"pricePerUnit\":{\"USD\":\"0.0105\"}}}}}}}"
+        ]}"#;
+        let aws = parse_aws_products(aws_json).unwrap();
+        let p = &aws["amazon-bedrock"]["anthropic.claude-sonnet-5-5"];
+        assert!((p.input - 2.1).abs() < 1e-9 && (p.output - 10.5).abs() < 1e-9);
+        let f = Fake {
+            aws: Ok(aws),
+            ..Fake::ok()
+        };
+        let dir2 = scratch("aws2");
+        let b = PriceBook::load(&ws, &cfg_with("aws"), Refresh::IfStale, &env(&dir2, 3, &f));
+        assert_eq!(b.status.note, None);
+        assert_eq!(
+            price(&b, "opencode", "amazon-bedrock/anthropic.claude-sonnet-5-5"),
+            Some((2.1, 10.5))
+        );
+        assert_eq!(price(&b, "claude", "claude-sonnet-5-5"), Some((2.0, 10.0)));
+        assert!(parse_aws_products("{}").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn bad_or_empty_aws_data_never_errors_and_an_override_still_wins() {
+        for bad in [
+            "",
+            "not json",
+            "{}",
+            r#"{"PriceList":[]}"#,
+            r#"{"PriceList":["x"]}"#,
+        ] {
+            assert!(parse_aws_products(bad).is_err(), "{bad:?}");
+        }
+        let dir = scratch("awsbad");
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(ws.join(".prism")).unwrap();
+        std::fs::write(
+            ws.join(OVERRIDES_REL),
+            "[anthropic.\"claude-opus-5-5\"]\ninput = 7.0\noutput = 35.0\n",
+        )
+        .unwrap();
+        // AWS and models.dev both unreadable: no panic, a plain note, estimates, override wins.
+        let f = Fake {
+            text: Err("offline".to_string()),
+            ..Fake::ok()
+        };
+        let b = PriceBook::load(&ws, &cfg_with("aws"), Refresh::Force, &env(&dir, 3, &f));
+        let note = b.status.note.clone().unwrap_or_default();
+        assert!(note.contains(AWS_FALLBACK_NOTE), "{note}");
+        assert_eq!(price(&b, "claude", "claude-sonnet-5-5"), None);
+        assert_eq!(price(&b, "claude", "claude-opus-5-5"), Some((7.0, 35.0)));
+        // AWS broken but models.dev fine: models.dev prices stand, override still wins.
+        let f = Fake::ok();
+        let b = PriceBook::load(&ws, &cfg_with("aws"), Refresh::Force, &env(&dir, 4, &f));
+        assert_eq!(price(&b, "claude", "claude-sonnet-5-5"), Some((2.0, 10.0)));
+        assert_eq!(price(&b, "claude", "claude-opus-5-5"), Some((7.0, 35.0)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

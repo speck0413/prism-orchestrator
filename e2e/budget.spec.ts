@@ -193,6 +193,11 @@ test.describe('PRISM spending cap', () => {
     await saveSettings(page);
     await expect(page.getByTestId('settings-pricing-source')).toHaveValue('url');
 
+    // AWS without the CLI says so and falls back.
+    await page.getByTestId('settings-pricing-source').selectOption('aws');
+    await saveSettings(page);
+    await expect(page.getByTestId('settings-pricing-note')).toContainText("Couldn't read AWS prices; using estimates");
+
     // `none` and `file`: no online source, no refresh, no prices (the built-in averages stand in).
     await page.getByTestId('settings-pricing-source').selectOption('none');
     await saveSettings(page);

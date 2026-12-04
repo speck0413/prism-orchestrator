@@ -1,6 +1,6 @@
 [package]
 name = "prism-desktop"
-version = "0.1.0"
+version = "0.1.0-rc.5"
 edition = "2021"
 description = "PRISM (IDE 2.0) — Minimal Tauri v2 desktop shell wired to prism-core"
 license = "MIT"

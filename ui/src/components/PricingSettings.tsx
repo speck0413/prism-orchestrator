@@ -8,6 +8,7 @@ import { InlineError } from './common/InlineError';
 
 const SOURCES: { value: PricingSource; label: string }[] = [
   { value: 'models.dev', label: 'models.dev (public price table)' },
+  { value: 'aws', label: 'AWS Bedrock (needs the aws CLI)' },
   { value: 'url', label: 'A URL (models.dev format)' },
   { value: 'file', label: 'Only the project\'s own prices' },
   { value: 'none', label: 'No prices' },
@@ -269,7 +270,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
   const muted = { fontSize: '12px', color: tokens.textMuted };
   const status = view?.status;
   const savedSource = view?.status.source ?? source;
-  const online = savedSource === 'models.dev' || savedSource === 'url';
+  const online = savedSource === 'models.dev' || savedSource === 'aws' || savedSource === 'url';
   const cell = { fontSize: '12px', py: 0.25, pr: 2 };
   const selectStyle: React.CSSProperties = {
     height: 28,

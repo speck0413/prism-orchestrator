@@ -1,0 +1,34 @@
+# Changelog
+
+Earlier release notes are the tag annotations (`git tag -n99`).
+
+## [0.1.0-rc.5]
+
+Changes since rc.4.
+
+### Scopes and code navigation
+- Scopes in the app: a scope picker, a "scope too narrow" card when an agent needs a path outside its scope,
+  a navigation map, and `prism context` for a ready context pack.
+
+### Domain packs
+- Packs teach PRISM a domain with flows, experts and tools: `prism pack install`, `check` and `run`, an
+  Add-ons screen in Settings, and a person's approval of a native pack (see `docs/PACKS.md`).
+- A pack gate's verdict is the command's exit code.
+- `prism detect` reports what a workspace is made of.
+- The first pack, `prism-pack-sv` (SystemVerilog/RTL, Linux only), is published separately at
+  <https://github.com/speck0413/prism-pack-sv>.
+
+### Escalation and stuck work
+- Promotion to a stronger model needs your approval: a "Promote to <model>?" card with a cost estimate
+  (`prism ticket resolve <id> --note approve|decline`). Ladders use only models you can use. See
+  `docs/ESCALATION.md`.
+- Anti-spiral card: a step that fails as many times in a row as its round limit stops and asks you.
+- Every agent run saves a log (for Claude: the final result and error output); the cards and Details
+  have an Open log button, and `prism status <ticket>` lists the runs.
+- A command's full output is saved on disk; the agent gets its path and the last 40 lines.
+- Removed output guessing: PRISM no longer tries to interpret agent output it was not told to read.
+
+### Cost
+- The spending cap fails closed: if the cost cannot be known, no new dispatch starts.
+- Type a price for any model in Settings (saved to `.prism/pricing.toml`); manual prices always win.
+- AWS pricing is shown as an estimate, with the manual override.

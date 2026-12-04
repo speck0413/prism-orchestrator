@@ -134,7 +134,9 @@ backoff_secs = [30, 120, 480]
 # latest review and gate result are always kept. 0 disables the injection.
 thread_budget_chars = 6000
 # QA regressions of one ticket before it escalates with kind "rework_loop" (the planner then
-# re-scopes it) instead of being dispatched for another round. 0 disables the limit.
+# re-scopes it) instead of being dispatched for another round. 0 disables the limit. It is also the
+# anti-spiral limit: a step that failed this many times in a row stops with a card for you.
+# A state's own `max_rounds` replaces it for that step.
 max_qa_rounds = 3
 # Autonomous planner interventions per ticket or milestone. Between waves the planning model resolves
 # blocked tickets of kind escalate_to_planning / step_cap / merge_gate_failed /
@@ -435,6 +437,41 @@ role = "milestone_e2e"
 label = "Milestone E2E & Stable release"
 agent_spec = ".prism/agents/vision-e2e.md"
 # required_commands here run in the milestone's temporary checkout before its tag is created.
+
+# --- Model escalation and prices (all optional; the lines are the defaults unless noted) ---------
+# What a promotion is and when it happens: docs/ESCALATION.md.
+
+# Rungs a ticket climbs, cheapest first, per harness. Claude's default is the three below.
+# [ladders]
+# claude = ["claude-haiku", "claude-sonnet", "claude-opus"]
+# One role can have its own ladder (replaces [ladders] for that role).
+# [roles.qa]
+# ladder = ["claude-sonnet", "claude-opus"]
+
+# [escalation]
+# false turns promotion off.
+# enabled = true
+# Promotions one ticket may get from the triggers (Haiku to Opus takes 2).
+# max_promotions_per_ticket = 1
+# A ladder of local models may end in a cloud model only when this is true.
+# allow_cloud_from_local = false
+# "<ticket kind>:<step>" entries that start on the second rung (planned start, no card).
+# start_above = ["integration:implement", "skeleton:implement"]
+
+# Where prices come from: "models.dev" (default) | "url" | "file" (only .prism/pricing.toml) | "none".
+# [pricing]
+# source = "models.dev"
+# url = "https://example.com/prices.json"
+# refresh_hours = 24
+
+# Your own prices go in .prism/pricing.toml (USD per million tokens) and always win:
+#   [anthropic."claude-opus-5-5"]
+#   input = 4.0
+#   output = 20.0
+# Settings > Pricing writes the same file.
+
+# A command's own log files can be named in [runner].heavy_commands (see above):
+# { command = "make sim", logs = ["xrun.log"] }
 
 # --- Alternative: the tdd flow. Set [planning].test_strategy = "tdd" and replace the three states
 # --- above with these four.

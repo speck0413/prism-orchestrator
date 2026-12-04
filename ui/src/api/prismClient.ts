@@ -4922,7 +4922,7 @@ const previewOverrides = new Map<string, PriceRowPrice>();
 function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | 'stale' | 'force'): PricingView {
   const cfg = record.config.pricing ?? { source: 'models.dev' as PricingSource, url: null, refresh_hours: 24 };
   const enabled = record.config.budget?.enabled !== false;
-  const online = enabled && (cfg.source === 'models.dev' || cfg.source === 'url');
+  const online = enabled && (cfg.source === 'models.dev' || cfg.source === 'aws' || cfg.source === 'url');
   if (online && (refresh === 'force' || (refresh === 'stale' && previewPricesFetchedAt === null))) {
     previewPricesFetchedAt = Math.floor(Date.now() / 1000);
   }
@@ -4945,9 +4945,11 @@ function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | '
       models: loaded ? 15 : 0,
       overrides: previewOverrides.size,
       note:
-        cfg.source === 'none'
-          ? 'no price source (`prism pricing source models.dev` turns prices on)'
-          : null,
+        cfg.source === 'aws'
+          ? "Couldn't read AWS prices; using estimates. You can type a price for any model below."
+          : cfg.source === 'none'
+            ? 'no price source (`prism pricing source models.dev` turns prices on)'
+            : null,
     },
     rows: enabled
       ? roles.map(([role, model]) => {
