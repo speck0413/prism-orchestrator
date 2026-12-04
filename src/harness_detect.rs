@@ -92,6 +92,21 @@ pub fn detect_harnesses_with(
         .collect()
 }
 
+/// Whether a harness's program can be started: the binary path the settings name for it exists,
+/// or it is on `PATH`. Runs nothing (no `--version`), so it is cheap enough to ask before every
+/// dispatch and never shows up as a call of the tool.
+pub fn harness_found(name: &str, path_for: &dyn Fn(&str) -> Option<String>) -> bool {
+    if path_for(name)
+        .map(PathBuf::from)
+        .is_some_and(|p| p.is_file())
+    {
+        return true;
+    }
+    detect_harnesses_with(std::env::var_os("PATH").as_deref(), &|_| None)
+        .iter()
+        .any(|h| h.name == name && h.found)
+}
+
 static CACHE: Mutex<Option<(Instant, Vec<HarnessInfo>)>> = Mutex::new(None);
 
 /// Detection on the process `PATH`; the result is reused for a short while so repeated calls do

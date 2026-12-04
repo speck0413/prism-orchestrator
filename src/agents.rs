@@ -159,9 +159,7 @@ impl HarnessRegistry for CliHarnessRegistry {
         if name == "custom" {
             return true;
         }
-        crate::harness_detect::detect_harnesses_for(false, &|h| self.config.harness_binary_path(h))
-            .iter()
-            .any(|d| d.name == name && d.found)
+        crate::harness_detect::harness_found(&name, &|h| self.config.harness_binary_path(h))
     }
 
     fn adapter<'a>(&'a self, harness: &str) -> Result<SharedAdapter<'a>, HarnessError> {
