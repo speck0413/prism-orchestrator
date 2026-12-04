@@ -135,6 +135,8 @@ impl CommandRunner for Recording {
             stdout: String::new(),
             stderr: String::new(),
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }
@@ -179,6 +181,7 @@ fn accepted_entries_join_the_plan_at_merge_refused_ones_come_back_as_a_note() {
                         "sudo apt-get install -y tesseract-ocr".into(),
                         "bash /etc/not-mine.sh".into(),
                     ],
+                    same_failure_as_last: false,
                 });
             }
             advance("ok")
@@ -258,6 +261,7 @@ fn an_open_worktree_runs_setup_again_at_its_next_merge_in() {
                     summary: "adds the fetcher".into(),
                     notes: None,
                     setup_commands_add: vec!["bash scripts/fetch.sh".into()],
+                    same_failure_as_last: false,
                 });
             }
             if t == "T02" && s == "implement" {

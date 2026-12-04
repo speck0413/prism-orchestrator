@@ -47,6 +47,8 @@ fn log(command: &str, ok: bool, stderr: &str) -> CommandExecutionLog {
             stderr.to_string()
         },
         timed_out_after_secs: None,
+        log_file: None,
+        tool_logs: Vec::new(),
     }
 }
 

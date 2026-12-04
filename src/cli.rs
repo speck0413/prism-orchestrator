@@ -32,7 +32,7 @@ Usage:
   prism resume [--dag <path>] [--config <path>] [--max-parallel <n>] [--max-usd <usd|-1>]
   prism budget show | estimate | set <usd|-1|unlimited> | approve [<request_id>] [<usd>] | raise [--workspace <path>]
   prism budget off | on [--workspace <path>]
-  prism pricing show [<model>] | refresh | source <models.dev|aws|url <url>|file|none> [--workspace <path>]
+  prism pricing show [<model>] | refresh | source <models.dev|url <url>|file|none> [--workspace <path>]
   prism budget request <usd|-1> --reason <text> [--by <role>] | decline <request_id> [--workspace <path>]
   prism review generate <milestone_id> [--dag <path>] [--config <path>] [--manifest <path>] [--workspace <path>]
   prism models list [--refresh] [--config <path>]
@@ -95,7 +95,7 @@ Commands:
   budget                         The run's spending cap: show it, estimate the plan, set it (-1 = unlimited),
                                  approve the planner's proposal or a request, raise it after a pause;
                                  `budget off` switches cost tracking and limits off entirely
-  pricing                        Model prices (models.dev, aws, a URL, a file or none) for estimates:
+  pricing                        Model prices (models.dev, a URL, a file or none) for estimates:
                                  show them, refresh them, choose the source
   review generate <milestone_id> Verify milestone slice coverage and generate a stand-up review reel
   models list                    Discover/list effective models, aliases, and endpoints (with cache)
@@ -5106,7 +5106,7 @@ fn cmd_pricing(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         ["source", source, tail @ ..] => {
             let parsed = crate::config::PricingSource::parse(source).ok_or_else(|| {
                 CliError::Usage(format!(
-                    "unknown price source '{source}': use models.dev, aws, url <url>, file or none"
+                    "unknown price source '{source}': use models.dev, url <url>, file or none"
                 ))
             })?;
             let url = tail.first().copied();
@@ -5121,7 +5121,7 @@ fn cmd_pricing(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             ))
         }
         _ => Err(CliError::Usage(
-            "unknown `prism pricing` command; expected `show [<model>]`, `refresh` or `source <models.dev|aws|url <url>|file|none>`"
+            "unknown `prism pricing` command; expected `show [<model>]`, `refresh` or `source <models.dev|url <url>|file|none>`"
                 .to_string(),
         )),
     }

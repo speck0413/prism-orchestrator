@@ -2184,16 +2184,6 @@ fn lint_epic(
                 ));
             }
         }
-        if clean(&slice.owned_paths)
-            .iter()
-            .any(|p| crate::pack_run::is_waiver_path(p) || crate::pack_run::waiver_dir_inside(p))
-        {
-            out.push(LintFinding::new(
-                "owns_waivers",
-                label(slice),
-                lint_text("owns_waivers", &[]),
-            ));
-        }
         lint_criteria_and_paths(
             &label(slice),
             &slice.acceptance_criteria,
@@ -2531,7 +2521,7 @@ impl Caller<'_> {
                 }
                 Err(err) => {
                     let now = epoch_now();
-                    let Some(limit) = usage_limit_from_error(&err, now) else {
+                    let Some(limit) = usage_limit_from_error(self.prompt_root, &err, now) else {
                         return Err(err.to_string());
                     };
                     if crate::process_util::shutdown_requested() {

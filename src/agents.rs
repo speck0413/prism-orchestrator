@@ -14,6 +14,7 @@ use crate::harness::{
     CliHarnessAdapter, HarnessAdapter, HarnessCommandSpec, HarnessError, HarnessInvocation,
     HarnessKind, HarnessOutput, SessionSupport,
 };
+use crate::screening::Markers;
 use crate::state_machine::{StateDefinition, StateRole};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -392,53 +393,32 @@ pub struct UsageLimit {
     pub resume_at_epoch_secs: Option<u64>,
 }
 
-const USAGE_LIMIT_MARKERS: &[&str] = &[
-    "usage limit",
-    "quota",
-    "rate limit",
-    "rate_limit",
-    "ratelimit",
-    "429",
-    "too many requests",
-    "resource_exhausted",
-    "resource exhausted",
-    "out of credits",
-    "credit balance is too low",
-];
-
-/// Wording that is a usage limit beyond doubt, e.g. Claude Code's
-/// "You've hit your 5-hour limit · resets 6:50am (America/Chicago)".
-fn line_is_explicit_limit(lower: &str) -> bool {
-    lower.contains("usage limit")
-        || (lower.contains("limit") && (lower.contains("hit your") || lower.contains("resets")))
-        || (lower.contains("quota") && lower.contains("resets"))
-}
-
-fn line_is_usage_limit(lower: &str) -> bool {
-    USAGE_LIMIT_MARKERS.iter().any(|m| lower.contains(m)) || line_is_explicit_limit(lower)
-}
-
-/// Recognise a usage limit anywhere in `text` (stdout, stderr or a JSON envelope) and parse the
-/// resume time when one is given.
-pub fn detect_usage_limit(text: &str, now_epoch_secs: u64) -> Option<UsageLimit> {
-    detect_limit_with(text, now_epoch_secs, line_is_usage_limit)
-}
-
-/// Like [`detect_usage_limit`] but only for unmistakable wording: used on the text of an agent
-/// that exited 0 without a signal, where a loose marker such as "rate limit" may simply be what
-/// the agent was writing about.
-pub fn detect_explicit_usage_limit(text: &str, now_epoch_secs: u64) -> Option<UsageLimit> {
-    detect_limit_with(text, now_epoch_secs, line_is_explicit_limit)
-}
-
-fn detect_limit_with(
+/// Recognise a usage limit anywhere in `text` (stderr or the text of a JSON envelope) by the
+/// `usage_limit` phrases of `deviation-markers.md`, and parse the resume time when one is given.
+pub fn detect_usage_limit(
+    markers: &Markers,
     text: &str,
     now_epoch_secs: u64,
-    is_limit: fn(&str) -> bool,
 ) -> Option<UsageLimit> {
-    let line = text
-        .lines()
-        .find(|line| is_limit(&line.to_ascii_lowercase()))?;
+    detect_limit_with(text, now_epoch_secs, &markers.usage_limit)
+}
+
+/// Like [`detect_usage_limit`] but only for the `usage_limit_explicit` phrases: used on the text
+/// of an agent that exited 0 without a signal, where a loose marker such as "rate limit" may
+/// simply be what the agent was writing about.
+pub fn detect_explicit_usage_limit(
+    markers: &Markers,
+    text: &str,
+    now_epoch_secs: u64,
+) -> Option<UsageLimit> {
+    detect_limit_with(text, now_epoch_secs, &markers.usage_limit_explicit)
+}
+
+fn detect_limit_with(text: &str, now_epoch_secs: u64, phrases: &[String]) -> Option<UsageLimit> {
+    let line = text.lines().find(|line| {
+        let lower = line.to_ascii_lowercase();
+        phrases.iter().any(|p| lower.contains(p.as_str()))
+    })?;
     let reason: String = line.trim().chars().take(400).collect();
     let resume_at_epoch_secs =
         parse_resume_time(line, now_epoch_secs).or_else(|| parse_resume_time(text, now_epoch_secs));
@@ -462,16 +442,47 @@ pub fn error_raw_output(err: &HarnessError) -> (Option<i32>, String, String) {
     }
 }
 
-/// The usage limit a failed dispatch reports, if that is why it failed.
-pub fn usage_limit_from_error(err: &HarnessError, now_epoch_secs: u64) -> Option<UsageLimit> {
+/// The text of a JSON result envelope on stdout (`result`, `error`, `message`), if stdout is one.
+fn envelope_text(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    let last_line = trimmed.lines().rev().find(|l| !l.trim().is_empty());
+    let value = [Some(trimmed), last_line]
+        .into_iter()
+        .flatten()
+        .filter_map(|candidate| serde_json::from_str::<serde_json::Value>(candidate.trim()).ok())
+        .find(|v| v.is_object())?;
+    let text: Vec<String> = ["result", "error", "message"]
+        .iter()
+        .filter_map(|key| value.get(*key))
+        .filter_map(|v| match v {
+            serde_json::Value::String(s) => Some(s.clone()),
+            other => other
+                .get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string),
+        })
+        .collect();
+    (!text.is_empty()).then(|| text.join("\n"))
+}
+
+/// The usage limit a failed dispatch reports, if that is why it failed. A failed run's stderr and
+/// the text of its JSON envelope are read; its other stdout (a test log with a 429 in it) is not.
+pub fn usage_limit_from_error(
+    workspace_root: &Path,
+    err: &HarnessError,
+    now_epoch_secs: u64,
+) -> Option<UsageLimit> {
+    let markers = Markers::load(workspace_root);
     match err {
         HarnessError::NonZeroExit { stdout, stderr, .. } => {
-            detect_usage_limit(stderr, now_epoch_secs)
-                .or_else(|| detect_usage_limit(stdout, now_epoch_secs))
+            detect_usage_limit(&markers, stderr, now_epoch_secs).or_else(|| {
+                envelope_text(stdout)
+                    .and_then(|text| detect_usage_limit(&markers, &text, now_epoch_secs))
+            })
         }
         // Exit 0 with the limit message instead of a signal (headless Claude Code).
         HarnessError::MissingSignal { stdout } => {
-            detect_explicit_usage_limit(stdout, now_epoch_secs)
+            detect_explicit_usage_limit(&markers, stdout, now_epoch_secs)
         }
         _ => None,
     }
@@ -534,123 +545,8 @@ pub fn parse_duration_secs(text: &str) -> Option<u64> {
     (parts > 0).then_some(total)
 }
 
-/// A wall-clock reset time: hour (0-23), minute and an optional IANA time zone.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClockTime {
-    pub hour: u32,
-    pub minute: u32,
-    pub time_zone: Option<String>,
-}
-
-/// Parse `6:50am (America/Chicago)`, `3pm`, `18:05` at the start of `text`.
-pub fn parse_clock_time(text: &str) -> Option<ClockTime> {
-    let chars: Vec<char> = text.trim_start().chars().collect();
-    let mut i = 0usize;
-    let digits = |i: &mut usize| -> Option<u32> {
-        let start = *i;
-        while *i < chars.len() && chars[*i].is_ascii_digit() && *i - start < 2 {
-            *i += 1;
-        }
-        (start != *i)
-            .then(|| chars[start..*i].iter().collect::<String>().parse().ok())
-            .flatten()
-    };
-    let mut hour = digits(&mut i)?;
-    let mut minute = 0u32;
-    let mut has_colon = false;
-    if i < chars.len() && chars[i] == ':' {
-        i += 1;
-        minute = digits(&mut i)?;
-        has_colon = true;
-    }
-    while i < chars.len() && chars[i] == ' ' {
-        i += 1;
-    }
-    let suffix: String = chars[i..]
-        .iter()
-        .take(2)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    let meridiem = match suffix.as_str() {
-        "am" => Some(false),
-        "pm" => Some(true),
-        _ => None,
-    };
-    if let Some(pm) = meridiem {
-        i += 2;
-        if !(1..=12).contains(&hour) {
-            return None;
-        }
-        hour = match (pm, hour) {
-            (false, 12) => 0,
-            (true, 12) => 12,
-            (true, h) => h + 12,
-            (false, h) => h,
-        };
-    } else if !has_colon {
-        // A bare number is not a clock time.
-        return None;
-    }
-    if hour > 23 || minute > 59 {
-        return None;
-    }
-    // Optional "(Area/City)".
-    let rest: String = chars[i..].iter().collect();
-    let rest = rest.trim_start();
-    let time_zone = rest
-        .strip_prefix('(')
-        .and_then(|r| r.split_once(')'))
-        .map(|(tz, _)| tz.trim().to_string())
-        .filter(|tz| {
-            !tz.is_empty()
-                && tz.len() <= 64
-                && tz
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
-        });
-    Some(ClockTime {
-        hour,
-        minute,
-        time_zone,
-    })
-}
-
-/// Seconds since local midnight right now, in `time_zone` (the system zone when `None`),
-/// read in-process with `jiff` (system zone database, bundled one on Windows); `None` when the
-/// zone is unknown.
-pub fn local_seconds_of_day(time_zone: Option<&str>) -> Option<u32> {
-    let now = jiff::Timestamp::now();
-    let zoned = match time_zone {
-        Some(tz) => now.in_tz(tz).ok()?,
-        None => now.to_zoned_datetime(jiff::tz::TimeZone::system()),
-    };
-    let t = zoned.time();
-    Some(t.hour() as u32 * 3600 + t.minute() as u32 * 60 + t.second() as u32)
-}
-
-/// The next time the clock shows `target_secs_of_day`, given that it shows `now_secs_of_day` at
-/// `now_epoch_secs`.
-pub fn next_occurrence(now_epoch_secs: u64, now_secs_of_day: u32, target_secs_of_day: u32) -> u64 {
-    let delta = (target_secs_of_day as i64 - now_secs_of_day as i64).rem_euclid(86_400);
-    now_epoch_secs + if delta == 0 { 86_400 } else { delta as u64 }
-}
-
-/// When a clock time next occurs, as epoch seconds.
-pub fn resolve_clock_time(clock: &ClockTime, now_epoch_secs: u64) -> Option<u64> {
-    let now_of_day = local_seconds_of_day(clock.time_zone.as_deref())?;
-    // The clock was read a moment after `now_epoch_secs`: a few seconds late is harmless, a
-    // second early would probe just before the reset.
-    Some(
-        next_occurrence(
-            now_epoch_secs,
-            now_of_day,
-            clock.hour * 3600 + clock.minute * 60,
-        ) + 5,
-    )
-}
-
 /// Parse the resume time out of a usage-limit message: a duration (`Resets in 79h51m36s`,
-/// `retry after 30 seconds`) or a clock time (`resets 6:50am (America/Chicago)`), else `None`.
+/// `retry-after: 30`), else `None` (PRISM then probes).
 pub fn parse_resume_time(text: &str, now_epoch_secs: u64) -> Option<u64> {
     let lower = text.to_ascii_lowercase();
     for keyword in [
@@ -668,16 +564,6 @@ pub fn parse_resume_time(text: &str, now_epoch_secs: u64) -> Option<u64> {
             let start = pos + keyword.len();
             if let Some(secs) = text.get(start..).and_then(parse_duration_secs) {
                 return Some(now_epoch_secs.saturating_add(secs));
-            }
-            from = start;
-        }
-    }
-    for keyword in ["resets at ", "reset at ", "resets ", "try again at "] {
-        let mut from = 0usize;
-        while let Some(pos) = find_ci(&lower, keyword, from) {
-            let start = pos + keyword.len();
-            if let Some(clock) = text.get(start..).and_then(parse_clock_time) {
-                return resolve_clock_time(&clock, now_epoch_secs);
             }
             from = start;
         }
@@ -801,7 +687,7 @@ pub fn probe_pair(
         }
         Err(err) => {
             let (exit_code, stdout, stderr) = error_raw_output(&err);
-            match usage_limit_from_error(&err, now) {
+            match usage_limit_from_error(workspace_root, &err, now) {
                 Some(limit) => base(
                     "limited",
                     exit_code,
@@ -1260,38 +1146,6 @@ mod tests {
         assert_eq!(parse_duration_secs("2 hours and more"), Some(7200));
         assert_eq!(parse_duration_secs("30"), Some(30));
         assert_eq!(parse_duration_secs("soon"), None);
-    }
-
-    #[test]
-    fn clock_times_parse_with_and_without_zone() {
-        assert_eq!(
-            parse_clock_time("6:50am (America/Chicago)"),
-            Some(ClockTime {
-                hour: 6,
-                minute: 50,
-                time_zone: Some("America/Chicago".into())
-            })
-        );
-        assert_eq!(parse_clock_time("3pm").map(|c| c.hour), Some(15));
-        assert_eq!(parse_clock_time("12am").map(|c| c.hour), Some(0));
-        assert_eq!(
-            parse_clock_time("18:05").map(|c| (c.hour, c.minute)),
-            Some((18, 5))
-        );
-        assert_eq!(parse_clock_time("5"), None);
-        assert_eq!(parse_clock_time("in 5m"), None);
-        // A hostile zone string is never passed to the environment.
-        assert_eq!(
-            parse_clock_time("6am ($(rm -rf /))").and_then(|c| c.time_zone),
-            None
-        );
-    }
-
-    #[test]
-    fn next_occurrence_is_always_in_the_future() {
-        assert_eq!(next_occurrence(1000, 3600, 7200), 1000 + 3600);
-        assert_eq!(next_occurrence(1000, 7200, 3600), 1000 + 82_800);
-        assert_eq!(next_occurrence(1000, 3600, 3600), 1000 + 86_400);
     }
 
     #[test]

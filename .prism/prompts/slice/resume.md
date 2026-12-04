@@ -19,6 +19,7 @@ guardrails: the same as before (they exist to keep the run safe and the repo cle
 output_format:
 Valid signals for this step: {{#if can_regress}}`advance`, `regress`, `escalate_to_planning`, `blocked`{{else}}`advance`, `escalate_to_planning`, `blocked` (this is the first step: there is nothing to `regress` to){{/if}}.
 - {"signal": "advance", "summary": "...", "notes": "optional", "setup_commands_add": ["optional: committed script that provisions gitignored files every worktree needs"]}
+On a rework round, say whether this is the same failure as last time (`same_failure_as_last`).
 {{#if can_regress}}
 - {"signal": "regress", "target_state": "{{regress_target}}", "reason": "per defect: where, the one fix, evidence, how-to, don'ts"}
 {{> shared/regress}}

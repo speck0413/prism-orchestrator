@@ -238,6 +238,8 @@ impl CommandRunner for Commands {
         let fail = in_acceptance && (self.fail_in_acceptance)(command, nth);
         CommandExecutionLog {
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
             command: command.to_string(),
             exit_code: Some(i32::from(fail)),
             success: !fail,
@@ -405,7 +407,6 @@ fn the_last_milestone_starts_acceptance_instead_of_completing_and_a_clean_round_
     assert_eq!(claude[acceptance].model, "hs-model");
     let prompt = &run.walkthroughs[0];
     assert!(prompt.contains("npm run build"), "{prompt}");
-    assert!(prompt.contains("4 passed"), "{prompt}");
     assert!(prompt.contains("prism-evidence/round-1"), "{prompt}");
     // PRISM ran the build and the test command itself in a clean checkout.
     assert_eq!(commands.acceptance_runs("npm run build"), 1);
@@ -423,7 +424,6 @@ fn the_last_milestone_starts_acceptance_instead_of_completing_and_a_clean_round_
         "100%",
         "`npm run build`",
         "`npm test`",
-        "| 4 | 0 |",
         "Capability areas",
         "| Export | works |",
         "shots/export.png",
@@ -470,6 +470,7 @@ fn the_last_milestone_starts_acceptance_instead_of_completing_and_a_clean_round_
 fn make_graphical(repo: &Path) {
     let mut dag = dag_of(repo);
     dag.domain_profile = Some("ui_ux_app".into());
+    dag.conventions.e2e_test_globs = vec!["tests/e2e/**".into()];
     dag.save_to_file(repo.join(".prism/tickets-dag.json"))
         .unwrap();
 }
@@ -1202,7 +1203,7 @@ fn the_whole_e2e_suite_is_counted_including_a_stand_in_spec_written_before_accep
     let repo = workspace(
         "acc-standin",
         "max_rounds = 1",
-        "max_replans_per_subject = 3",
+        "max_replans_per_subject = 3\ne2e_test_globs = [\"e2e/**\"]",
     );
     // Written before the run; the merge gate (no patterns configured) never looked at it.
     std::fs::create_dir_all(repo.join("e2e")).unwrap();
@@ -1216,6 +1217,8 @@ fn the_whole_e2e_suite_is_counted_including_a_stand_in_spec_written_before_accep
         "import { mockIPC } from '@tauri-apps/api/mocks';\ntest('exports', () => { mockIPC(() => 1); });\n",
     )
     .unwrap();
+    std::fs::create_dir_all(repo.join("src-tauri")).unwrap();
+    std::fs::write(repo.join("src-tauri/tauri.conf.json"), "{}\n").unwrap();
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-q", "-m", "specs"]);
     let run = run_with(&repo, vec![clean_report()], &Commands::new(|_, _| false), 1);
@@ -1263,39 +1266,6 @@ fn the_whole_e2e_suite_is_counted_including_a_stand_in_spec_written_before_accep
         run.state.acceptance.as_ref().unwrap().outcome.as_deref(),
         Some("open_issues")
     );
-    let _ = std::fs::remove_dir_all(&repo);
-}
-
-#[test]
-fn an_ungated_env_override_in_the_release_sources_is_a_minor_issue_with_file_and_line() {
-    let repo = workspace("acc-hooks", "max_rounds = 1", "max_replans_per_subject = 3");
-    std::fs::create_dir_all(repo.join("src-tauri/src")).unwrap();
-    std::fs::write(
-        repo.join("src-tauri/src/main.rs"),
-        "fn open() {\n    let _ = std::env::var(\"APP_OPEN_PATH\");\n}\n#[cfg(debug_assertions)]\nfn hook() { let _ = std::env::var(\"APP_GATED\"); }\n",
-    )
-    .unwrap();
-    run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-q", "-m", "app"]);
-    let run = run_with(&repo, vec![clean_report()], &Commands::new(|_, _| false), 1);
-    assert_eq!(run.state.status, RunStatus::Completed);
-    let issues: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(repo.join(".prism/acceptance/round-1/issues.json")).unwrap(),
-    )
-    .unwrap();
-    let hooks = issues["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["id"] == "D-RELEASE-HOOKS")
-        .expect("the release-hook issue");
-    assert_eq!(hooks["severity"], "minor");
-    let actual = hooks["actual"].as_str().unwrap();
-    assert!(
-        actual.contains("src-tauri/src/main.rs:2 (APP_OPEN_PATH)"),
-        "{actual}"
-    );
-    assert!(!actual.contains("APP_GATED"), "{actual}");
     let _ = std::fs::remove_dir_all(&repo);
 }
 

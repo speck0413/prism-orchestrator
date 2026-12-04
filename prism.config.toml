@@ -157,8 +157,9 @@ max_replans_per_subject = 3
 # max_review_rounds_per_milestone = 5
 # Gate lint over the end-to-end test files: PRISM itself scans them at the merge gate and a match
 # fails the gate (the tests drive a fake of the app, not the real app). The scaffold's list is
-# added to this one. Globs default to the plan's `conventions.e2e_test_globs`, else the paths in
-# `conventions.test_location` (component-harness locations are exempt).
+# added to this one. Globs come from `e2e_test_globs` here or in the plan's conventions; a user-interface
+# project with none fails the lint. With no patterns, a Tauri project uses the list below and any other
+# project is told the lint looked for nothing.
 # e2e_forbidden_patterns = ["__TAURI_INTERNALS__", "mockIPC", "window.__TAURI__ =", "vi.mock('@tauri-apps", "fake backend"]
 # e2e_test_globs = ["e2e/app/**"]
 # Real-app smoke at every milestone: a command that launches the built app and writes a screenshot
@@ -223,7 +224,8 @@ resume_max_context_tokens = 150000
 # max_parallel_heavy = 2
 # What counts as heavy: substrings of the command line, or globs (* ?). Empty = the defaults
 # (cargo test, --release, test:e2e, e2e, playwright, tauri build). A command can also be flagged:
-# { command = "make slow", heavy = true }.
+# { command = "make slow", heavy = true }. A command whose tool writes logs to files can name them:
+# { command = "make sim", logs = ["xrun.log"] } (the agent is told the paths).
 # heavy_commands = ["cargo test", "test:e2e"]
 # A heavy QA required command that is also a merge-gate command runs once, at the merge gate.
 # dedupe_gate_commands = true

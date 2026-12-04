@@ -42,6 +42,8 @@ impl CommandRunner for Counting {
             stdout: String::new(),
             stderr: String::new(),
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }

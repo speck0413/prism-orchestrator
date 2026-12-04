@@ -63,6 +63,8 @@ impl CommandRunner for Gate {
                 format!("`{command}` failed: models/ocr.bin is missing")
             },
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }

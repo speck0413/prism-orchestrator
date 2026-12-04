@@ -122,27 +122,14 @@ fn breaks_its_own_worktree() -> FakeHarness {
 const NOISY_FAILURE: &str = "i=0; while [ $i -lt 600 ]; do echo '   Compiling crate'$i' v0.1.0' >&2; i=$((i+1)); done; echo 'error[E0425]: the real problem is here' >&2; exit 1";
 
 #[test]
-fn a_failing_command_keeps_the_end_of_its_output_without_progress_lines() {
+fn a_failing_command_saves_its_full_output_and_the_prompt_gets_the_path_and_the_last_lines() {
     let log = ShellCommandRunner.run_command(NOISY_FAILURE, Path::new("."));
     assert!(!log.success);
     assert!(
-        log.stderr.contains("the real problem is here"),
-        "{}",
-        log.stderr
+        log.stderr.contains("Compiling crate0 "),
+        "the runner keeps everything"
     );
-    assert!(
-        !log.stderr.contains("Compiling"),
-        "progress lines are dropped"
-    );
-    assert!(log.stderr.len() < 4200);
 
-    // Without progress lines the tail is still the end: the head is what gets cut.
-    let long = "i=0; while [ $i -lt 2000 ]; do echo 'line '$i' of the log' >&2; i=$((i+1)); done; echo 'FINAL ERROR' >&2; exit 2";
-    let log = ShellCommandRunner.run_command(long, Path::new("."));
-    assert!(log.stderr.contains("FINAL ERROR"), "{}", log.stderr);
-    assert!(!log.stderr.contains("line 0 of"), "the beginning was cut");
-
-    // The escalation reason and the events carry it too.
     let states = qa_gate_states().replace(
         "full-gate",
         &format!("test -f broken.flag || exit 0; {NOISY_FAILURE}"),
@@ -173,12 +160,58 @@ fn a_failing_command_keeps_the_end_of_its_output_without_progress_lines() {
     );
     assert!(!esc.reason.contains("Compiling crate0 "), "{}", esc.reason);
     assert!(
-        state
-            .events
-            .iter()
-            .any(|e| e.event_type == "command_exit" && e.message.contains("the real problem")),
-        "the event keeps the error"
+        esc.reason.contains("; grep for the lines you need."),
+        "{}",
+        esc.reason
     );
+    let folder = repo.join(".prism/state/logs/T01");
+    let saved: Vec<_> = fs::read_dir(&folder).unwrap().flatten().collect();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    let saved = fs::read_to_string(saved[0].path()).unwrap();
+    assert!(
+        saved.contains("Compiling crate0 "),
+        "the file keeps the head"
+    );
+    assert!(saved.contains("the real problem is here"));
+    assert!(
+        esc.reason.contains(".prism/state/logs/T01/"),
+        "{}",
+        esc.reason
+    );
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn logs_a_tool_writes_itself_are_named_in_the_prompt() {
+    let states = qa_gate_states().replace(
+        "required_commands = [\"full-gate\"]",
+        "required_commands = [{ command = \"test -f broken.flag || exit 0; echo boom > xrun.log; exit 1\", logs = [\"xrun.log\", \"missing/*.log\"] }]",
+    );
+    let repo = init_workspace(
+        "toollogs",
+        &Cfg {
+            states: &states,
+            ..Cfg::default()
+        },
+        "implement",
+        &[("T01", &[])],
+        None,
+    );
+    let state = run_orchestrator(
+        &repo,
+        &opts(1),
+        &breaks_its_own_worktree(),
+        &ShellCommandRunner,
+    )
+    .unwrap();
+    let esc = state.tickets["T01"].escalation.as_ref().unwrap();
+    assert!(
+        esc.reason
+            .contains("The tool wrote xrun.log; grep for the lines you need."),
+        "{}",
+        esc.reason
+    );
+    assert!(!esc.reason.contains("missing/"), "{}", esc.reason);
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -191,6 +224,8 @@ impl CommandRunner for NoExitCode {
         let broken = dir.join("broken.flag").exists();
         CommandExecutionLog {
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
             command: command.to_string(),
             exit_code: if broken { None } else { Some(0) },
             success: !broken,
@@ -246,6 +281,8 @@ fn exit_codes_in_messages_are_a_number_or_no_exit_code_never_a_debug_option() {
             let broken = dir.join("broken.flag").exists();
             CommandExecutionLog {
                 timed_out_after_secs: None,
+                log_file: None,
+                tool_logs: Vec::new(),
                 command: command.to_string(),
                 exit_code: Some(i32::from(broken)),
                 success: !broken,

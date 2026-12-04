@@ -66,6 +66,8 @@ impl CommandRunner for Gate {
                 stdout: String::new(),
                 stderr: String::new(),
                 timed_out_after_secs: None,
+                log_file: None,
+                tool_logs: Vec::new(),
             };
         }
         let healthy = self.fixed.load(Ordering::SeqCst) || dir.join("FIXED").exists();
@@ -103,6 +105,8 @@ impl CommandRunner for Gate {
                 stderr.to_string()
             },
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }

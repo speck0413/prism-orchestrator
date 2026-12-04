@@ -1,6 +1,6 @@
 # Writing a PRISM add-on pack
 
-A pack teaches PRISM a domain (SystemVerilog, firmware, a game engine) with data, markdown and four JSON
+A pack teaches PRISM a domain (SystemVerilog, firmware, a game engine) with data, markdown and three JSON
 messages. A pack never starts agents, models or tools: PRISM runs every command. A pack describes flows,
 reads logs and evidence, and answers tool questions. PRISM's core knows nothing about any one domain.
 
@@ -11,9 +11,8 @@ PRISM's own AI flow (or you) authors a pack like this:
 1. **Scaffold.** `prism scaffold apply prism-pack-sidecar --dir . --param project_name="Acme Lint"` writes
    `.prism/packs/acme-lint/` (a shell sidecar). For a Rust library use `prism-pack-native`; it writes
    `packs/acme-lint/` (a `cdylib` on `prism-pack-sdk`).
-2. **Fill in.** Replace the example `ERROR <file>:<line> <rule> <message>` log parser with your tool's real
-   format, write the flow (`flows/<id>/workflow.toml`), the planner and interview fragments, the gate-lint
-   texts and the fixtures.
+2. **Fill in.** Write the flow (`flows/<id>/workflow.toml`), the planner and interview fragments, the
+   gate-lint texts and the tools the agents call with `prism pack run`.
 3. **Check.** `prism pack check .prism/packs/acme-lint` until every line says PASS.
 4. **A person approves.** Settings, AI tools, Add-ons, Approve (or `prism pack approve acme-lint` in a terminal).
    An agent cannot approve: the command refuses without a terminal. Any later change to the folder, by anyone,
@@ -29,7 +28,7 @@ PRISM's own AI flow (or you) authors a pack like this:
 
 An earlier folder wins when ids clash. The folder name equals the pack id (`a-z`, `0-9`, `-`, `_`).
 `pack.toml` has `id`, `version`, and either `sidecar = ["sh", "pack.sh"]` or `native = "lib.so"`, plus
-optional `timeout_secs` and `[[fixture]]` tables.
+optional `timeout_secs`.
 
 **Transport: one process per call.** The message name is the last argument, the JSON request is on stdin and
 the reply is one JSON object on stdout, under a timeout. A native library runs as `prism pack-host <lib>
@@ -40,7 +39,7 @@ its file defaults and raise one "failing" card; the run goes on.
 a card in Needs you (and `prism pack approve`). Until then PRISM behaves as if the pack were not installed.
 A signature, when present, only names the publisher.
 
-## The four messages
+## The three messages
 
 An unknown message returns `{"unsupported":true}` and the file default applies. Fields are only ever added.
 
@@ -48,7 +47,6 @@ An unknown message returns `{"unsupported":true}` and the file default applies. 
 | --- | --- | --- |
 | `describe` | `{}` | id, version, `protocol_min`/`protocol_max`, one-sentence `summary`, `flows`, `gate_lint`, `layers`, `planner_fragment`, `interview_fragment`, and any extra fields (experts, scaffolds, prechecks...) |
 | `detect` | `{"root": "<folder>"}` | `score` (0..100), `reasons`, `globs` |
-| `digest` | `{"kind": "log"\|"evidence"\|"brief", "exit_code": n, "paths": [...]}` | `findings` (`file`, `line`, `rule`, `severity`, `message`) and a `summary` |
 | `run` | `{"tool": "...", "args": [...], "cwd": "...", "env": {...}}` | the tool's output: `{exit_code, stdout, stderr}`; `prism pack run <pack> <tool> <args>` calls it |
 
 `describe.flows` is a list of `{id, domain, globs, workflow}`: the flow id (`[state_machines.flows.<id>]`),
@@ -87,7 +85,7 @@ the default flow need not have one (a pure-RTL project has none). A flow id nobo
 plan lint, and at run start with a plain message.
 
 State keys a pack uses: `expert = "pack.role"` (the `[roles."pack.role"]` entry, else the base role's),
-`timeout_secs`, `digest = { pack = "acme-lint", kind = "log" }` on a commands step, and `brief = "path"` on a
+`timeout_secs`, and `brief = "path"` on a
 human gate. A flow may also set `app_gates = true` (default: only the default flow has them) to keep the
 app-only gates (the fake-backend lint and the milestone screenshot), and list `[[...evidence]]` files:
 
@@ -95,7 +93,6 @@ app-only gates (the fake-backend lint and the milestone screenshot), and list `[
 [[state_machines.flows.acme-block.evidence]]
 name = "Coverage"
 path = ".prism/evidence/{ticket}/coverage.txt"
-digest = { pack = "acme-lint", kind = "evidence" }
 ```
 
 ## Commands get ticket variables
@@ -110,24 +107,17 @@ needed):
 | `PRISM_DOMAIN` | its domain (the pack id), empty without one |
 | `PRISM_OWNED_PATHS` | the ticket's owned paths, one per line |
 
-## Digests: only ever stricter
+## Gate verdicts
 
-A commands step with a `digest` hands the command's output to the pack. The findings and a summary of **at
-most 40 lines** replace the raw log in the agent's next prompt and in the ticket thread.
+A gate's verdict is its exit code (or a timeout), never a pack's reading of the log. A pack's tools are
+things an agent calls; PRISM does not read their output to decide.
 
-- A non-zero exit **always** fails, whatever the digest says.
-- A zero exit fails only when the digest reports an unwaived finding whose severity is not `warning`, `info`,
-  `note`, `advisory` or `style` (an empty severity counts as an error).
-- **Waivers** are the reviewer's: `.prism/waivers/<pack>.toml` in the project's main folder,
-  `[[waiver]] rule = "..." file = "glob" reason = "..."`. A waiver without a rule or a reason does not count.
-  A ticket's write boundary always rejects a change to that folder, and plan lint refuses an owned path that
-  covers it. A waiver removes a finding; it never turns a failed exit into a pass.
 - **Gate lint.** `describe.gate_lint` lists texts (case-insensitive, like `lint_off`) that must not appear in
   files a ticket owns and changed. The merge gate fails a ticket that silences the tools the gate runs.
 
 ## Planning
 
-A project names the packs it uses in `[packs] active = ["acme-lint"]` (and a digest names them too). Used and
+A project names the packs it uses in `[packs] active = ["acme-lint"]` . Used and
 approved packs add to the planner's and the discovery interview's prompts: the `planner_fragment` and
 `interview_fragment` markdown files (inside the pack) and the `layers` vocabulary for `layers_impacted`.
 
@@ -141,8 +131,7 @@ specific glob wins (more literal characters), and a project's own `[domains."<gl
 
 With no pack installed the app is unchanged. With one: Needs you shows a card when a pack is new, changed or
 failing; Settings, AI tools, Add-ons lists each pack (name, version, signed, on or off) with Approve; a human
-gate shows its brief above the buttons; Details shows the flow's required evidence with the digest's
-one-line summaries.
+gate shows its brief above the buttons; Details shows whether each file the flow requires is present.
 
 ## `prism pack check <folder>`: the conformance suite
 
@@ -155,26 +144,13 @@ reports PASS or FAIL per line:
   A second `describe` is identical (a pack keeps no state between calls).
 - `detect` answers (or is unsupported) for an empty folder.
 - An unknown message is `unsupported`, never an error or crash.
-- `digest` answers for each kind `log`, `evidence` and `brief` (or is unsupported).
-- Each `[[fixture]]` of `pack.toml` is digested and judged: `expect = "clean"` must report nothing blocking;
-  `expect = "findings"` is a **seeded bug** the pack's checks must catch. A pack that digests at all must have
-  at least one seeded-bug fixture: a digest nobody has seen fail proves nothing.
 - `run` with an unknown tool is `unsupported` or a JSON object, and all calls finish within their time limit.
-
-```toml
-[[fixture]]
-name = "a log with a seeded bug (the tool exited 0 but the log shows a defect)"
-kind = "log"
-path = "fixtures/seeded-bug.log"
-exit_code = 0
-expect = "findings"
-```
 
 ## Native packs (`prism-pack-sdk`)
 
 A native pack is a `cdylib` with three C exports (`prism_pack_abi`, `prism_pack_call`, `prism_pack_free`)
 that `prism_pack_sdk::export_pack!(handle)` generates around `fn handle(message: &str, input: &[u8]) -> Vec<u8>`.
-The SDK has the typed `Describe`, `FlowDecl`, `DigestRequest`, `DigestReply`, `Finding` and `RunRequest`, and
+The SDK has the typed `Describe`, `FlowDecl` and `RunRequest`, and
 turns a panic into an error reply. Build it, copy the library next to `pack.toml`, set `native = "<file>"`,
 install the folder in your user packs folder, then `prism pack check` and approve.
 

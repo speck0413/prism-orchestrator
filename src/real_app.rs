@@ -78,121 +78,6 @@ pub fn glob_matches(glob: &str, rel_path: &str) -> bool {
     segments_match(&pattern, &path)
 }
 
-/// Whether `text` (a convention sentence) mentions end-to-end tests outside its path words.
-fn mentions_e2e(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower
-        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ':'))
-        .filter(|w| !w.contains('/'))
-        .any(|w| w.contains("e2e") || w.contains("end-to-end"))
-        || lower.contains("end to end")
-}
-
-/// Whether a `conventions.test_location` text has a clause about end-to-end tests.
-pub fn test_location_names_e2e(test_location: &str) -> bool {
-    test_location
-        .split([',', ';'])
-        .any(|clause| mentions_e2e(clause) && clause.contains('/'))
-}
-
-/// The globs a `conventions.test_location` text names when nothing is configured: every path-like
-/// word, `<placeholder>` becoming `*`, component-harness locations left out. A bare folder
-/// (`tests/e2e`) becomes `tests/e2e/**`. When some clause (split at `,` and `;`) is about
-/// end-to-end tests, only the paths of those clauses count (Rust integration tests are not specs).
-pub fn globs_from_test_location(test_location: &str) -> Vec<String> {
-    let clauses: Vec<&str> = test_location.split([',', ';']).collect();
-    let e2e_only = clauses.iter().any(|c| mentions_e2e(c) && c.contains('/'));
-    let mut out = Vec::new();
-    for clause in clauses {
-        if e2e_only && !mentions_e2e(clause) {
-            continue;
-        }
-        for word in clause.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
-            let word = word.trim_matches(|c: char| matches!(c, '.' | '`' | '"' | '\''));
-            if !word.contains('/') {
-                continue;
-            }
-            let lower = word.to_ascii_lowercase();
-            if lower.contains("component") || lower.contains("harness") || lower.contains("unit") {
-                continue;
-            }
-            let mut glob = String::new();
-            let mut in_placeholder = false;
-            for c in word.chars() {
-                match c {
-                    '<' => {
-                        in_placeholder = true;
-                        glob.push('*');
-                    }
-                    '>' => in_placeholder = false,
-                    _ if in_placeholder => {}
-                    _ => glob.push(c),
-                }
-            }
-            let last = glob.rsplit('/').next().unwrap_or("");
-            if !glob.ends_with('/') && !last.contains(['.', '*', '?']) {
-                glob.push_str("/**");
-            }
-            if !out.contains(&glob) {
-                out.push(glob);
-            }
-        }
-    }
-    out
-}
-
-/// The end-to-end globs the conventions imply: the folders of [`globs_from_test_location`], each
-/// narrowed to the end-to-end file naming of `test_naming` (`<feature>.e2e.ts` gives
-/// `**/*.e2e.ts`) when it names one and the location has an end-to-end clause.
-pub fn e2e_globs_from_conventions(test_location: &str, test_naming: &str) -> Vec<String> {
-    let dirs = globs_from_test_location(test_location);
-    if !test_location_names_e2e(test_location) {
-        return dirs;
-    }
-    let mut names = Vec::new();
-    for word in test_naming.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')'))
-    {
-        let word = word.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '.'));
-        if word.contains('/') || !word.contains('.') || !word.to_ascii_lowercase().contains("e2e") {
-            continue;
-        }
-        let mut name = String::new();
-        let mut in_placeholder = false;
-        for c in word.chars() {
-            match c {
-                '<' => {
-                    in_placeholder = true;
-                    name.push('*');
-                }
-                '>' => in_placeholder = false,
-                _ if in_placeholder => {}
-                _ => name.push(c),
-            }
-        }
-        if !name.starts_with('*') {
-            name.insert(0, '*');
-        }
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    if names.is_empty() {
-        return dirs;
-    }
-    let mut out = Vec::new();
-    for dir in dirs {
-        match dir.strip_suffix("/**") {
-            Some(base) => {
-                for name in &names {
-                    out.push(format!("{base}/**/{name}"));
-                }
-            }
-            None => out.push(dir),
-        }
-    }
-    out
-}
-
 const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -225,141 +110,6 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
             }
         }
     }
-}
-
-/// One environment-variable read in release-build sources that no `cfg` gates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EnvReadFinding {
-    pub file: String,
-    pub line: usize,
-    pub var: String,
-}
-
-/// Variables every program reads legitimately; never reported.
-const COMMON_ENV_VARS: &[&str] = &[
-    "HOME",
-    "PATH",
-    "USER",
-    "USERNAME",
-    "LANG",
-    "SHELL",
-    "TERM",
-    "DISPLAY",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "USERPROFILE",
-    "PROGRAMFILES",
-    "RUST_LOG",
-    "RUST_BACKTRACE",
-    "NO_COLOR",
-    "WAYLAND_DISPLAY",
-    "OUT_DIR",
-];
-
-const COMMON_ENV_PREFIXES: &[&str] = &["XDG_", "CARGO_", "LC_", "GDK_", "WEBKIT_", "GTK_", "QT_"];
-
-fn cfg_gates_to_non_release(line: &str) -> bool {
-    let l = line.trim();
-    (l.starts_with("#[cfg(") || l.starts_with("#![cfg(") || l.starts_with("#[cfg_attr("))
-        && (l.contains("test") || l.contains("debug_assertions") || l.contains("feature"))
-}
-
-/// Environment variables read by the Rust sources of a release build (`src/**`,
-/// `src-tauri/src/**`, other `**/src/**` crates) without a `cfg` that keeps the read out of
-/// release builds: a test-only override (`APP_OPEN_PATH`) that ships in the product.
-///
-/// Deliberately conservative and textual: only `env::var("LITERAL")`, `env::var_os("LITERAL")`,
-/// `env!("LITERAL")` and `option_env!("LITERAL")` are seen (a computed name is not); `build.rs`,
-/// `tests/`, `benches/`, `examples/` and test-named files are skipped; the rest of a file after
-/// `#[cfg(test)]` is skipped; a read counts as gated when `cfg!(...)`/`#[cfg(...)]` naming `test`,
-/// `debug_assertions` or a feature appears on the same line or within the 8 lines before it (so
-/// a gate further up, e.g. on an enclosing module, is not seen and the read is reported);
-/// common system variables are not reported. A hit is a prompt to look, not proof.
-pub fn scan_release_env_reads(root: &Path) -> Vec<EnvReadFinding> {
-    let mut files = Vec::new();
-    walk(root, root, &mut files);
-    let mut out = Vec::new();
-    for rel in files {
-        let parts: Vec<&str> = rel.split('/').collect();
-        let name = parts.last().copied().unwrap_or("");
-        if !rel.ends_with(".rs")
-            || !parts.contains(&"src")
-            || name == "build.rs"
-            || name == "tests.rs"
-            || name.ends_with("_test.rs")
-            || name.ends_with("_tests.rs")
-            || parts
-                .iter()
-                .any(|p| matches!(*p, "tests" | "benches" | "examples" | "target"))
-        {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(root.join(&rel)) else {
-            continue;
-        };
-        let lines: Vec<&str> = text.lines().collect();
-        for (index, line) in lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("#![cfg(") && cfg_gates_to_non_release(trimmed) {
-                break;
-            }
-            if trimmed == "#[cfg(test)]" {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            let vars: Vec<String> = env_literal_reads(line)
-                .into_iter()
-                .filter(|var| {
-                    !COMMON_ENV_VARS.contains(&var.as_str())
-                        && !COMMON_ENV_PREFIXES.iter().any(|p| var.starts_with(p))
-                })
-                .collect();
-            if vars.is_empty() {
-                continue;
-            }
-            let gated = (line.contains("cfg!(")
-                && (line.contains("test") || line.contains("debug_assertions")))
-                || lines[index.saturating_sub(8)..index].iter().any(|l| {
-                    cfg_gates_to_non_release(l) || {
-                        let l = l.trim();
-                        l.contains("cfg!(")
-                            && (l.contains("test") || l.contains("debug_assertions"))
-                    }
-                });
-            if !gated {
-                for var in vars {
-                    out.push(EnvReadFinding {
-                        file: rel.clone(),
-                        line: index + 1,
-                        var,
-                    });
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The literal variable names of the env reads on `line`.
-fn env_literal_reads(line: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for needle in ["env::var(", "env::var_os(", "env!("] {
-        for (at, _) in line.match_indices(needle) {
-            // `option_env!(` is found through `env!(` too.
-            let rest = line[at + needle.len()..].trim_start();
-            if let Some(rest) = rest.strip_prefix('"') {
-                if let Some(end) = rest.find('"').filter(|e| *e > 0) {
-                    names.push(rest[..end].to_string());
-                }
-            }
-        }
-    }
-    names
 }
 
 /// One forbidden pattern found in an end-to-end test file.
@@ -427,10 +177,7 @@ pub fn lint_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -> Vec
     findings
 }
 
-/// Globs used for the whole-suite inventory when nothing names the end-to-end files.
-pub const DEFAULT_E2E_GLOBS: &[&str] = &["e2e/**", "tests/e2e/**", "**/*.spec.*"];
-
-/// Patterns used for the whole-suite inventory when nothing names the forbidden ones.
+/// The forbidden patterns of a Tauri project when none are configured.
 pub const DEFAULT_STAND_IN_PATTERNS: &[&str] = &[
     "mockIPC",
     "__TAURI_INTERNALS__",
@@ -438,6 +185,32 @@ pub const DEFAULT_STAND_IN_PATTERNS: &[&str] = &[
     "stand-in",
     "stub backend",
 ];
+
+/// Whether `root` is a Tauri project (it has a `tauri.conf.json`, `.json5` or an `src-tauri`).
+pub fn is_tauri_project(root: &Path) -> bool {
+    [
+        "src-tauri/tauri.conf.json",
+        "src-tauri/tauri.conf.json5",
+        "tauri.conf.json",
+    ]
+    .iter()
+    .any(|f| root.join(f).is_file())
+}
+
+/// The forbidden patterns of the end-to-end lint: the configured ones, else the Tauri defaults
+/// for a Tauri project, else none (the caller then says so).
+pub fn stand_in_patterns(root: &Path, configured: &[String]) -> Vec<String> {
+    if configured.iter().any(|p| !p.trim().is_empty()) {
+        configured.to_vec()
+    } else if is_tauri_project(root) {
+        DEFAULT_STAND_IN_PATTERNS
+            .iter()
+            .map(|p| p.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
 
 /// What the whole end-to-end suite drives: how many spec files exercise the real app and which
 /// ones exercise a stand-in.
@@ -620,24 +393,9 @@ fn imported_findings(
 /// Classify every end-to-end spec file below `root` (the whole suite, not only new files): a
 /// file is a stand-in when any of `patterns` appears in it or in a local helper it imports (two
 /// levels deep, inside `root`). Helper, fixture and configuration files are not specs. Empty
-/// `globs` or `patterns` fall back to [`DEFAULT_E2E_GLOBS`] and [`DEFAULT_STAND_IN_PATTERNS`].
+/// `patterns` fall back to [`stand_in_patterns`]; empty `globs` find nothing.
 pub fn inventory_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -> E2eInventory {
-    let globs: Vec<String> = if globs
-        .iter()
-        .any(|g| !g.trim().is_empty() && !g.starts_with('!'))
-    {
-        globs.to_vec()
-    } else {
-        DEFAULT_E2E_GLOBS.iter().map(|g| g.to_string()).collect()
-    };
-    let patterns: Vec<String> = if patterns.iter().any(|p| !p.trim().is_empty()) {
-        patterns.to_vec()
-    } else {
-        DEFAULT_STAND_IN_PATTERNS
-            .iter()
-            .map(|p| p.to_string())
-            .collect()
-    };
+    let patterns = stand_in_patterns(root, patterns);
     let includes: Vec<&str> = globs
         .iter()
         .map(|g| g.trim())
@@ -656,7 +414,7 @@ pub fn inventory_e2e_files(root: &Path, globs: &[String], patterns: &[String]) -
         .collect();
     let mut files = Vec::new();
     walk(root, root, &mut files);
-    let mut findings = lint_e2e_files(root, &globs, &patterns);
+    let mut findings = lint_e2e_files(root, globs, &patterns);
     let mut inventory = E2eInventory::default();
     for rel in files {
         if !includes.iter().any(|g| glob_matches(g, &rel))
@@ -1195,92 +953,6 @@ mod tests {
         assert!(!glob_matches("e2e/app/**", "e2e/component/a.ts"));
     }
 
-    #[test]
-    fn test_location_text_gives_globs_without_component_locations() {
-        let globs = globs_from_test_location(
-            "crates/feature-<slug>/tests/ for Rust; e2e/component/ (one feature alone) and e2e/app/ (the real app) for the UI.",
-        );
-        assert_eq!(globs, vec!["crates/feature-*/tests/", "e2e/app/"]);
-    }
-
-    const REAL_LOCATION: &str =
-        "src-tauri/tests for Rust, tests/components for UI components, tests/e2e for end-to-end";
-    const REAL_NAMING: &str = "<feature>_<topic>.rs; <component>.test.ts; <feature>.e2e.ts";
-
-    #[test]
-    fn a_bare_e2e_folder_becomes_a_recursive_glob_and_rust_tests_are_left_out() {
-        assert_eq!(
-            globs_from_test_location(REAL_LOCATION),
-            vec!["tests/e2e/**"]
-        );
-        assert_eq!(
-            e2e_globs_from_conventions(REAL_LOCATION, REAL_NAMING),
-            vec!["tests/e2e/**/*.e2e.ts"]
-        );
-        // Without an end-to-end clause every path stays.
-        assert_eq!(
-            globs_from_test_location("src-tauri/tests for Rust, tests/ui for the UI"),
-            vec!["src-tauri/tests/**", "tests/ui/**"]
-        );
-        assert!(test_location_names_e2e(REAL_LOCATION));
-        assert!(!test_location_names_e2e("tests/e2e, src/tests"));
-    }
-
-    #[test]
-    fn ungated_env_reads_in_release_sources_are_found_and_gated_ones_are_not() {
-        let root = crate::test_tmp::registered(format!("prism-hooks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        write(
-            &root,
-            "src-tauri/src/main.rs",
-            r#"use std::env;
-fn open() -> Option<String> {
-    let home = std::env::var("HOME").ok();
-    std::env::var("APP_OPEN_PATH").ok()
-}
-#[cfg(any(test, debug_assertions, feature = "e2e"))]
-fn hook() -> Option<String> {
-    std::env::var("APP_EXTRACT_OUTPUT").ok()
-}
-fn inline() -> bool {
-    if cfg!(debug_assertions) { std::env::var_os("APP_INLINE").is_some() } else { false }
-}
-// std::env::var("APP_COMMENTED")
-#[cfg(test)]
-mod tests {
-    fn t() { std::env::var("APP_IN_TESTS").ok(); }
-}
-"#,
-        );
-        write(
-            &root,
-            "src-tauri/build.rs",
-            "fn main() { std::env::var(\"BUILD_ONLY\").ok(); }\n",
-        );
-        write(
-            &root,
-            "src-tauri/tests/e2e.rs",
-            "fn t() { std::env::var(\"IN_TESTS_DIR\").ok(); }\n",
-        );
-        write(&root, "src/lib.rs", "fn x() { let _ = env!(\"CARGO_PKG_NAME\"); let _ = option_env!(\"APP_BUILD_FLAG\"); }\n");
-        let found: Vec<(String, usize, String)> = scan_release_env_reads(&root)
-            .into_iter()
-            .map(|f| (f.file, f.line, f.var))
-            .collect();
-        assert_eq!(
-            found,
-            vec![
-                ("src/lib.rs".to_string(), 1, "APP_BUILD_FLAG".to_string()),
-                (
-                    "src-tauri/src/main.rs".to_string(),
-                    4,
-                    "APP_OPEN_PATH".to_string()
-                ),
-            ]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     fn write(root: &Path, rel: &str, text: &str) {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1332,6 +1004,7 @@ mod tests {
             "src-tauri/tests/feature_topic.rs",
             "// __TAURI_INTERNALS__ in rust\n",
         );
+        write(&root, "src-tauri/tauri.conf.json", "{}\n");
         write(&root, "tests/components/a.test.ts", "mockIPC();\n");
         root
     }
@@ -1339,7 +1012,7 @@ mod tests {
     #[test]
     fn the_inventory_counts_specs_finds_stand_ins_through_imports_and_skips_helpers() {
         let root = real_layout("inv");
-        let globs = e2e_globs_from_conventions(REAL_LOCATION, REAL_NAMING);
+        let globs = vec!["tests/e2e/**/*.e2e.ts".to_string()];
         let inv = inventory_e2e_files(&root, &globs, &[]);
         assert_eq!(inv.total, 4, "{inv:#?}");
         assert_eq!(inv.real, vec!["tests/e2e/smoke.e2e.ts"]);
@@ -1365,7 +1038,7 @@ mod tests {
             shell[0].pattern
         );
         // The bare folder alone (no naming glob) still ignores helpers, config and data.
-        let bare = inventory_e2e_files(&root, &globs_from_test_location(REAL_LOCATION), &[]);
+        let bare = inventory_e2e_files(&root, &["tests/e2e/**".to_string()], &[]);
         assert_eq!(bare.total, 4, "{bare:#?}");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1390,7 +1063,7 @@ mod tests {
     #[ignore]
     fn real_project_inventory() {
         let root = PathBuf::from(std::env::var("PRISM_REAL_PROJECT").expect("PRISM_REAL_PROJECT"));
-        let globs = e2e_globs_from_conventions(REAL_LOCATION, REAL_NAMING);
+        let globs = vec!["tests/e2e/**/*.e2e.ts".to_string()];
         let inv = inventory_e2e_files(&root, &globs, &[]);
         println!(
             "globs {globs:?}: total {}, stand-in {}, real {}",

@@ -1,6 +1,6 @@
 //! Writing a PRISM domain pack.
 //!
-//! A pack answers four messages (`describe`, `detect`, `digest`, `run`) with JSON. PRISM runs one
+//! A pack answers three messages (`describe`, `detect`, `run`) with JSON. PRISM runs one
 //! process per call: the message name is argv, the request is JSON on stdin and the reply is JSON
 //! on stdout. A sidecar pack is any program that does that. A native pack is a `cdylib` that
 //! exports three C functions; PRISM's own `prism pack-host` loads it, calls it once and exits, so
@@ -21,8 +21,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 /// Version of the C ABI and the JSON protocol this SDK speaks. Fields are only ever added.
 pub const ABI: u32 = 1;
 
-/// The four messages.
-pub const MESSAGES: [&str; 4] = ["describe", "detect", "digest", "run"];
+/// The three messages.
+pub const MESSAGES: [&str; 3] = ["describe", "detect", "run"];
 
 /// What `describe` returns. Unknown fields are kept in `extra`, so a pack built on a newer SDK
 /// still reads on an older PRISM.
@@ -83,9 +83,6 @@ pub struct DomainsDecl {
     /// Flow id to the globs that run it; `<name>` stands for any one folder name.
     #[serde(default)]
     pub owned_paths: std::collections::BTreeMap<String, Vec<String>>,
-    /// Files only a reviewer changes (waivers).
-    #[serde(default)]
-    pub reviewer_owned: Vec<String>,
 }
 
 fn strings(value: &serde_json::Value) -> Vec<String> {
@@ -200,38 +197,6 @@ pub struct Detected {
     pub reasons: Vec<String>,
     #[serde(default)]
     pub globs: Vec<String>,
-}
-
-/// Request of `digest`: `kind` is `log`, `evidence` or `brief`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DigestRequest {
-    pub kind: String,
-    #[serde(default)]
-    pub exit_code: Option<i32>,
-    #[serde(default)]
-    pub paths: Vec<String>,
-}
-
-/// One finding of a digest.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Finding {
-    pub file: String,
-    #[serde(default)]
-    pub line: u32,
-    #[serde(default)]
-    pub rule: String,
-    #[serde(default)]
-    pub severity: String,
-    pub message: String,
-}
-
-/// Reply of `digest`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DigestReply {
-    #[serde(default)]
-    pub findings: Vec<Finding>,
-    #[serde(default)]
-    pub summary: String,
 }
 
 /// Request of `run` (`prism pack run <pack> <tool> <args>`).

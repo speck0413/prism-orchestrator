@@ -2778,7 +2778,6 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "git2",
- "jiff 1.0.3",
  "libc",
  "libloading",
  "prism-pack-sdk",

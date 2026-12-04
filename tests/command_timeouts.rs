@@ -126,6 +126,8 @@ impl CommandRunner for Limits {
             stdout: String::new(),
             stderr: String::new(),
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }
@@ -194,6 +196,8 @@ impl CommandRunner for TimesOut {
             stdout: String::new(),
             stderr: String::new(),
             timed_out_after_secs: broken.then_some(1800),
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }

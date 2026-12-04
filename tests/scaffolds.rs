@@ -291,6 +291,8 @@ impl CommandRunner for Recorder {
             .push((command.to_string(), exists));
         CommandExecutionLog {
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
             command: command.into(),
             exit_code: Some(0),
             success: true,

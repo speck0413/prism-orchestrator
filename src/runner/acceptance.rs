@@ -471,8 +471,6 @@ struct CommandResult {
     command: String,
     success: bool,
     exit: String,
-    passed: Option<u64>,
-    failed: Option<u64>,
     output: String,
 }
 
@@ -491,39 +489,6 @@ struct Deterministic {
     e2e_globs: Vec<String>,
     smoke: Option<SmokeResult>,
     issues: Vec<AcceptanceIssue>,
-}
-
-/// Pass and fail counts a test tool printed: cargo's `test result:` lines (summed), or a summary
-/// line such as `5 passed`, `1 failed`, `Tests: 1 failed, 3 passed, 4 total`.
-fn parse_counts(output: &str) -> (Option<u64>, Option<u64>) {
-    let (mut passed, mut failed): (Option<u64>, Option<u64>) = (None, None);
-    let add = |slot: &mut Option<u64>, n: u64| *slot = Some(slot.unwrap_or(0) + n);
-    for line in output.lines() {
-        let trimmed = line.trim().trim_matches('=').trim();
-        let lower = trimmed.to_ascii_lowercase();
-        let summary = lower.starts_with("test result:")
-            || lower.starts_with("tests:")
-            || lower.starts_with("tests ")
-            || trimmed.chars().next().is_some_and(|c| c.is_ascii_digit());
-        if !summary {
-            continue;
-        }
-        let words: Vec<&str> = trimmed
-            .split(|c: char| c.is_whitespace() || matches!(c, ';' | ',' | '(' | ')'))
-            .filter(|w| !w.is_empty())
-            .collect();
-        for pair in words.windows(2) {
-            let Ok(n) = pair[0].parse::<u64>() else {
-                continue;
-            };
-            match pair[1] {
-                "passed" => add(&mut passed, n),
-                "failed" => add(&mut failed, n),
-                _ => {}
-            }
-        }
-    }
-    (passed, failed)
 }
 
 /// Lower-case slug for an issue id.
@@ -646,13 +611,10 @@ fn run_deterministic<C: CommandRunner + Sync>(
             return Ok(out);
         }
         let combined = format!("{}\n{}", log.stdout, log.stderr);
-        let (passed, failed) = parse_counts(&combined);
         let result = CommandResult {
             command: crate::cmdspec::command_of(entry).trim().to_string(),
             success: log.success,
             exit: log_exit_text(workspace_root, &log),
-            passed,
-            failed,
             output: combined,
         };
         post_gate(
@@ -677,21 +639,10 @@ fn run_deterministic<C: CommandRunner + Sync>(
     // The whole end-to-end suite, not only the newest files.
     let (globs, patterns) = e2e_lint_settings(config, &conventions);
     out.inventory = crate::real_app::inventory_e2e_files(checkout, &globs, &patterns);
-    out.e2e_globs = if globs
-        .iter()
-        .any(|g| !g.trim().is_empty() && !g.starts_with('!'))
-    {
-        globs.clone()
-    } else {
-        crate::real_app::DEFAULT_E2E_GLOBS
-            .iter()
-            .map(|g| g.to_string())
-            .collect()
-    };
+    out.e2e_globs = globs.clone();
     // An application whose plan or configuration expects end-to-end specs but has none found is
     // not a clean result.
     let expects_e2e = globs_were_configured(config, &conventions)
-        || crate::real_app::test_location_names_e2e(&conventions.test_location)
         || !conventions.app_smoke.trim().is_empty()
         || config
             .runner_config()
@@ -761,37 +712,6 @@ fn run_deterministic<C: CommandRunner + Sync>(
                 .iter()
                 .map(|(file, _)| file.clone())
                 .collect(),
-            origin: ORIGIN_DETERMINISTIC.to_string(),
-        });
-    }
-    // Test-only overrides that ship in the release build (a minor issue: it needs a look).
-    let hooks = crate::real_app::scan_release_env_reads(checkout);
-    if !hooks.is_empty() {
-        let places: Vec<String> = hooks
-            .iter()
-            .take(20)
-            .map(|h| format!("{}:{} ({})", h.file, h.line, h.var))
-            .collect();
-        let mut files: Vec<String> = hooks.iter().map(|h| h.file.clone()).collect();
-        files.dedup();
-        out.issues.push(AcceptanceIssue {
-            id: "D-RELEASE-HOOKS".to_string(),
-            title: msg(
-                workspace_root,
-                "issue_release_hooks_title",
-                &[("count", hooks.len().to_string())],
-            ),
-            severity: Severity::Minor,
-            area: msg(workspace_root, "area_build", &[]),
-            repro_steps: vec![msg(workspace_root, "issue_release_hooks_repro", &[])],
-            expected: msg(workspace_root, "issue_release_hooks_expected", &[]),
-            actual: msg(
-                workspace_root,
-                "issue_release_hooks_actual",
-                &[("places", places.join("; "))],
-            ),
-            evidence: String::new(),
-            suspected_files: files,
             origin: ORIGIN_DETERMINISTIC.to_string(),
         });
     }
@@ -1982,18 +1902,6 @@ fn render_report(
                         &[],
                     ),
                 ),
-                (
-                    "passed",
-                    c.passed
-                        .map(|n| n.to_string())
-                        .unwrap_or_else(|| "-".into()),
-                ),
-                (
-                    "failed",
-                    c.failed
-                        .map(|n| n.to_string())
-                        .unwrap_or_else(|| "-".into()),
-                ),
             ])
         })
         .collect();
@@ -2148,17 +2056,6 @@ impl Walkthrough<'_> {
             .commands
             .iter()
             .map(|c| {
-                let counts = match (c.passed, c.failed) {
-                    (None, None) => String::new(),
-                    (p, f) => msg(
-                        root,
-                        "check_counts",
-                        &[
-                            ("passed", p.unwrap_or(0).to_string()),
-                            ("failed", f.unwrap_or(0).to_string()),
-                        ],
-                    ),
-                };
                 msg(
                     root,
                     "check_line",
@@ -2176,7 +2073,6 @@ impl Walkthrough<'_> {
                                 &[],
                             ),
                         ),
-                        ("counts", counts),
                     ],
                 )
             })
@@ -2464,7 +2360,7 @@ impl Walkthrough<'_> {
                 Ok(out) => break Ok(out),
                 Err(err) => {
                     if !limit_captured && !shutdown_requested() {
-                        if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                        if let Some(limit) = usage_limit_from_error(root, &err, now_epoch_secs()) {
                             limit_captured = true;
                             if let Some(probe) = capture_usage_limit(
                                 root,
@@ -2485,7 +2381,7 @@ impl Walkthrough<'_> {
                     match backoff_secs.get(backoff_attempts).copied() {
                         Some(delay)
                             if !self.stop.requested()
-                                && harness_error_is_provider_unavailable(&err) =>
+                                && harness_error_is_provider_unavailable(root, &err) =>
                         {
                             backoff_attempts += 1;
                             sleep_unless_stopped(Duration::from_secs(delay), self.stop);
@@ -2502,7 +2398,7 @@ impl Walkthrough<'_> {
                 if shutdown_requested() || self.stop.requested() {
                     return Ok(Dispatched::Stopped);
                 }
-                if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                if let Some(limit) = usage_limit_from_error(root, &err, now_epoch_secs()) {
                     let mut guard = lock_state(self.state_lock);
                     let wait = mark_pair_exhausted(&mut guard.0, self.config, self.pair, &limit);
                     let message = msg(
@@ -2535,7 +2431,14 @@ impl Walkthrough<'_> {
             let usage = dispatch_usage(&output, &invocation.prompt);
             let mut guard = lock_state(self.state_lock);
             let rs = &mut guard.0;
-            accumulate_usage(rs, self.agent_use, "acceptance", &usage);
+            super::accumulate_priced_usage(
+                self.workspace_root,
+                self.config,
+                rs,
+                self.agent_use,
+                "acceptance",
+                &usage,
+            );
             let mut event = info_event(
                 None,
                 "usage",
@@ -2568,24 +2471,6 @@ impl Walkthrough<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn counts_are_read_from_the_summary_lines_of_common_test_tools() {
-        assert_eq!(
-            parse_counts("running 3 tests\ntest result: ok. 12 passed; 0 failed; 1 ignored\ntest result: ok. 5 passed; 2 failed; 0 ignored"),
-            (Some(17), Some(2))
-        );
-        assert_eq!(parse_counts("  7 passed (3s)"), (Some(7), None));
-        assert_eq!(
-            parse_counts("Tests: 1 failed, 3 passed, 4 total"),
-            (Some(3), Some(1))
-        );
-        assert_eq!(
-            parse_counts("=== 3 passed, 1 failed in 0.5s ==="),
-            (Some(3), Some(1))
-        );
-        assert_eq!(parse_counts("build finished"), (None, None));
-    }
 
     #[test]
     fn versions_parse_and_slugs_are_short_and_plain() {

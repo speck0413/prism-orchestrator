@@ -1,31 +1,15 @@
-//! Packs in a run: one [`PackSession`] per pack per run, the digest of a commands step, the
-//! reviewer-owned waiver file and the per-pack gate-lint patterns.
-//!
-//! **The digest rule.** A pack may only make a gate stricter. A commands step that exits non-zero
-//! fails, whatever the digest says; a step that exits zero fails only when the digest reports a
-//! finding of error severity that no waiver covers. The digest's findings and a summary of at
-//! most [`MAX_DIGEST_LINES`] lines replace the raw log in the agent's next prompt.
-//!
-//! **Waivers.** `.prism/waivers/<pack>.toml` in the project's main folder (never a ticket's
-//! folder) lists `[[waiver]] rule = "..." file = "glob" reason = "..."`. It belongs to the
-//! reviewer: a ticket's write boundary always rejects a change to it, and plan lint refuses an
-//! owned path that covers it. A waiver without a reason does not count.
+//! Packs in a run: one [`PackSession`] per pack per run and the per-pack gate-lint patterns.
 //!
 //! **Gate lint.** A pack's `gate_lint` texts must not appear in the files a ticket owns and
 //! changed (an inline `lint_off` that silences the tool the gate runs).
 
 use crate::config::PrismConfig;
-use crate::packs::{self, Card, PackSession, TrustStore, UseDefault};
-use prism_pack_sdk::{Describe, DigestReply, DigestRequest, Finding};
+use crate::packs::{self, Card, PackSession, TrustStore};
+use prism_pack_sdk::Describe;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-
-/// Folder (in the project's main folder) of the reviewer-owned waiver files.
-pub const WAIVERS_REL_DIR: &str = ".prism/waivers";
-/// A digest's text sent to an agent is at most this many lines.
-pub const MAX_DIGEST_LINES: usize = 40;
 
 /// A card for a person about a pack, kept in the run state so the app can show it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,26 +85,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The packs a project uses: `[packs].active`, every pack a state digest or evidence names, and
-/// the domains of `[domains]`.
+/// The packs a project uses: `[packs].active`, and the domains of `[domains]`.
 pub fn used_packs(config: &PrismConfig) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = config
         .packs
         .iter()
         .flat_map(|p| p.active.iter().cloned())
         .collect();
-    for machine in config.state_machines.implementation_machines() {
-        for state in &machine.states {
-            if let Some(d) = &state.digest {
-                out.insert(d.pack.clone());
-            }
-        }
-        for e in &machine.evidence {
-            if let Some(d) = &e.digest {
-                out.insert(d.pack.clone());
-            }
-        }
-    }
     for rule in config.domains.values() {
         out.insert(rule.domain.clone());
     }
@@ -256,166 +227,11 @@ pub fn describe_for(workspace_root: &Path, pack: &str) -> Option<Describe> {
     session.describe().ok()
 }
 
-/// One `digest` call in this run. `Err` says why the file default applies.
-pub fn digest(pack: &str, request: &DigestRequest) -> Result<DigestReply, UseDefault> {
-    let (workspace, e) = entry(pack).ok_or(UseDefault::Unsupported)?;
-    let mut session = lock(&e.session);
-    let reply = digest_with(&mut session, request);
-    raise(&workspace, &mut session);
-    reply
-}
-
-/// `digest` through any session (a run's, or one made for a single question).
-pub fn digest_with(
-    session: &mut PackSession,
-    request: &DigestRequest,
-) -> Result<DigestReply, UseDefault> {
-    let value = session.call("digest", &serde_json::to_value(request).unwrap_or_default())?;
-    serde_json::from_value(value)
-        .map_err(|e| UseDefault::Failed(format!("digest is not valid: {e}")))
-}
-
 /// The gate-lint texts of a pack in this run, and the globs they apply to (empty: every owned file).
 pub fn gate_lint(pack: &str) -> (Vec<String>, Vec<String>) {
     describe(pack)
         .map(|d| (d.gate_lint_patterns(), d.gate_lint_globs()))
         .unwrap_or_default()
-}
-
-// ---------------------------------------------------------------------------------------------
-// Waivers
-// ---------------------------------------------------------------------------------------------
-
-/// One reviewer's waiver of a finding.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct Waiver {
-    pub rule: String,
-    /// A file glob; empty means every file.
-    #[serde(default)]
-    pub file: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WaiverFile {
-    #[serde(default)]
-    waiver: Vec<Waiver>,
-}
-
-/// Where a pack's waivers are, inside `workspace_root`.
-pub fn waiver_path(workspace_root: &Path, pack: &str) -> PathBuf {
-    workspace_root
-        .join(WAIVERS_REL_DIR)
-        .join(format!("{pack}.toml"))
-}
-
-/// The waivers of `pack`: only entries that name a rule and give a reason count.
-pub fn load_waivers(workspace_root: &Path, pack: &str) -> Vec<Waiver> {
-    let Ok(text) = std::fs::read_to_string(waiver_path(workspace_root, pack)) else {
-        return Vec::new();
-    };
-    toml::from_str::<WaiverFile>(&text)
-        .map(|f| f.waiver)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|w| !w.rule.trim().is_empty() && !w.reason.trim().is_empty())
-        .collect()
-}
-
-/// Whether an owned path is a parent of the waiver folder (`.prism`, `.`, empty).
-pub fn waiver_dir_inside(path: &str) -> bool {
-    let p = path.trim().replace('\\', "/");
-    let p = p.trim_start_matches("./").trim_end_matches('/');
-    p.is_empty() || p == "." || p == ".prism"
-}
-
-/// Whether `path` (a ticket-relative or workspace-relative file) is under the waiver folder.
-pub fn is_waiver_path(path: &str) -> bool {
-    let p = path.trim().replace('\\', "/");
-    let p = p.trim_start_matches("./");
-    p == WAIVERS_REL_DIR || p.starts_with(&format!("{WAIVERS_REL_DIR}/"))
-}
-
-fn waived(finding: &Finding, waivers: &[Waiver]) -> bool {
-    waivers.iter().any(|w| {
-        w.rule.trim() == finding.rule.trim()
-            && (w.file.trim().is_empty() || crate::real_app::glob_matches(&w.file, &finding.file))
-    })
-}
-
-fn blocks(finding: &Finding) -> bool {
-    !matches!(
-        finding.severity.trim().to_ascii_lowercase().as_str(),
-        "warning" | "warn" | "info" | "note" | "advisory" | "style"
-    )
-}
-
-/// What a commands step does with a digest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Verdict {
-    /// The step passes. Never true when the exit code failed.
-    pub ok: bool,
-    /// Findings of error severity no waiver covers.
-    pub blocking: usize,
-    pub waived: usize,
-    /// What the agent reads instead of the raw log: at most [`MAX_DIGEST_LINES`] lines.
-    pub text: String,
-}
-
-/// Judge a command's result with its digest. The exit code decides first: a failure stays a
-/// failure. A digest can only add blocking findings, and a waiver removes only a finding, never
-/// a non-zero exit.
-pub fn judge(exit_ok: bool, reply: &DigestReply, waivers: &[Waiver]) -> Verdict {
-    let waived_count = reply.findings.iter().filter(|f| waived(f, waivers)).count();
-    let active: Vec<&Finding> = reply
-        .findings
-        .iter()
-        .filter(|f| !waived(f, waivers))
-        .collect();
-    let blocking = active.iter().filter(|f| blocks(f)).count();
-    let mut lines: Vec<String> = reply
-        .summary
-        .lines()
-        .map(|l| l.trim_end().to_string())
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    for f in &active {
-        let place = if f.line > 0 {
-            format!("{}:{}", f.file, f.line)
-        } else {
-            f.file.clone()
-        };
-        let rule = if f.rule.trim().is_empty() {
-            String::new()
-        } else {
-            format!(" [{}]", f.rule.trim())
-        };
-        let severity = if f.severity.trim().is_empty() {
-            "error"
-        } else {
-            f.severity.trim()
-        };
-        lines.push(format!("{place}{rule} {severity}: {}", f.message.trim()));
-    }
-    if waived_count > 0 {
-        lines.push(format!(
-            "{waived_count} finding(s) waived by the reviewer's waiver file."
-        ));
-    }
-    let total = lines.len();
-    if total > MAX_DIGEST_LINES {
-        lines.truncate(MAX_DIGEST_LINES - 1);
-        lines.push(format!(
-            "... and {} more lines.",
-            total - (MAX_DIGEST_LINES - 1)
-        ));
-    }
-    Verdict {
-        ok: exit_ok && blocking == 0,
-        blocking,
-        waived: waived_count,
-        text: lines.join("\n"),
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

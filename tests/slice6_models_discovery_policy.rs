@@ -264,7 +264,7 @@ fn builds_discover_models_commands_for_all_harnesses_and_custom_override() {
     let cases = [
         (HarnessKind::OpenCode, None, "opencode", vec!["models"]),
         (HarnessKind::Pi, None, "pi", vec!["--list-models"]),
-        (HarnessKind::Claude, None, "claude", vec!["--help"]),
+        (HarnessKind::Claude, None, "claude", vec![]),
         (
             HarnessKind::Antigravity,
             Some(PathBuf::from("antigravity")),
@@ -897,9 +897,10 @@ label = "Make it green"
 #[test]
 fn claude_pool_always_contains_starter_models_and_matches_aliases() {
     use prism_core::plan_gen::{STARTER_EXECUTION_MODEL, STARTER_PLANNING_MODEL};
-    let help = "  --model <model>  (e.g. 'fable', 'opus', or 'sonnet')\n";
-    let settings = r#"{"modelSettings":{"claude-fable-5-1":{},"claude-opus-5-5":{}}}"#;
-    let pool = prism_core::parse_claude_models_from_help_and_settings(help, Some(settings));
+    let adapter = CliHarnessAdapter::new(HarnessKind::Claude, None, "prism");
+    let pool = adapter
+        .discover_models_with_http(&MockHttpClient::new())
+        .unwrap();
     for m in [
         STARTER_PLANNING_MODEL,
         STARTER_EXECUTION_MODEL,

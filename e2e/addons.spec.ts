@@ -39,7 +39,6 @@ for (const theme of ['light', 'dark'] as Theme[]) {
     await page.getByTestId('run-primary').getByRole('button').click();
     const brief = page.getByTestId('gate-brief-T03');
     await expect(brief).toContainText('Brief for T03');
-    await expect(page.getByTestId('gate-brief-summary-T03')).toHaveText('Brief: 2 points, nothing blocking.');
     const briefBox = await brief.boundingBox();
     const approveBox = await page.getByTestId('needs-gate-approve-T03').boundingBox();
     expect(briefBox && approveBox && briefBox.y < approveBox.y).toBe(true);
@@ -48,13 +47,12 @@ for (const theme of ['light', 'dark'] as Theme[]) {
     await noSeriousViolations(page);
   });
 
-  test(`Details lists the required evidence with the digest's line (${theme})`, async ({ page }) => {
+  test(`Details lists the required evidence (${theme})`, async ({ page }) => {
     await open(page, 'packs', theme);
     await page.getByTestId('kanban-card-T03').click();
     const section = page.getByTestId('inspector-evidence-section');
     await expect(section).toBeVisible();
     await expect(page.getByTestId('evidence-status-Coverage')).toHaveText('present');
-    await expect(page.getByTestId('evidence-summary-Coverage')).toContainText('Coverage 96%');
     await expect(page.getByTestId('evidence-status-Waveform')).toHaveText('missing');
     await noSeriousViolations(page);
   });

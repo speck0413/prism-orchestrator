@@ -1,5 +1,5 @@
-//! Model escalation in the runner: a ticket whose gate fails the same way twice on Haiku is
-//! promoted to Sonnet for the rest of the ticket, in a fresh session; the next ticket starts on
+//! Model escalation in the runner: a ticket whose gate fails twice on Haiku, with the implementer
+//! reporting the same failure as last time, is promoted to Sonnet for the rest of the ticket, in a fresh session; the next ticket starts on
 //! Haiku again; a run cap that cannot pay for the next rung raises a card; failures that are not
 //! the model's never promote. Stub harness and commands only, no real model.
 #![cfg(unix)]
@@ -36,10 +36,8 @@ label = "QA"
 agent_spec = ".prism/agents/qa.md"
 "#;
 
-/// A failure inside the ticket's own files, as a test runner prints it.
+/// A failure, as a test runner prints it.
 const OWN_FAILURE: &str = "FAIL tests/parser.test.ts\n  AssertionError: expected [] to equal [ 'a' ]\n    at parseList (src/parser/list.ts:42:11)\n";
-/// A failure in somebody else's files.
-const OTHER_FAILURE: &str = "FAIL tests/billing.test.ts\n  AssertionError: expected 1 to equal 2\n    at total (src/billing/total.ts:7:3)\n";
 
 /// `gate-cmd` fails `fails` times with `output`, then passes; the clean integration checkout is
 /// always healthy.
@@ -75,6 +73,8 @@ impl CommandRunner for Gate {
             },
             stderr: String::new(),
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }
@@ -122,12 +122,30 @@ fn workspace(prefix: &str, runner: &str, tickets: &[(&str, &[&str])]) -> std::pa
     repo
 }
 
+/// An implementer that reports `same_failure_as_last: true` on every advance (the QA step just
+/// advances).
 fn registry(cost_micro_usd: u64) -> FakeRegistry {
+    registry_reporting(cost_micro_usd, true)
+}
+
+fn registry_reporting(cost_micro_usd: u64, same_failure_as_last: bool) -> FakeRegistry {
     FakeRegistry::default().with(
-        FakeHarness::always_advance("claude")
-            .with_models(&["claude-haiku", "claude-sonnet", "claude-opus"])
-            .with_sessions()
-            .with_cost_micro_usd(cost_micro_usd),
+        FakeHarness::new(
+            "claude",
+            Box::new(move |inv, _| {
+                Ok(prism_core::AgentSignal::Advance {
+                    target_state: None,
+                    summary: "ok".into(),
+                    notes: None,
+                    setup_commands_add: Vec::new(),
+                    same_failure_as_last: same_failure_as_last
+                        && env_val(inv, "PRISM_STATE_ID") == "implement",
+                })
+            }),
+        )
+        .with_models(&["claude-haiku", "claude-sonnet", "claude-opus"])
+        .with_sessions()
+        .with_cost_micro_usd(cost_micro_usd),
     )
 }
 
@@ -150,7 +168,8 @@ fn promotions(repo: &Path) -> Vec<prism_core::BoardEntry> {
 }
 
 #[test]
-fn the_same_owned_gate_failure_twice_on_haiku_promotes_to_sonnet_and_the_ticket_is_verified() {
+fn the_agent_reporting_the_same_gate_failure_twice_on_haiku_promotes_to_sonnet_and_the_ticket_is_verified(
+) {
     let repo = workspace("esc-promote", "", &[("T1", &[])]);
     let reg = registry(0);
     let gate = Gate::new(2, OWN_FAILURE);
@@ -162,16 +181,22 @@ fn the_same_owned_gate_failure_twice_on_haiku_promotes_to_sonnet_and_the_ticket_
         state.events
     );
 
-    // Haiku built it twice, Sonnet the third time (a fresh session, not a resume).
+    // Haiku built it three times (the third said "the same failure as last time"), Sonnet the
+    // fourth time (a fresh session, not a resume).
     assert_eq!(
         models_of(&reg, "T1", "implement"),
-        vec!["claude-haiku", "claude-haiku", "claude-sonnet"]
+        vec![
+            "claude-haiku",
+            "claude-haiku",
+            "claude-haiku",
+            "claude-sonnet"
+        ]
     );
     let calls = reg.get("claude").dispatches();
     let third = calls
         .iter()
         .filter(|c| c.ticket == "T1" && c.state == "implement")
-        .nth(2)
+        .nth(3)
         .unwrap();
     let earlier_sessions: Vec<_> = calls
         .iter()
@@ -233,10 +258,10 @@ fn the_next_ticket_starts_on_haiku_again() {
 }
 
 #[test]
-fn a_failure_outside_the_ticket_s_files_never_promotes() {
+fn a_missing_same_failure_report_never_promotes_however_often_the_gate_fails() {
     let repo = workspace("esc-never", "", &[("T1", &[])]);
-    let reg = registry(0);
-    let gate = Gate::new(3, OTHER_FAILURE);
+    let reg = registry_reporting(0, false);
+    let gate = Gate::new(3, OWN_FAILURE);
     let state = run_orchestrator_with_registry(&repo, &opts(1), &reg, &gate).unwrap();
     assert_eq!(
         state.tickets["T1"].status,

@@ -406,29 +406,14 @@ pub fn parse_agy_json_envelope(stdout: &str) -> Option<AgyJsonEnvelope> {
     };
     let usage = usage_obj.and_then(|_| {
         let usage = TokenUsage {
-            input_tokens: num(&[
-                "input_tokens",
-                "prompt_tokens",
-                "promptTokenCount",
-                "prompt_token_count",
-            ]),
-            output_tokens: num(&[
-                "output_tokens",
-                "completion_tokens",
-                "candidatesTokenCount",
-                "candidates_token_count",
-            ]),
+            input_tokens: num(&["input_tokens"]),
+            output_tokens: num(&["output_tokens"]),
             cache_creation_input_tokens: num(&["cache_creation_input_tokens"]),
-            cache_read_input_tokens: num(&[
-                "cache_read_input_tokens",
-                "cached_tokens",
-                "cachedContentTokenCount",
-                "cached_content_token_count",
-            ]),
+            cache_read_input_tokens: num(&["cache_read_input_tokens"]),
             cost_micro_usd: 0,
             dispatches: 1,
             estimated: false,
-            turns: num(&["turns", "num_turns"]),
+            turns: num(&["turns"]),
         };
         (usage.total_tokens() > 0).then_some(usage)
     });
@@ -1177,9 +1162,9 @@ impl CliHarnessAdapter {
         let args = match &self.kind {
             HarnessKind::OpenCode => vec!["models".to_string()],
             HarnessKind::Pi => vec!["--list-models".to_string()],
-            // Claude Code CLI has no `models` subcommand (`claude models` hangs interactively);
-            // probe `--help` non-interactively and combine with ~/.claude/settings.json.
-            HarnessKind::Claude => vec!["--help".to_string()],
+            // Claude Code has no way to list models (`claude models` hangs interactively):
+            // `discover_models_with_http` does not run it and offers `claude_builtin_models`.
+            HarnessKind::Claude => Vec::new(),
             HarnessKind::Antigravity => vec!["models".to_string()],
             HarnessKind::Codex => vec!["models".to_string()],
             HarnessKind::Custom(_) => vec!["models".to_string()],
@@ -1202,37 +1187,32 @@ impl CliHarnessAdapter {
         let mut cli_err: Option<String> = None;
 
         let spec = self.build_discover_models_command();
-        match crate::process_util::command(&spec.program)
-            .args(&spec.args)
-            .output()
-        {
-            Ok(output) if output.status.success() => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let models =
-                    if self.kind == HarnessKind::Claude && self.list_models_command.is_none() {
-                        let settings = read_claude_settings_json();
-                        parse_claude_models_from_help_and_settings(&stdout, settings.as_deref())
-                    } else {
-                        parse_discovered_models_output(&stdout)
-                    };
-                for model in models {
-                    discovered.insert(model);
+        if self.kind == HarnessKind::Claude && self.list_models_command.is_none() {
+            discovered.extend(claude_builtin_models());
+        } else {
+            match crate::process_util::command(&spec.program)
+                .args(&spec.args)
+                .output()
+            {
+                Ok(output) if output.status.success() => {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    discovered.extend(parse_discovered_models_output(&stdout));
                 }
-            }
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                cli_err = Some(format!(
-                    "failed ({}){}",
-                    crate::runner::exit_text(output.status.code()),
-                    if stderr.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {stderr}")
-                    }
-                ));
-            }
-            Err(err) => {
-                cli_err = Some(format!("failed to spawn: {err}"));
+                Ok(output) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                    cli_err = Some(format!(
+                        "failed ({}){}",
+                        crate::runner::exit_text(output.status.code()),
+                        if stderr.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {stderr}")
+                        }
+                    ));
+                }
+                Err(err) => {
+                    cli_err = Some(format!("failed to spawn: {err}"));
+                }
             }
         }
 
@@ -1698,238 +1678,59 @@ pub fn parse_openai_models_response(body: &str) -> Result<Vec<String>, HarnessEr
     Ok(models)
 }
 
-/// Deterministically parse model identifiers from harness CLI stdout (JSON or line-based output).
+/// Model ids from a harness's model-list output: a JSON `{"data": [...]}` or `{"models": [...]}`
+/// (strings, or objects with an `id`), else one id per line. Anything else needs a
+/// `[models].list_models_command` that prints one of those.
 pub fn parse_discovered_models_output(stdout: &str) -> Vec<String> {
     let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-
-    fn push_model(raw: &str, seen: &mut HashSet<String>, models: &mut Vec<String>) {
-        let clean = raw
-            .trim()
-            .trim_matches(|c| c == ',' || c == '"' || c == '\'');
+    let mut models: Vec<String> = Vec::new();
+    let mut push = |raw: &str| {
+        let clean = raw.trim();
         if !clean.is_empty()
             && !clean.starts_with('-')
             && clean
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
-            && seen.insert(clean.to_string())
+            && !models.iter().any(|m| m == clean)
         {
             models.push(clean.to_string());
         }
-    }
-
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
-
-    // 1. JSON payloads: OpenAI `{"data": [...]}`, `{"models": [...]}`, or top-level array `[...]`.
+    };
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        let extract_array =
-            |arr: &[serde_json::Value], seen: &mut HashSet<String>, models: &mut Vec<String>| {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        push_model(s, seen, models);
-                    } else if let Some(obj) = item.as_object() {
-                        if let Some(id) = obj
-                            .get("id")
-                            .or_else(|| obj.get("model"))
-                            .or_else(|| obj.get("name"))
-                            .and_then(|v| v.as_str())
-                        {
-                            push_model(id, seen, models);
-                        }
+        let list = val
+            .get("data")
+            .or_else(|| val.get("models"))
+            .and_then(|v| v.as_array());
+        for item in list.into_iter().flatten() {
+            match item.as_str() {
+                Some(id) => push(id),
+                None => {
+                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                        push(id)
                     }
                 }
-            };
-
-        if let Some(arr) = val.as_array() {
-            extract_array(arr, &mut seen, &mut models);
-        } else if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
-            extract_array(arr, &mut seen, &mut models);
-        } else if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
-            extract_array(arr, &mut seen, &mut models);
+            }
         }
-        if !models.is_empty() {
-            models.sort();
-            return models;
+    } else {
+        for line in trimmed.lines() {
+            push(line);
         }
     }
-
-    // 2. Line-oriented CLI output (e.g., `opencode models`, `pi --list-models`, custom scripts).
-    const KNOWN_PROVIDERS: &[&str] = &[
-        "anthropic",
-        "openai",
-        "google",
-        "gemini",
-        "xai",
-        "deepseek",
-        "mistral",
-        "groq",
-        "openrouter",
-        "ollama",
-        "local",
-        "tailnet",
-        "bedrock",
-        "vertex",
-        "azure",
-    ];
-
-    for raw_line in stdout.lines() {
-        let line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line
-                .chars()
-                .all(|c| c == '-' || c == '=' || c == '─' || c == ' ')
-        {
-            continue;
-        }
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("available models")
-            || lower.starts_with("models:")
-            || lower.starts_with("fetching ")
-            || lower.starts_with("loading ")
-            || lower.starts_with("provider ")
-            || lower.starts_with("provider\t")
-            || lower.starts_with("model ")
-            || lower.starts_with("model\t")
-            || lower.starts_with("id ")
-            || lower.starts_with("id\t")
-        {
-            continue;
-        }
-        let stripped = line
-            .strip_prefix("- ")
-            .or_else(|| line.strip_prefix("* "))
-            .unwrap_or(line)
-            .trim();
-        let tokens: Vec<&str> = stripped.split_whitespace().collect();
-        if tokens.is_empty() {
-            continue;
-        }
-        if tokens.len() >= 2
-            && !tokens[0].contains('/')
-            && KNOWN_PROVIDERS.contains(&tokens[0].to_ascii_lowercase().as_str())
-        {
-            push_model(tokens[1], &mut seen, &mut models);
-        } else {
-            push_model(tokens[0], &mut seen, &mut models);
-        }
-    }
-
     models.sort();
     models
 }
 
-fn read_claude_settings_json() -> Option<String> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()?;
-    let path = PathBuf::from(home).join(".claude").join("settings.json");
-    std::fs::read_to_string(path).ok()
-}
-
-/// Deterministically collect available Claude Code CLI models from `claude --help` output
-/// and optional `~/.claude/settings.json` without launching an interactive Claude session.
-pub fn parse_claude_models_from_help_and_settings(
-    help_stdout: &str,
-    settings_json: Option<&str>,
-) -> Vec<String> {
-    let mut models: HashSet<String> = HashSet::new();
-    // Built-in Claude Code CLI model aliases guaranteed supported by `--model <alias>`
-    for default_alias in ["haiku", "opus", "sonnet"] {
-        models.insert(default_alias.to_string());
-    }
-
-    // Extract single-quoted aliases referenced near `--model` in `claude --help`
-    // (e.g. `(e.g. 'fable', 'opus', or 'sonnet')`).
-    let mut in_model_block = false;
-    let mut lines_remaining = 0usize;
-    for line in help_stdout.lines() {
-        if line.contains("--model") {
-            in_model_block = true;
-            lines_remaining = 5;
-        }
-        if in_model_block {
-            let mut rest = line;
-            while let Some(start) = rest.find('\'') {
-                let after = &rest[start + 1..];
-                if let Some(end) = after.find('\'') {
-                    let candidate = after[..end].trim();
-                    if !candidate.is_empty()
-                        && candidate.len() <= 64
-                        && candidate
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                    {
-                        models.insert(candidate.to_string());
-                    }
-                    rest = &after[end + 1..];
-                } else {
-                    break;
-                }
-            }
-            lines_remaining = lines_remaining.saturating_sub(1);
-            if lines_remaining == 0 {
-                in_model_block = false;
-            }
-        }
-    }
-
-    // Extract configured models from ~/.claude/settings.json (`model`, `modelSettings`, `availableModels`)
-    if let Some(raw) = settings_json {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
-            if let Some(m) = val
-                .get("model")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                models.insert(m.to_string());
-            }
-            if let Some(obj) = val.get("modelSettings").and_then(|v| v.as_object()) {
-                for key in obj.keys() {
-                    let trimmed = key.trim();
-                    if !trimmed.is_empty() {
-                        models.insert(trimmed.to_string());
-                    }
-                }
-            }
-            if let Some(arr) = val.get("availableModels").and_then(|v| v.as_array()) {
-                for item in arr {
-                    if let Some(m) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        models.insert(m.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    // The starter models are always offered, and each short alias is matched with its full id
-    // when that id is known (`haiku` -> `claude-haiku-5-5`).
-    for starter in [
-        crate::plan_gen::STARTER_PLANNING_MODEL,
-        crate::plan_gen::STARTER_EXECUTION_MODEL,
-    ] {
-        models.insert(starter.to_string());
-    }
-    let full_ids: Vec<String> = models
-        .iter()
-        .filter(|m| m.starts_with("claude-"))
-        .cloned()
+/// What Claude Code accepts for `--model` without a list to ask: its aliases and the starter
+/// models.
+fn claude_builtin_models() -> Vec<String> {
+    let mut list: Vec<String> = ["haiku", "sonnet", "opus", "fable"]
+        .into_iter()
+        .map(String::from)
         .collect();
-    for alias in ["haiku", "sonnet", "opus", "fable"] {
-        if full_ids
-            .iter()
-            .any(|id| id.split('-').any(|part| part == alias))
-        {
-            models.insert(alias.to_string());
-        }
-    }
-
-    let mut list: Vec<String> = models.into_iter().collect();
+    list.push(crate::plan_gen::STARTER_PLANNING_MODEL.to_string());
+    list.push(crate::plan_gen::STARTER_EXECUTION_MODEL.to_string());
     list.sort();
+    list.dedup();
     list
 }
 
@@ -2680,6 +2481,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn model_lists_are_json_data_or_models_or_one_id_per_line() {
+        assert_eq!(
+            parse_discovered_models_output(r#"{"data":[{"id":"b"},{"id":"a"},"c"]}"#),
+            vec!["a", "b", "c"]
+        );
+        assert_eq!(
+            parse_discovered_models_output(r#"{"models":["x/y","x/y"]}"#),
+            vec!["x/y"]
+        );
+        assert_eq!(
+            parse_discovered_models_output("openai/gpt\nanthropic/claude\n\n"),
+            vec!["anthropic/claude", "openai/gpt"]
+        );
+        // A table or prose is not a list: it needs a `list_models_command`.
+        assert!(parse_discovered_models_output("provider  model  context\n").is_empty());
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(prefix: &str) -> PathBuf {
@@ -2845,6 +2664,7 @@ mod tests {
             sig,
             AgentSignal::Advance {
                 setup_commands_add: Vec::new(),
+                same_failure_as_last: false,
                 target_state: None,
                 summary: "All tests green".into(),
                 notes: None,

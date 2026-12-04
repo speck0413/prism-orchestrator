@@ -314,6 +314,7 @@ fn advance_with(summary: &str) -> Result<Reply, HarnessError> {
         text: String::new(),
         signal: AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: summary.into(),
             notes: None,
@@ -360,6 +361,7 @@ fn plan(plan_json: serde_json::Value) -> Result<Reply, HarnessError> {
         ),
         signal: AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "plan ready".into(),
             notes: None,
@@ -449,6 +451,8 @@ impl CommandRunner for FakeCommands {
         };
         CommandExecutionLog {
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
             command: command.to_string(),
             exit_code: Some(code),
             success: code == 0,
@@ -567,6 +571,7 @@ fn board_1_runner_records_attempts_reviews_gates_notes_and_handoff_without_agent
                     text: String::new(),
                     signal: AgentSignal::Advance {
                         setup_commands_add: Vec::new(),
+                        same_failure_as_last: false,
                         target_state: None,
                         summary: "Added the export command".into(),
                         notes: Some(
@@ -2286,7 +2291,7 @@ fn tokens_4_slice_prompt_is_stack_neutral_frugal_and_points_at_the_configured_sp
     assert!(!first.contains("SPEC.md"), "{first}");
     for advice in [
         "file tools",
-        "`cat`/`sed`/`grep`",
+        "`cat`/`sed` in the shell",
         "quietest reporter",
         "no pipes",
         "full copy of the project",
@@ -2303,7 +2308,7 @@ fn tokens_4_slice_prompt_is_stack_neutral_frugal_and_points_at_the_configured_sp
     assert!(first.contains("Domain profile: cli_script"));
     // Fixed part (everything but the one-line agent spec, with the code navigation lines) stays small.
     assert!(
-        first.len() < 4200,
+        first.len() < 4300,
         "fixed prompt is {} chars:\n{first}",
         first.len()
     );

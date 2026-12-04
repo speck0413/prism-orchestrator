@@ -327,6 +327,7 @@ fn advance_with(summary: &str) -> Result<Reply, HarnessError> {
         text: String::new(),
         signal: AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: summary.into(),
             notes: None,
@@ -376,6 +377,7 @@ fn plan(plan_json: serde_json::Value) -> Result<Reply, HarnessError> {
         ),
         signal: AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "plan ready".into(),
             notes: None,
@@ -477,6 +479,8 @@ impl CommandRunner for FakeCommands {
         };
         CommandExecutionLog {
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
             command: command.to_string(),
             exit_code: Some(code),
             success: code == 0,

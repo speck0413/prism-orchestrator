@@ -36,6 +36,7 @@ task:
 {{/each}}
 {{/if}}
 - Check what the application saved or produced (an exported file, a written document, a stored record) with an independent tool that does not use the application's own code (a viewer, `file`, `unzip`, `jq`, `pdfinfo`, a parser), and put the tool and its result in the area's `check`.
+- Look in the sources for test-only overrides that ship in the release build (an environment variable that changes a path or behaviour for tests, read without a `cfg` for test or debug builds); each one is a `minor` issue.
 - Status per area: `works` (the user completes the task and the output is right), `partly` (completes with a wrong or missing part), `broken` (starts but gives a wrong result or an error), `unreachable` (no way to reach it from the user-facing surface).
 {{#if design_guide}}
 {{> shared/ui-review}}

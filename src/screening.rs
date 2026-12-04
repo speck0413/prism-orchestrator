@@ -40,21 +40,20 @@ pub struct Markers {
     /// reviewer's finding that goes to the planner, not to a person).
     pub contradiction: Vec<String>,
     pub negation: Vec<String>,
+    /// Wordings of a harness's "out of usage" message (`usage_limit:` lines, one section per
+    /// harness in the file): read in a failed run's stderr and JSON envelope.
+    pub usage_limit: Vec<String>,
+    /// The unmistakable wordings (`usage_limit_explicit:` lines), also read in the text of an
+    /// agent that exited 0 without a signal.
+    pub usage_limit_explicit: Vec<String>,
     /// Phrases in a reviewer's reason that say a test was weakened, skipped or removed
     /// (`weaken:` lines): a model-escalation trigger (see [`crate::escalation`]).
     pub weaken: Vec<String>,
     /// Phrases that declare stub or mock proof in place of the real thing (`stub:` lines):
     /// the same trigger, read in a reviewer's reason and an implementer's summary.
     pub stub: Vec<String>,
-    /// Tokens that make a changed diff line an assertion (`assertion:` lines).
-    pub assertion: Vec<String>,
-    /// Tokens that make an added diff line disable a test (`skip:` lines).
-    pub skip: Vec<String>,
     /// Substrings of a path that mark it as a test file (`testpath:` lines).
     pub testpath: Vec<String>,
-    /// Tokens that make a line of a failing command's output a failure line (`failure_line:`
-    /// lines): the lines that fingerprint the failure.
-    pub failure_line: Vec<String>,
     /// Words that mark a sentence as being about work that was already there (old, retained
     /// tests): such a sentence is not scanned for deviations.
     pub legacy: Vec<String>,
@@ -84,6 +83,11 @@ impl Markers {
         Self::parse(&text)
     }
 
+    /// The markers of the workspace set by `prompts::with_root` (the factory ones outside it).
+    pub fn scoped() -> Self {
+        Self::parse(&crate::prompts::text_scoped(MARKERS_NAME))
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut out = Markers::default();
         for line in text.lines() {
@@ -106,12 +110,14 @@ impl Markers {
                 "timeout" => out.timeout.push(phrase),
                 "contradiction" => out.contradiction.push(phrase),
                 "negation" => out.negation.push(phrase),
+                "usage_limit" => out.usage_limit.push(phrase),
+                "usage_limit_explicit" => {
+                    out.usage_limit.push(phrase.clone());
+                    out.usage_limit_explicit.push(phrase);
+                }
                 "weaken" => out.weaken.push(phrase),
                 "stub" => out.stub.push(phrase),
-                "assertion" => out.assertion.push(phrase),
-                "skip" => out.skip.push(phrase),
                 "testpath" => out.testpath.push(phrase),
-                "failure_line" => out.failure_line.push(phrase),
                 "legacy" => out.legacy.push(phrase),
                 "heading" => out.heading.push(phrase),
                 _ => {}
@@ -347,6 +353,7 @@ mod tests {
             summary: summary.into(),
             notes: None,
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
         }
     }
 

@@ -8,10 +8,10 @@ Result: {{outcome}}
 
 ## Build and test suites
 
-| Command | Result | Passed | Failed |
-| --- | --- | --- | --- |
+| Command | Result |
+| --- | --- |
 {{#each suites}}
-| `{{command}}` | {{result}} | {{passed}} | {{failed}} |
+| `{{command}}` | {{result}} |
 {{/each}}
 
 ## End-to-end specs: real application or stand-in

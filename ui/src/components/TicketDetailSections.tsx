@@ -56,7 +56,7 @@ interface DoneWhenProps {
   ticket: Ticket;
 }
 
-/** The evidence the ticket's flow requires, with the pack digest's line for each. Nothing without any. */
+/** The evidence the ticket's flow requires, with its status. Nothing without any. */
 export const EvidenceSection: React.FC<{ tokens: FacetTokens; rows: EvidenceRow[] }> = ({ tokens, rows }) => {
   if (rows.length === 0) return null;
   return (
@@ -68,12 +68,6 @@ export const EvidenceSection: React.FC<{ tokens: FacetTokens; rows: EvidenceRow[
             <span data-testid={`evidence-status-${r.name}`} style={{ color: r.status === 'present' ? 'var(--prism-status-ok-fg)' : 'var(--prism-status-error-fg)' }}>
               {r.status === 'present' ? 'present' : 'missing'}
             </span>
-            {r.summary && (
-              <span data-testid={`evidence-summary-${r.name}`} style={{ color: tokens.textMuted }}>
-                {' '}
-                — {r.summary}
-              </span>
-            )}
           </Typography>
         ))}
       </Box>

@@ -153,28 +153,10 @@ pub struct StateDefinition {
     /// carries its own limit keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
-    /// A commands step: the add-on pack digest that reads the commands' output. Its findings and
-    /// a summary of at most 40 lines replace the raw log in the agent's next prompt. It can only
-    /// make the step stricter: a non-zero exit always fails.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest: Option<DigestRef>,
     /// A human gate: a file (workspace-relative; `{ticket}` is the ticket id) shown above the
-    /// gate's buttons. With a `digest` of kind `brief` the pack adds its estimates.
+    /// gate's buttons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
-}
-
-/// Names a pack's digest: `digest = { pack = "sv", kind = "log" }`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DigestRef {
-    pub pack: String,
-    /// `log` (default), `evidence` or `brief`.
-    #[serde(default = "default_digest_kind")]
-    pub kind: String,
-}
-
-fn default_digest_kind() -> String {
-    "log".to_string()
 }
 
 /// Role a state plays in the implementation state machine: any string. The four legacy names
@@ -437,6 +419,10 @@ pub enum AgentSignal {
         /// re-runs setup in open worktrees. See `shared/output-format`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         setup_commands_add: Vec<String>,
+        /// On a rework round: whether the failure it fixed is the same as last time. Missing is
+        /// false. Two rounds of the same failure promote the ticket to a stronger model.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        same_failure_as_last: bool,
     },
     /// Request to move backward to an earlier state to fix a failure or root cause.
     /// If `target_state` is omitted/empty, regresses to the immediately preceding state.
@@ -871,6 +857,7 @@ mod tests {
         let err = sm
             .apply_signal(AgentSignal::Advance {
                 setup_commands_add: Vec::new(),
+                same_failure_as_last: false,
                 target_state: Some("perform_qa".into()),
                 summary: "try skip".into(),
                 notes: None,
@@ -881,6 +868,7 @@ mod tests {
         // Advance +1 -> make_it_green -> perform_qa
         sm.apply_signal(AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "tests written".into(),
             notes: None,
@@ -888,6 +876,7 @@ mod tests {
         .unwrap();
         sm.apply_signal(AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "tests pass".into(),
             notes: None,
@@ -920,6 +909,7 @@ mod tests {
         let err = sm
             .apply_signal(AgentSignal::Advance {
                 setup_commands_add: Vec::new(),
+                same_failure_as_last: false,
                 target_state: None,
                 summary: "should fail while paused".into(),
                 notes: None,
@@ -930,6 +920,7 @@ mod tests {
         sm.clear_escalation();
         sm.apply_signal(AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "resumed after spec fix".into(),
             notes: None,

@@ -278,6 +278,8 @@ impl CommandRunner for Pass {
             stdout: String::new(),
             stderr: String::new(),
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }
@@ -496,6 +498,8 @@ fn the_sv_flows_validate_and_a_block_ticket_runs_through_sv_block() {
                 stdout: String::new(),
                 stderr: String::new(),
                 timed_out_after_secs: None,
+                log_file: None,
+                tool_logs: Vec::new(),
             }
         }
     }

@@ -1,11 +1,10 @@
 #![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 use prism_core::{
-    launch_workspace_app, load_run_state, parse_claude_models_from_help_and_settings,
-    resolve_antigravity_binary_in_path, resolve_ticket_escalation, run_orchestrator,
-    run_state_path, save_run_state, AgentSignal, CommandExecutionLog, CommandRunner, DemoManifest,
-    DemoSegment, HarnessAdapter, HarnessCommandSpec, HarnessError, HarnessInvocation,
-    HarnessOutput, LaunchMode, PrismConfig, RunStatus, RunnerOptions, ShellCommandRunner,
-    TicketDag, TicketStatus, WorktreeManager,
+    launch_workspace_app, load_run_state, resolve_antigravity_binary_in_path,
+    resolve_ticket_escalation, run_orchestrator, run_state_path, save_run_state, AgentSignal,
+    CommandExecutionLog, CommandRunner, DemoManifest, DemoSegment, HarnessAdapter,
+    HarnessCommandSpec, HarnessError, HarnessInvocation, HarnessOutput, LaunchMode, PrismConfig,
+    RunStatus, RunnerOptions, ShellCommandRunner, TicketDag, TicketStatus, WorktreeManager,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -295,6 +294,8 @@ impl CommandRunner for MockCommandRunner {
         };
         CommandExecutionLog {
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
             command: command.to_string(),
             exit_code: Some(code),
             success: code == 0,
@@ -419,6 +420,7 @@ fn multi_wave_parallel_execution_merges_worktrees_and_runs_milestone_only_vision
         true,
         Box::new(|_inv, _| AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "step complete".into(),
             notes: None,
@@ -545,6 +547,7 @@ fn required_commands_block_forward_transition_on_nonzero_exit() {
         true,
         Box::new(|_inv, _| AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "agent claims done".into(),
             notes: None,
@@ -634,6 +637,7 @@ fn escalate_to_planning_pauses_and_resumes_cleanly_after_resolution() {
             }
             AgentSignal::Advance {
                 setup_commands_add: Vec::new(),
+                same_failure_as_last: false,
                 target_state: None,
                 summary: "completed after resolution".into(),
                 notes: None,
@@ -711,6 +715,7 @@ fn crash_recovery_resumes_from_persisted_run_state_without_reexecuting_verified_
       "project_id": "s7-crash",
       "project_name": "Crash Recovery Test",
       "domain_profile": "ui_ux_app",
+      "conventions": { "e2e_test_globs": ["e2e/**"] },
       "architectural_layers": ["Core", "UI"],
       "output_layers": ["UI"],
       "tickets": [
@@ -770,6 +775,7 @@ fn crash_recovery_resumes_from_persisted_run_state_without_reexecuting_verified_
         true,
         Box::new(|_inv, _| AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "resumed cleanly".into(),
             notes: None,
@@ -877,33 +883,6 @@ fn antigravity_resolves_agy_with_fallback_and_claude_discovers_models_determinis
     let empty_dir = temp_dir("agy-empty");
     let fallback = resolve_antigravity_binary_in_path(Some(empty_dir.as_os_str()));
     assert_eq!(fallback, PathBuf::from("antigravity"));
-
-    // Claude non-blocking model discovery from `--help` + `settings.json`
-    let help = r#"
-  --model <model>   Model for the current session. Use an alias for the latest
-                    model (e.g. 'fable', 'opus', or 'sonnet') or a full name.
-"#;
-    let settings = r#"{
-      "model": "opus",
-      "modelSettings": {
-        "claude-sonnet-5-5": { "effortLevel": "medium" },
-        "claude-fable-5-1": { "effortLevel": "xhigh" }
-      }
-    }"#;
-    let discovered = parse_claude_models_from_help_and_settings(help, Some(settings));
-    for expected in [
-        "claude-fable-5-1",
-        "claude-sonnet-5-5",
-        "fable",
-        "haiku",
-        "opus",
-        "sonnet",
-    ] {
-        assert!(
-            discovered.iter().any(|m| m == expected),
-            "expected '{expected}' in {discovered:?}"
-        );
-    }
 
     let _ = fs::remove_dir_all(&fake_bin_dir);
     let _ = fs::remove_dir_all(&empty_dir);
@@ -1158,6 +1137,7 @@ fn parallel_wave_merge_conflict_auto_regresses_and_resolves_cleanly() {
 
             AgentSignal::Advance {
                 setup_commands_add: Vec::new(),
+                same_failure_as_last: false,
                 target_state: None,
                 summary: format!("{ticket_id} {state_id} ok"),
                 notes: None,

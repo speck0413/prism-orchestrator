@@ -26,7 +26,6 @@ unknown_output_layer.2: `output_layers` named layers that are not in `architectu
 not_vertical: reaches no user-facing layer (a preference, not an error): prefer slices that include one of: {{layers}}.
 spans_domains: owns files of more than one domain ({{domains}}); a slice stays inside one domain. Split it into one slice per domain.
 unknown_flow: names the flow `{{flow}}`, which is not configured; leave `flow` out or use a configured flow.
-owns_waivers: owns the reviewer's waiver folder `.prism/waivers`; no slice may own it. Remove that path.
 single_layer: lives entirely in the {{layer}} layer; every slice must span at least two layers (one of: {{layers}}). Add the layer it connects to.
 unknown_dependency.2: depends on `epic:{{other}}`, but this capability area may only build on: {{allowed}}.
 unknown_dependency.3: depends on `{{dep}}`, which is not the key of another slice in this answer.

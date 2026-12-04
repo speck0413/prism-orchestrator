@@ -254,6 +254,7 @@ echo '{"signal": "advance", "summary": "Mock harness completed slice T05"}'
         output.signal,
         AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "Mock harness completed slice T05".into(),
             notes: None,

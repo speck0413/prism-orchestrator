@@ -1,6 +1,6 @@
 id = "prism-pack-native"
 name = "PRISM add-on pack (native Rust library)"
-description = "A domain add-on pack for PRISM written in Rust as a dynamic library built on prism-pack-sdk: the same four messages as a sidecar, loaded by `prism pack-host` one call at a time."
+description = "A domain add-on pack for PRISM written in Rust as a dynamic library built on prism-pack-sdk: the same three messages as a sidecar, loaded by `prism pack-host` one call at a time."
 languages = ["rust"]
 project_types = ["prism_pack"]
 size = "small"
@@ -47,9 +47,9 @@ description = "Run the pack's tests on the current work"
 
 [conventions]
 source_roots = ["packs/{{project_slug}}/src"]
-module_naming = "The pack is the folder packs/{{project_slug}}/: Cargo.toml (a cdylib on prism-pack-sdk), src/lib.rs (the four messages), pack.toml, fragments/, fixtures/. Build it, copy the library next to pack.toml, and install the folder in your user packs folder: native code is never loaded from a project folder."
+module_naming = "The pack is the folder packs/{{project_slug}}/: Cargo.toml (a cdylib on prism-pack-sdk), src/lib.rs (the three messages), pack.toml, fragments/. Build it, copy the library next to pack.toml, and install the folder in your user packs folder: native code is never loaded from a project folder."
 test_location = "packs/{{project_slug}}/src/lib.rs"
-test_naming = "Unit tests sit in a `#[cfg(test)] mod tests` of src/lib.rs and call `handle` with a message and JSON; fixtures are listed in pack.toml."
+test_naming = "Unit tests sit in a `#[cfg(test)] mod tests` of src/lib.rs and call `handle` with a message and JSON."
 entry_points = ["packs/{{project_slug}}/src/lib.rs"]
 shared_files = ["packs/{{project_slug}}/Cargo.toml", "packs/{{project_slug}}/pack.toml", "packs/{{project_slug}}/src/lib.rs"]
 registration_points = ["packs/{{project_slug}}/src/lib.rs"]

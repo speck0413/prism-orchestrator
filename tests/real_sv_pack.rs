@@ -56,20 +56,10 @@ fn the_real_sv_pack_checks_installs_and_answers_a_tool() {
     let pack_dir = packs_dir.join("sv");
     copy_dir(&dist, &pack_dir);
 
-    // 1. The conformance suite. Everything but the fixtures passes; the pack lists no
-    //    `[[fixture]]` yet, so the seeded-bug line is the one open item.
+    // 1. The conformance suite.
     let report = check(&pack_dir);
-    let failed: Vec<String> = report
-        .checks
-        .iter()
-        .filter(|c| !c.ok)
-        .map(|c| format!("{}: {}", c.name, c.detail))
-        .collect();
     eprintln!("{}", report.text());
-    assert!(
-        failed.iter().all(|f| f.contains("seeded-bug fixture")),
-        "unexpected failures: {failed:?}"
-    );
+    assert!(report.passed(), "{}", report.text());
 
     // 2. Not approved: install and the tool refuse. Approved (temporary store): they work.
     let repo = init_workspace("sv-real", &Cfg::default(), "implement", &[("A", &[])], None);

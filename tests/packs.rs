@@ -464,7 +464,7 @@ fn a_native_pack_runs_through_the_host_process() {
         s.call("run", &json!({"tool": "t"})).unwrap(),
         json!({"tool": "t"})
     );
-    assert_eq!(s.call("digest", &json!({})), Err(UseDefault::Unsupported));
+    assert_eq!(s.call("nonsense", &json!({})), Err(UseDefault::Unsupported));
 }
 
 #[cfg(unix)]

@@ -9,7 +9,7 @@ use crate::packs::{self, PackSession, Trust, TrustStore};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
-const USAGE: &str = "expected `prism pack list`, `prism pack approve <id>`, `prism pack run <id> <tool> [args...]`, `prism pack install <id> [--param name=value]...`, `prism pack check <folder>` or `prism pack call <id> <describe|detect|digest|run> [json]` (add `--workspace <path>` for another project)";
+const USAGE: &str = "expected `prism pack list`, `prism pack approve <id>`, `prism pack run <id> <tool> [args...]`, `prism pack install <id> [--param name=value]...`, `prism pack check <folder>` or `prism pack call <id> <describe|detect|run> [json]` (add `--workspace <path>` for another project)";
 
 fn fail(message: impl Into<String>) -> CliError {
     CliError::RunControl(message.into())

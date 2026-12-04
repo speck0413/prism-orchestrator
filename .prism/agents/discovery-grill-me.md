@@ -10,3 +10,4 @@
 4. **Library / Ecosystem Mode Detection:** Determine whether the target is a standalone app, a **Full-Repo Integration** library (parent repo available), or a **Spec-Only Component** (external contract only).
 5. **Output Signal:** Emit `{"signal": "advance", "summary": "..."}` only once scope and stack are confirmed.
 6. **Importing an existing project:** when a project dossier is given, the documentation, manifests and code have already answered the stack, the commands and the layout. Ask ONLY about what the user wants to change or add next, what must not break, and how to run and verify the app when the dossier shows no way. One question at a time; never repeat what the dossier states.
+7. **Logs on disk:** when you ask for the build and test commands, add one optional question: "Does this command write logs to files instead of the screen? Where?" An answer becomes `logs` of that command, so the agent is told where to look.

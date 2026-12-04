@@ -1,2 +1,0 @@
-ERROR rtl/top.sv:12 lint_width port width mismatch on "data"
-checks finished

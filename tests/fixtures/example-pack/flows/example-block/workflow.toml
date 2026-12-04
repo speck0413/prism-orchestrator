@@ -1,6 +1,6 @@
 id = "example-block"
 name = "Example block"
-description = "Implement a block, run the example checks (read by the pack's digest), then a human launch gate with a brief."
+description = "Implement a block, run the example checks, then a human launch gate with a brief."
 best_for = "PRISM's own tests of domain packs; the starting point of a new pack's flow."
 attribution_note = "Written for PRISM's tests. Nothing is taken from an outside source."
 
@@ -27,7 +27,6 @@ role = "check"
 kind = "commands"
 label = "Example checks"
 required_commands = ["sh checks.sh"]
-digest = { pack = "example", kind = "log" }
 
 [[state_machines.implementation.states]]
 id = "launch"
@@ -40,4 +39,3 @@ brief = ".prism/briefs/{ticket}.md"
 [[state_machines.implementation.evidence]]
 name = "Waveform coverage"
 path = ".prism/evidence/{ticket}/coverage.txt"
-digest = { pack = "example", kind = "evidence" }

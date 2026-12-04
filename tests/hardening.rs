@@ -298,6 +298,7 @@ fn advance() -> Reply {
     Ok((
         AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "ok".into(),
             notes: None,
@@ -405,6 +406,8 @@ impl CommandRunner for FakeCommands {
         };
         CommandExecutionLog {
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
             command: command.to_string(),
             exit_code: Some(code),
             success: code == 0,
@@ -2040,6 +2043,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
         output.signal,
         AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "done via envelope".into(),
             notes: None,

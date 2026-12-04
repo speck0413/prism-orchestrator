@@ -4869,7 +4869,7 @@ let previewPricesFetchedAt: number | null = null;
 function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | 'stale' | 'force'): PricingView {
   const cfg = record.config.pricing ?? { source: 'models.dev' as PricingSource, url: null, refresh_hours: 24 };
   const enabled = record.config.budget?.enabled !== false;
-  const online = enabled && (cfg.source === 'models.dev' || cfg.source === 'aws' || cfg.source === 'url');
+  const online = enabled && (cfg.source === 'models.dev' || cfg.source === 'url');
   if (online && (refresh === 'force' || (refresh === 'stale' && previewPricesFetchedAt === null))) {
     previewPricesFetchedAt = Math.floor(Date.now() / 1000);
   }
@@ -4891,11 +4891,9 @@ function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | '
       models: loaded ? 15 : 0,
       overrides: 0,
       note:
-        cfg.source === 'aws'
-          ? 'AWS prices are unavailable (the `aws` CLI is not installed); using models.dev for Bedrock too'
-          : cfg.source === 'none'
-            ? 'no price source (`prism pricing source models.dev` turns prices on)'
-            : null,
+        cfg.source === 'none'
+          ? 'no price source (`prism pricing source models.dev` turns prices on)'
+          : null,
     },
     rows: enabled
       ? roles.map(([role, model]) => {
@@ -5146,7 +5144,6 @@ export async function getGateBrief(ticketId: string, workspaceRoot?: string): Pr
   return previewScenario() === 'packs' && ticketId === 'T03'
     ? {
         text: '## Brief for T03\n\n- The block passes its simulation.\n- Coverage is 96%.\n',
-        summary: 'Brief: 2 points, nothing blocking.',
       }
     : null;
 }
@@ -5158,8 +5155,8 @@ export async function getTicketEvidence(ticketId: string, workspaceRoot?: string
   }
   return previewScenario() === 'packs' && ticketId === 'T03'
     ? [
-        { name: 'Coverage', path: '.prism/evidence/T03/coverage.txt', status: 'present', summary: 'Coverage 96% (goal 95%).' },
-        { name: 'Waveform', path: '.prism/evidence/T03/wave.txt', status: 'missing', summary: '' },
+        { name: 'Coverage', path: '.prism/evidence/T03/coverage.txt', status: 'present' },
+        { name: 'Waveform', path: '.prism/evidence/T03/wave.txt', status: 'missing' },
       ]
     : [];
 }

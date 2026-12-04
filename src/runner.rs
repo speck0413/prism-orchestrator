@@ -146,6 +146,13 @@ pub struct CommandExecutionLog {
     /// reported as such, never as a plain failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timed_out_after_secs: Option<u64>,
+    /// The file holding the full output, when it is longer than the tail kept in `stdout` and
+    /// `stderr` (see [`CommandTracker`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_file: Option<String>,
+    /// Files the command's tool wrote its own logs to (its `logs` setting), paths only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -701,7 +708,42 @@ struct CommandTracker<'a> {
 }
 
 impl CommandTracker<'_> {
+    /// Runs `command`; output longer than the tail kept in the log goes in full to
+    /// `.prism/state/logs/<subject>/<label>-<n>.log` (`log_file`).
     fn run<C: CommandRunner + ?Sized>(
+        &self,
+        runner: &C,
+        command: &str,
+        dir: &Path,
+    ) -> CommandExecutionLog {
+        let mut log = self.run_command(runner, command, dir);
+        log.tool_logs = files_written(dir, &crate::cmdspec::logs_of(command));
+        let full = format!("{}\n{}", log.stdout, log.stderr);
+        if full.trim().lines().count() > OUTPUT_TAIL_LINES {
+            let folder = self
+                .workspace_root
+                .join(".prism/state/logs")
+                .join(crate::scratch::folder_name(&self.subject));
+            let name = crate::scratch::folder_name(self.label);
+            let number = std::fs::read_dir(&folder)
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().starts_with(&name))
+                        .count()
+                })
+                .unwrap_or(0)
+                + 1;
+            let file = folder.join(format!("{name}-{number}.log"));
+            if std::fs::create_dir_all(&folder).is_ok() && std::fs::write(&file, &full).is_ok() {
+                log.stdout = last_lines(&log.stdout, OUTPUT_TAIL_LINES);
+                log.stderr = last_lines(&log.stderr, OUTPUT_TAIL_LINES);
+                log.log_file = Some(file.display().to_string());
+            }
+        }
+        log
+    }
+
+    fn run_command<C: CommandRunner + ?Sized>(
         &self,
         runner: &C,
         command: &str,
@@ -732,6 +774,8 @@ impl CommandTracker<'_> {
                 stdout: String::new(),
                 stderr: "interrupted while waiting for a heavy-command slot".to_string(),
                 timed_out_after_secs: None,
+                log_file: None,
+                tool_logs: Vec::new(),
             };
         };
         self.mark_waiting(false);
@@ -920,9 +964,11 @@ impl CommandRunner for ShellCommandRunner {
                     command: command.to_string(),
                     exit_code,
                     success,
-                    stdout: tail_output(&out.stdout, COMMAND_LOG_CHARS),
-                    stderr: tail_output(&raw_stderr, COMMAND_LOG_CHARS),
+                    stdout: end_of(&out.stdout, COMMAND_OUTPUT_CAP).to_string(),
+                    stderr: end_of(&raw_stderr, COMMAND_OUTPUT_CAP).to_string(),
                     timed_out_after_secs: out.timed_out.then_some(timeout.as_secs()),
+                    log_file: None,
+                    tool_logs: Vec::new(),
                 }
             }
             Err(err) => CommandExecutionLog {
@@ -932,6 +978,8 @@ impl CommandRunner for ShellCommandRunner {
                 stdout: String::new(),
                 stderr: format!("failed to spawn command: {err}"),
                 timed_out_after_secs: None,
+                log_file: None,
+                tool_logs: Vec::new(),
             },
         }
     }
@@ -1130,49 +1178,98 @@ pub fn clean_scratch(
     CleanReport { sweep, run_active }
 }
 
-/// Characters of a command's stdout and stderr kept in its log (the end; see [`tail_output`]).
-const COMMAND_LOG_CHARS: usize = 4096;
+/// Most of one command's stdout, and of its stderr, kept in memory (the end) and in its log file.
+const COMMAND_OUTPUT_CAP: usize = 20 * 1024 * 1024;
 
-/// First words of build-tool progress lines that carry no information about a failure.
-const PROGRESS_PREFIXES: &[&str] = &[
-    "Compiling",
-    "Checking",
-    "Downloaded",
-    "Downloading",
-    "Fresh",
-    "Updating",
-];
+/// Lines of a command's output kept in prompts, the thread and the run state.
+const OUTPUT_TAIL_LINES: usize = 40;
 
-fn is_progress_line(line: &str) -> bool {
-    let line = line.trim_start();
-    PROGRESS_PREFIXES.iter().any(|prefix| {
-        line.strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-    })
-}
-
-/// Keep the END of command output: build and test tools print the real error last. When the
-/// output is longer than `max_len`, pure progress lines (`Compiling ...`, `Downloaded ...`) are
-/// dropped first, so what is kept is as much of the actual diagnosis as fits.
+/// Keep the END of command output: build and test tools print the real error last.
 fn tail_output(s: &str, max_len: usize) -> String {
     let trimmed = s.trim();
     if trimmed.len() <= max_len {
         return trimmed.to_string();
     }
-    let without_progress: String = trimmed
-        .lines()
-        .filter(|line| !is_progress_line(line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let source = without_progress.trim();
-    if source.len() <= max_len {
-        return source.to_string();
-    }
-    let mut start = source.len() - max_len;
-    while !source.is_char_boundary(start) && start < source.len() {
+    format!("(truncated)…{}", end_of(trimmed, max_len))
+}
+
+/// The last `max_len` bytes of `s`, from a character boundary.
+fn end_of(s: &str, max_len: usize) -> &str {
+    let mut start = s.len().saturating_sub(max_len);
+    while !s.is_char_boundary(start) && start < s.len() {
         start += 1;
     }
-    format!("(truncated)…{}", &source[start..])
+    &s[start..]
+}
+
+/// The last `n` lines of `s` (all of it when it is shorter).
+fn last_lines(s: &str, n: usize) -> String {
+    let lines: Vec<&str> = s.trim().lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// The existing files under `dir` (relative, forward slashes) that match a `logs` path or glob of
+/// a command: logs its tool wrote itself. Paths only, at most 20; build folders are not searched.
+fn files_written(dir: &Path, patterns: &[&str]) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, depth: usize, patterns: &[&str], found: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if !is_dir
+                && patterns
+                    .iter()
+                    .any(|p| crate::real_app::glob_matches(p, &rel))
+            {
+                found.push(rel);
+            } else if is_dir
+                && depth < 6
+                && !matches!(
+                    entry.file_name().to_string_lossy().as_ref(),
+                    ".git" | "node_modules" | "target"
+                )
+            {
+                walk(root, &path, depth + 1, patterns, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    if !patterns.is_empty() {
+        walk(dir, dir, 0, patterns, &mut found);
+    }
+    found.sort();
+    found.truncate(20);
+    found
+}
+
+/// What a prompt or the thread shows of a command's output: its last lines and, when the full
+/// output was saved, one line naming the file.
+fn command_output_note(workspace_root: &Path, log: &CommandExecutionLog) -> String {
+    let tail = last_lines(
+        &format!("{}\n{}", log.stdout, log.stderr),
+        OUTPUT_TAIL_LINES,
+    );
+    let key = match (&log.log_file, log.tool_logs.is_empty()) {
+        (Some(_), true) => "full_output_note",
+        (Some(_), false) => "full_output_and_logs_note",
+        (None, false) => "tool_logs_note",
+        (None, true) => return tail,
+    };
+    let note = rec(
+        workspace_root,
+        key,
+        &[
+            ("file", log.log_file.clone().unwrap_or_default()),
+            ("logs", log.tool_logs.join(", ")),
+        ],
+    );
+    format!("{tail}\n{note}")
 }
 
 /// Lock and manifest files whose change means the installed dependencies are out of date.
@@ -1265,33 +1362,6 @@ pub fn ticket_env_vars(ticket: &Ticket) -> Vec<(String, String)> {
     vars
 }
 
-/// What the digest of a commands step says about `log`: `None` when the step names none, the pack
-/// is not in this run, it is not approved, it failed or does not know `digest` (the exit code then
-/// decides alone, as it always did).
-fn command_digest(
-    workspace_root: &Path,
-    ticket: &Ticket,
-    state: &StateDefinition,
-    log: &CommandExecutionLog,
-) -> Option<crate::pack_run::Verdict> {
-    let wanted = state.digest.as_ref()?;
-    if !crate::pack_run::in_run(&wanted.pack) {
-        return None;
-    }
-    let dir = workspace_root.join(".prism/state/digest");
-    std::fs::create_dir_all(&dir).ok()?;
-    let file = dir.join(format!("{}-{}.log", ticket.id, state.id));
-    std::fs::write(&file, format!("{}\n{}", log.stdout, log.stderr)).ok()?;
-    let request = prism_pack_sdk::DigestRequest {
-        kind: wanted.kind.clone(),
-        exit_code: log.exit_code,
-        paths: vec![file.display().to_string()],
-    };
-    let reply = crate::pack_run::digest(&wanted.pack, &request).ok()?;
-    let waivers = crate::pack_run::load_waivers(workspace_root, &wanted.pack);
-    Some(crate::pack_run::judge(log.success, &reply, &waivers))
-}
-
 /// Name of a pack's inline-suppression lint in gate logs (PRISM's own check, not a command).
 pub const PACK_GATE_LINT_COMMAND: &str = "prism pack-gate-lint";
 
@@ -1333,6 +1403,8 @@ fn pack_gate_lint_log(
         stdout: String::new(),
         stderr: text,
         timed_out_after_secs: None,
+        log_file: None,
+        tool_logs: Vec::new(),
     })
 }
 
@@ -1353,7 +1425,7 @@ fn adopt_pack_alerts(state_lock: &Mutex<(RunState, TicketDag)>) {
 pub const WRITE_BOUNDARY_COMMAND: &str = "prism write-boundary";
 
 /// The globs and forbidden patterns of the end-to-end lint: `[runner]` plus the plan's
-/// conventions; without globs the paths `conventions.test_location` names.
+/// conventions. Nothing is guessed from prose.
 fn e2e_lint_settings(
     config: &PrismConfig,
     conventions: &crate::dag::Conventions,
@@ -1370,12 +1442,6 @@ fn e2e_lint_settings(
         if !globs.contains(g) {
             globs.push(g.clone());
         }
-    }
-    if !globs.iter().any(|g| !g.trim_start().starts_with('!')) {
-        globs.extend(crate::real_app::e2e_globs_from_conventions(
-            &conventions.test_location,
-            &conventions.test_naming,
-        ));
     }
     (globs, patterns)
 }
@@ -1408,15 +1474,60 @@ fn files_touched_since(worktree: &Path, base: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Run the end-to-end lint over `root`; a failing log when any forbidden pattern is found.
+/// Run the end-to-end lint over `root`; a failing log when any forbidden pattern is found. In a
+/// project with a user interface a lint with no globs fails: it cannot tell what to scan.
 fn e2e_lint_log(
     workspace_root: &Path,
     config: &PrismConfig,
     conventions: &crate::dag::Conventions,
+    ui_app: bool,
+    ticket_id: &str,
     root: &Path,
     only: Option<&[String]>,
 ) -> Option<CommandExecutionLog> {
     let (globs, patterns) = e2e_lint_settings(config, conventions);
+    if ui_app
+        && !globs
+            .iter()
+            .any(|g| !g.trim().is_empty() && !g.trim_start().starts_with('!'))
+    {
+        return Some(CommandExecutionLog {
+            command: E2E_LINT_COMMAND.to_string(),
+            exit_code: Some(1),
+            success: false,
+            stdout: String::new(),
+            stderr: rec(workspace_root, "e2e_lint_no_globs", &[]),
+            timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
+        });
+    }
+    let patterns = crate::real_app::stand_in_patterns(root, &patterns);
+    if patterns.is_empty() {
+        if !ui_app {
+            return None;
+        }
+        let note = CommandExecutionLog {
+            command: E2E_LINT_COMMAND.to_string(),
+            exit_code: Some(0),
+            success: true,
+            stdout: rec(workspace_root, "e2e_lint_no_patterns", &[]),
+            stderr: String::new(),
+            timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
+        };
+        post_gate(
+            workspace_root,
+            ticket_id,
+            "merge gate",
+            "e2e lint",
+            &note,
+            true,
+            "had nothing to look for",
+        );
+        return None;
+    }
     let mut findings = crate::real_app::lint_e2e_files(root, &globs, &patterns);
     // Pre-existing stand-ins are the acceptance stage's job; a ticket answers for what it touched.
     if let Some(only) = only {
@@ -1445,6 +1556,8 @@ fn e2e_lint_log(
         stdout: String::new(),
         stderr: text,
         timed_out_after_secs: None,
+        log_file: None,
+        tool_logs: Vec::new(),
     })
 }
 
@@ -1538,6 +1651,8 @@ fn scope_boundary_log(
         stdout: String::new(),
         stderr: outside_scope_note(workspace_root, scope, &stray),
         timed_out_after_secs: None,
+        log_file: None,
+        tool_logs: Vec::new(),
     })
 }
 
@@ -1550,18 +1665,11 @@ fn write_boundary_log(
     touched: Option<&[String]>,
 ) -> Option<CommandExecutionLog> {
     let touched = touched?;
-    let mut stray = if config.runner_config().enforce_owned_paths {
+    let stray = if config.runner_config().enforce_owned_paths {
         crate::dag::outside_owned_paths(&ticket.owned_paths, touched)
     } else {
         Vec::new()
     };
-    // The reviewer's waiver files are never the author's to change, whatever the ticket owns.
-    for file in touched {
-        let rel = file.trim().trim_start_matches("./");
-        if crate::pack_run::is_waiver_path(rel) && !stray.iter().any(|s| s == rel) {
-            stray.push(rel.to_string());
-        }
-    }
     if stray.is_empty() {
         return None;
     }
@@ -1586,6 +1694,8 @@ fn write_boundary_log(
         stdout: String::new(),
         stderr: text,
         timed_out_after_secs: None,
+        log_file: None,
+        tool_logs: Vec::new(),
     })
 }
 
@@ -1690,14 +1800,14 @@ pub fn is_provider_unavailable(output: &str) -> bool {
 }
 
 /// True for a non-zero harness exit whose output says the provider is unavailable.
-fn harness_error_is_provider_unavailable(err: &HarnessError) -> bool {
+fn harness_error_is_provider_unavailable(workspace_root: &Path, err: &HarnessError) -> bool {
     match err {
         HarnessError::NonZeroExit { stdout, stderr, .. } => {
             is_provider_unavailable(stdout)
                 || is_provider_unavailable(stderr)
-                || usage_limit_from_error(err, now_epoch_secs()).is_some()
+                || usage_limit_from_error(workspace_root, err, now_epoch_secs()).is_some()
         }
-        _ => usage_limit_from_error(err, now_epoch_secs()).is_some(),
+        _ => usage_limit_from_error(workspace_root, err, now_epoch_secs()).is_some(),
     }
 }
 
@@ -3518,6 +3628,7 @@ const SETUP_MARKER_REL: &str = ".prism/state/setup-done";
 
 /// Run the plan's setup commands in `dir` unless exactly these commands already ran there.
 /// Returns the logs, or the log of the command that failed.
+#[allow(clippy::result_large_err)]
 fn run_setup_commands<C: CommandRunner + ?Sized>(
     command_runner: &C,
     commands: &[String],
@@ -3579,10 +3690,7 @@ fn setup_failed_reason(workspace_root: &Path, log: &CommandExecutionLog, place: 
             .set("command", log.command.clone())
             .set("exit_code", log_exit_text(workspace_root, log))
             .set("where", place)
-            .set(
-                "output",
-                tail_output(&format!("{}\n{}", log.stdout, log.stderr), 3000),
-            ),
+            .set("output", command_output_note(workspace_root, log)),
     )
 }
 
@@ -3705,7 +3813,7 @@ fn block_on_scaffold(
         &PromptData::new()
             .set("scaffold", id)
             .set("problem", problem)
-            .set("output", tail_output(output, 3000)),
+            .set("output", last_lines(output, OUTPUT_TAIL_LINES)),
     );
     post_board(
         workspace_root,
@@ -6086,11 +6194,7 @@ fn plan_one_subject(
                                         ("exit_code", log_exit_text(workspace_root, log)),
                                         (
                                             "output",
-                                            tail_output(
-                                                &format!("{}\n{}", log.stdout, log.stderr),
-                                                3000,
-                                            )
-                                            .to_string(),
+                                            command_output_note(workspace_root, log).to_string(),
                                         ),
                                     ],
                                 )
@@ -6427,7 +6531,9 @@ fn plan_one_subject(
             Ok(out) => break Ok(out),
             Err(err) => {
                 if !limit_captured && !shutdown_requested() {
-                    if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                    if let Some(limit) =
+                        usage_limit_from_error(workspace_root, &err, now_epoch_secs())
+                    {
                         limit_captured = true;
                         if let Some(probe) = capture_usage_limit(
                             workspace_root,
@@ -6447,7 +6553,8 @@ fn plan_one_subject(
                 }
                 match runner_cfg.backoff_secs.get(backoff_attempts).copied() {
                     Some(delay_secs)
-                        if !stop.requested() && harness_error_is_provider_unavailable(&err) =>
+                        if !stop.requested()
+                            && harness_error_is_provider_unavailable(workspace_root, &err) =>
                     {
                         backoff_attempts += 1;
                         sleep_unless_stopped(Duration::from_secs(delay_secs), stop);
@@ -6467,7 +6574,7 @@ fn plan_one_subject(
             }
             // Out of usage: the pair is marked exhausted and the intervention is not spent. The
             // next pass uses the planner's fallback, or waits.
-            if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+            if let Some(limit) = usage_limit_from_error(workspace_root, &err, now_epoch_secs()) {
                 {
                     let mut guard = lock_state(state_lock);
                     let wait = mark_pair_exhausted(&mut guard.0, config, &pair, &limit);
@@ -6496,7 +6603,14 @@ fn plan_one_subject(
             } = &err
             {
                 let mut guard = lock_state(state_lock);
-                accumulate_usage(&mut guard.0, &agent_use, PLANNER_ROLE, usage);
+                accumulate_priced_usage(
+                    workspace_root,
+                    config,
+                    &mut guard.0,
+                    &agent_use,
+                    PLANNER_ROLE,
+                    usage,
+                );
             }
             return reject_plan(
                 workspace_root,
@@ -6519,7 +6633,7 @@ fn plan_one_subject(
         let usage = dispatch_usage(&output, &invocation.prompt);
         let mut guard = lock_state(state_lock);
         let rs = &mut guard.0;
-        accumulate_usage(rs, &agent_use, PLANNER_ROLE, &usage);
+        accumulate_priced_usage(workspace_root, config, rs, &agent_use, PLANNER_ROLE, &usage);
         let mut event = planner_event(
             subject,
             "usage",
@@ -7844,6 +7958,7 @@ where
                 let signal = if decision.approved {
                     AgentSignal::Advance {
                         setup_commands_add: Vec::new(),
+                        same_failure_as_last: false,
                         target_state: None,
                         summary: render_note(workspace_root, "notes/gate-approved", &gate_data),
                         notes: None,
@@ -7919,22 +8034,11 @@ where
                         return Ok(());
                     }
                     // A must-fail command passes only with a real non-zero exit.
-                    let mut ok = if must_fail {
+                    let ok = if must_fail {
                         !log.success && log.exit_code.is_some()
                     } else {
                         log.success
                     };
-                    // The step's digest (an add-on pack) reads the output. It can only make the
-                    // step stricter: the exit code decides first, and a waiver never turns a
-                    // non-zero exit into a pass.
-                    let digest = if must_fail {
-                        None
-                    } else {
-                        command_digest(workspace_root, &ticket, &current_state, &log)
-                    };
-                    if let Some(verdict) = &digest {
-                        ok = ok && verdict.ok;
-                    }
                     adopt_pack_alerts(state_lock);
                     let (gate, verdict) = match (must_fail, ok) {
                         (false, true) => ("required command", "passed"),
@@ -7953,16 +8057,7 @@ where
                             if ok {
                                 String::new()
                             } else {
-                                format!(
-                                    ": {}",
-                                    match &digest {
-                                        Some(v) => truncate_output(&v.text, 1500),
-                                        None => tail_output(
-                                            &format!("{}\n{}", log.stdout, log.stderr),
-                                            1500
-                                        ),
-                                    }
-                                )
+                                format!(": {}", command_output_note(workspace_root, &log))
                             }
                         ),
                     );
@@ -7971,23 +8066,13 @@ where
                     event.command = Some(log.command.clone());
                     event.exit_code = log.exit_code;
                     event.tokens = Some(ts.context_tokens);
-                    // With a digest the thread and the planner read its summary, not the raw log.
-                    let shown = match &digest {
-                        Some(v) => CommandExecutionLog {
-                            stdout: v.text.clone(),
-                            stderr: String::new(),
-                            success: ok,
-                            ..log.clone()
-                        },
-                        None => log.clone(),
-                    };
-                    ts.last_command_logs.push(shown.clone());
+                    ts.last_command_logs.push(log.clone());
                     post_gate(
                         workspace_root,
                         &ticket.id,
                         &current_state.id,
                         gate,
-                        &shown,
+                        &log,
                         ok,
                         verdict,
                     );
@@ -8013,36 +8098,10 @@ where
                             &PromptData::new()
                                 .flag("must_fail", must_fail)
                                 .flag("timed_out", log.timed_out_after_secs.is_some())
-                                .flag("digested", digest.is_some())
-                                .flag("digest_only", digest.is_some() && log.success)
-                                .set(
-                                    "digest_pack",
-                                    current_state
-                                        .digest
-                                        .as_ref()
-                                        .map(|d| d.pack.clone())
-                                        .unwrap_or_default(),
-                                )
-                                .set(
-                                    "blocking",
-                                    digest
-                                        .as_ref()
-                                        .map(|v| v.blocking.to_string())
-                                        .unwrap_or_default(),
-                                )
                                 .set("command", log.command.clone())
                                 .set("exit_code", log_exit_text(workspace_root, &log))
                                 .set("step.label", current_state.display_label())
-                                .set(
-                                    "output",
-                                    match &digest {
-                                        Some(v) => v.text.clone(),
-                                        None => tail_output(
-                                            &format!("{}\n{}", log.stdout, log.stderr),
-                                            6000,
-                                        ),
-                                    },
-                                ),
+                                .set("output", command_output_note(workspace_root, &log)),
                         ));
                         break;
                     }
@@ -8050,6 +8109,7 @@ where
                 let signal = match failure {
                     None => AgentSignal::Advance {
                         setup_commands_add: Vec::new(),
+                        same_failure_as_last: false,
                         target_state: None,
                         summary: format!(
                             "'{}' passed ({} command(s))",
@@ -8102,14 +8162,12 @@ where
                 registry,
                 state_lock,
                 &ticket,
-                &wt_path,
             );
             if escalate::consider(
                 &escalation_ctx,
                 &mut ts,
                 &current_state,
                 crate::escalation::Event::Dispatch,
-                None,
             )? == escalate::Outcome::Card
             {
                 return Ok(());
@@ -8178,6 +8236,31 @@ where
                     return Ok(());
                 }
             };
+            if cost_cannot_be_counted(workspace_root, config, &lock_state(state_lock).0, &pair) {
+                let reason = rec(
+                    workspace_root,
+                    "reason_cost_cannot_be_counted",
+                    &[
+                        ("pair", pair.label().to_string()),
+                        ("state_id", current_state.id.to_string()),
+                    ],
+                );
+                ts.status = TicketStatus::Blocked;
+                ts.escalation = Some(EscalationRecord {
+                    ticket_id: ticket.id.clone(),
+                    kind: "blocked".into(),
+                    target_planning_state: None,
+                    reason: reason.clone(),
+                    resolved: false,
+                    resolution_note: None,
+                });
+                let mut event = info_event(Some(&ticket.id), "error", reason);
+                event.milestone_id = ticket.milestone_id.clone();
+                event.state = Some(current_state.id.clone());
+                event.model = Some(pair.model.clone());
+                persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                return Ok(());
+            }
             if ts.waiting_for_usage.take().is_some() {
                 clear_ticket_waiting(&mut lock_state(state_lock).0, &ticket.id);
             }
@@ -8433,6 +8516,7 @@ where
                             ),
                             notes: None,
                             setup_commands_add: Vec::new(),
+                            same_failure_as_last: false,
                         },
                         stdout,
                         stderr: String::new(),
@@ -8502,7 +8586,8 @@ where
 
                     // A usage limit: keep the raw evidence the moment it is seen (once per episode;
                     // the back-off retries that follow would only repeat it).
-                    let usage_limit = usage_limit_from_error(&err, now_epoch_secs());
+                    let usage_limit =
+                        usage_limit_from_error(workspace_root, &err, now_epoch_secs());
                     if let Some(limit) = usage_limit.as_ref().filter(|_| backoff_attempts == 0) {
                         if let Some(probe) = capture_usage_limit(
                             workspace_root,
@@ -8523,8 +8608,9 @@ where
                     // A resume that fails (unknown or expired session, harness that cannot resume)
                     // falls back to a fresh agent with the full prompt in this same step. It costs
                     // neither the step budget nor a harness retry.
-                    if let Some((session, idle)) =
-                        resume_from.as_ref().filter(|_| resume_failed(&err))
+                    if let Some((session, idle)) = resume_from
+                        .as_ref()
+                        .filter(|_| resume_failed(workspace_root, &err))
                     {
                         ts.sessions.remove(role_key);
                         ts.attempts = ts.attempts.saturating_sub(1);
@@ -8583,9 +8669,11 @@ where
                         );
                         if let Some(usage) = usage {
                             let mut guard = lock_state(state_lock);
-                            accumulate_usage(&mut guard.0, &agent_use, role_key, usage);
+                            let priced =
+                                priced_usage(workspace_root, config, &guard.0, &agent_use, usage);
+                            accumulate_usage(&mut guard.0, &agent_use, role_key, &priced);
                             ts.cost_micro_usd =
-                                ts.cost_micro_usd.saturating_add(usage.cost_micro_usd);
+                                ts.cost_micro_usd.saturating_add(priced.cost_micro_usd);
                         }
                         post_board(
                             workspace_root,
@@ -8630,7 +8718,10 @@ where
 
                     // The harness refused a session ID PRISM chose for a first dispatch: carry on
                     // without sessions rather than block the ticket on an optional feature.
-                    if resume_from.is_none() && dispatch_session.is_some() && resume_failed(&err) {
+                    if resume_from.is_none()
+                        && dispatch_session.is_some()
+                        && resume_failed(workspace_root, &err)
+                    {
                         sessions_disabled = true;
                         ts.sessions.remove(role_key);
                         ts.attempts = ts.attempts.saturating_sub(1);
@@ -8680,7 +8771,7 @@ where
                             err,
                             HarnessError::NonZeroExit { .. } | HarnessError::SpawnFailed { .. }
                         ) && usage_limit.is_none()
-                            && !harness_error_is_provider_unavailable(&err);
+                            && !harness_error_is_provider_unavailable(workspace_root, &err);
                         if crashed {
                             harness_failures += 1;
                         }
@@ -8703,14 +8794,12 @@ where
                                 registry,
                                 state_lock,
                                 &ticket,
-                                &wt_path,
                             );
                             match escalate::consider(
                                 &escalation_ctx,
                                 &mut ts,
                                 &current_state,
                                 event,
-                                None,
                             )? {
                                 escalate::Outcome::Promoted => {
                                     signal_format_retries = 0;
@@ -8813,7 +8902,8 @@ where
 
                     // Provider rate limit / overload / quota / expired login: wait and retry before
                     // giving up, so a temporary outage does not stop an unattended run.
-                    let provider_unavailable = harness_error_is_provider_unavailable(&err);
+                    let provider_unavailable =
+                        harness_error_is_provider_unavailable(workspace_root, &err);
                     if provider_unavailable {
                         if let Some(&delay_secs) = runner_cfg.backoff_secs.get(backoff_attempts) {
                             backoff_attempts += 1;
@@ -9001,10 +9091,11 @@ where
                     .saturating_add(usage.cache_creation_input_tokens) as usize
             };
             ts.context_tokens = ts.context_tokens.saturating_add(added_tokens);
-            ts.cost_micro_usd = ts.cost_micro_usd.saturating_add(usage.cost_micro_usd);
             let dispatch_cfg = {
                 let mut guard = lock_state(state_lock);
-                accumulate_usage(&mut guard.0, &agent_use, role_key, &usage);
+                let priced = priced_usage(workspace_root, config, &guard.0, &agent_use, &usage);
+                ts.cost_micro_usd = ts.cost_micro_usd.saturating_add(priced.cost_micro_usd);
+                accumulate_usage(&mut guard.0, &agent_use, role_key, &priced);
                 dispatch_config(
                     workspace_root,
                     config,
@@ -9335,12 +9426,19 @@ where
             return Ok(());
         }
 
-        // Model escalation, T1: an implementer's advance whose diff weakens a test outside the
-        // ticket's own files, or whose summary declares stub proof, is not accepted: the same
+        // Model escalation, T3: an implementer's advance that says this is the same failure as
+        // last time, after the same gate failed in consecutive rounds, is not accepted: the same
         // step runs again on the next rung of its ladder, in a fresh session.
         if step_kind == StepKind::Agent
             && current_state.is_rework_target()
-            && matches!(output_signal, AgentSignal::Advance { .. })
+            && ts.gate_failure.as_ref().is_some_and(|g| g.repeats >= 2)
+            && matches!(
+                output_signal,
+                AgentSignal::Advance {
+                    same_failure_as_last: true,
+                    ..
+                }
+            )
         {
             let escalation_ctx = escalate::Ctx::new(
                 workspace_root,
@@ -9349,16 +9447,16 @@ where
                 registry,
                 state_lock,
                 &ticket,
-                &wt_path,
             );
-            let weakening = escalate::weakened_tests(&escalation_ctx);
-            let summary = output_signal.text().to_string();
+            let gate_repeats = ts.gate_failure.as_ref().map(|g| g.repeats).unwrap_or(0);
             match escalate::consider(
                 &escalation_ctx,
                 &mut ts,
                 &current_state,
-                crate::escalation::Event::Advanced { summary: &summary },
-                weakening.as_deref(),
+                crate::escalation::Event::Advanced {
+                    same_failure_as_last: true,
+                    gate_repeats,
+                },
             )? {
                 escalate::Outcome::Promoted => continue,
                 escalate::Outcome::Card => return Ok(()),
@@ -9444,7 +9542,7 @@ where
                     format!(
                         "`{}` did not run to completion: {}",
                         passed.command,
-                        tail_output(&format!("{}\n{}", passed.stdout, passed.stderr), 1500)
+                        command_output_note(workspace_root, &passed)
                     )
                 };
                 // Do not advance; re-dispatch the same state with the explanation.
@@ -9457,10 +9555,7 @@ where
                         .flag("timed_out", passed.timed_out_after_secs.is_some())
                         .set("exit_code", log_exit_text(workspace_root, &passed))
                         .set("command", passed.command.clone())
-                        .set(
-                            "stderr",
-                            tail_output(&format!("{}\n{}", passed.stdout, passed.stderr), 1500),
-                        )
+                        .set("stderr", command_output_note(workspace_root, &passed))
                         .set(
                             "commands",
                             current_state.required_failing_commands.join(" && "),
@@ -9563,7 +9658,7 @@ where
                             "required_command `{}` failed ({}): {}",
                             log.command,
                             log_exit_text(workspace_root, &log),
-                            tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
+                            command_output_note(workspace_root, &log)
                         )
                     },
                 };
@@ -9607,10 +9702,7 @@ where
                         .flag("timed_out", failed.timed_out_after_secs.is_some())
                         .set("command", failed.command.clone())
                         .set("exit_code", log_exit_text(workspace_root, &failed))
-                        .set(
-                            "stderr",
-                            tail_output(&format!("{}\n{}", failed.stdout, failed.stderr), 3000),
-                        ),
+                        .set("stderr", command_output_note(workspace_root, &failed)),
                 );
                 ts.status = TicketStatus::Blocked;
                 ts.escalation = Some(EscalationRecord {
@@ -10082,9 +10174,10 @@ where
                     *counter += 1;
                     *counter
                 };
-                // Model escalation: a repeated gate failure in the ticket's own files (T3) or a
-                // review that says a test was weakened or the proof stubbed (T1) promotes the
-                // state the ticket goes back to. The stronger model gets this round for free.
+                // Model escalation: a review that says a test was weakened or the proof stubbed (T1)
+                // promotes the state the ticket goes back to. The stronger model gets this round
+                // for free. A repeated gate failure is counted here; the implementer's report of
+                // it (T3) is read when it advances.
                 if ticket.assignee != Assignee::Human {
                     let target_state = ts.state_machine.states[target_index].clone();
                     let escalation_ctx = escalate::Ctx::new(
@@ -10094,7 +10187,6 @@ where
                         registry,
                         state_lock,
                         &ticket,
-                        &wt_path,
                     );
                     let failed_log = ts
                         .last_command_logs
@@ -10102,34 +10194,12 @@ where
                         .rev()
                         .find(|l| !l.success)
                         .cloned();
+                    if let (StepKind::Commands, Some(log)) = (step_kind, &failed_log) {
+                        // Reaching this point means the base-broken check found the command
+                        // healthy on a clean integration checkout.
+                        escalate::note_gate_failure(&mut ts, &current_state.id, &log.command);
+                    }
                     let outcome = match (step_kind, failed_log) {
-                        (StepKind::Commands, Some(log)) => {
-                            let output = format!("{}\n{}", log.stdout, log.stderr);
-                            let markers = crate::screening::Markers::load(workspace_root);
-                            let fingerprint = crate::escalation::failure_fingerprint(
-                                &log.command,
-                                &output,
-                                &markers,
-                            );
-                            let repeats = escalate::note_gate_failure(
-                                &mut ts,
-                                &current_state.id,
-                                &fingerprint,
-                            );
-                            Some(escalate::consider(
-                                &escalation_ctx,
-                                &mut ts,
-                                &target_state,
-                                crate::escalation::Event::GateFailed {
-                                    output: &output,
-                                    repeats,
-                                    // Reaching this point means the base-broken check found the
-                                    // command healthy on a clean integration checkout.
-                                    passes_on_clean_base: true,
-                                },
-                                None,
-                            )?)
-                        }
                         (StepKind::Agent, _) if current_state.has_role(StateRole::Qa) => {
                             Some(escalate::consider(
                                 &escalation_ctx,
@@ -10138,7 +10208,6 @@ where
                                 crate::escalation::Event::Rejected {
                                     reason: &reason_clone,
                                 },
-                                None,
                             )?)
                         }
                         _ => None,
@@ -10581,10 +10650,11 @@ where
         Some(scope) if !scope.checks.milestone.is_empty() => scope.checks.milestone.clone(),
         _ => merge_gate_commands(config),
     };
-    let (has_setup_commands, conventions) = {
+    let (has_setup_commands, ui_app, conventions) = {
         let guard = lock_state(state_lock);
         (
             !guard.1.setup_commands.is_empty(),
+            guard.1.resolved_domain_profile() == "ui_ux_app",
             guard.1.conventions.clone(),
         )
     };
@@ -10733,6 +10803,8 @@ where
                 workspace_root,
                 config,
                 &conventions,
+                ui_app,
+                &ticket.id,
                 wt_path,
                 touched.as_deref(),
             ) {
@@ -10879,7 +10951,7 @@ where
                         "merge gate `{}` failed ({}): {}",
                         log.command,
                         log_exit_text(workspace_root, log),
-                        tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
+                        command_output_note(workspace_root, log)
                     )
                 },
             }),
@@ -11063,7 +11135,7 @@ where
                 .unwrap_or_default();
             let output_tail = failed
                 .as_ref()
-                .map(|l| tail_output(&format!("{}\n{}", l.stdout, l.stderr), 6000))
+                .map(|l| command_output_note(workspace_root, l))
                 .unwrap_or_default();
             let reason = render_note(
                 workspace_root,
@@ -11232,6 +11304,82 @@ fn dispatch_usage(output: &HarnessOutput, prompt: &str) -> TokenUsage {
 
 /// Add one dispatch's usage to the per-model, per-role and per-harness totals, and to the
 /// fallback total when it ran on a fallback pair.
+/// `usage` with a cost, when the run has a spending cap: a harness that reports none is priced from the cached price table and the tokens it used, so
+/// the cap sees what the dispatch cost. A local pair costs nothing; an unpriced model stays 0.
+fn priced_usage(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    rs: &RunState,
+    agent: &AgentUse,
+    usage: &TokenUsage,
+) -> TokenUsage {
+    let mut usage = usage.clone();
+    let pair = AgentPair::new(agent.harness.clone(), agent.model.clone());
+    if usage.cost_micro_usd > 0
+        || usage.total_tokens() == 0
+        || spend_cap_micro(config, rs).is_none()
+        || config.is_local_pair(&pair)
+    {
+        return usage;
+    }
+    let book = crate::pricing::PriceBook::load(
+        workspace_root,
+        config,
+        crate::pricing::Refresh::CacheOnly,
+        &crate::pricing::Env::for_user(),
+    );
+    if let Some(found) = book.lookup(&pair.harness, &pair.model) {
+        let p = &found.price;
+        // Prices are USD per million tokens, so price x tokens is micro-dollars.
+        let micro = p.input * usage.input_tokens as f64
+            + p.output * usage.output_tokens as f64
+            + p.cache_read * usage.cache_read_input_tokens as f64
+            + p.cache_write * usage.cache_creation_input_tokens as f64;
+        usage.cost_micro_usd = micro.round().max(0.0) as u64;
+    }
+    usage
+}
+
+/// Whether a dispatch to `pair` cannot be held to the run's spending cap: the run has a cap, the
+/// pair is a cloud one, an earlier dispatch to its model reported no cost, and the price table has
+/// no price for it, so its cost cannot even be estimated. The first dispatch is how PRISM learns
+/// whether a harness reports cost.
+fn cost_cannot_be_counted(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    rs: &RunState,
+    pair: &AgentPair,
+) -> bool {
+    let seen_without_cost = rs
+        .usage_by_model
+        .get(&pair.model)
+        .is_some_and(|u| u.dispatches > 0 && u.cost_micro_usd == 0);
+    seen_without_cost
+        && spend_cap_micro(config, rs).is_some()
+        && !config.is_local_pair(pair)
+        && crate::pricing::PriceBook::load(
+            workspace_root,
+            config,
+            crate::pricing::Refresh::CacheOnly,
+            &crate::pricing::Env::for_user(),
+        )
+        .lookup(&pair.harness, &pair.model)
+        .is_none()
+}
+
+/// [`accumulate_usage`] after [`priced_usage`]: what a dispatch of this run adds to the totals.
+fn accumulate_priced_usage(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    rs: &mut RunState,
+    agent: &AgentUse,
+    role_key: &str,
+    usage: &TokenUsage,
+) {
+    let priced = priced_usage(workspace_root, config, rs, agent, usage);
+    accumulate_usage(rs, agent, role_key, &priced);
+}
+
 fn accumulate_usage(rs: &mut RunState, agent: &AgentUse, role_key: &str, usage: &TokenUsage) {
     rs.usage_by_model
         .entry(agent.model.clone())
@@ -11567,10 +11715,7 @@ fn run_app_smoke<C: CommandRunner + Sync>(
                     ("command", log.command.clone()),
                     ("exit_code", log_exit_text(workspace_root, &log)),
                     ("screenshot", rel.clone()),
-                    (
-                        "output",
-                        tail_output(&format!("{}\n{}", log.stdout, log.stderr), 3000),
-                    ),
+                    ("output", command_output_note(workspace_root, &log)),
                 ],
             ),
         ),
@@ -11917,6 +12062,7 @@ where
         let agent_signal: AgentSignal = if is_commands_step {
             AgentSignal::Advance {
                 setup_commands_add: Vec::new(),
+                same_failure_as_last: false,
                 target_state: None,
                 summary: format!("{} command(s) of '{e2e_label}'", required_commands.len()),
                 notes: None,
@@ -12049,7 +12195,9 @@ where
                     Ok(out) => break Ok(out),
                     Err(err) => {
                         if !limit_captured && !shutdown_requested() {
-                            if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                            if let Some(limit) =
+                                usage_limit_from_error(workspace_root, &err, now_epoch_secs())
+                            {
                                 limit_captured = true;
                                 if let Some(probe) = capture_usage_limit(
                                     workspace_root,
@@ -12071,7 +12219,10 @@ where
                         match delay {
                             Some(delay_secs)
                                 if !stop.requested()
-                                    && harness_error_is_provider_unavailable(&err) =>
+                                    && harness_error_is_provider_unavailable(
+                                        workspace_root,
+                                        &err,
+                                    ) =>
                             {
                                 backoff_attempts += 1;
                                 let mut guard = lock_state(state_lock);
@@ -12110,7 +12261,9 @@ where
                     }
                     // Out of usage: the pair is marked exhausted and the check is not failed. It is
                     // dispatched again on the fallback pair, or when the pair is back.
-                    if let Some(limit) = usage_limit_from_error(&err, now_epoch_secs()) {
+                    if let Some(limit) =
+                        usage_limit_from_error(workspace_root, &err, now_epoch_secs())
+                    {
                         let mut guard = lock_state(state_lock);
                         let wait = mark_pair_exhausted(&mut guard.0, config, &pair, &limit);
                         let mut event = milestone_event(
@@ -12166,7 +12319,7 @@ where
                 let usage = dispatch_usage(&output, &invocation.prompt);
                 let mut guard = lock_state(state_lock);
                 let rs = &mut guard.0;
-                accumulate_usage(rs, &agent_use, e2e_role, &usage);
+                accumulate_priced_usage(workspace_root, config, rs, &agent_use, e2e_role, &usage);
                 let mut event = milestone_event(
                     &milestone.id,
                     "usage",
@@ -12337,7 +12490,7 @@ where
                             "milestone required_command `{}` failed ({}): {}",
                             log.command,
                             log_exit_text(workspace_root, &log),
-                            tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
+                            command_output_note(workspace_root, &log)
                         )
                     },
                 );
@@ -12369,8 +12522,7 @@ where
                                 ("head_sha", head_sha.to_string()),
                                 (
                                     "output",
-                                    tail_output(&format!("{}\n{}", log.stdout, log.stderr), 3000)
-                                        .to_string(),
+                                    command_output_note(workspace_root, &log).to_string(),
                                 ),
                             ],
                         ),
@@ -12955,10 +13107,11 @@ fn new_session_id() -> String {
 /// True when a failed RESUMED dispatch should be retried as a fresh agent: the harness exited
 /// non-zero for a reason that is neither a provider outage nor PRISM's own kill signal. Unknown
 /// or expired sessions and harnesses that cannot resume all look like this.
-fn resume_failed(err: &HarnessError) -> bool {
+fn resume_failed(workspace_root: &Path, err: &HarnessError) -> bool {
     match err {
         HarnessError::NonZeroExit { exit_code, .. } => {
-            !matches!(exit_code, Some(143 | 137)) && !harness_error_is_provider_unavailable(err)
+            !matches!(exit_code, Some(143 | 137))
+                && !harness_error_is_provider_unavailable(workspace_root, err)
         }
         _ => false,
     }
@@ -13221,6 +13374,7 @@ fn normalize_signal(sm: &StateMachine, signal: AgentSignal) -> AgentSignal {
             summary,
             notes,
             setup_commands_add,
+            same_failure_as_last,
         } => {
             let reachable = sm
                 .index_of(&target)
@@ -13231,6 +13385,7 @@ fn normalize_signal(sm: &StateMachine, signal: AgentSignal) -> AgentSignal {
                 summary,
                 notes,
                 setup_commands_add,
+                same_failure_as_last,
             }
         }
         AgentSignal::Regress {
@@ -13921,7 +14076,10 @@ policy = "to_any"
         for text in ["test failed: expected 4 got 5", "command not found", ""] {
             assert!(!is_provider_unavailable(text), "should not match: {text}");
         }
+        let root = crate::test_tmp::registered(format!("prism-provider-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
         assert!(harness_error_is_provider_unavailable(
+            &root,
             &HarnessError::NonZeroExit {
                 binary: "claude".into(),
                 exit_code: Some(1),
@@ -13930,6 +14088,7 @@ policy = "to_any"
             }
         ));
         assert!(!harness_error_is_provider_unavailable(
+            &root,
             &HarnessError::MissingSignal {
                 stdout: "429".into(),
             }

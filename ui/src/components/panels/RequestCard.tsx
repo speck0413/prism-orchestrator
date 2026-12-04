@@ -293,11 +293,6 @@ export const RequestCard: React.FC<RequestCardProps> = ({
                 <Typography variant="subtitle2" component="h4">
                   Brief
                 </Typography>
-                {brief.summary && (
-                  <Typography variant="body2" data-testid={`gate-brief-summary-${sub}`} sx={{ color: tokens.textMuted }}>
-                    {brief.summary}
-                  </Typography>
-                )}
                 <MarkdownView source={brief.text} variant="message" compact testId={`gate-brief-text-${sub}`} />
               </Box>
             )}

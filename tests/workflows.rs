@@ -274,10 +274,6 @@ fn state_keys_a_template_may_use_are_exactly_the_keys_of_a_state() {
         on_exhausted: Some(prism_core::OnExhausted::Human),
         expert: Some("x.y".into()),
         timeout_secs: Some(1),
-        digest: Some(prism_core::state_machine::DigestRef {
-            pack: "x".into(),
-            kind: "log".into(),
-        }),
         brief: Some("x".into()),
         description: Some("x".into()),
     };

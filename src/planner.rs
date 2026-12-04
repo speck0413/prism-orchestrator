@@ -767,6 +767,8 @@ pub fn apply_plan(
     // Tickets the plan created (split replacements and added tickets).
     let mut added_ids: Vec<String> = Vec::new();
     let restricted = subject.is_restricted(rs);
+    // Words that mark a path as a test file (`testpath:` of `deviation-markers.md`).
+    let test_words = crate::screening::Markers::scoped().testpath;
 
     for action in &plan.actions {
         let base_fix = matches!(subject, PlanSubject::Base(_))
@@ -785,19 +787,14 @@ pub fn apply_plan(
         if let (true, PlanAction::AddTickets { tickets, .. }) = (base_fix, action) {
             for spec in tickets {
                 // Config files of the test tools are the fix for a host fault; test files are not.
+                let words = &test_words;
                 let touches_tests = spec.owned_paths.iter().any(|p| {
                     let p = p.to_lowercase();
                     let name = p.rsplit('/').next().unwrap_or(&p).to_string();
                     if name.contains("config") || name.starts_with('.') {
                         return false;
                     }
-                    p.starts_with("test")
-                        || p.contains("/test")
-                        || p.contains("__tests__")
-                        || p.contains(".test.")
-                        || p.contains(".spec.")
-                        || p.contains("_test.")
-                        || p.contains("e2e")
+                    words.iter().any(|w| p.contains(w.as_str()))
                 });
                 if spec.owned_paths.is_empty()
                     || (touches_tests && spec.config_only_test_change().is_none())

@@ -324,14 +324,13 @@
     {
       "id": "UAT-P01",
       "category": "execution_and_recovery",
-      "title": "Domain add-on pack in the real app: approval card, digest in a flow step, gate brief, required evidence",
+      "title": "Domain add-on pack in the real app: approval card, gate brief, required evidence",
       "target": "prism",
       "assertions": [
         "Starting a run with a new add-on shows its approval card in Needs you, and nothing of the add-on runs before a person approves it",
         "Approve in the real window pins the add-on (Settings lists it as on) and the run continues",
-        "The checks step's raw log is replaced by the pack's digest summary in the ticket thread",
-        "The launch gate shows its brief and the pack's digest line above the Approve and Send back buttons",
-        "Details lists the flow's required evidence with the digest's one-line summary; approving the gate completes the run"
+        "The launch gate shows its brief above the Approve and Send back buttons",
+        "Details lists the flow's required evidence with its status; approving the gate completes the run"
       ]
     }
   ]

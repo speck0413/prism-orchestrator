@@ -1912,7 +1912,12 @@ pub fn scan_with(root: &Path, options: &ScanOptions) -> Result<Dossier, String> 
     if let Some(dir) = &found.playwright_dir {
         e2e_globs.insert(0, format!("{dir}/**"));
     }
-    let inventory = crate::real_app::inventory_e2e_files(root, &e2e_globs, &[]);
+    // The import has no configuration yet: it reads the project for the usual Tauri stand-ins.
+    let stand_ins: Vec<String> = crate::real_app::DEFAULT_STAND_IN_PATTERNS
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    let inventory = crate::real_app::inventory_e2e_files(root, &e2e_globs, &stand_ins);
     let e2e_dirs: Vec<String> = {
         let mut seen: Vec<String> = Vec::new();
         for f in inventory

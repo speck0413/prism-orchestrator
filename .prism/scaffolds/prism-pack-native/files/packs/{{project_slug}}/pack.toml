@@ -3,17 +3,3 @@ version = "0.1.0"
 # After `cargo build --release`, copy the library next to this file and name it here
 # (lib{{project_snake}}.so on Linux, lib{{project_snake}}.dylib on macOS, {{project_snake}}.dll on Windows).
 native = "lib{{project_snake}}.so"
-
-[[fixture]]
-name = "a clean log"
-kind = "log"
-path = "fixtures/clean.log"
-exit_code = 0
-expect = "clean"
-
-[[fixture]]
-name = "a log with a seeded bug (the tool exited 0 but the log shows a defect)"
-kind = "log"
-path = "fixtures/seeded-bug.log"
-exit_code = 0
-expect = "findings"

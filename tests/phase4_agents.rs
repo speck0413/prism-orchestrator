@@ -648,18 +648,26 @@ to = "none"
 // 4. Resume-time parsing
 // ---------------------------------------------------------------------------------------------
 
+/// The usage-limit wordings of the factory `deviation-markers.md`.
+fn markers() -> prism_core::screening::Markers {
+    prism_core::screening::Markers::parse(include_str!(
+        "../.prism/prompts/shared/deviation-markers.md"
+    ))
+}
+
 #[test]
 fn resume_time_is_parsed_from_the_verified_error_texts() {
     let now = 1_800_000_000u64;
 
     // Antigravity: a duration, on stderr and in the JSON envelope.
-    let agy = detect_usage_limit(AGY_QUOTA_STDERR, now).expect("agy quota is a usage limit");
+    let agy =
+        detect_usage_limit(&markers(), AGY_QUOTA_STDERR, now).expect("agy quota is a usage limit");
     assert_eq!(
         agy.resume_at_epoch_secs,
         Some(now + 79 * 3600 + 51 * 60 + 36)
     );
     assert!(agy.reason.starts_with("error: Individual quota reached."));
-    let agy_json = detect_usage_limit(AGY_QUOTA_JSON, now).unwrap();
+    let agy_json = detect_usage_limit(&markers(), AGY_QUOTA_JSON, now).unwrap();
     assert_eq!(
         agy_json.resume_at_epoch_secs,
         Some(now + 79 * 3600 + 51 * 60 + 28)
@@ -676,52 +684,53 @@ fn resume_time_is_parsed_from_the_verified_error_texts() {
     );
 
     // Unknown: a limit, but no time to parse, so PRISM polls.
-    let unknown = detect_usage_limit("API Error: 429 Too Many Requests", now).unwrap();
+    let unknown = detect_usage_limit(&markers(), "API Error: 429 Too Many Requests", now).unwrap();
     assert_eq!(unknown.resume_at_epoch_secs, None);
     assert_eq!(parse_resume_time("come back later", now), None);
 
     // Not a limit at all.
-    assert!(detect_usage_limit("segmentation fault", now).is_none());
-    assert!(detect_usage_limit("upstream is Overloaded, try later", now).is_none());
+    assert!(detect_usage_limit(&markers(), "segmentation fault", now).is_none());
+    assert!(detect_usage_limit(&markers(), "upstream is Overloaded, try later", now).is_none());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn claude_clock_time_resolves_to_the_next_occurrence_of_that_local_time() {
+fn the_claude_wording_is_a_usage_limit_without_a_clock_time_and_a_test_log_is_not() {
     let now = now_secs();
-    // Wherever the wording appears: plain text, a JSON envelope's result, or an exit-0 answer
-    // that has no signal.
+    let root = tempdir::make("claude-limit");
     let envelope = format!(
         "{{\"type\":\"result\",\"is_error\":true,\"result\":\"{}\",\"session_id\":\"s\"}}",
         CLAUDE_LIMIT
     );
-    for text in [CLAUDE_LIMIT.to_string(), envelope] {
-        let limit = detect_usage_limit(&text, now).expect("the Claude wording is a usage limit");
-        let resume = limit.resume_at_epoch_secs.expect("a clock time parses");
-        assert!(resume > now && resume <= now + 86_400, "{resume} vs {now}");
-        // GNU date tells what the wall clock in Chicago shows at that moment.
-        let out = std::process::Command::new("date")
-            .env("TZ", "America/Chicago")
-            .args(["-d", &format!("@{resume}"), "+%H:%M"])
-            .output()
-            .unwrap();
-        let shown = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        // `date` is asked for the current time with second precision, so the result may land a
-        // few seconds into the target minute but never outside it.
-        assert_eq!(shown, "06:50", "resume time {resume}");
+    // A failed run: the limit in stderr, or in the JSON envelope on stdout.
+    for (stdout, stderr) in [("", CLAUDE_LIMIT), (envelope.as_str(), "")] {
+        let err = HarnessError::NonZeroExit {
+            binary: "claude".into(),
+            exit_code: Some(1),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        let limit = prism_core::agents::usage_limit_from_error(&root, &err, now)
+            .expect("the Claude wording is a usage limit");
+        assert_eq!(limit.resume_at_epoch_secs, None, "no clock time is parsed");
     }
+    // A failing test log on stdout that mentions 429 is not a usage limit.
+    let log = HarnessError::NonZeroExit {
+        binary: "opencode".into(),
+        exit_code: Some(1),
+        stdout: "FAIL tests/api.test.ts: expected 429 Too Many Requests\n".into(),
+        stderr: String::new(),
+    };
+    assert!(prism_core::agents::usage_limit_from_error(&root, &log, now).is_none());
+    // Exit 0 with the limit message instead of a signal is still a usage limit.
     let missing_signal = HarnessError::MissingSignal {
         stdout: CLAUDE_LIMIT.to_string(),
     };
-    assert!(
-        prism_core::agents::usage_limit_from_error(&missing_signal, now).is_some(),
-        "exit 0 with the limit message instead of a signal is still a usage limit"
-    );
+    assert!(prism_core::agents::usage_limit_from_error(&root, &missing_signal, now).is_some());
     // An agent merely writing about rate limits without a signal is NOT a usage limit.
     let chatter = HarnessError::MissingSignal {
         stdout: "I added a rate limit middleware and a 429 handler.".into(),
     };
-    assert!(prism_core::agents::usage_limit_from_error(&chatter, now).is_none());
+    assert!(prism_core::agents::usage_limit_from_error(&root, &chatter, now).is_none());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1380,7 +1389,7 @@ echo "$@" >> '{args}'
 case "$(cat '{mode}')" in
   ok)
     cat <<'JSON'
-{{"conversation_id":"conv-42","status":"SUCCESS","response":"All done.\n{{\"signal\":\"advance\",\"summary\":\"agy built it\"}}","usage":{{"input_tokens":1200,"output_tokens":340,"cached_tokens":800}},"finished_reason":"stop"}}
+{{"conversation_id":"conv-42","status":"SUCCESS","response":"All done.\n{{\"signal\":\"advance\",\"summary\":\"agy built it\"}}","usage":{{"input_tokens":1200,"output_tokens":340,"cache_read_input_tokens":800}},"finished_reason":"stop"}}
 JSON
     ;;
   sparse)
@@ -1474,7 +1483,8 @@ esac
     fs::write(&mode, "quota").unwrap();
     let err = adapter.invoke(&invocation(None)).unwrap_err();
     let now = now_secs();
-    let limit = prism_core::agents::usage_limit_from_error(&err, now).expect("a usage limit");
+    let limit = prism_core::agents::usage_limit_from_error(&tempdir::make("quota"), &err, now)
+        .expect("a usage limit");
     let resume = limit.resume_at_epoch_secs.unwrap();
     assert!(
         resume.abs_diff(now + 79 * 3600 + 51 * 60 + 36) <= 8,
@@ -1665,6 +1675,7 @@ fn prompts_of_a_run(tag: &str, profile: &str, extra: &str) -> Vec<(String, Strin
     );
     let mut dag = TicketDag::load_from_file(repo.join(".prism/tickets-dag.json")).unwrap();
     dag.domain_profile = Some(profile.into());
+    dag.conventions.e2e_test_globs = vec!["e2e/**".into()];
     dag.save_to_file(repo.join(".prism/tickets-dag.json"))
         .unwrap();
     run_git(&repo, &["commit", "-q", "-am", "profile"]);

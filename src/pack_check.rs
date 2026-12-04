@@ -6,13 +6,11 @@
 //!
 //! What it checks: the folder loads; `describe` is valid and stable (flows with real
 //! `workflow.toml` files, fragments inside the folder, usable lint texts); `detect` answers;
-//! an unknown message is `unsupported` and never a crash; `digest` of every kind answers; every
-//! `[[fixture]]` of `pack.toml` is digested and judged (`expect = "clean"` must not block,
-//! `expect = "findings"` is a seeded bug the pack's checks must catch, and a pack that digests
-//! at all must have one); `run` with an unknown tool is `unsupported` or a JSON object.
+//! an unknown message is `unsupported` and never a crash; `run` with an unknown tool is
+//! `unsupported` or a JSON object.
 
 use crate::packs::{self, CallError, Pack, Reply, Source};
-use prism_pack_sdk::{Describe, DigestReply};
+use prism_pack_sdk::Describe;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -69,42 +67,6 @@ impl Report {
         });
         out
     }
-}
-
-struct Fixture {
-    name: String,
-    kind: String,
-    path: String,
-    exit_code: Option<i32>,
-    expect: String,
-}
-
-fn fixtures(dir: &Path) -> Vec<Fixture> {
-    let Ok(text) = std::fs::read_to_string(dir.join(packs::PACK_FILE)) else {
-        return Vec::new();
-    };
-    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
-        return Vec::new();
-    };
-    value
-        .get("fixture")
-        .and_then(|f| f.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|f| {
-            let get = |k: &str| f.get(k).and_then(|v| v.as_str()).map(str::to_string);
-            Some(Fixture {
-                name: get("name").or_else(|| get("path"))?,
-                kind: get("kind").unwrap_or_else(|| "log".into()),
-                path: get("path")?,
-                exit_code: f
-                    .get("exit_code")
-                    .and_then(|v| v.as_integer())
-                    .map(|v| v as i32),
-                expect: get("expect").unwrap_or_else(|| "clean".into()),
-            })
-        })
-        .collect()
 }
 
 fn ask(pack: &Pack, message: &str, input: &Value, timeout: Duration) -> Result<Reply, CallError> {
@@ -260,14 +222,6 @@ fn check_describe(report: &mut Report, pack: &Pack, dir: &Path, timeout: Duratio
     );
 }
 
-fn digest_request(kind: &str, exit: Option<i32>, path: Option<&str>) -> Value {
-    json!({
-        "kind": kind,
-        "exit_code": exit,
-        "paths": path.map(|p| vec![p.to_string()]).unwrap_or_default(),
-    })
-}
-
 /// Check the pack in `dir`.
 pub fn check(dir: &Path) -> Report {
     let mut report = Report::default();
@@ -325,94 +279,6 @@ pub fn check(dir: &Path) -> Report {
             _ => String::new(),
         },
     );
-
-    // digest: every kind answers (or is unsupported).
-    let mut supports_digest = false;
-    for kind in ["log", "evidence", "brief"] {
-        let reply = ask(
-            &pack,
-            "digest",
-            &digest_request(kind, Some(0), None),
-            timeout,
-        );
-        let ok = match &reply {
-            Ok(Reply::Unsupported) => true,
-            Ok(Reply::Value(v)) => {
-                supports_digest = true;
-                serde_json::from_value::<DigestReply>(v.clone()).is_ok()
-            }
-            Err(CallError::Reported(_)) => {
-                supports_digest = true;
-                true
-            }
-            Err(_) => false,
-        };
-        report.add(
-            format!("digest kind `{kind}` answers"),
-            ok,
-            match &reply {
-                Err(e) if !ok => e.to_string(),
-                _ => String::new(),
-            },
-        );
-    }
-
-    // fixtures: every one is digested and judged.
-    let cases = fixtures(dir);
-    let mut seeded = 0;
-    for f in &cases {
-        let path = dir.join(f.path.replace('\\', "/"));
-        if !packs::is_inside_pack(&f.path) || !path.is_file() {
-            report.add(
-                format!("fixture: {}", f.name),
-                false,
-                format!("`{}` is not a file inside the pack", f.path),
-            );
-            continue;
-        }
-        let reply = ask(
-            &pack,
-            "digest",
-            &digest_request(&f.kind, f.exit_code, Some(&path.display().to_string())),
-            timeout,
-        );
-        let digest: Option<DigestReply> = match reply {
-            Ok(Reply::Value(v)) => serde_json::from_value(v).ok(),
-            _ => None,
-        };
-        let blocking = digest
-            .as_ref()
-            .map(|d| crate::pack_run::judge(f.exit_code.unwrap_or(0) == 0, d, &[]).blocking);
-        let (ok, detail) = match (f.expect.as_str(), blocking) {
-            (_, None) => (false, "the digest gave no usable answer".to_string()),
-            ("clean", Some(0)) => (true, String::new()),
-            ("clean", Some(n)) => (false, format!("{n} blocking finding(s) on a clean fixture")),
-            ("findings", Some(0)) => (
-                false,
-                "the seeded bug was NOT caught: the digest reported nothing blocking".into(),
-            ),
-            ("findings", Some(_)) => {
-                seeded += 1;
-                (true, String::new())
-            }
-            (other, _) => (
-                false,
-                format!("`expect` must be `clean` or `findings`, not `{other}`"),
-            ),
-        };
-        report.add(format!("fixture: {}", f.name), ok, detail);
-    }
-    if supports_digest {
-        report.add(
-            "a seeded-bug fixture exists and its bug is caught",
-            seeded > 0,
-            if seeded > 0 {
-                String::new()
-            } else {
-                "add a [[fixture]] with expect = \"findings\": a log or file with a real defect that the pack's checks must report".into()
-            },
-        );
-    }
 
     // run: an unknown tool is `unsupported` or an object.
     let run = ask(

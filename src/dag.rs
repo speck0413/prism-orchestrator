@@ -242,7 +242,7 @@ pub struct Conventions {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registration_points: Vec<String>,
     /// Globs of the end-to-end test files PRISM's gate lint scans (the real-app tests, never the
-    /// component-harness ones). Empty: the paths named in `test_location` are used.
+    /// component-harness ones). Empty: the lint fails and asks for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub e2e_test_globs: Vec<String>,
     /// Patterns that must not appear in those files (they mean a fake of the app is driven).

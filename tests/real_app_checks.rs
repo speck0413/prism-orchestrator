@@ -24,6 +24,7 @@ fn escalation(state: &RunState, ticket: &str) -> (String, String) {
 fn advance_with_notes(summary: &str, notes: &str) -> Reply {
     Ok(AgentSignal::Advance {
         setup_commands_add: Vec::new(),
+        same_failure_as_last: false,
         target_state: None,
         summary: summary.into(),
         notes: Some(notes.into()),
@@ -305,6 +306,51 @@ fn the_gate_lint_rejects_a_fake_backend_in_the_app_tests_but_not_in_component_te
     let _ = fs::remove_dir_all(repo);
 }
 
+#[test]
+fn a_user_interface_project_with_no_e2e_globs_fails_the_gate_lint_and_says_what_to_set() {
+    let repo = workspace("lint-noglobs", "", None);
+    let path = repo.join(".prism/tickets-dag.json");
+    let mut dag = prism_core::TicketDag::load_from_file(&path).unwrap();
+    dag.domain_profile = Some("ui_ux_app".into());
+    dag.save_to_file(&path).unwrap();
+    run_git(&repo, &["commit", "-q", "-am", "an app"]);
+    let harness = FakeHarness::new("opencode", Box::new(|_, _| advance("done")));
+    run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    let second = harness
+        .dispatches()
+        .into_iter()
+        .filter(|c| c.state == "implement")
+        .nth(1)
+        .expect("the gate sent the slice back");
+    assert!(
+        second.prompt.contains("`e2e_test_globs`"),
+        "{}",
+        second.prompt
+    );
+    let _ = fs::remove_dir_all(repo);
+}
+
+#[test]
+fn a_gate_lint_with_no_patterns_outside_a_tauri_project_says_it_looked_for_nothing() {
+    let repo = workspace("lint-nopatterns", "e2e_test_globs = [\"e2e/**\"]\n", None);
+    let path = repo.join(".prism/tickets-dag.json");
+    let mut dag = prism_core::TicketDag::load_from_file(&path).unwrap();
+    dag.domain_profile = Some("ui_ux_app".into());
+    dag.save_to_file(&path).unwrap();
+    run_git(&repo, &["commit", "-q", "-am", "an app"]);
+    let harness = FakeHarness::always_advance("opencode");
+    let state = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
+    assert_eq!(state.status, RunStatus::Completed);
+    let board = read_board(&repo).unwrap();
+    assert!(
+        board.iter().any(|e| e
+            .meta_str("output_tail")
+            .is_some_and(|t| t.contains("looked for nothing"))),
+        "{board:#?}"
+    );
+    let _ = fs::remove_dir_all(repo);
+}
+
 /// A workspace whose committed history already holds a stand-in spec; the one ticket then runs
 /// `write` in its worktree (attempt number given) and the result is the dispatched states plus
 /// the prompt of the second implement dispatch, if any.
@@ -405,49 +451,6 @@ fn the_merge_gate_lint_fails_an_edit_of_an_old_stand_in_that_keeps_it_and_passes
     assert_eq!(states, vec!["implement", "perform_qa"]);
 }
 
-#[test]
-fn the_lint_uses_the_plan_test_location_when_no_globs_are_configured() {
-    let repo = workspace(
-        "lint-location",
-        "e2e_forbidden_patterns = [\"fake backend\"]\n",
-        None,
-    );
-    let dag_path = repo.join(".prism/tickets-dag.json");
-    let mut dag: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&dag_path).unwrap()).unwrap();
-    dag["conventions"] = serde_json::json!({
-        "test_location": "e2e/component/ (one feature alone) and e2e/app/ (the real app)"
-    });
-    fs::write(&dag_path, serde_json::to_string_pretty(&dag).unwrap()).unwrap();
-    run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-q", "-m", "conventions"]);
-    let harness = FakeHarness::new(
-        "opencode",
-        Box::new(|inv, n| {
-            if env_val(inv, "PRISM_STATE_ID") == "implement" {
-                fs::create_dir_all(inv.working_dir.join("e2e/app")).unwrap();
-                fs::create_dir_all(inv.working_dir.join("e2e/component")).unwrap();
-                fs::write(
-                    inv.working_dir.join("e2e/component/a.spec.ts"),
-                    "// a fake backend is fine here\n",
-                )
-                .unwrap();
-                let text = if n == 0 {
-                    "const fake backend = 1;\n"
-                } else {
-                    "ok\n"
-                };
-                fs::write(inv.working_dir.join("e2e/app/a.spec.ts"), text).unwrap();
-            }
-            advance("done")
-        }),
-    );
-    let state = run_orchestrator(&repo, &opts(1), &harness, &FakeCommands::all_pass()).unwrap();
-    assert_eq!(state.status, RunStatus::Completed);
-    assert_eq!(harness.states_for("T01").len(), 4, "one rework round");
-    let _ = fs::remove_dir_all(repo);
-}
-
 // ---------------------------------------------------------------------------------------------
 // 3b. Milestone app smoke
 // ---------------------------------------------------------------------------------------------
@@ -485,6 +488,8 @@ impl CommandRunner for SmokeCommands {
             stdout: String::new(),
             stderr: String::new(),
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
         }
     }
 }

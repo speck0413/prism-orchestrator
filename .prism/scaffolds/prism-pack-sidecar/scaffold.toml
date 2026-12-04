@@ -1,6 +1,6 @@
 id = "prism-pack-sidecar"
 name = "PRISM add-on pack (sidecar script)"
-description = "A domain add-on pack for PRISM written as a shell script: it describes its flows, digests tool logs into findings and ships fixtures, one with a seeded bug, that `prism pack check` runs."
+description = "A domain add-on pack for PRISM written as a shell script: it describes its flows and experts and answers tools that `prism pack check` exercises."
 languages = ["shell"]
 project_types = ["prism_pack"]
 size = "small"
@@ -38,9 +38,9 @@ description = "Run the pack's conformance check on the current work"
 
 [conventions]
 source_roots = [".prism/packs/{{project_slug}}"]
-module_naming = "The pack is one folder, .prism/packs/{{project_slug}}/: pack.toml, pack.sh (the four messages), fragments/ (planner and interview markdown), flows/<flow-id>/workflow.toml, fixtures/."
-test_location = ".prism/packs/{{project_slug}}/fixtures/"
-test_naming = "A fixture is a log or evidence file listed in a [[fixture]] table of pack.toml; one must have expect = \"findings\" (a seeded bug the digest must catch)."
+module_naming = "The pack is one folder, .prism/packs/{{project_slug}}/: pack.toml, pack.sh (the three messages), fragments/ (planner and interview markdown), flows/<flow-id>/workflow.toml."
+test_location = ".prism/packs/{{project_slug}}/pack.sh"
+test_naming = "`prism pack check` is the test: it exercises every message of pack.sh."
 entry_points = [".prism/packs/{{project_slug}}/pack.sh"]
 shared_files = [".prism/packs/{{project_slug}}/pack.toml"]
 registration_points = [".prism/packs/{{project_slug}}/pack.toml"]

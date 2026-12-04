@@ -164,7 +164,6 @@ pub const STATE_KEYS: &[&str] = &[
     "description",
     "expert",
     "timeout_secs",
-    "digest",
     "brief",
 ];
 

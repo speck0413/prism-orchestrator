@@ -1,4 +1,4 @@
-{{#if must_fail}}must-fail command `{{command}}` did not fail{{else}}required command `{{command}}` {{#if timed_out}}did not finish: it ran past its time limit and was killed ({{exit_code}}); that is a timeout, not a test failure, so make the command faster or ask for a longer `timeout_secs` for it{{else}}{{#if digest_only}}exited 0, but the {{digest_pack}} add-on found {{blocking}} blocking problem(s) in its output{{else}}failed ({{exit_code}}){{/if}}{{/if}}{{/if}} in step '{{step.label}}'.
+{{#if must_fail}}must-fail command `{{command}}` did not fail{{else}}required command `{{command}}` {{#if timed_out}}did not finish: it ran past its time limit and was killed ({{exit_code}}); that is a timeout, not a test failure, so make the command faster or ask for a longer `timeout_secs` for it{{else}}failed ({{exit_code}}){{/if}}{{/if}} in step '{{step.label}}'.
 
-{{#if digested}}Findings (the {{digest_pack}} add-on's summary; the raw log is not repeated):{{else}}Output (tail):{{/if}}
+Output (tail):
 {{output}}

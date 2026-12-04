@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer};
 
 const PREFIX: &str = "[timeout ";
 const HEAVY_PREFIX: &str = "[heavy]";
+const LOGS_PREFIX: &str = "[logs ";
 
 /// The string form of `command` with an optional timeout.
 pub fn encode(command: &str, timeout_secs: Option<u64>) -> String {
@@ -30,6 +31,41 @@ pub fn encode_with(command: &str, timeout_secs: Option<u64>, heavy: bool) -> Str
     }
 }
 
+/// The string form of `command` with the files the tool writes its own logs to (`logs = [...]`,
+/// relative to the worktree; globs allowed).
+pub fn encode_logs(entry: String, logs: &[String]) -> String {
+    let logs: Vec<&str> = logs
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if logs.is_empty() {
+        return entry;
+    }
+    let (heavy, rest) = match entry.strip_prefix(HEAVY_PREFIX) {
+        Some(rest) => (HEAVY_PREFIX, rest.trim_start()),
+        None => ("", entry.as_str()),
+    };
+    format!("{heavy} {LOGS_PREFIX}{}] {rest}", logs.join("|"))
+        .trim_start()
+        .to_string()
+}
+
+/// The log paths or globs an entry names.
+pub fn logs_of(entry: &str) -> Vec<&str> {
+    let mut trimmed = entry.trim_start();
+    if let Some(rest) = trimmed.strip_prefix(HEAVY_PREFIX) {
+        trimmed = rest.trim_start();
+    }
+    match trimmed
+        .strip_prefix(LOGS_PREFIX)
+        .and_then(|rest| rest.split_once(']'))
+    {
+        Some((list, _)) => list.split('|').collect(),
+        None => Vec::new(),
+    }
+}
+
 /// Whether the entry carries the `heavy` flag (`{ command = "...", heavy = true }`).
 pub fn is_flagged_heavy(entry: &str) -> bool {
     entry.trim_start().starts_with(HEAVY_PREFIX)
@@ -42,6 +78,12 @@ pub fn parse(entry: &str) -> (Option<u64>, &str) {
     if let Some(rest) = trimmed.strip_prefix(HEAVY_PREFIX) {
         trimmed = rest.trim_start();
         had_heavy = true;
+    }
+    if let Some(rest) = trimmed.strip_prefix(LOGS_PREFIX) {
+        if let Some((_, rest)) = rest.split_once(']') {
+            trimmed = rest.trim_start();
+            had_heavy = true;
+        }
     }
     if let Some(rest) = trimmed.strip_prefix(PREFIX) {
         if let Some((secs, command)) = rest.split_once(']') {
@@ -81,6 +123,8 @@ struct Spec {
     timeout_secs: Option<u64>,
     #[serde(default)]
     heavy: bool,
+    #[serde(default)]
+    logs: Vec<String>,
 }
 
 /// `deserialize_with` for a command list: strings and `{ command, timeout_secs }` tables.
@@ -93,7 +137,9 @@ where
         .into_iter()
         .map(|e| match e {
             Entry::Text(t) => t,
-            Entry::Spec(s) => encode_with(&s.command, s.timeout_secs, s.heavy),
+            Entry::Spec(s) => {
+                encode_logs(encode_with(&s.command, s.timeout_secs, s.heavy), &s.logs)
+            }
         })
         .collect())
 }
@@ -127,6 +173,24 @@ mod tests {
         assert!(!is_flagged_heavy(&cfg.commands[0]));
         assert!(is_flagged_heavy(&cfg.commands[1]));
         assert_eq!(parse(&cfg.commands[1]), (Some(90), "make slow"));
+    }
+
+    #[test]
+    fn a_table_entry_names_the_logs_its_tool_writes() {
+        #[derive(serde::Deserialize)]
+        struct Cfg {
+            #[serde(deserialize_with = "de_commands")]
+            commands: Vec<String>,
+        }
+        let cfg: Cfg = toml::from_str(
+            "commands = [{ command = \"make sim\", logs = [\"xrun.log\", \"out/*.log\"], timeout_secs = 90, heavy = true }]",
+        )
+        .unwrap();
+        let e = &cfg.commands[0];
+        assert_eq!(logs_of(e), vec!["xrun.log", "out/*.log"]);
+        assert_eq!(parse(e), (Some(90), "make sim"));
+        assert!(is_flagged_heavy(e));
+        assert_eq!(command_of(e), "make sim");
     }
 
     #[test]

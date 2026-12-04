@@ -4,8 +4,7 @@
 
 use crate::config::{EvidenceSpec, PrismConfig};
 use crate::pack_run;
-use crate::packs::{self, PackSession, Trust, TrustStore};
-use prism_pack_sdk::DigestRequest;
+use crate::packs::{self, Trust, TrustStore};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -72,11 +71,10 @@ pub fn approve_addon(workspace_root: Option<&Path>, id: &str) -> Result<Addon, S
         .ok_or_else(|| "the add-on vanished".to_string())
 }
 
-/// A human gate's brief: the file's text, and what the pack's `brief` digest adds.
+/// A human gate's brief: the file's text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateBrief {
     pub text: String,
-    pub summary: String,
 }
 
 /// One required evidence file of a flow, for Details.
@@ -86,8 +84,6 @@ pub struct EvidenceRow {
     pub path: String,
     /// `present` or `missing`.
     pub status: String,
-    /// The pack digest's one line (empty without a digest or an approved pack).
-    pub summary: String,
 }
 
 const MAX_BRIEF_CHARS: usize = 20_000;
@@ -107,29 +103,6 @@ fn locate(workspace_root: &Path, worktree: Option<&str>, rel: &str) -> Option<Pa
         .into_iter()
         .chain(std::iter::once(workspace_root.join(rel)))
         .find(|p| p.is_file())
-}
-
-fn digest_summary(
-    workspace_root: &Path,
-    pack: &str,
-    kind: &str,
-    file: Option<&Path>,
-) -> Option<String> {
-    let found = packs::discover_standard(Some(workspace_root));
-    let mut session = PackSession::new(found.get(pack)?.clone(), TrustStore::standard()?);
-    if !session.check_trust() {
-        return None;
-    }
-    let request = DigestRequest {
-        kind: kind.to_string(),
-        exit_code: None,
-        paths: file
-            .map(|f| vec![f.display().to_string()])
-            .unwrap_or_default(),
-    };
-    let reply = pack_run::digest_with(&mut session, &request).ok()?;
-    let text = reply.summary.trim().to_string();
-    (!text.is_empty()).then_some(text)
 }
 
 struct TicketView {
@@ -170,16 +143,10 @@ pub fn gate_brief(workspace_root: &Path, ticket_id: &str) -> Option<GateBrief> {
     if text.chars().count() > MAX_BRIEF_CHARS {
         text = text.chars().take(MAX_BRIEF_CHARS).collect::<String>() + "\n\n(cut here)";
     }
-    let summary = state
-        .digest
-        .as_ref()
-        .filter(|d| d.kind == "brief")
-        .and_then(|d| digest_summary(workspace_root, &d.pack, "brief", Some(&file)))
-        .unwrap_or_default();
-    Some(GateBrief { text, summary })
+    Some(GateBrief { text })
 }
 
-/// The evidence the ticket's flow requires, with each file's status and digest line. Empty for a
+/// The evidence the ticket's flow requires, with each file's status. Empty for a
 /// flow that declares none, so Details shows no evidence section.
 pub fn ticket_evidence(workspace_root: &Path, ticket_id: &str) -> Vec<EvidenceRow> {
     let Some(v) = view(workspace_root, ticket_id) else {
@@ -191,17 +158,10 @@ pub fn ticket_evidence(workspace_root: &Path, ticket_id: &str) -> Vec<EvidenceRo
         .map(|spec| {
             let rel = expand(&spec.path, ticket_id);
             let file = locate(workspace_root, v.worktree.as_deref(), &rel);
-            let summary = match (&file, &spec.digest) {
-                (Some(f), Some(d)) => {
-                    digest_summary(workspace_root, &d.pack, &d.kind, Some(f)).unwrap_or_default()
-                }
-                _ => String::new(),
-            };
             EvidenceRow {
                 name: spec.name.clone(),
                 path: rel,
                 status: if file.is_some() { "present" } else { "missing" }.to_string(),
-                summary,
             }
         })
         .collect()

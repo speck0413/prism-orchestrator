@@ -1,7 +1,7 @@
 //! Domain packs: discovery, the one-process-per-call transport, and trust.
 //!
-//! A pack teaches PRISM a domain (SystemVerilog, say) with data, prompts and four JSON messages:
-//! `describe`, `detect`, `digest` and `run`. A pack never starts agents, models or tools; PRISM
+//! A pack teaches PRISM a domain (SystemVerilog, say) with data, prompts and three JSON messages:
+//! `describe`, `detect` and `run`. A pack never starts agents, models or tools; PRISM
 //! runs every command. The core knows nothing about any one domain.
 //!
 //! **Where packs live.** `<exe dir>/packs/<id>/` (shipped), the per-user folder

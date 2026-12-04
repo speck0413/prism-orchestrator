@@ -3,10 +3,9 @@
 
 The example pack of PRISM's own tests (a shell sidecar) is installed in a temporary per-user packs
 folder (`PRISM_PACKS_DIR`, which also holds the approval file, so nothing of the person's own is
-touched). The project's flow has a commands step that names the pack's digest, a human gate with a
-brief, and a required-evidence list. The run starts, the window asks for approval, the person
-(this script, in the real window) approves, and the ticket goes on: the digest replaced the raw log,
-the gate shows its brief above the buttons, and Details lists the evidence.
+touched). The project's flow has a commands step, a human gate with a brief, and a
+required-evidence list. The run starts, the window asks for approval, the person
+(this script, in the real window) approves, and the ticket goes on: the gate shows its brief above the buttons, and Details lists the evidence.
 """
 
 from __future__ import annotations
@@ -33,7 +32,6 @@ id = "checks"
 kind = "commands"
 label = "Example checks"
 required_commands = ["sh checks.sh"]
-digest = { pack = "example", kind = "log" }
 
 [[state_machines.implementation.states]]
 id = "launch"
@@ -41,12 +39,10 @@ kind = "human_gate"
 label = "Launch"
 description = "Read the brief, then approve the launch or send the block back."
 brief = ".prism/briefs/{ticket}.md"
-digest = { pack = "example", kind = "brief" }
 
 [[state_machines.implementation.evidence]]
 name = "Waveform coverage"
 path = ".prism/evidence/{ticket}/coverage.txt"
-digest = { pack = "example", kind = "evidence" }
 
 [packs]
 active = ["example"]
@@ -203,7 +199,7 @@ print(json.dumps({{"signal": "advance", "summary": "implemented " + ticket}}))
             addons = app.invoke_tauri("list_addons", {"workspaceRoot": str(ws)})
             assert addons[0]["trust"] == "approved" and addons[0]["on"] is True, addons
 
-            # c) The ticket passes its checks through the digest and stops at the launch gate.
+            # c) The ticket passes its checks and stops at the launch gate.
             gate = None
             deadline = time.time() + 120.0
             while time.time() < deadline:
@@ -213,16 +209,14 @@ print(json.dumps({{"signal": "advance", "summary": "implemented " + ticket}}))
                     break
                 time.sleep(0.4)
             assert gate == "launch", rs["tickets"]["T01"]
-            board = (ws / ".prism" / "state" / "board.jsonl").read_text(encoding="utf-8")
-            assert "example checks: 0 blocking finding(s)" in board, board[-1500:]
 
             # d) The gate's card shows the brief above its buttons; Details lists the evidence.
             brief = app.invoke_tauri("get_gate_brief", {"ticketId": "T01", "workspaceRoot": str(ws)})
-            assert brief and "Launch brief" in brief["text"] and "Estimate: 12 minutes" in brief["summary"], brief
+            assert brief and "Launch brief" in brief["text"], brief
             _open_needs_panel(app)
             _wait_present(app, "gate-brief-T01", timeout=60.0)
             shown = _text(app, "gate-brief-T01")
-            assert "Launch brief" in shown and "Estimate: 12 minutes" in shown, shown
+            assert "Launch brief" in shown, shown
             above = app.execute_sync(
                 "const b = document.querySelector('[data-testid=\"gate-brief-T01\"]');"
                 " const a = document.querySelector('[data-testid=\"needs-gate-approve-T01\"]');"
@@ -232,10 +226,9 @@ print(json.dumps({{"signal": "advance", "summary": "implemented " + ticket}}))
             app.screenshot_png(write_evidence("UAT-P01", "brief.png", b""))
             evidence = app.invoke_tauri("get_ticket_evidence", {"ticketId": "T01", "workspaceRoot": str(ws)})
             assert evidence and evidence[0]["status"] == "present", evidence
-            assert evidence[0]["summary"] == "coverage 96 percent of the goal", evidence
             _css_click(app, '[data-testid="kanban-card-T01"]')
             _wait_present(app, "inspector-evidence-section", timeout=30.0)
-            assert "coverage 96 percent" in _text(app, "inspector-evidence-section")
+            assert "Waveform coverage" in _text(app, "inspector-evidence-section")
 
             # e) Approve the gate in the window: the run completes.
             _open_needs_panel(app)
@@ -260,8 +253,8 @@ print(json.dumps({{"signal": "advance", "summary": "implemented " + ticket}}))
             "evidence": str(ev),
             "summary": (
                 "example pack as a sidecar: the run raised the approval card, Approve in the real window pinned it, "
-                "the checks step used the pack's digest, the launch gate showed its brief above the buttons, "
-                "and Details listed the required evidence with the digest's line"
+                "the launch gate showed its brief above the buttons, "
+                "and Details listed the required evidence"
             ),
         }
     finally:

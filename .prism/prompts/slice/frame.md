@@ -62,6 +62,7 @@ Valid signals for this step: {{#if can_regress}}`advance`, `regress`, `escalate_
 {{#if is_review}}
 {{else}}
 `setup_commands_add` (optional, `advance` only): commands every other worktree must run in setup, e.g. ["bash scripts/fetch-runtime.sh"] for gitignored runtimes/models your tests need (without it only your worktree passes). Each must run a committed script; no `sudo`, system packages or outside paths. Refusals come back as a note.
+On a rework round, say whether this is the same failure as last time (`same_failure_as_last`).
 {{/if}}
 - Done: {"signal": "advance", "summary": "what changed and which checks passed", "notes": "optional"}
 {{#if can_regress}}

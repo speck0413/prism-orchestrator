@@ -3957,7 +3957,7 @@ async fn get_pricing(
     .map_err(|e| format!("reading prices failed: {e}"))?
 }
 
-/// Settings: choose where prices come from (`models.dev`, `aws`, `url`, `file`, `none`).
+/// Settings: choose where prices come from (`models.dev`, `url`, `file`, `none`).
 #[tauri::command]
 async fn set_pricing_source(
     state: State<'_, AppState>,

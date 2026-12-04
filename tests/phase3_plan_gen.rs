@@ -123,6 +123,7 @@ impl HarnessAdapter for FakePlanner {
         let text = reply?;
         let signal = AgentSignal::Advance {
             setup_commands_add: Vec::new(),
+            same_failure_as_last: false,
             target_state: None,
             summary: "planned".into(),
             notes: None,

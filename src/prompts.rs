@@ -1220,6 +1220,17 @@ pub fn phrase_scoped(name: &str, key: &str, pairs: &[(&str, String)]) -> String 
     }
 }
 
+/// The text of the file `name` (a path under `.prism/prompts/` without `.md`) for the workspace
+/// set by [`with_root`]; the factory default outside such a scope.
+pub fn text_scoped(name: &str) -> String {
+    match SCOPE_ROOT.with(|r| r.borrow().clone()) {
+        Some(root) => read_file(&root, &prompt_rel_path(name)).unwrap_or_default(),
+        None => template_def(&prompt_rel_path(name))
+            .map(|d| d.default.to_string())
+            .unwrap_or_default(),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Status, diff, restore
 // ---------------------------------------------------------------------------------------------

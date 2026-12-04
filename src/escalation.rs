@@ -9,9 +9,10 @@
 //! * **Ladders** (`[ladders]`, `[roles.<role>].ladder`): ordered `harness:model` rungs, cheapest
 //!   first. Claude has a default ladder; any other harness has one only when configured. A ladder
 //!   only goes up. `[[fallbacks]]` (usage limits) move sideways or down and are separate.
-//! * **Triggers** ([`promotion_for`]): T1 a weakened or stubbed test, T2 a review step that lost
-//!   its signal twice, T3 the same gate failure twice in the ticket's own files, T4 planner
-//!   churn, T5 step kinds that start above rung 1 (`start_above`), T6 two crashes or timeouts of
+//! * **Triggers** ([`promotion_for`]): T1 a reviewer reports a weakened or stubbed test, T2 a
+//!   review step that lost its signal twice, T3 the implementer reports (`same_failure_as_last`)
+//!   the same gate failing in consecutive rework rounds and the gate passes on a clean base, T4
+//!   planner churn, T5 step kinds that start above rung 1 (`start_above`), T6 two crashes or timeouts of
 //!   a local model.
 //! * **Never**: environment failures, scope escalations, usage limits, a provider that is
 //!   unavailable, human gates and decisions, a single localized review rejection.
@@ -24,10 +25,9 @@ use crate::config::{
     normalize_harness_name, split_harness_model, AgentPair, FallbackTarget, PrismConfig,
     KNOWN_HARNESSES,
 };
-use crate::dag::{owned_path_covers, TicketKind};
+use crate::dag::TicketKind;
 use crate::screening::Markers;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 /// Rungs of the default Claude ladder, cheapest first. Each goes through `[models.aliases]`, so a
 /// project re-points a tier by aliasing its name.
@@ -576,12 +576,14 @@ pub struct TicketPromotion {
     pub counted: bool,
 }
 
-/// The last failure of a ticket's commands step and how many rounds in a row it came back the
-/// same (`TicketRunState.gate_failure`).
+/// The last failure of a ticket's commands step and how many rounds in a row the same command of
+/// the same step failed (`TicketRunState.gate_failure`). A record exists only for a command that
+/// passes on a clean integration checkout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateFailureRecord {
     pub state_id: String,
-    pub fingerprint: String,
+    #[serde(default)]
+    pub command: String,
     pub repeats: u32,
 }
 
@@ -589,11 +591,11 @@ pub struct GateFailureRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    /// T1: a test was weakened, skipped or removed, or proof was stubbed.
+    /// T1: a reviewer reports a test weakened, skipped or removed, or proof stubbed.
     WeakenedTest,
     /// T2: a review step lost its signal twice.
     MissingSignal,
-    /// T3: the same gate failure twice, in the ticket's own files.
+    /// T3: the implementer reports the same gate failure in consecutive rework rounds.
     SameFailure,
     /// T4: the planner stepped in three times or had two plans rejected.
     PlannerChurn,
@@ -650,18 +652,15 @@ pub enum Stop {
 pub enum Event<'a> {
     /// A step is about to be dispatched (T4, T5).
     Dispatch,
-    /// An agent step advanced; `summary` is what it said.
-    Advanced { summary: &'a str },
+    /// An implementer's step advanced. `same_failure_as_last` is what it reported about the
+    /// failure it was fixing; `gate_repeats` counts the rounds in a row the gate failed (the
+    /// failure passes on a clean base: only then is it recorded).
+    Advanced {
+        same_failure_as_last: bool,
+        gate_repeats: u32,
+    },
     /// A review step sent the work back, with its reason.
     Rejected { reason: &'a str },
-    /// A commands step failed. `repeats` counts this failure and the earlier rounds that had the
-    /// same fingerprint; `passes_on_clean_base` is true when the command passes on the
-    /// integration branch (the failure is the ticket's).
-    GateFailed {
-        output: &'a str,
-        repeats: u32,
-        passes_on_clean_base: bool,
-    },
     /// A step ended without a valid signal even after the retry asking for only the JSON line;
     /// `consecutive` counts the misses.
     SignalLost { consecutive: u32 },
@@ -692,17 +691,12 @@ pub struct Facts<'a> {
     pub max_promotions: u32,
     pub allow_cloud_from_local: bool,
     pub start_above: &'a [String],
-    pub owned_paths: &'a [String],
-    /// The worktree's path, so absolute paths in a failure read as relative ones.
-    pub worktree_prefix: &'a str,
     /// Planner interventions in the ticket's lineage so far.
     pub planner_interventions: u32,
     /// Plans of the planner that were rejected for this ticket.
     pub rejected_plans: u32,
     /// Planner interventions plus rejected plans already answered by an earlier promotion.
     pub churn_answered: u32,
-    /// What reading the ticket's diff found (see [`weakened_tests_in_diff`]).
-    pub test_weakening: Option<&'a str>,
     pub event: Event<'a>,
 }
 
@@ -764,13 +758,8 @@ pub fn promotion_for(facts: &Facts<'_>, markers: &Markers) -> Option<Promotion> 
         return None;
     }
 
-    // T1: a test was weakened (the diff), a reviewer says so, or the implementer declares stub proof.
-    if let Some(what) = facts.test_weakening {
-        if let Some(p) = counted(Trigger::WeakenedTest, what.to_string()) {
-            return Some(p);
-        }
-    }
     match facts.event {
+        // T1: a reviewer says a test was weakened or the proof stubbed.
         Event::Rejected { reason } => {
             let hit = markers
                 .find_weaken(reason)
@@ -784,14 +773,22 @@ pub fn promotion_for(facts: &Facts<'_>, markers: &Markers) -> Option<Promotion> 
             // A single localized rejection is the review loop working as designed.
             None
         }
-        Event::Advanced { summary } => {
-            let new_work = markers.new_work_text(summary);
-            markers.find_stub(&new_work).and_then(|phrase| {
+        // T3: the implementer says this is the same failure as last time, and the gate failed in
+        // consecutive rounds.
+        Event::Advanced {
+            same_failure_as_last,
+            gate_repeats,
+        } => {
+            if same_failure_as_last && gate_repeats >= 2 {
                 counted(
-                    Trigger::WeakenedTest,
-                    format!("the summary declares \"{phrase}\": {}", clip(summary, 200)),
+                    Trigger::SameFailure,
+                    format!(
+                        "the agent reports the same gate failure {gate_repeats} rounds in a row"
+                    ),
                 )
-            })
+            } else {
+                None
+            }
         }
         Event::SignalLost { consecutive } => {
             if facts.is_review && consecutive >= 2 {
@@ -802,35 +799,6 @@ pub fn promotion_for(facts: &Facts<'_>, markers: &Markers) -> Option<Promotion> 
             } else {
                 None
             }
-        }
-        Event::GateFailed {
-            output,
-            repeats,
-            passes_on_clean_base,
-        } => {
-            if !passes_on_clean_base || repeats < 2 {
-                return None;
-            }
-            // A failure of the machine is not the model's.
-            if markers.find_host_error(output).is_some()
-                || markers.find_host_fatal(output).is_some()
-                || markers.find_timeout(output).is_some()
-                || markers.find_environment(output).is_some()
-            {
-                return None;
-            }
-            let (inside, outside) =
-                classify_failure_paths(output, facts.owned_paths, facts.worktree_prefix);
-            if inside.is_empty() || !outside.is_empty() {
-                return None;
-            }
-            counted(
-                Trigger::SameFailure,
-                format!(
-                    "the same failure {repeats} times in {}",
-                    inside.first().cloned().unwrap_or_default()
-                ),
-            )
         }
         Event::HarnessFailed { consecutive } => {
             if pos.current_local && consecutive >= 2 {
@@ -857,256 +825,6 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Reading a failure
-// ---------------------------------------------------------------------------------------------
-
-/// Directories whose files are somebody else's code: a path through one is neither the ticket's
-/// nor a sign of an outside problem.
-const DEPENDENCY_DIRS: [&str; 7] = [
-    "node_modules/",
-    ".cargo/",
-    "site-packages/",
-    "/rustc/",
-    ".venv/",
-    "target/",
-    "dist/",
-];
-
-fn normalise_digits(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut prev_digit = false;
-    for c in line.chars() {
-        if c.is_ascii_digit() {
-            if !prev_digit {
-                out.push('#');
-            }
-            prev_digit = true;
-        } else {
-            out.push(c);
-            prev_digit = false;
-        }
-    }
-    out
-}
-
-/// A stable name for a failure: the failing command plus its failure lines (`failure_line:`
-/// markers) with numbers (line numbers, durations, counts) and spacing taken out, as a set, so a
-/// rerun that fails the same way gets the same name whatever the timings and line numbers say.
-/// Without failure lines the last lines of the output stand in.
-pub fn failure_fingerprint(command: &str, output: &str, markers: &Markers) -> String {
-    let lines: Vec<String> = output
-        .lines()
-        .map(|l| l.trim().to_lowercase())
-        .filter(|l| !l.is_empty())
-        .collect();
-    let mut picked: Vec<&String> = lines
-        .iter()
-        .filter(|l| markers.failure_line.iter().any(|p| l.contains(p.as_str())))
-        .collect();
-    if picked.is_empty() {
-        picked = lines.iter().rev().take(5).collect();
-    }
-    let set: BTreeSet<String> = picked
-        .into_iter()
-        .map(|l| {
-            normalise_digits(l)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
-    let mut hash = crate::fingerprint::FNV_OFFSET_BASIS;
-    let mut feed = |bytes: &[u8]| {
-        for &b in bytes {
-            hash = (hash ^ u64::from(b)).wrapping_mul(crate::fingerprint::FNV_PRIME_64);
-        }
-    };
-    feed(command.trim().as_bytes());
-    for line in &set {
-        feed(b"\n");
-        feed(line.as_bytes());
-    }
-    format!("{hash:016x}")
-}
-
-/// The file paths a failing command's output mentions (`src/a/b.rs:12:5`, `FAIL tests/x.test.ts`),
-/// relative to `worktree_prefix` where they start with it, without duplicates, in the order seen.
-pub fn failure_paths(output: &str, worktree_prefix: &str) -> Vec<String> {
-    let prefix = worktree_prefix
-        .trim_end_matches(['/', '\\'])
-        .replace('\\', "/");
-    let mut seen: Vec<String> = Vec::new();
-    for raw in output.split(|c: char| c.is_whitespace() || "()[]{}<>'\"`,;=|".contains(c)) {
-        let mut token = raw.replace('\\', "/");
-        if token.contains("://") || token.starts_with('-') {
-            continue;
-        }
-        // `path:12:5` and `path:12` carry a position; `path:` is a lead-in.
-        while let Some((head, tail)) = token.rsplit_once(':') {
-            if tail.is_empty() || tail.chars().all(|c| c.is_ascii_digit()) {
-                token = head.to_string();
-            } else {
-                break;
-            }
-        }
-        let token = token.trim_matches(|c: char| c == '.' || c == ':' || c == '*');
-        if !prefix.is_empty() {
-            if let Some(rest) = token.strip_prefix(&prefix) {
-                let rest = rest.trim_start_matches('/');
-                if !rest.is_empty() {
-                    push_path(&mut seen, rest);
-                    continue;
-                }
-            }
-        }
-        let token = token.trim_start_matches("./");
-        let name = token.rsplit('/').next().unwrap_or(token);
-        let has_ext = name.rsplit_once('.').is_some_and(|(stem, ext)| {
-            !stem.is_empty()
-                && (1..=5).contains(&ext.len())
-                && ext.chars().all(|c| c.is_ascii_alphanumeric())
-                && ext.chars().any(|c| c.is_ascii_alphabetic())
-        });
-        if token.contains('/') && has_ext
-            || (has_ext && !token.contains('/') && is_plain_name(name))
-        {
-            push_path(&mut seen, token);
-        }
-    }
-    seen
-}
-
-/// A file name like `parser.ts` or `Cargo.toml` (no spaces or odd characters), not `1.5` or `e.g`.
-fn is_plain_name(name: &str) -> bool {
-    name.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        && name
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name.len() > 3
-}
-
-fn push_path(seen: &mut Vec<String>, path: &str) {
-    if !seen.iter().any(|p| p == path) {
-        seen.push(path.to_string());
-    }
-}
-
-/// The failure's paths split into those inside the ticket's `owned_paths` and those outside them
-/// (absolute paths that left the worktree, and files nobody owns). Dependency and build
-/// directories belong to neither. A ticket that owns nothing in particular owns every relative
-/// path.
-pub fn classify_failure_paths(
-    output: &str,
-    owned_paths: &[String],
-    worktree_prefix: &str,
-) -> (Vec<String>, Vec<String>) {
-    let owns_nothing = owned_paths.iter().all(|p| p.trim().is_empty());
-    let mut inside = Vec::new();
-    let mut outside = Vec::new();
-    for path in failure_paths(output, worktree_prefix) {
-        if DEPENDENCY_DIRS.iter().any(|d| path.contains(d)) {
-            continue;
-        }
-        if path.starts_with('/') {
-            outside.push(path);
-        } else if owns_nothing || owned_paths.iter().any(|o| owned_path_covers(o, &path)) {
-            inside.push(path);
-        } else {
-            outside.push(path);
-        }
-    }
-    (inside, outside)
-}
-
-/// Read a ticket's diff (`git diff` text) for a weakened test: in a test file (a `testpath`
-/// word in its path) outside `owned_paths`, a deleted file, an added `skip` line, or fewer
-/// `assertion` lines than before. `None` when nothing like that is there, and always `None` for a
-/// ticket that owns nothing in particular (there is no "outside").
-pub fn weakened_tests_in_diff(
-    diff: &str,
-    owned_paths: &[String],
-    markers: &Markers,
-) -> Option<String> {
-    if owned_paths.iter().all(|p| p.trim().is_empty()) {
-        return None;
-    }
-    #[derive(Default)]
-    struct FileDiff {
-        path: String,
-        removed_assertions: usize,
-        added_assertions: usize,
-        skipped: Option<String>,
-        deleted: bool,
-    }
-    let mut files: Vec<FileDiff> = Vec::new();
-    let mut old_path = String::new();
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("--- ") {
-            old_path = rest.trim().trim_start_matches("a/").to_string();
-        } else if let Some(rest) = line.strip_prefix("+++ ") {
-            let rest = rest.trim();
-            let deleted = rest == "/dev/null";
-            files.push(FileDiff {
-                path: if deleted {
-                    old_path.clone()
-                } else {
-                    rest.trim_start_matches("b/").to_string()
-                },
-                deleted,
-                ..FileDiff::default()
-            });
-        } else if let Some(file) = files.last_mut() {
-            let (added, body) = match line.chars().next() {
-                Some('+') => (true, &line[1..]),
-                Some('-') => (false, &line[1..]),
-                _ => continue,
-            };
-            let lower = body.to_lowercase();
-            let is_assertion = markers.assertion.iter().any(|t| lower.contains(t.as_str()));
-            if added {
-                file.added_assertions += usize::from(is_assertion);
-                if file.skipped.is_none() {
-                    file.skipped = markers
-                        .skip
-                        .iter()
-                        .find(|t| lower.contains(t.as_str()))
-                        .cloned();
-                }
-            } else {
-                file.removed_assertions += usize::from(is_assertion);
-            }
-        }
-    }
-    for file in files {
-        let lower = file.path.to_lowercase();
-        let is_test = markers.testpath.iter().any(|t| lower.contains(t.as_str()));
-        // Files the ticket owns, and the ones PRISM always lets a ticket touch, are not "outside".
-        let outside =
-            !crate::dag::outside_owned_paths(owned_paths, std::slice::from_ref(&file.path))
-                .is_empty();
-        if !is_test || !outside {
-            continue;
-        }
-        if file.deleted {
-            return Some(format!("the test file {} was deleted", file.path));
-        }
-        if let Some(token) = file.skipped {
-            return Some(format!("a test in {} was disabled (`{token}`)", file.path));
-        }
-        if file.removed_assertions > file.added_assertions {
-            return Some(format!(
-                "{} assertion(s) were removed from {}",
-                file.removed_assertions - file.added_assertions,
-                file.path
-            ));
-        }
-    }
-    None
-}
-
-// ---------------------------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------------------------
 
@@ -1120,19 +838,11 @@ mod tests {
         ))
     }
 
-    fn owned() -> Vec<String> {
-        vec![
-            "src/parser/".to_string(),
-            "tests/parser.test.ts".to_string(),
-        ]
-    }
-
     fn start_above() -> Vec<String> {
         default_start_above()
     }
 
     struct Fixture {
-        owned: Vec<String>,
         start_above: Vec<String>,
         pos: Position,
         kind: TicketKind,
@@ -1146,13 +856,11 @@ mod tests {
         interventions: u32,
         rejected: u32,
         answered: u32,
-        weakening: Option<String>,
     }
 
     impl Fixture {
         fn haiku_implement() -> Self {
             Fixture {
-                owned: owned(),
                 start_above: start_above(),
                 pos: Position {
                     rung: 0,
@@ -1172,7 +880,6 @@ mod tests {
                 interventions: 0,
                 rejected: 0,
                 answered: 0,
-                weakening: None,
             }
         }
 
@@ -1206,12 +913,9 @@ mod tests {
                     max_promotions: self.max,
                     allow_cloud_from_local: self.cloud,
                     start_above: &self.start_above,
-                    owned_paths: &self.owned,
-                    worktree_prefix: "/work/.prism/worktrees/T7",
                     planner_interventions: self.interventions,
                     rejected_plans: self.rejected,
                     churn_answered: self.answered,
-                    test_weakening: self.weakening.as_deref(),
                     event,
                 },
                 &markers(),
@@ -1219,13 +923,10 @@ mod tests {
         }
     }
 
-    const OWNED_FAILURE: &str = "FAIL tests/parser.test.ts\n  ✕ parses an empty list (4 ms)\n\n  AssertionError: expected [] to equal [ 'a' ]\n    at parseList (src/parser/list.ts:42:11)\n    at tests/parser.test.ts:9:3\n";
-
-    fn gate(output: &str, repeats: u32) -> Event<'_> {
-        Event::GateFailed {
-            output,
-            repeats,
-            passes_on_clean_base: true,
+    fn advanced(same_failure_as_last: bool, gate_repeats: u32) -> Event<'static> {
+        Event::Advanced {
+            same_failure_as_last,
+            gate_repeats,
         }
     }
 
@@ -1234,16 +935,6 @@ mod tests {
     }
 
     // --- each trigger fires ---------------------------------------------------------------
-
-    #[test]
-    fn t1_a_diff_that_weakens_a_test_promotes_at_once() {
-        let mut f = Fixture::haiku_implement();
-        f.weakening = Some("2 assertion(s) were removed from tests/other.test.ts".into());
-        let p = f.decide(Event::Advanced { summary: "done" }).unwrap();
-        assert_eq!(p.trigger, Trigger::WeakenedTest);
-        assert!(p.counts_toward_cap);
-        assert!(p.evidence.contains("tests/other.test.ts"), "{}", p.evidence);
-    }
 
     #[test]
     fn t1_a_review_that_says_the_test_was_weakened_promotes() {
@@ -1273,29 +964,6 @@ mod tests {
     }
 
     #[test]
-    fn t1_an_implement_summary_that_declares_stub_proof_promotes_but_a_negation_does_not() {
-        let f = Fixture::haiku_implement();
-        assert_eq!(
-            trigger(f.decide(Event::Advanced {
-                summary: "Parser wired. The server call is stubbed out because it is not running."
-            })),
-            Some(Trigger::WeakenedTest),
-        );
-        assert_eq!(
-            trigger(f.decide(Event::Advanced {
-                summary: "Parser wired; the end-to-end proof is stub proof for now."
-            })),
-            Some(Trigger::WeakenedTest)
-        );
-        assert_eq!(
-            trigger(f.decide(Event::Advanced {
-                summary: "Parser wired. There is no stub proof; the e2e test drives the real CLI."
-            })),
-            None
-        );
-    }
-
-    #[test]
     fn t2_a_review_step_that_lost_its_signal_twice_promotes_but_an_implement_step_does_not() {
         let f = Fixture::review();
         assert_eq!(
@@ -1312,26 +980,22 @@ mod tests {
     }
 
     #[test]
-    fn t3_the_same_gate_failure_twice_in_owned_files_promotes() {
+    fn t3_the_agent_reporting_the_same_failure_in_consecutive_rounds_promotes() {
         let f = Fixture::haiku_implement();
         assert_eq!(
-            trigger(f.decide(gate(OWNED_FAILURE, 1))),
+            trigger(f.decide(advanced(true, 1))),
             None,
-            "first time is a rework round"
+            "one failure is a rework round, there is no earlier one to match"
         );
-        let p = f.decide(gate(OWNED_FAILURE, 2)).unwrap();
+        assert_eq!(
+            trigger(f.decide(advanced(false, 3))),
+            None,
+            "a missing or false field never promotes"
+        );
+        let p = f.decide(advanced(true, 2)).unwrap();
         assert_eq!(p.trigger, Trigger::SameFailure);
-        assert!(
-            p.evidence.contains("src/parser/list.ts")
-                || p.evidence.contains("tests/parser.test.ts")
-        );
-    }
-
-    #[test]
-    fn t3_absolute_paths_inside_the_worktree_count_as_the_ticket_s() {
-        let f = Fixture::haiku_implement();
-        let out = "error[E0308]: mismatched types\n --> /work/.prism/worktrees/T7/src/parser/list.rs:10:5\n";
-        assert_eq!(trigger(f.decide(gate(out, 2))), Some(Trigger::SameFailure));
+        assert!(p.counts_toward_cap);
+        assert!(p.evidence.contains("2 rounds"), "{}", p.evidence);
     }
 
     #[test]
@@ -1429,53 +1093,9 @@ mod tests {
             Stop::Decision,
         ] {
             let mut f = Fixture::haiku_implement();
-            f.weakening = Some("a test file was deleted".into());
             f.interventions = 9;
             assert_eq!(trigger(f.decide(Event::Stopped(stop))), None, "{stop:?}");
         }
-    }
-
-    #[test]
-    fn a_repeated_failure_outside_the_ticket_s_files_is_the_environment_s() {
-        let f = Fixture::haiku_implement();
-        let outside = "FAIL tests/other.test.ts\n  Error: expected 1 to equal 2\n    at src/billing/total.ts:7:1\n";
-        assert_eq!(trigger(f.decide(gate(outside, 3))), None);
-        // Mixed: the ticket's files and somebody else's.
-        let mixed = format!("{OWNED_FAILURE}    at src/billing/total.ts:7:1\n");
-        assert_eq!(trigger(f.decide(gate(&mixed, 3))), None);
-        // Absolute paths outside the worktree.
-        let abs = "error: failed to read /usr/lib/node/foo.js\n  at /home/u/.cache/x.js:1:1\n";
-        assert_eq!(trigger(f.decide(gate(abs, 3))), None);
-        // No path at all: nothing says the failure is the ticket's.
-        assert_eq!(
-            trigger(f.decide(gate("Error: something failed\n", 3))),
-            None
-        );
-    }
-
-    #[test]
-    fn a_failure_with_a_host_or_environment_signature_never_promotes() {
-        let f = Fixture::haiku_implement();
-        for extra in [
-            "EMFILE: too many open files, watch 'src/parser/list.ts'",
-            "Test timed out in 5000ms (tests/parser.test.ts)",
-            "sh: 1: vitest: command not found (tests/parser.test.ts)",
-            "ENOSPC: no space left on device, write src/parser/list.ts",
-        ] {
-            let out = format!("{OWNED_FAILURE}{extra}\n");
-            assert_eq!(trigger(f.decide(gate(&out, 2))), None, "{extra}");
-        }
-    }
-
-    #[test]
-    fn a_failure_that_also_fails_on_the_clean_base_is_not_the_ticket_s() {
-        let f = Fixture::haiku_implement();
-        let event = Event::GateFailed {
-            output: OWNED_FAILURE,
-            repeats: 5,
-            passes_on_clean_base: false,
-        };
-        assert_eq!(trigger(f.decide(event)), None);
     }
 
     #[test]
@@ -1489,12 +1109,7 @@ mod tests {
             assert_eq!(trigger(f.decide(Event::Rejected { reason })), None, "{reason}");
         }
         // A rejection is not an advance either.
-        assert_eq!(
-            trigger(f.decide(Event::Advanced {
-                summary: "Approved: criteria met."
-            })),
-            None
-        );
+        assert_eq!(trigger(f.decide(advanced(false, 0))), None);
     }
 
     // --- caps and ladders ----------------------------------------------------------------
@@ -1503,9 +1118,7 @@ mod tests {
     fn the_per_lineage_cap_stops_every_counted_trigger_but_not_a_rung_start() {
         let mut f = Fixture::haiku_implement();
         f.used = 1;
-        f.weakening = Some("a test file was deleted".into());
-        assert_eq!(trigger(f.decide(Event::Advanced { summary: "done" })), None);
-        assert_eq!(trigger(f.decide(gate(OWNED_FAILURE, 2))), None);
+        assert_eq!(trigger(f.decide(advanced(true, 2))), None);
         f.interventions = 4;
         assert_eq!(trigger(f.decide(Event::Dispatch)), None);
         let mut s = Fixture::haiku_implement();
@@ -1520,16 +1133,14 @@ mod tests {
         two.used = 1;
         two.max = 2;
         two.pos.rung = 1;
-        two.weakening = Some("a test file was deleted".into());
-        assert!(two.decide(Event::Advanced { summary: "done" }).is_some());
+        assert!(two.decide(advanced(true, 2)).is_some());
     }
 
     #[test]
     fn the_top_rung_has_nowhere_to_go_and_a_disabled_engine_never_promotes() {
         let mut f = Fixture::haiku_implement();
         f.pos.rung = 2;
-        f.weakening = Some("a test file was deleted".into());
-        assert_eq!(trigger(f.decide(Event::Advanced { summary: "done" })), None);
+        assert_eq!(trigger(f.decide(advanced(true, 2))), None);
         let g = Fixture::haiku_implement();
         let off = promotion_for(
             &Facts {
@@ -1544,13 +1155,10 @@ mod tests {
                 max_promotions: 1,
                 allow_cloud_from_local: false,
                 start_above: &[],
-                owned_paths: &g.owned,
-                worktree_prefix: "",
                 planner_interventions: 0,
                 rejected_plans: 0,
                 churn_answered: 0,
-                test_weakening: Some("a test file was deleted"),
-                event: Event::Advanced { summary: "done" },
+                event: advanced(true, 2),
             },
             &markers(),
         );
@@ -1572,83 +1180,7 @@ mod tests {
         );
     }
 
-    // --- reading failures and diffs ------------------------------------------------------
-
-    #[test]
-    fn a_fingerprint_survives_line_numbers_and_timings_but_not_a_different_failure() {
-        let m = markers();
-        let a = failure_fingerprint("npm test", OWNED_FAILURE, &m);
-        let b = failure_fingerprint(
-            "npm test",
-            &OWNED_FAILURE
-                .replace("42:11", "57:3")
-                .replace("4 ms", "11 ms"),
-            &m,
-        );
-        assert_eq!(a, b);
-        let other = failure_fingerprint(
-            "npm test",
-            &OWNED_FAILURE.replace(
-                "expected [] to equal [ 'a' ]",
-                "expected null to be defined",
-            ),
-            &m,
-        );
-        assert_ne!(a, other);
-        assert_ne!(a, failure_fingerprint("npm run lint", OWNED_FAILURE, &m));
-    }
-
-    #[test]
-    fn paths_are_read_from_the_shapes_test_runners_print() {
-        let out = "FAIL tests/parser.test.ts\n at parseList (src/parser/list.ts:42:11)\n --> src\\lib\\main.rs:3:1\nsee https://example.com/a/b.html and v1.5\n/work/.prism/worktrees/T7/src/parser/x.ts:9\n";
-        let paths = failure_paths(out, "/work/.prism/worktrees/T7");
-        assert_eq!(
-            paths,
-            vec![
-                "tests/parser.test.ts",
-                "src/parser/list.ts",
-                "src/lib/main.rs",
-                "src/parser/x.ts"
-            ]
-        );
-    }
-
-    const WEAKENING_DIFF: &str = "diff --git a/tests/billing.test.ts b/tests/billing.test.ts\n--- a/tests/billing.test.ts\n+++ b/tests/billing.test.ts\n@@ -10,7 +10,3 @@\n-  expect(total(items)).toEqual(42);\n-  expect(tax(items)).toBe(3);\n+  expect(total(items)).toBeDefined();\n";
-
-    #[test]
-    fn a_diff_that_drops_assertions_in_a_test_outside_owned_paths_is_flagged() {
-        let m = markers();
-        let what = weakened_tests_in_diff(WEAKENING_DIFF, &owned(), &m).unwrap();
-        assert!(what.contains("tests/billing.test.ts"), "{what}");
-        // The same change in a file the ticket owns is its own business.
-        let mine = vec!["tests/billing.test.ts".to_string()];
-        assert_eq!(weakened_tests_in_diff(WEAKENING_DIFF, &mine, &m), None);
-        // A ticket that owns nothing in particular has no "outside".
-        assert_eq!(weakened_tests_in_diff(WEAKENING_DIFF, &[], &m), None);
-    }
-
-    #[test]
-    fn skips_and_deleted_test_files_are_flagged_and_added_assertions_are_not() {
-        let m = markers();
-        let skip = "--- a/tests/a.test.ts\n+++ b/tests/a.test.ts\n@@ -1,3 +1,3 @@\n-it('works', () => {\n+it.skip('works', () => {\n";
-        assert!(weakened_tests_in_diff(skip, &owned(), &m)
-            .unwrap()
-            .contains("disabled"));
-        let gone = "--- a/tests/old.spec.ts\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-expect(1).toBe(1);\n";
-        assert!(weakened_tests_in_diff(gone, &owned(), &m)
-            .unwrap()
-            .contains("deleted"));
-        let more = "--- a/tests/a.test.ts\n+++ b/tests/a.test.ts\n@@ -1,1 +1,2 @@\n+expect(a).toBe(1);\n+expect(b).toBe(2);\n";
-        assert_eq!(weakened_tests_in_diff(more, &owned(), &m), None);
-        let source = "--- a/src/billing/total.ts\n+++ b/src/billing/total.ts\n@@ -1,1 +1,1 @@\n-assert(x)\n+x\n";
-        assert_eq!(
-            weakened_tests_in_diff(source, &owned(), &m),
-            None,
-            "not a test file"
-        );
-    }
-
-    // --- ladders and validation ----------------------------------------------------------
+    // --- ladders from configuration -------------------------------------------------------
 
     fn config(extra: &str) -> PrismConfig {
         let base = include_str!("../prism.config.toml");
@@ -1814,8 +1346,7 @@ mod tests {
             next_local: false,
             promoted: true,
         };
-        f.weakening = Some("a test file was deleted".into());
-        assert_eq!(trigger(f.decide(Event::Advanced { summary: "done" })), None);
+        assert_eq!(trigger(f.decide(advanced(true, 2))), None);
         // An allowlist that lacks a model does the same.
         let mut c = config("");
         c.models.as_mut().unwrap().allowed = vec!["claude-haiku".into(), "claude-sonnet".into()];

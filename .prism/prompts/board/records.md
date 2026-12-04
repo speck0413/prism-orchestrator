@@ -16,6 +16,7 @@ escalated: Escalated ({{kind}}): {{reason}}
 prompt_populated: Prompt file {{file}} was missing or empty; it was written from the factory default and read from disk.
 prompt_unknown_placeholder: Prompt file {{file}} uses the placeholder {{placeholder}}, which PRISM does not fill in here; it was left as written.
 reason_provider_unavailable: Model provider still unavailable in '{{state_id}}' after {{retries}} back-off retries: {{err}}
+reason_cost_cannot_be_counted: The run has a spending cap, but {{pair}} (step '{{state_id}}') reports no cost and the price table has no price for its model, so its cost cannot be counted and the cap could not hold. Add a price for the model (`prism pricing`), choose another model, or remove the cap.
 reason_harness_not_started: PRISM could not start harness '{{harness}}' for step '{{state_id}}' (role {{role_key}}): {{err}}
 reason_no_failure_route: Step '{{from_id}}' failed and the flow names no state to return to (no `on_fail`, no earlier rework target): {{reason_clone}}
 reason_merge_failed: Failed to merge worktree branch {{wt_branch}} into integration branch (aborted cleanly): {{merge_err}}
@@ -91,6 +92,9 @@ prompt_problem: Prompt file {{file}}: {{detail}}.
 reason_harness_failed: Harness execution failed in '{{state_id}}': {{err}}
 planner_dispatch_failed: the planner dispatch failed: {{err}}
 gate_output_entry: $ {{command}} ({{exit_code}})\n{{output}}
+full_output_note: The full output is in {{file}}; grep for the lines you need.
+full_output_and_logs_note: The full output is in {{file}}; the tool also wrote {{logs}}. grep for the lines you need.
+tool_logs_note: The tool wrote {{logs}}; grep for the lines you need.
 board_show_title: PRISM board ({{count}} entries)
 board_show_title_subject: PRISM board — {{subject}} ({{count}} entries)
 board_show_older: \s\s({{count}} older entries not shown; raise --limit)
@@ -108,7 +112,9 @@ app_smoke_passed: The real app was launched at {{head_sha}} and its screenshot i
 app_smoke_failed: The real-app smoke check failed at {{head_sha}}: {{problem}}\nCommand: `{{command}}` ({{exit_code}}). Screenshot expected at {{screenshot}}.\n{{output}}
 app_smoke_regress: The agent reported success but the real-app smoke check did not pass: {{problem}} (command `{{command}}`, screenshot {{screenshot}}). A product whose real window nobody has seen is not verified: make the real app start and render, do not change the check.
 write_boundary_rejected: This slice changed files outside the paths it owns ({{owned}}): {{files}}. Revert those changes. If the slice cannot be done without them, say so in your summary instead of editing them.
-pack_gate_lint_failed: The files this slice owns silence the checks of the {{pack}} add-on with inline suppressions: {{findings}}. Remove them and fix what they hid. A real exception goes in the reviewer's waiver file, which you do not edit.
+pack_gate_lint_failed: The files this slice owns silence the checks of the {{pack}} add-on with inline suppressions: {{findings}}. Remove them and fix what they hid. If a suppression is truly needed, say so in your summary.
+e2e_lint_no_globs: No end-to-end test files are named, so the lint cannot tell whether the end-to-end tests drive the real app. Set `e2e_test_globs` (in the plan's conventions or `[runner]`) to the folders or files of the end-to-end specs.
+e2e_lint_no_patterns: The end-to-end lint looked for nothing: no `e2e_forbidden_patterns` are set and this is not a Tauri project, so the stand-ins to forbid are unknown. Set `e2e_forbidden_patterns` to the text that means a fake of the app is driven.
 e2e_lint_failed: The end-to-end tests drive a fake of the app instead of the real app: {{findings}}
 human_request_title_base: `{{command}}` fails the same way in this project's setup and on a clean checkout of the integration branch
 human_request_title_host: `{{command}}` fails with `{{marker}}`, which is a limit or fault of this machine
@@ -189,7 +195,7 @@ scope_widen_done: Widened the scope "{{scope}}": {{paths}} added to its `{{tier}
 # {{estimate}} and {{remaining}} (USD). promotion_trigger_* only has {{evidence}}.
 promotion_trigger_weakened_test: a test was weakened or the proof was stubbed ({{evidence}})
 promotion_trigger_missing_signal: a review step ended without a valid signal twice
-promotion_trigger_same_failure: the same failure came back after a rework round ({{evidence}})
+promotion_trigger_same_failure: the agent reports the same failure as last time ({{evidence}})
 promotion_trigger_planner_churn: the planner has had to step in repeatedly ({{evidence}})
 promotion_trigger_start_above: this kind of step starts on a stronger model
 promotion_trigger_local_crash: the local model crashed or timed out twice ({{evidence}})

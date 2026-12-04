@@ -138,6 +138,48 @@ fn a_run_with_minus_one_never_pauses_at_a_cap_however_much_it_spends() {
     let _ = fs::remove_dir_all(&repo);
 }
 
+// --- harnesses that report no cost ------------------------------------------------------------
+
+/// Every fake dispatch reports 100 input and 10 output tokens and no cost.
+fn costless() -> FakeHarness {
+    FakeHarness::always_advance("opencode")
+}
+
+#[test]
+fn a_harness_that_reports_no_cost_is_priced_from_its_tokens_so_the_cap_still_holds() {
+    let repo = workspace("priced", "max_run_usd = 0.5", &chain());
+    // $2,000 per million input tokens: each dispatch of 100 input tokens costs $0.20.
+    fs::write(
+        repo.join(".prism/pricing.toml"),
+        "[local]\n[local.\"exec-model\"]\ninput = 2000000.0\noutput = 0.0\n",
+    )
+    .unwrap();
+    let done = run_orchestrator(&repo, &opts(1), &costless(), &FakeCommands::all_pass()).unwrap();
+    assert_eq!(done.status, RunStatus::Paused, "{:#?}", done.events);
+    let spent: u64 = done.usage_by_model.values().map(|u| u.cost_micro_usd).sum();
+    assert!(
+        spent >= 500_000,
+        "the cap was reached by estimated cost: {spent}"
+    );
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_cloud_pair_with_no_cost_and_no_price_is_refused_once_the_cap_cannot_see_it() {
+    let repo = workspace("unpriced", "max_run_usd = 5.0", &chain());
+    let done = run_orchestrator(&repo, &opts(1), &costless(), &FakeCommands::all_pass()).unwrap();
+    let blocked: Vec<&String> = done
+        .tickets
+        .iter()
+        .filter(|(_, t)| t.status == prism_core::TicketStatus::Blocked)
+        .map(|(id, _)| id)
+        .collect();
+    assert!(!blocked.is_empty(), "{:#?}", done.events);
+    let reason = &done.tickets[blocked[0]].escalation.as_ref().unwrap().reason;
+    assert!(reason.contains("its cost cannot be counted"), "{reason}");
+    let _ = fs::remove_dir_all(&repo);
+}
+
 // --- --max-usd -------------------------------------------------------------------------------
 
 #[test]

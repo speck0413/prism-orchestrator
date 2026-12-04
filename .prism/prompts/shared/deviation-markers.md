@@ -5,10 +5,29 @@
 # host_fatal: same, but only the machine's owner can fix it (disk space, a display): a person gets the card directly, with no planner pass.
 # timeout: a failing command whose output contains one looks like a timeout, which a loaded machine produces without any fault in the code. The base check then waits for a quiet moment (no other heavy command running), re-runs the command alone and only parks tickets if it fails again; when it passes quietly the ticket's own failure is retried once quietly, without being counted. Real tool wordings, not "timeout" alone.
 # contradiction: a milestone or high-stakes reviewer's `blocked` or `regress` containing one says a ticket's description and its criteria or tests disagree. It is not for a person to settle: PRISM hands it to the planner as plan-scope review findings (the planner amends the ticket and picks the reading it recommends).
-# weaken / stub: model escalation (see [escalation] in prism.config.toml). A reviewer's reason (QA, high-stakes) containing a `weaken` or `stub` phrase, or an implementer's new-work summary containing a `stub` phrase, says the work was proved by loosening or faking the test: PRISM promotes the ticket to the next model of its ladder at once.
-# assertion / skip / testpath: how PRISM reads a ticket's diff for the same trigger. In a test file (a path containing a `testpath` word) outside the ticket's owned_paths, fewer `assertion` lines than before, an added `skip` line or a deleted file counts as weakening a test.
-# failure_line: the lines of a failing command's output that make up its fingerprint (the same fingerprint twice in a ticket's own files promotes the ticket).
+# weaken / stub: model escalation (see [escalation] in prism.config.toml). A reviewer's reason (QA, high-stakes) containing a `weaken` or `stub` phrase says the work was proved by loosening or faking the test: PRISM promotes the ticket to the next model of its ladder at once. Read in a reviewer's report only.
+# testpath: a path containing one of these words is a test file (a base-fix ticket may not own test files).
 # negation: a deviation phrase right after one of these words ("no deviation") is not a declaration.
+# usage_limit / usage_limit_explicit: a harness's "out of usage" message (matched case-insensitively). `usage_limit` phrases are read in a failed run's stderr and in the text of its JSON result envelope (never in the rest of its stdout, where a test log may say 429); `usage_limit_explicit` phrases are the unmistakable ones, also read in an agent that exited 0 without a signal. One section per harness; a resume time is read only from `retry-after: N`-style durations ("resets in 79h51m36s", "retry after 30 seconds", "try again in 2 hours").
+# claude
+usage_limit_explicit: usage limit
+usage_limit_explicit: hit your
+usage_limit_explicit: limit · resets
+usage_limit_explicit: limit resets
+usage_limit_explicit: quota resets
+usage_limit: credit balance is too low
+usage_limit: out of credits
+# opencode, pi, codex, custom
+usage_limit: rate limit
+usage_limit: rate_limit
+usage_limit: ratelimit
+usage_limit: 429
+usage_limit: too many requests
+usage_limit: insufficient_quota
+# antigravity (agy)
+usage_limit: quota
+usage_limit: resource_exhausted
+usage_limit: resource exhausted
 deviation: deviation
 deviation: instead of
 deviation: could not use
@@ -80,40 +99,10 @@ stub: fake implementation
 stub: hard-coded the expected
 stub: hardcoded the expected
 stub: placeholder implementation
-assertion: assert
-assertion: expect(
-assertion: .should
-assertion: toequal
-assertion: tobe(
-assertion: require(
-assertion: t.equal
-assertion: verify(
-skip: .skip(
-skip: xit(
-skip: xdescribe(
-skip: #[ignore]
-skip: @pytest.mark.skip
-skip: @unittest.skip
-skip: t.skip(
-skip: skiptest(
-skip: @disabled
-skip: pending(
 testpath: test
 testpath: spec
 testpath: __tests__
 testpath: e2e
-failure_line: error
-failure_line: fail
-failure_line: panic
-failure_line: assert
-failure_line: expected
-failure_line: exception
-failure_line: not ok
-failure_line: ✕
-failure_line: ✗
-failure_line: ×
-failure_line: cannot
-failure_line: unexpected
 negation: no
 negation: without
 negation: zero

@@ -58,10 +58,10 @@ pub mod workflow;
 pub mod worktree;
 
 pub use agents::{
-    capture_usage_limit, choose_agent, detect_usage_limit, parse_clock_time, parse_duration_secs,
-    parse_resume_time, probe_pair, resolve_role_agent, resolve_state_agent, AgentChoice,
-    CliHarnessRegistry, HarnessRegistry, LimitCapture, ProbeResult, ResolvedAgent,
-    SingleAdapterRegistry, UsageLimit, LIMIT_CAPTURES_REL_DIR,
+    capture_usage_limit, choose_agent, detect_usage_limit, parse_duration_secs, parse_resume_time,
+    probe_pair, resolve_role_agent, resolve_state_agent, AgentChoice, CliHarnessRegistry,
+    HarnessRegistry, LimitCapture, ProbeResult, ResolvedAgent, SingleAdapterRegistry, UsageLimit,
+    LIMIT_CAPTURES_REL_DIR,
 };
 pub use board::{
     append_board_entry, board_archive_path, board_path, compact_board, compact_board_with_limits,
@@ -88,15 +88,14 @@ pub use harness::{
     check_model_endpoint, discover_endpoint_models, find_executable_in_path_env,
     generate_prism_cli_skill, load_models_cache, models_cache_path, normalize_openai_endpoint_url,
     parse_agent_signal, parse_agy_json_envelope, parse_claude_json_envelope,
-    parse_claude_models_from_help_and_settings, parse_discovered_models_output,
-    parse_openai_models_response, read_api_key_file, render_prism_cli_skill,
-    resolve_antigravity_binary, resolve_antigravity_binary_in_path, resolve_model_catalog,
-    resolve_model_catalog_cached_or_configured, save_models_cache, skill_file_path,
-    validate_model_selection, AgyJsonEnvelope, ClaudeJsonEnvelope, CliHarnessAdapter,
-    CurlHttpProbeClient, HarnessAdapter, HarnessCommandSpec, HarnessError, HarnessInvocation,
-    HarnessKind, HarnessOutput, HttpProbeClient, HttpProbeResponse, ModelCacheEntry, ModelCatalog,
-    ModelCheckReport, ModelPolicyError, PermissionDenial, SessionSupport, TokenUsage,
-    MODELS_CACHE_REL_PATH, PRISM_CLI_SKILL_NAME,
+    parse_discovered_models_output, parse_openai_models_response, read_api_key_file,
+    render_prism_cli_skill, resolve_antigravity_binary, resolve_antigravity_binary_in_path,
+    resolve_model_catalog, resolve_model_catalog_cached_or_configured, save_models_cache,
+    skill_file_path, validate_model_selection, AgyJsonEnvelope, ClaudeJsonEnvelope,
+    CliHarnessAdapter, CurlHttpProbeClient, HarnessAdapter, HarnessCommandSpec, HarnessError,
+    HarnessInvocation, HarnessKind, HarnessOutput, HttpProbeClient, HttpProbeResponse,
+    ModelCacheEntry, ModelCatalog, ModelCheckReport, ModelPolicyError, PermissionDenial,
+    SessionSupport, TokenUsage, MODELS_CACHE_REL_PATH, PRISM_CLI_SKILL_NAME,
 };
 pub use harness_detect::{detect_harnesses, detect_harnesses_for, HarnessInfo};
 pub use launcher::{

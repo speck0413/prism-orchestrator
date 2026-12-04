@@ -25,7 +25,8 @@ fn sentinelize(repo: &Path) {
     for def in TEMPLATES {
         let path = repo.join(def.path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let content = if def.group == "docs" {
+        let content = if def.group == "docs" || def.path.ends_with("deviation-markers.md") {
+            // Data, not words of a prompt: the phrases PRISM matches.
             continue;
         } else if def.group == "agents" {
             format!("[[AGENT:{}]]\n", def.path)
@@ -169,6 +170,7 @@ impl HarnessAdapter for TextHarness {
             stderr: String::new(),
             signal: AgentSignal::Advance {
                 setup_commands_add: Vec::new(),
+                same_failure_as_last: false,
                 target_state: None,
                 summary: "ok".into(),
                 notes: None,
@@ -505,6 +507,8 @@ impl prism_core::CommandRunner for Red {
     fn run_command(&self, command: &str, _dir: &Path) -> prism_core::CommandExecutionLog {
         prism_core::CommandExecutionLog {
             timed_out_after_secs: None,
+            log_file: None,
+            tool_logs: Vec::new(),
             command: command.to_string(),
             exit_code: Some(1),
             success: false,

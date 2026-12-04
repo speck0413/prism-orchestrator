@@ -46,47 +46,6 @@ fn the_example_pack_passes_every_check() {
     let report = check(&dir);
     assert!(report.passed(), "{}", report.text());
     assert!(report.text().contains("A person can now approve"));
-    assert!(report
-        .checks
-        .iter()
-        .any(|c| c.name.contains("seeded-bug fixture exists")));
-}
-
-#[test]
-fn a_digest_that_misses_the_seeded_bug_fails() {
-    let dir = example("check-blind");
-    let sh = fs::read_to_string(dir.join("pack.sh")).unwrap();
-    // A digest that never reports anything.
-    fs::write(
-        dir.join("pack.sh"),
-        sh.replace("list=$(findings \"$path\")", "list=\"\""),
-    )
-    .unwrap();
-    let failed = failures(&dir);
-    assert!(
-        failed
-            .iter()
-            .any(|f| f.contains("seeded bug was NOT caught")),
-        "{failed:?}"
-    );
-}
-
-#[test]
-fn a_pack_that_digests_but_has_no_seeded_bug_fixture_fails() {
-    let dir = example("check-no-seed");
-    let toml = fs::read_to_string(dir.join("pack.toml")).unwrap();
-    fs::write(
-        dir.join("pack.toml"),
-        toml.replace("expect = \"findings\"", "expect = \"clean\""),
-    )
-    .unwrap();
-    let failed = failures(&dir);
-    assert!(
-        failed
-            .iter()
-            .any(|f| f.contains("seeded-bug fixture exists")),
-        "{failed:?}"
-    );
 }
 
 #[test]

@@ -6,7 +6,7 @@
 //!   dispatch on the new rung is a fresh agent).
 //! * [`consider`] asks the rules whether the ticket should be promoted now. A promotion that the
 //!   run's spending cap cannot pay for raises a card for a person instead.
-//! * [`note_gate_failure`] and [`weakened_tests`] collect the run state the rules read.
+//! * [`note_gate_failure`] collects the run state the rules read.
 //!
 //! The wording of every record is in `board/records.md` (`promotion_*` keys) and
 //! `notes/promotion.md`.
@@ -26,7 +26,6 @@ pub(super) struct Ctx<'a> {
     pub cap_set: bool,
     pub state_lock: &'a Mutex<(RunState, TicketDag)>,
     pub ticket: &'a Ticket,
-    pub wt_path: &'a Path,
 }
 
 impl<'a> Ctx<'a> {
@@ -37,7 +36,6 @@ impl<'a> Ctx<'a> {
         registry: &'a dyn HarnessRegistry,
         state_lock: &'a Mutex<(RunState, TicketDag)>,
         ticket: &'a Ticket,
-        wt_path: &'a Path,
     ) -> Self {
         let cap_set = spend_cap_micro(config, &lock_state(state_lock).0).is_some();
         Ctx {
@@ -48,7 +46,6 @@ impl<'a> Ctx<'a> {
             cap_set,
             state_lock,
             ticket,
-            wt_path,
         }
     }
 }
@@ -180,33 +177,19 @@ pub(super) fn apply_to_agent(
 }
 
 /// Count a failure of a commands step against the ticket: the number of rounds in a row (this
-/// one included) that failed with this fingerprint.
-pub(super) fn note_gate_failure(ts: &mut TicketRunState, state_id: &str, fingerprint: &str) -> u32 {
+/// one included) that the same command of the same step failed. Only called for a command that
+/// passes on a clean integration checkout.
+pub(super) fn note_gate_failure(ts: &mut TicketRunState, state_id: &str, command: &str) -> u32 {
     let repeats = match &ts.gate_failure {
-        Some(last) if last.state_id == state_id && last.fingerprint == fingerprint => {
-            last.repeats + 1
-        }
+        Some(last) if last.state_id == state_id && last.command == command => last.repeats + 1,
         _ => 1,
     };
     ts.gate_failure = Some(GateFailureRecord {
         state_id: state_id.to_string(),
-        fingerprint: fingerprint.to_string(),
+        command: command.to_string(),
         repeats,
     });
     repeats
-}
-
-/// What the ticket's diff says about its tests (see [`escalation::weakened_tests_in_diff`]): the
-/// worktree against where it branched from the integration branch.
-pub(super) fn weakened_tests(ctx: &Ctx<'_>) -> Option<String> {
-    if ctx.ticket.owned_paths.is_empty() {
-        return None;
-    }
-    let integration = detect_git_branch(ctx.workspace_root).unwrap_or_else(|_| "master".into());
-    let base = run_git_in(ctx.wt_path, &["merge-base", "HEAD", &integration]).ok()?;
-    let diff = run_git_in(ctx.wt_path, &["diff", "--no-color", base.trim()]).ok()?;
-    let markers = crate::screening::Markers::load(ctx.workspace_root);
-    escalation::weakened_tests_in_diff(&diff, &ctx.ticket.owned_paths, &markers)
 }
 
 /// The blended price of a pair (USD per million tokens) from the cached price table; no network.
@@ -247,7 +230,6 @@ pub(super) fn consider(
     ts: &mut TicketRunState,
     state: &StateDefinition,
     event: Event<'_>,
-    weakening: Option<&str>,
 ) -> Result<Outcome, RunnerError> {
     let esc = ctx.config.escalation_config();
     if !esc.enabled || ctx.ticket.assignee == Assignee::Human {
@@ -299,7 +281,6 @@ pub(super) fn consider(
             .role_config(&agent.role)
             .is_some_and(|r| r.model.is_some());
     let markers = crate::screening::Markers::load(ctx.workspace_root);
-    let prefix = ctx.wt_path.display().to_string();
     let facts = Facts {
         enabled: true,
         ticket_kind: ctx.ticket.kind,
@@ -318,12 +299,9 @@ pub(super) fn consider(
         max_promotions: esc.max_promotions_per_ticket,
         allow_cloud_from_local: esc.allow_cloud_from_local,
         start_above: &esc.start_above,
-        owned_paths: &ctx.ticket.owned_paths,
-        worktree_prefix: &prefix,
         planner_interventions: interventions,
         rejected_plans: rejected,
         churn_answered: ts.promotion.as_ref().map(|p| p.churn_answered).unwrap_or(0),
-        test_weakening: weakening,
         event,
     };
     let Some(decision) = escalation::promotion_for(&facts, &markers) else {

@@ -23,7 +23,6 @@ toml = "0.8"
 # vendored libgit2 keep the release build portable: no system OpenSSL, musl-friendly.
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
-jiff = "1"
 # Domain packs: the shared types, the SHA-256 that pins a pack, and the loader of the native pack host.
 prism-pack-sdk = { path = "crates/prism-pack-sdk" }
 sha2 = "0.11.3"
