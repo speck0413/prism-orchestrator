@@ -98,7 +98,15 @@ fn main() -> ExitCode {
         }
     };
 
-    let result = prism_core::cli::run_cli(std::env::args().skip(1), &cwd);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("nav") {
+        // `prism nav` has its own exit codes: 0 found, 1 nothing found, 2 usage, 3 needs a provider.
+        let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+        let outcome = prism_core::nav::cli(&rest, &cwd);
+        print!("{}", outcome.text);
+        return ExitCode::from(outcome.code as u8);
+    }
+    let result = prism_core::cli::run_cli(args, &cwd);
     if prism_core::shutdown_requested() {
         eprintln!(
             "prism: stopped by signal; run state was saved and can be resumed with `prism run`."

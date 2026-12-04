@@ -101,6 +101,8 @@ Commands:
   ticket reject <ticket_id>      Reject it with a note; it goes back to the step the gate names
   ticket resolve <ticket_id>     Unblock a blocked ticket with a note (optionally at a given state)
   doctor                         Check that the tools this project's plan needs are installed
+  nav <verb> <name>              Code navigation: def, symbol, symbols, refs, callers, callees, outline, includes,
+                                 files (capped, labelled answers; --json for tools)
   permissions                    What agents may run: show the mode and the allowed commands (and where each
                                  came from), allow or remove a command, choose the mode, or choose what reviewers may run
   prompts list|diff|restore      Show which prompt and agent files differ from the factory defaults,
@@ -200,6 +202,7 @@ where
         )),
         ["usage", rest @ ..] => cmd_usage(rest, cwd),
         ["doctor", rest @ ..] => cmd_doctor(rest, cwd),
+        ["nav", rest @ ..] => Ok(crate::nav::cli(rest, cwd).text),
         ["permissions", rest @ ..] => cmd_permissions(rest, cwd),
         ["clean", rest @ ..] => cmd_clean(rest, cwd),
         ["prompts", rest @ ..] => cmd_prompts(rest, cwd),
@@ -1852,6 +1855,7 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         let _ = writeln!(out, "This project's plan names no prerequisites.");
         write_permission_doctor_lines(&mut out, &root);
         write_design_doctor_line(&mut out, &root);
+        write_nav_doctor_lines(&mut out, &root);
         write_config_doctor_lines(&mut out, &root);
         return Ok(out);
     }
@@ -1884,8 +1888,37 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     }
     write_permission_doctor_lines(&mut out, &root);
     write_design_doctor_line(&mut out, &root);
+    write_nav_doctor_lines(&mut out, &root);
     write_config_doctor_lines(&mut out, &root);
     Ok(out)
+}
+
+/// Code navigation (`prism doctor`): on or off, ripgrep, universal-ctags, the provider and the
+/// language servers found on this computer.
+fn write_nav_doctor_lines(out: &mut String, root: &Path) {
+    let cfg = crate::nav::configured(root);
+    if !cfg.is_enabled() {
+        let _ = writeln!(out, "\nCode navigation: off ([nav] enabled = false)");
+        return;
+    }
+    let _ = writeln!(out, "\nCode navigation (prism nav): on");
+    for line in crate::nav::doctor_lines(&crate::nav::detect_nav_tools()) {
+        let _ = writeln!(out, "{line}");
+    }
+    if let Some(p) = cfg.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let program = crate::nav::split_words(p).into_iter().next().unwrap_or_default();
+        let found = crate::harness::find_executable_in_path_env(
+            &program,
+            std::env::var_os("PATH").as_deref(),
+        )
+        .is_some()
+            || Path::new(&program).is_file();
+        let _ = writeln!(
+            out,
+            "  Provider: {p} ({})",
+            if found { "found" } else { "NOT FOUND: PRISM uses the built-in answers" }
+        );
+    }
 }
 
 /// Configuration and repository problems that are not about tools (`prism doctor`): settings that

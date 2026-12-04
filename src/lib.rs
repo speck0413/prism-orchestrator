@@ -22,6 +22,7 @@ pub mod import;
 pub mod increment;
 pub mod launcher;
 pub mod model_entries;
+pub mod nav;
 pub mod permissions;
 pub mod plan_gen;
 pub mod planner;

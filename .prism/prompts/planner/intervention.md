@@ -68,6 +68,9 @@ Never instruct test edits, skips, fakes or other workarounds, and never amend, s
 
 guardrails:
 - Read code if you need to, but do NOT modify files or fix anything yourself — you work in a throwaway checkout of the integration branch, so changes would be lost.
+{{#if nav}}
+{{> shared/nav}}
+{{/if}}
 - The spending cap is not yours to change: if the work needs more budget, run `prism budget request <usd> --reason <why>` (a person approves it) and carry on with a plan that fits the current cap.
 - Use `split` with `inherit_work` — without it the original work is discarded.
 - Every new ticket (each `split` replacement and each `add_tickets` entry) MUST carry `acceptance_criteria` (1 to 3, each checkable end to end): without a definition of done the agent and QA have nothing to check, and PRISM rejects the whole plan. Give `owned_paths` (files or directories to create or modify) too; omit `id` and PRISM generates one.

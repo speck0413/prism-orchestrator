@@ -1,0 +1,5 @@
+- Code navigation: run `"{{nav_bin}}" nav ...` before you grep or read files broadly. Answers are short, sorted and say where they came from; read only the line ranges they name.
+- `nav def <name>` finds where a function, type or macro is defined; `nav refs <name>` lists every use by file; `nav symbols <text>` searches names.
+- `nav outline <file>` lists what a file holds with line numbers (e.g. `nav outline src/net/tcp.c`); `nav includes <file>` shows its includes or imports; `nav files '<glob>'` lists files.
+- `nav callers <fn>` and `nav callees <fn>` are approximate (name-based); the first line says so. Check one by reading before you rely on it.
+- A long answer ends with "N more": add `--path <dir>` to narrow it. Exit code 1 means nothing was found: then search by hand.

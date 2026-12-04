@@ -12564,6 +12564,7 @@ fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
         .set("regress_target", p.implement_state_id)
         .set("scratch", scratch_path_text(p.root, &p.ticket.id));
     let data = p.design.apply_reporting(p.root, data);
+    let data = crate::nav::apply_prompt_data(p.root, data);
     render_prompt(p.root, "slice/frame", &data)
 }
 

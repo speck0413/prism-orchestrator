@@ -2225,5 +2225,8 @@ fn the_repository_has_no_paths_that_differ_only_by_case() {
         .map(str::to_string)
         .collect();
     let (collisions, _) = prism_core::import::case_collisions(&paths);
-    assert!(collisions.is_empty(), "paths differing only by case: {collisions:?}");
+    assert!(
+        collisions.is_empty(),
+        "paths differing only by case: {collisions:?}"
+    );
 }
