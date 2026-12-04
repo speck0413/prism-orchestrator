@@ -1,6 +1,12 @@
-import React, { useState } from "react";
-import { Box, Button, Collapse, Typography } from "@mui/material";
+import React from "react";
+import { Box } from "@mui/material";
+import CreateNewFolderOutlinedIcon from "@mui/icons-material/CreateNewFolderOutlined";
+import ErrorOutlineIcon from "@mui/icons-material/ErrorOutline";
 import type { FacetTokens } from "../theme/facetTheme";
+import { errorWords } from "../utils/errorWords";
+import { STATUS_VAR } from "../theme/tokens";
+import { EmptyState } from "./common/EmptyState";
+import { DetailsDisclosure } from "./common/InlineError";
 
 /** The folder a "could not read ticket DAG" message is about, if the message names one. */
 export function folderFromDagError(message: string): string | null {
@@ -25,110 +31,55 @@ interface EmptyProps {
   onOpenFolder: () => void;
 }
 
-export const EmptyWorkspaceState: React.FC<EmptyProps> = ({
-  tokens,
-  folder,
-  onStartProject,
-  onOpenFolder,
-}) => (
-  <Box
-    data-testid="empty-workspace-state"
-    sx={{
-      flex: 1,
-      display: "flex",
-      flexDirection: "column",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 2,
-      p: 4,
-      textAlign: "center",
-    }}
-  >
-    <Typography sx={{ fontSize: "20px", fontWeight: 600 }}>
-      No project in this folder yet
-    </Typography>
-    <Typography
-      sx={{ fontSize: "14px", color: tokens.textMuted, maxWidth: 520 }}
-    >
-      This folder has no project yet.{" "}
-      {folder && (
-        <>
-          <code data-testid="empty-workspace-folder">{folder}</code>
-          <br />
-        </>
-      )}
-      Start a new project here and PRISM will help you plan it, or open a folder
-      that already has one.
-    </Typography>
-    <Box sx={{ display: "flex", gap: 2, mt: 1 }}>
-      <Button
-        variant="contained"
-        data-testid="empty-workspace-new-project-btn"
-        onClick={onStartProject}
-        sx={{ fontSize: "14px", px: 3, py: 1 }}
-      >
-        Start a new project here
-      </Button>
-      <Button
-        variant="outlined"
-        data-testid="empty-workspace-open-btn"
-        onClick={onOpenFolder}
-        sx={{ fontSize: "14px", px: 3, py: 1 }}
-      >
-        Open another folder
-      </Button>
-    </Box>
-  </Box>
+/** A folder with no project in it yet: the shared empty state with the two ways forward. */
+export const EmptyWorkspaceState: React.FC<EmptyProps> = ({ folder, onStartProject, onOpenFolder }) => (
+  <EmptyState
+    testId="empty-workspace-state"
+    icon={<CreateNewFolderOutlinedIcon />}
+    title="No project in this folder yet"
+    sentence={
+      <>
+        This folder has no project yet.{" "}
+        {folder && (
+          <>
+            <code data-testid="empty-workspace-folder">{folder}</code>
+            <br />
+          </>
+        )}
+        Start a new project here and PRISM will help you plan it, or open a folder that already has one.
+      </>
+    }
+    primary={{ label: "Start a new project here", onClick: onStartProject, testId: "empty-workspace-new-project-btn" }}
+    secondary={{ label: "Open another folder", onClick: onOpenFolder, testId: "empty-workspace-open-btn" }}
+  />
 );
 
 interface ErrorProps {
   tokens: FacetTokens;
   message: string;
+  onOpenFolder?: () => void;
+  onTryAgain?: () => void;
 }
 
-/** A real problem, in plain words, with the technical detail tucked away. */
-export const WorkspaceErrorNotice: React.FC<ErrorProps> = ({
-  tokens,
-  message,
-}) => {
-  const [showDetails, setShowDetails] = useState(false);
+/**
+ * A project that could not be opened, in plain words with the technical detail tucked away. It is
+ * the same pattern as every inline error: one sentence, one suggested action, closed Details.
+ */
+export const WorkspaceErrorNotice: React.FC<ErrorProps> = ({ message, onOpenFolder, onTryAgain }) => {
+  const words = errorWords(message, "opening the project");
   return (
-    <Box data-testid="workspace-error" sx={{ p: 3 }}>
-      <Typography color="error" sx={{ fontSize: "14px", fontWeight: 600 }}>
-        PRISM could not open this project.
-      </Typography>
-      <Typography sx={{ fontSize: "13px", color: tokens.textMuted, mt: 0.5 }}>
-        Something in the project&apos;s files looks damaged or unreadable.
-        Nothing was changed. You can open another folder, or share the details
-        below with whoever set the project up.
-      </Typography>
-      <Button
-        size="small"
-        data-testid="workspace-error-details-toggle"
-        aria-expanded={showDetails}
-        onClick={() => setShowDetails((v) => !v)}
-        sx={{ mt: 1, px: 0 }}
-      >
-        {showDetails ? "Hide details" : "Details"}
-      </Button>
-      <Collapse in={showDetails} unmountOnExit>
-        <Box
-          component="pre"
-          data-testid="workspace-error-details"
-          sx={{
-            m: 0,
-            mt: 0.5,
-            p: 1.5,
-            fontSize: "12px",
-            whiteSpace: "pre-wrap",
-            wordBreak: "break-word",
-            border: `1px solid ${tokens.border}`,
-            bgcolor: tokens.panelBg,
-          }}
-        >
-          {message}
-        </Box>
-      </Collapse>
-    </Box>
+    <EmptyState
+      testId="workspace-error"
+      icon={<ErrorOutlineIcon />}
+      iconColor={STATUS_VAR.error.fg}
+      title="PRISM could not open this project."
+      sentence={`${words.sentence} ${words.suggestion}`}
+      primary={onOpenFolder ? { label: "Open another folder", onClick: onOpenFolder, testId: "workspace-error-open-folder" } : undefined}
+      secondary={onTryAgain ? { label: "Try again", onClick: onTryAgain, testId: "workspace-error-retry" } : undefined}
+    >
+      <Box sx={{ alignSelf: "stretch" }}>
+        <DetailsDisclosure testId="workspace-error" details={words.details} />
+      </Box>
+    </EmptyState>
   );
 };

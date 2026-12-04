@@ -4,6 +4,8 @@ import SearchIcon from '@mui/icons-material/Search';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { Ticket, WorkspaceSummary } from '../types/prism';
 import { paletteEntries, type Command } from './shell/commands';
+import { EmptyState } from './common/EmptyState';
+import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -205,9 +207,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
         <Box sx={{ maxHeight: 320, overflowY: 'auto', py: 1 }}>
           {items.length === 0 ? (
-            <Typography sx={{ px: 3, py: 2, fontSize: '12px', color: tokens.textMuted }}>
-              No matching commands, projects or tickets.
-            </Typography>
+            <EmptyState
+              testId="palette-empty"
+              size="compact"
+              icon={<SearchOffOutlinedIcon fontSize="small" />}
+              title="Nothing matches that"
+              sentence="No commands, projects or tickets match what you typed. Try fewer or different words."
+            />
           ) : (
             items.map((item, idx) => {
               const active = idx === activeIndex;

@@ -53,7 +53,7 @@ interface RunHeaderProps {
   cost: RunHeaderCost | null;
   /** The steps in flight, for the Stop dialog's wording. */
   working: ActiveStep[];
-  onPrimary: (id: PrimaryId) => Promise<void> | void;
+  onPrimary: (id: PrimaryId) => Promise<void | boolean> | void;
   onSecondary: (id: SecondaryId) => void;
   onMenu: (id: Exclude<MenuId, 'stop'>) => void;
   onStop: () => Promise<void> | void;
@@ -139,7 +139,8 @@ export const RunHeader: React.FC<RunHeaderProps> = ({
   const press = async (id: PrimaryId) => {
     setBusyId(id);
     try {
-      await onPrimary(id);
+      // `false` says the action failed (its error is shown next to the header): rest again.
+      if ((await onPrimary(id)) === false) setBusyId(null);
     } catch {
       setBusyId(null);
     }

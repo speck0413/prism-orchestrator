@@ -6,6 +6,8 @@ import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
 import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { ReleaseMilestone, TicketDag } from '../types/prism';
+import { EmptyState } from './common/EmptyState';
+import GridOnOutlinedIcon from '@mui/icons-material/GridOnOutlined';
 
 interface MatrixViewProps {
   tokens: FacetTokens;
@@ -14,6 +16,8 @@ interface MatrixViewProps {
   selectedTicketId: string | null;
   onSelectTicket: (ticketId: string) => void;
   onWatchReview: (milestone: ReleaseMilestone) => void;
+  /** The suggested action of the empty state (a plan with no tickets). */
+  onBackToBoard?: () => void;
 }
 
 export const MatrixView: React.FC<MatrixViewProps> = ({
@@ -23,7 +27,21 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
   selectedTicketId,
   onSelectTicket,
   onWatchReview,
+  onBackToBoard,
 }) => {
+  if (dag.tickets.length === 0) {
+    return (
+      <Box data-testid="view-matrix" sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+        <EmptyState
+          testId="coverage-empty"
+          icon={<GridOnOutlinedIcon />}
+          title="There is nothing to cover yet"
+          sentence="Coverage shows which parts of the product each ticket touches, once the plan has tickets."
+          primary={onBackToBoard ? { label: 'Back to the board', onClick: onBackToBoard } : undefined}
+        />
+      </Box>
+    );
+  }
   const waveByTicket = new Map<string, number>();
   waves.forEach((ids, idx) => {
     ids.forEach((id) => waveByTicket.set(id, idx));

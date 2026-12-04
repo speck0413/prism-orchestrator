@@ -12,6 +12,9 @@ import type { HarnessInfo, ModelEntry } from '../../types/prism';
 import { harnessWords, modelDisplayName, toolVersionWords } from '../../utils/words';
 import { openSettingsAt } from '../settings/settingsNav';
 import { isTypedModel, rememberTypedModel, useModelCatalog } from './useModelCatalog';
+import { LoadingState } from '../common/LoadingState';
+import { EmptyState } from '../common/EmptyState';
+import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
 
 export interface ModelChoice {
   /** The model id; empty when "Same as ..." was chosen. */
@@ -368,7 +371,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
           sx={{ overflowY: 'auto', p: 0.75, flex: 1, minHeight: 0 }}
         >
           {catalog.loading && (
-            <Typography sx={{ fontSize: '12px', p: 1, color: 'text.secondary' }}>Looking for models…</Typography>
+            <LoadingState testId="model-picker-loading" size="compact" text="Looking for models…" />
           )}
           {inheritVisible &&
             optionRow(
@@ -420,9 +423,13 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
             </Box>
           ))}
           {foundGroups.length === 0 && !catalog.loading && (
-            <Typography sx={{ fontSize: '12px', p: 1, color: 'text.secondary' }} data-testid="model-picker-empty">
-              {q ? 'No model matches that.' : 'No AI coding tool was found on this computer.'}
-            </Typography>
+            <EmptyState
+              testId="model-picker-empty"
+              size="compact"
+              icon={<SearchOffOutlinedIcon fontSize="small" />}
+              title={q ? 'No model matches that.' : 'No AI coding tool was found on this computer.'}
+              sentence={q ? 'Try fewer letters, or clear the search.' : 'Install one, then choose Check again in Settings.'}
+            />
           )}
           {missingGroups.length > 0 && (
             <Box sx={{ mt: 0.5 }}>

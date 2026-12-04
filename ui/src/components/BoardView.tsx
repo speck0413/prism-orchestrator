@@ -6,6 +6,9 @@ import SendOutlinedIcon from '@mui/icons-material/SendOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import type { FacetTokens } from '../theme/facetTheme';
+import { EmptyState } from './common/EmptyState';
+import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
+import FilterAltOffOutlinedIcon from '@mui/icons-material/FilterAltOffOutlined';
 import type {
   BoardEntry,
   ControlResult,
@@ -257,11 +260,16 @@ className="prism-select"
         }}
       >
         {visible.length === 0 && (
-          <Typography data-testid="board-empty" sx={{ fontSize: '12px', color: tokens.textMuted }}>
-            {entries.length === 0
-              ? 'Nothing in Agent Chat yet. When the build runs, every attempt, review, check and decision shows up here, and you can leave notes for the agents below.'
-              : 'No entries match these filters.'}
-          </Typography>
+          <EmptyState
+            testId="board-empty"
+            icon={entries.length === 0 ? <ForumOutlinedIcon /> : <FilterAltOffOutlinedIcon />}
+            title={entries.length === 0 ? 'Nothing in Agent Chat yet' : 'No entries match these filters'}
+            sentence={
+              entries.length === 0
+                ? 'When the build runs, every attempt, review, check and decision shows up here, and you can leave notes for the agents below.'
+                : 'Clear a filter to see more entries.'
+            }
+          />
         )}
         {visible.map((entry) => {
           const group = authorGroup(entry.author_role);

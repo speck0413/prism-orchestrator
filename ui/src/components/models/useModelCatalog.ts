@@ -2,6 +2,7 @@
 // and each tool's models. It loads from the cache first, then refreshes in the background.
 import { useCallback, useEffect, useState } from 'react';
 import { detectHarnesses, listModelEntries } from '../../api/prismClient';
+import { rawErrorText } from '../../utils/errorWords';
 import type { HarnessInfo, ModelEntry } from '../../types/prism';
 
 export interface ModelCatalogState {
@@ -11,6 +12,8 @@ export interface ModelCatalogState {
   loading: boolean;
   /** A refresh is running. */
   refreshing: boolean;
+  /** Looking for the tools failed: the raw text, for the plain-words message. Null when it worked. */
+  error?: string | null;
 }
 
 const EMPTY: ModelCatalogState = { entries: [], harnesses: [], loading: true, refreshing: false };
@@ -46,7 +49,11 @@ async function load(root: string | undefined, refresh: boolean): Promise<void> {
   const s = storeFor(root);
   if (s.inflight) return s.inflight;
   const run = async () => {
-    const harnesses = await detectHarnesses(refresh, root).catch(() => [] as HarnessInfo[]);
+    let detectError: string | null = null;
+    const harnesses = await detectHarnesses(refresh, root).catch((err: unknown) => {
+      detectError = rawErrorText(err);
+      return [] as HarnessInfo[];
+    });
     const found = harnesses.filter((h) => h.found).map((h) => h.name);
     const typed = [...s.typed];
     const fetchAll = (cacheOnly: boolean, force: boolean) =>
@@ -58,16 +65,16 @@ async function load(root: string | undefined, refresh: boolean): Promise<void> {
     if (s.state.loading) {
       // Cache first: nothing is started.
       const cached = await fetchAll(true, false);
-      publish(s, { harnesses, entries: cached, loading: false, refreshing: true });
+      publish(s, { harnesses, entries: cached, loading: false, refreshing: true, error: detectError });
     } else {
-      publish(s, { harnesses, refreshing: true });
+      publish(s, { harnesses, refreshing: true, error: detectError });
     }
     const fresh = await fetchAll(false, refresh);
     s.fetchedAt = Date.now();
     publish(s, { entries: fresh, refreshing: false });
   };
   s.inflight = run()
-    .catch(() => publish(s, { loading: false, refreshing: false }))
+    .catch((err: unknown) => publish(s, { loading: false, refreshing: false, error: rawErrorText(err) }))
     .finally(() => {
       s.inflight = null;
     });

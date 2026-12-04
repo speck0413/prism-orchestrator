@@ -14,6 +14,9 @@ import type {
   Ticket,
 } from '../types/prism';
 import { formatUsage } from '../utils/format';
+import { EmptyState } from './common/EmptyState';
+import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
+import SellOutlinedIcon from '@mui/icons-material/SellOutlined';
 
 interface EngineeringDrawerProps {
   tokens: FacetTokens;
@@ -385,9 +388,13 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                       />
                     ))
                   ) : (
-                    <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                      No prism-stable-* tags yet.
-                    </Typography>
+                    <EmptyState
+                      testId="drawer-tags-empty"
+                      size="compact"
+                      icon={<SellOutlinedIcon fontSize="small" />}
+                      title="No checked versions yet"
+                      sentence="A version is tagged prism-stable-… once a milestone passes its real-app check."
+                    />
                   )}
                 </Box>
               </Box>
@@ -467,9 +474,13 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                   ))}
                 </Box>
               ) : (
-                <Box sx={{ p: 2, color: tokens.textMuted }}>
-                  No unstaged diff hunks in working tree.
-                </Box>
+                <EmptyState
+                  testId="drawer-changes-empty"
+                  size="compact"
+                  icon={<DifferenceOutlinedIcon fontSize="small" />}
+                  title="No changes to show"
+                  sentence="Edits to the project's files appear here as soon as there are any."
+                />
               )}
             </Box>
           </Box>
@@ -560,9 +571,13 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                 RUN EVENTS
               </Typography>
               {executionLogs.length === 0 && (
-                <span data-testid="audit-logs-empty" style={{ color: tokens.textMuted }}>
-                  No run events yet. They appear here as soon as a build runs.
-                </span>
+                <EmptyState
+                  testId="audit-logs-empty"
+                  size="compact"
+                  icon={<HistoryOutlinedIcon fontSize="small" />}
+                  title="No run events yet"
+                  sentence="They appear here as soon as a build runs."
+                />
               )}
               {executionLogs.map((log, idx) => (
                 <Box key={idx} sx={{ display: 'flex', gap: 1 }}>

@@ -32,6 +32,8 @@ import { useModelCatalog } from '../models/useModelCatalog';
 import { CardMenu, type CardMenuTarget } from './CardMenu';
 import { cardView, columnOf, type ColumnId } from './cardState';
 import { TicketCard } from './TicketCard';
+import { EmptyState } from '../common/EmptyState';
+import ViewKanbanOutlinedIcon from '@mui/icons-material/ViewKanbanOutlined';
 
 /** Value of the assignee picker that means "a person does this slice". */
 const ASSIGN_ME = '__me__';
@@ -77,6 +79,8 @@ interface KanbanBoardProps {
   onShowInActivity?: (ticketId: string) => void;
   showSuperseded?: boolean;
   onToggleSuperseded?: () => void;
+  /** The suggested action when the plan has no tickets. */
+  onPlanMore?: () => void;
 }
 
 export const KanbanBoard: React.FC<KanbanBoardProps> = ({
@@ -91,6 +95,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   onSelectTicket,
   onQueueFeedback,
   onSendAllFeedback,
+  onPlanMore,
   boardEntries = [],
   runState = null,
   working = [],
@@ -200,6 +205,20 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
   const openMenu = (ticketId: string, anchor: HTMLElement | null, at?: { x: number; y: number }) =>
     setMenu({ ticketId, anchor, at });
+
+  if (tickets.length === 0) {
+    return (
+      <Box data-testid="view-kanban" sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+        <EmptyState
+          testId="board-no-plan"
+          icon={<ViewKanbanOutlinedIcon />}
+          title="There is no plan yet"
+          sentence="The board fills with tickets once PRISM has planned the work."
+          primary={onPlanMore ? { label: 'Add features', onClick: onPlanMore } : undefined}
+        />
+      </Box>
+    );
+  }
 
   return (
     <Box

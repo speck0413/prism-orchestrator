@@ -491,7 +491,9 @@ test.describe('Settings: a check that fails', () => {
         'connection refused';
     });
     await page.getByTestId('settings-check-endpoint-inkling-2-mini').click();
-    await expect(page.getByTestId('settings-endpoint-check-error')).toContainText('connection refused');
+    await expect(page.getByTestId('settings-endpoint-check-error')).toContainText('could not reach the service');
+    await page.getByTestId('settings-endpoint-check-error-details-toggle').click();
+    await expect(page.getByTestId('settings-endpoint-check-error-details')).toHaveText('connection refused');
     await expect(page.getByTestId('settings-endpoint-check-result')).toHaveCount(0);
     // And once it works again the error goes.
     await page.evaluate(() => {

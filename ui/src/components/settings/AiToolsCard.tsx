@@ -12,6 +12,8 @@ import { STATUS_VAR } from '../../theme/tokens';
 import { harnessWords, toolVersionWords } from '../../utils/words';
 import { useModelCatalog } from '../models/useModelCatalog';
 import type { HarnessInfo, PrismConfig } from '../../types/prism';
+import { InlineError } from '../common/InlineError';
+import { LoadingState } from '../common/LoadingState';
 
 interface AiToolsCardProps {
   workspaceRoot?: string;
@@ -267,8 +269,16 @@ export const AiToolsCard: React.FC<AiToolsCardProps> = ({ workspaceRoot, draft, 
             </Box>
           );
         })}
-        {catalog.loading && tools.length === 0 && (
-          <Typography sx={{ fontSize: '13px', color: 'text.secondary', py: 1 }}>Looking for AI coding tools…</Typography>
+        {catalog.error && (
+          <InlineError
+            testId="ai-tools-error"
+            error={catalog.error}
+            doing="looking for AI coding tools"
+            actions={[{ label: 'Check again', onClick: () => void catalog.refresh(), testId: 'ai-tools-error-retry' }]}
+          />
+        )}
+        {catalog.loading && (
+          <LoadingState testId="ai-tools-loading" size="compact" text="Looking for AI coding tools…" />
         )}
       </Box>
     </Box>

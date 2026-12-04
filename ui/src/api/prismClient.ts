@@ -113,6 +113,17 @@ function previewReadsFail(): boolean {
   );
 }
 
+/**
+ * Browser preview, for tests: `window.__PRISM_PREVIEW_FAIL = { start_run: 'text' }` makes that
+ * one call fail with the given text, the way the desktop app's backend reports an error.
+ */
+function previewFail(op: string): void {
+  if (typeof window === 'undefined') return;
+  const fails = (window as unknown as { __PRISM_PREVIEW_FAIL?: Record<string, string> }).__PRISM_PREVIEW_FAIL;
+  const text = fails?.[op];
+  if (typeof text === 'string') throw new Error(text);
+}
+
 function isTauriRuntime(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -1132,6 +1143,17 @@ if (!isTauriRuntime() && typeof window !== 'undefined') {
  * turn to build, a decision, a missing prerequisite, a stuck ticket, a failed milestone and a
  * refused command).
  */
+/** `?preview=noplan`: the project exists but its plan has no tickets yet (the empty board, Timeline and Coverage). */
+if (!isTauriRuntime() && previewScenario() === 'noplan') {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    record.dag.tickets = [];
+    record.dag.milestones = [];
+    record.run_state.events = [];
+    record.run_state.tickets = {};
+  }
+}
+
 if (!isTauriRuntime() && previewScenario() === 'needs') {
   const record = browserWorkspaces.get(primaryWorkspaceRoot);
   if (record) {
@@ -1382,6 +1404,8 @@ export async function listWorkspaces(): Promise<WorkspaceSummary[]> {
   if (isTauriRuntime()) {
     return invoke<WorkspaceSummary[]>('list_workspaces');
   }
+  // `?preview=noprojects`: nothing is listed on Your projects.
+  if (previewScenario() === 'noprojects') return [];
   return [...browserWorkspaces.values()].map(summarizeBrowserWorkspace);
 }
 
@@ -1433,6 +1457,7 @@ export async function defaultProjectsFolder(): Promise<string> {
  */
 export async function inspectFolder(path: string): Promise<FolderInspection> {
   if (isTauriRuntime()) return invoke<FolderInspection>('inspect_folder', { path });
+  previewFail('inspect_folder');
   const base = { exists: true, writable: true, empty: false, is_git_repo: false, is_prism_project: false };
   if (/missing/.test(path)) return { ...base, exists: false, empty: false };
   if (/readonly/.test(path)) {
@@ -1611,6 +1636,8 @@ export async function openWorkspace(workspaceRoot: string): Promise<WorkspaceSna
   if (isTauriRuntime()) {
     return invoke<WorkspaceSnapshot>('open_workspace', { workspaceRoot });
   }
+  previewFail('open_workspace');
+  await previewDelay();
   const problem = previewFolderProblem(workspaceRoot);
   if (problem) throw new Error(problem);
   const existing = browserWorkspaces.get(workspaceRoot);
@@ -1843,6 +1870,7 @@ export async function readWorkspaceFile(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewFail('read_file');
   const record = getBrowserWorkspace(workspaceRoot);
   const file = record.files[relativePath];
   if (!file) {
@@ -1896,6 +1924,7 @@ export async function writeWorkspaceFile(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewFail('write_file');
   const record = getBrowserWorkspace(workspaceRoot);
   const existing = record.files[relativePath];
   const updated: WorkspaceFileContent = {
@@ -1976,6 +2005,7 @@ export async function listAvailableModels(
       cacheOnly,
     });
   }
+  previewFail('list_models');
   if (refresh) await previewDelay();
   if (workspaceRoot && previewFolderProblem(workspaceRoot)) {
     const models = [STARTER_PLANNING_MODEL, STARTER_EXECUTION_MODEL];
@@ -2259,6 +2289,7 @@ export async function startExecutionRun(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewFail('start_run');
   await previewDelay();
   const record = getBrowserWorkspace(workspaceRoot);
   const now = Math.floor(Date.now() / 1000);
@@ -2427,6 +2458,7 @@ export async function stopExecutionRun(workspaceRoot?: string): Promise<StopRunR
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewFail('stop_run');
   const record = getBrowserWorkspace(workspaceRoot);
   const interrupted: ActiveStep[] = record.dag.tickets
     .filter((t) => t.status === 'in_progress' || t.status === 'in_qa')
@@ -2457,6 +2489,7 @@ export async function pauseExecutionRun(workspaceRoot?: string): Promise<Control
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewFail('pause_run');
   await previewDelay();
   const record = getBrowserWorkspace(workspaceRoot);
   const now = Math.floor(Date.now() / 1000);
@@ -2615,6 +2648,7 @@ export async function assignTicket(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewFail('assign_ticket');
   if (previewCanAssign()) {
     const record = getBrowserWorkspace(workspaceRoot);
     const ticket = record.dag.tickets.find((t) => t.id === ticketId);
@@ -2829,6 +2863,7 @@ export async function resolveEscalation(
       workspaceRoot: workspaceRoot ?? null,
     });
   }
+  previewFail('resolve_escalation');
   const record = getBrowserWorkspace(workspaceRoot);
   const now = Math.floor(Date.now() / 1000);
   const note = resolutionNote.trim() || 'Approved by user in Inspector.';
@@ -2905,6 +2940,7 @@ export async function dispatchPlanningChat(
       importDir: importDir ?? null,
     });
   }
+  previewFail('planning_chat');
   const record = getBrowserWorkspace(workspaceRoot);
   const modelsCfg = record.config.models ?? createDefaultModelsConfig();
   const planningModel =
@@ -3300,6 +3336,10 @@ export async function detectHarnesses(fresh = false, workspaceRoot?: string): Pr
   if (isTauriRuntime()) {
     return invoke<HarnessInfo[]>('detect_harnesses', { fresh, workspaceRoot: workspaceRoot ?? null });
   }
+  previewFail('detect');
+  // Browser tests: `window.__PRISM_PREVIEW_DETECT_DELAY_MS` makes the tool search slow enough to see its loader.
+  const detectMs = Number((window as unknown as { __PRISM_PREVIEW_DETECT_DELAY_MS?: number }).__PRISM_PREVIEW_DETECT_DELAY_MS ?? 0);
+  if (detectMs > 0) await new Promise((resolve) => setTimeout(resolve, detectMs));
   // The browser preview: a tool whose binary path the settings name counts as found there.
   const configured = (name: string): string | null => {
     const cfg = getBrowserWorkspace(workspaceRoot).config;

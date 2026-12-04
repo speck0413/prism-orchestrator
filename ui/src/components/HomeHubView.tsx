@@ -19,6 +19,7 @@ import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
 import { BusyButton } from './BusyButton';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { WorkspaceSummary } from '../types/prism';
+import { EmptyState } from './common/EmptyState';
 
 interface HomeHubViewProps {
   tokens: FacetTokens;
@@ -208,6 +209,16 @@ export const HomeHubView: React.FC<HomeHubViewProps> = ({
             LOCAL WORKSPACES ({workspaces.length})
           </Typography>
 
+          {workspaces.length === 0 && (
+            <EmptyState
+              testId="home-projects-empty"
+              size="compact"
+              icon={<FolderOpenOutlinedIcon fontSize="small" />}
+              title="You have no projects yet"
+              sentence="Start one and PRISM will help you plan it, or open a folder that already has one."
+              primary={{ label: 'New project', onClick: onOpenWizard, testId: 'home-projects-empty-new' }}
+            />
+          )}
           <Box
             sx={{
               display: 'grid',

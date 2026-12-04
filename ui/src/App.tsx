@@ -6,7 +6,6 @@ import {
   Button,
   Chip,
   Alert,
-  CircularProgress,
   CssBaseline,
   Snackbar,
   Dialog,
@@ -100,6 +99,10 @@ import {
   type RibbonTabId,
   type SettingsSection,
 } from './components/shell/commands';
+import { InlineError } from './components/common/InlineError';
+import { LoadingState } from './components/common/LoadingState';
+import { useActionError } from './hooks/useActionError';
+import { errorWords, type ErrorWords } from './utils/errorWords';
 import { SidePanel } from './components/SidePanel';
 import { CommandPalette } from './components/CommandPalette';
 import { KanbanBoard } from './components/board/KanbanBoard';
@@ -245,6 +248,8 @@ export const App: React.FC = () => {
     path: string;
     kind: 'import' | 'new' | 'problem';
     message: string;
+    /** The failure itself, when the folder could not be looked at: shown as the inline error. */
+    failure?: ErrorWords;
   } | null>(null);
   const [folderToast, setFolderToast] = useState<string | null>(null);
   // "Add features": the dialog, planning that carries on while it is closed, and the work that was
@@ -276,7 +281,12 @@ export const App: React.FC = () => {
   const [lastPlanningResponse, setLastPlanningResponse] =
     useState<PlanningChatResponse | null>(null);
 
-  const [error, setError] = useState<string | null>(null);
+  // Why the project on screen could not be opened (the damaged-project state), when it could not.
+  const [openError, setOpenError] = useState<string | null>(null);
+  // The folder being opened, while PRISM reads it.
+  const [openingRoot, setOpeningRoot] = useState<string | null>(null);
+  // Failures of actions with no place of their own, kept by scope and shown under the run header.
+  const actionErrors = useActionError();
   // The folder the user last tried to open, so an empty folder can be named and pre-filled.
   const [attemptedRoot, setAttemptedRoot] = useState<string | null>(null);
   const [themeSetting, setThemeSetting] = useState<ThemeMode>('dark');
@@ -329,8 +339,8 @@ export const App: React.FC = () => {
   const [specCreating, setSpecCreating] = useState(false);
   const [specRequest, setSpecRequest] = useState<{ mode: 'read' | 'live'; n: number } | null>(null);
 
-  const missingProject = error !== null && isMissingProjectError(error);
-  const missingFolder = error ? (folderFromDagError(error) ?? attemptedRoot) : null;
+  const missingProject = openError !== null && isMissingProjectError(openError);
+  const missingFolder = openError ? (folderFromDagError(openError) ?? attemptedRoot) : null;
 
   const tokens = FACET_TOKENS[themeMode];
   const muiTheme = useMemo(() => createFacetTheme(themeMode), [themeMode]);
@@ -400,10 +410,12 @@ export const App: React.FC = () => {
       const data = await loadDagWorkspace();
       setSnapshot(data);
       await hydrateWorkspaceExtras(data.workspace_root);
-      setError(null);
+      setOpenError(null);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setError(message);
+      setOpenError(message);
+      // A project that cannot be read is not shown from an older reading of it.
+      setSnapshot(null);
       // A folder with no project still has a starter configuration the wizard can use.
       const folder = folderFromDagError(message);
       if (isMissingProjectError(message)) {
@@ -599,6 +611,7 @@ export const App: React.FC = () => {
   const switchWorkspaceNow = useCallback(
     async (workspaceRoot: string) => {
       setAttemptedRoot(workspaceRoot);
+      setOpeningRoot(workspaceRoot);
       try {
         const nextSnap = await openWorkspace(workspaceRoot);
         setSnapshot(nextSnap);
@@ -609,19 +622,25 @@ export const App: React.FC = () => {
         setHomeHubOpen(false);
         setSettingsOpen(false);
         await hydrateWorkspaceExtras(nextSnap.workspace_root);
-        setError(null);
+        setOpenError(null);
+        actionErrors.clearAll();
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setError(message);
+        setOpenError(message);
+        // The old project is not left on screen under the explanation.
+        setSnapshot(null);
+        setSelectedTicketId(null);
         // Leave the folder picker so the explanation is what the person sees.
         setHomeHubOpen(false);
         setSettingsOpen(false);
         if (isMissingProjectError(message)) {
           await hydrateWorkspaceExtras(workspaceRoot, false).catch(() => undefined);
         }
+      } finally {
+        setOpeningRoot(null);
       }
     },
-    [hydrateWorkspaceExtras],
+    [hydrateWorkspaceExtras, actionErrors.clearAll],
   );
   /** Switching project drops the open files, so unsaved edits are asked about first. */
   const handleSwitchWorkspace = useCallback(
@@ -645,7 +664,7 @@ export const App: React.FC = () => {
       try {
         info = await inspectFolder(path);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setFolderOffer({ path, kind: 'problem', message: '', failure: errorWords(err, 'looking at that folder') });
         return;
       }
       if (info.format_problem) {
@@ -705,14 +724,14 @@ export const App: React.FC = () => {
         const path = await pickFolder({ title: 'Open a project folder' });
         if (path) await openChosenFolder(path);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setFolderOffer({ path: '', kind: 'problem', message: '', failure: errorWords(err, 'choosing a folder') });
       }
     },
     [openChosenFolder],
   );
 
   /** Start (or resume) the run of one workspace and show "starting" at once. */
-  const startRunAt = useCallback(async (root?: string) => {
+  const startRunAt = useCallback(async (root?: string): Promise<boolean> => {
     try {
       const result = await startExecutionRun(2, root);
       setRunState(result.state);
@@ -726,11 +745,13 @@ export const App: React.FC = () => {
       }
       const updatedSnap = await loadDagWorkspace(undefined, root);
       setSnapshot(updatedSnap);
-      setError(null);
+      actionErrors.clear('run');
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      actionErrors.report('run', err, 'starting the build');
+      return false;
     }
-  }, []);
+  }, [actionErrors.clear, actionErrors.report]);
 
   const handleStartOrResumeRun = useCallback(
     () => startRunAt(snapshot?.workspace_root),
@@ -741,8 +762,9 @@ export const App: React.FC = () => {
     async (request: CreateProjectRequest, options: { startBuilding: boolean }) => {
       const nextSnap = await createProjectWorkspace(request);
       setSnapshot(nextSnap);
-      setError(null);
       setAttemptedRoot(null);
+      setOpenError(null);
+      actionErrors.clearAll();
       setLastPlanningResponse(null);
       setLastLaunchResult(null);
       setSelectedTicketId(null);
@@ -757,7 +779,7 @@ export const App: React.FC = () => {
         await startRunAt(nextSnap.workspace_root);
       }
     },
-    [hydrateWorkspaceExtras, startRunAt],
+    [hydrateWorkspaceExtras, startRunAt, actionErrors.clearAll],
   );
 
   const openFileNow = useCallback(
@@ -783,11 +805,12 @@ export const App: React.FC = () => {
         setSettingsOpen(false);
         if (!activeTab.startsWith('file:')) lastViewRef.current = activeTab;
         setActiveTab(`file:${relativePath}`);
+        actionErrors.clear('file-open');
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        actionErrors.report('file-open', err, `opening ${relativePath}`);
       }
     },
-    [snapshot?.workspace_root, activeTab, specPath],
+    [snapshot?.workspace_root, activeTab, specPath, actionErrors.clear, actionErrors.report],
   );
   const handleOpenFileInEditor = useCallback(
     (relativePath: string) =>
@@ -845,13 +868,14 @@ export const App: React.FC = () => {
       setOpenFileContents((prev) => ({ ...prev, [specPath]: file }));
       setSpecMissing(false);
       setSpecRequest((prev) => ({ mode: 'live', n: (prev?.n ?? 0) + 1 }));
+      actionErrors.clear('spec-create');
       void getGitStatusAndDiff(snapshot.workspace_root).then(setGitReport, () => undefined);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      actionErrors.report('spec-create', err, 'writing the specification');
     } finally {
       setSpecCreating(false);
     }
-  }, [snapshot, specPath]);
+  }, [snapshot, specPath, actionErrors.clear, actionErrors.report]);
 
   const handleSaveWorkspaceFile = useCallback(
     async (relativePath: string, content: string) => {
@@ -864,13 +888,14 @@ export const App: React.FC = () => {
         setOpenFileContents((prev) => ({ ...prev, [relativePath]: updated }));
         const diff = await getGitStatusAndDiff(snapshot?.workspace_root);
         setGitReport(diff);
+        actionErrors.clear('file-save');
         return true;
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        actionErrors.report('file-save', err, `saving ${relativePath}`);
         return false;
       }
     },
-    [snapshot?.workspace_root],
+    [snapshot?.workspace_root, actionErrors.clear, actionErrors.report],
   );
 
   const handleGenerateStandupReview = useCallback(
@@ -998,7 +1023,7 @@ export const App: React.FC = () => {
       const result = await stopExecutionRun(snapshot?.workspace_root);
       setRunState(result.state);
       setRequestNotice(plainText(result.message));
-      setError(null);
+      actionErrors.clear('run');
       const root = snapshot?.workspace_root;
       const [snap, status] = await Promise.all([
         loadDagWorkspace(undefined, root).catch(() => null),
@@ -1007,9 +1032,9 @@ export const App: React.FC = () => {
       if (snap) setSnapshot(snap);
       if (status) setControlStatus(status);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      actionErrors.report('run', err, 'stopping the build');
     }
-  }, [snapshot?.workspace_root]);
+  }, [snapshot?.workspace_root, actionErrors.clear, actionErrors.report]);
 
   // The run's phase and who is working, for runs started here and from the `prism` command.
   useEffect(() => {
@@ -1032,13 +1057,16 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, []);
 
-  const handlePauseRun = useCallback(async () => {
+  const handlePauseRun = useCallback(async (): Promise<boolean> => {
     try {
       await afterControl(await pauseExecutionRun(snapshot?.workspace_root));
+      actionErrors.clear('run');
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      actionErrors.report('run', err, 'pausing the build');
+      return false;
     }
-  }, [snapshot?.workspace_root, afterControl]);
+  }, [snapshot?.workspace_root, afterControl, actionErrors.clear, actionErrors.report]);
 
   const handleResolveEscalation = useCallback(
     async (ticketId: string, resolutionNote: string) =>
@@ -1166,37 +1194,34 @@ export const App: React.FC = () => {
 
   const handleRefreshModels = useCallback(
     async (harnessOverride?: string): Promise<ModelCatalog | null> => {
-      try {
-        const catalog = await listAvailableModels(
-          true,
-          snapshot?.workspace_root,
-          harnessOverride,
-        );
-        setModelCatalog(catalog);
-        invalidateModelCatalog();
-        setSnapshot((prev) =>
-          prev
-            ? {
-                ...prev,
-                config: {
-                  ...prev.config,
-                  available_models: catalog.effective_models,
-                  model_aliases: catalog.aliases,
-                  models_verified: catalog.verified,
-                  models_from_cache: catalog.from_cache,
-                  models_updated_at_epoch_secs: catalog.updated_at_epoch_secs,
-                  model_probe_warnings: catalog.warnings,
-                },
-              }
-            : prev,
-        );
-        return catalog;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        return null;
-      }
+      // A failure is thrown to whoever asked, who shows it next to their own button.
+      const catalog = await listAvailableModels(
+        true,
+        snapshot?.workspace_root,
+        harnessOverride,
+      );
+      setModelCatalog(catalog);
+      invalidateModelCatalog();
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              config: {
+                ...prev.config,
+                available_models: catalog.effective_models,
+                model_aliases: catalog.aliases,
+                models_verified: catalog.verified,
+                models_from_cache: catalog.from_cache,
+                models_updated_at_epoch_secs: catalog.updated_at_epoch_secs,
+                model_probe_warnings: catalog.warnings,
+              },
+            }
+          : prev,
+      );
+      actionErrors.clear('models');
+      return catalog;
     },
-    [snapshot?.workspace_root],
+    [snapshot?.workspace_root, actionErrors.clear],
   );
 
   const handleCheckModelEndpoint = useCallback(
@@ -1261,7 +1286,7 @@ export const App: React.FC = () => {
   // ---- The command registry: one list for the ribbon, the palette and the shortcuts ----
   const projectName = missingProject
     ? 'No project open'
-    : (snapshot?.dag.project_name ?? (error ? 'No project open' : 'PRISM'));
+    : (snapshot?.dag.project_name ?? (openError ? 'No project open' : 'PRISM'));
   const activeFilePath = activeTab.startsWith('file:') ? activeTab.slice('file:'.length) : null;
   // The Format tab shows while a document can be edited: its tab is showing, and it is in Source or Live preview.
   // The document the File and Format tabs act on: a file tab, or the specification while its view shows.
@@ -1411,9 +1436,10 @@ export const App: React.FC = () => {
     window.addEventListener(OPEN_SETTINGS_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, onOpen);
   }, [openSettings]);
-  const reportError = useCallback((err: unknown) => {
-    setError(err instanceof Error ? err.message : String(err));
-  }, []);
+  const reportError = useCallback(
+    (err: unknown) => actionErrors.report('ticket', err, 'doing that for the ticket'),
+    [actionErrors.report],
+  );
 
   const actions: CommandActions = {
     selectView: handleSelectTab,
@@ -1430,7 +1456,9 @@ export const App: React.FC = () => {
     doc: (op) => void runDocOp(op),
     switchProject: (root) => void handleSwitchWorkspace(root),
     reloadPlan: () => void refreshWorkspace(),
-    refreshModels: () => void handleRefreshModels(),
+    refreshModels: () => {
+      void handleRefreshModels().catch((err) => actionErrors.report('models', err, 'refreshing the model list'));
+    },
     launchApp: (mode) => {
       void (async () => {
         await handleChangeLaunchMode(mode).catch(() => undefined);
@@ -1672,7 +1700,7 @@ export const App: React.FC = () => {
     : null;
 
   /** The header's one primary button: what it does depends on the state it shows. */
-  const handleHeaderPrimary = async (id: PrimaryId) => {
+  const handleHeaderPrimary = async (id: PrimaryId): Promise<void | boolean> => {
     if (id === 'pause') return handlePauseRun();
     if (id === 'start' || id === 'resume') return handleStartOrResumeRun();
     if (id === 'retry') {
@@ -1706,7 +1734,7 @@ export const App: React.FC = () => {
     selectedTicket,
     ticketRun,
     worktreePath,
-    canAssign: isDesktopRuntime(),
+    canAssign: isDesktopRuntime() || previewCanAssign(),
     needsCount,
     queuedNotes,
     milestones: snapshot?.dag.milestones ?? [],
@@ -1877,10 +1905,6 @@ export const App: React.FC = () => {
                 flexDirection: 'column',
               }}
             >
-              {error && !missingProject && (
-                <WorkspaceErrorNotice tokens={tokens} message={error} />
-              )}
-
               {lastLaunchResult && (
                 <Box
                   data-testid="launch-output-banner"
@@ -1936,7 +1960,22 @@ export const App: React.FC = () => {
                 />
               )}
 
-              {settingsOpen && fullConfig ? (
+              {Object.keys(actionErrors.errors).some((k) => k !== 'spec-create') && (
+                <Box data-testid="action-errors" sx={{ display: 'flex', flexDirection: 'column', gap: 1, px: 2, pt: 1 }}>
+                  {Object.entries(actionErrors.errors).filter(([scope]) => scope !== 'spec-create').map(([scope, words]) => (
+                    <InlineError
+                      key={scope}
+                      testId={`action-error-${scope}`}
+                      words={words}
+                      onDismiss={() => actionErrors.clear(scope)}
+                    />
+                  ))}
+                </Box>
+              )}
+
+              {openingRoot !== null ? (
+                <LoadingState testId="project-opening" text={`Opening ${openingRoot}…`} />
+              ) : settingsOpen && fullConfig ? (
                 <SettingsView
                   tokens={tokens}
                   themeSetting={themeSetting}
@@ -1984,25 +2023,15 @@ export const App: React.FC = () => {
                   }}
                   onOpenFolder={() => setHomeHubOpen(true)}
                 />
-              ) : !snapshot && error === null ? (
-                <Box
-                  data-testid="app-loading"
-                  role="status"
-                  aria-live="polite"
-                  sx={{
-                    flex: 1,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 1.5,
-                    color: tokens.textMuted,
-                  }}
-                >
-                  <CircularProgress size={20} thickness={4} color="inherit" />
-                  <Typography sx={{ fontSize: '13px', color: 'inherit' }}>
-                    Loading your project…
-                  </Typography>
-                </Box>
+              ) : openError !== null ? (
+                <WorkspaceErrorNotice
+                  tokens={tokens}
+                  message={openError}
+                  onOpenFolder={() => setHomeHubOpen(true)}
+                  onTryAgain={() => void refreshWorkspace()}
+                />
+              ) : !snapshot ? (
+                <LoadingState testId="app-loading" text="Loading your project…" />
               ) : (
                 <>
                   {snapshot && activeTab === 'kanban' && (
@@ -2025,6 +2054,7 @@ export const App: React.FC = () => {
                       showSuperseded={showReplaced}
                       onToggleSuperseded={() => setShowReplaced((prev) => !prev)}
                       onSelectTicket={selectTicket}
+                      onPlanMore={openAddFeatures}
                       onAnswer={(id) => openNeedsYou(id)}
                       onShowInActivity={(id) => {
                         setActivitySubject({ subject: id, n: Date.now() });
@@ -2066,6 +2096,7 @@ export const App: React.FC = () => {
                       selectedTicketId={selectedTicketId}
                       onSelectTicket={selectTicket}
                       onWatchReview={(milestone) => setReviewMilestone(milestone)}
+                      onBackToBoard={() => handleSelectTab('kanban')}
                     />
                   )}
 
@@ -2077,6 +2108,7 @@ export const App: React.FC = () => {
                       selectedTicketId={selectedTicketId}
                       onSelectTicket={selectTicket}
                       onWatchReview={(milestone) => setReviewMilestone(milestone)}
+                      onBackToBoard={() => handleSelectTab('kanban')}
                     />
                   )}
 
@@ -2105,6 +2137,8 @@ export const App: React.FC = () => {
                   loading={!specLoaded && !specMissing}
                   creating={specCreating}
                   onCreate={() => void handleCreateSpec()}
+                  createError={actionErrors.errors['spec-create'] ?? null}
+                  onDismissCreateError={() => actionErrors.clear('spec-create')}
                   running={runActive}
                 >
                   {openFileContents[specPath] && (
@@ -2384,9 +2418,17 @@ export const App: React.FC = () => {
             {folderOffer?.kind === 'problem' ? 'This folder cannot be used' : 'Open a folder'}
           </DialogTitle>
           <DialogContent>
-            <Typography data-testid="folder-offer-message" sx={{ fontSize: '13px' }}>
-              {folderOffer?.message}
-            </Typography>
+            {folderOffer?.failure ? (
+              <InlineError
+                testId="folder-open-error"
+                words={folderOffer.failure}
+                actions={[{ label: 'Choose another folder', onClick: () => { setFolderOffer(null); void pickAndOpenFolder(() => setHomeHubOpen(true)); }, testId: 'folder-open-error-choose' }]}
+              />
+            ) : (
+              <Typography data-testid="folder-offer-message" sx={{ fontSize: '13px' }}>
+                {folderOffer?.message}
+              </Typography>
+            )}
           </DialogContent>
           <DialogActions>
             <Button

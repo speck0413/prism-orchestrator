@@ -13,6 +13,8 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
+import { InlineError } from './common/InlineError';
+import { errorWords, type ErrorWords } from '../utils/errorWords';
 import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
@@ -212,11 +214,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const pickerCatalog = useModelCatalog(workspaceRoot || undefined);
   const [refreshingModels, setRefreshingModels] = useState(false);
+  const [refreshModelsError, setRefreshModelsError] = useState<ErrorWords | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [checkingEndpoint, setCheckingEndpoint] = useState<string | null>(null);
   const [endpointCheckResult, setEndpointCheckResult] =
     useState<ModelCheckReport | null>(null);
-  const [endpointCheckError, setEndpointCheckError] = useState<string | null>(null);
+  const [endpointCheckError, setEndpointCheckError] = useState<ErrorWords | null>(null);
 
   // Context limit add row
   const [newModelKey, setNewModelKey] = useState('');
@@ -329,9 +332,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleRefreshModelsClick = async () => {
     setRefreshingModels(true);
+    setRefreshModelsError(null);
     try {
       await onRefreshModels(draft.harness.active);
       void pickerCatalog.refresh();
+    } catch (err) {
+      setRefreshModelsError(errorWords(err, 'refreshing the model list'));
     } finally {
       setRefreshingModels(false);
     }
@@ -345,7 +351,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEndpointCheckResult(report);
     } catch (err) {
       setEndpointCheckResult(null);
-      setEndpointCheckError(err instanceof Error ? err.message : String(err));
+      setEndpointCheckError(errorWords(err, 'checking that address'));
     } finally {
       setCheckingEndpoint(null);
     }
@@ -731,6 +737,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </BusyButton>
             </Box>
                 </Box>
+                {refreshModelsError && (
+                  <InlineError
+                    testId="settings-refresh-models-error"
+                    words={refreshModelsError}
+                    onDismiss={() => setRefreshModelsError(null)}
+                    actions={[{ label: 'Try again', onClick: () => void handleRefreshModelsClick(), testId: 'settings-refresh-models-retry' }]}
+                  />
+                )}
                 <RolesTable workspaceRoot={workspaceRoot || undefined} draft={draft} setDraft={setDraftSaved} />
           {/* Configured Endpoints & Pre-flight Check */}
           {Object.keys(modelsDraft.endpoints).length > 0 && (
@@ -787,13 +801,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </Box>
                 ))}
               {endpointCheckError && (
-                <Typography
-                  data-testid="settings-endpoint-check-error"
-                  role="alert"
-                  sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}
-                >
-                  The check could not run: {endpointCheckError}
-                </Typography>
+                <InlineError testId="settings-endpoint-check-error" words={endpointCheckError} onDismiss={() => setEndpointCheckError(null)} />
               )}
               {endpointCheckResult && (
                 <Typography

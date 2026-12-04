@@ -797,6 +797,7 @@ def run_uat_u06() -> dict[str, Any]:
     ws_proj = make_temp_dir("uat-u06-folio")
     ws_done = make_temp_dir("uat-u06-finished")
     ws_newer = make_temp_dir("uat-u06-newer")
+    ws_broken = make_temp_dir("uat-u06-broken")
     try:
         git_init_workspace(
             ws_home,
@@ -826,6 +827,13 @@ def run_uat_u06() -> dict[str, Any]:
             {
                 "prism.config.toml": _base_config(),
                 ".prism/tickets-dag.json": json.dumps(_folder_project_dag(prism_format=99), indent=2),
+            },
+        )
+        git_init_workspace(
+            ws_broken,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": "{ this is not a plan",
             },
         )
         with TauriDesktopSession(ws_home, width=1280, height=800) as app:
@@ -899,6 +907,30 @@ def run_uat_u06() -> dict[str, Any]:
             assert refused, "A newer-format project offered a way to continue"
             after = {p: p.read_bytes() for p in ws_newer.rglob("*") if p.is_file() and ".git" not in p.parts}
             assert before == after, "Refusing a newer-format project changed files in it"
+            app.execute_sync("document.querySelector('[data-testid=\"folder-offer-cancel\"]').click(); return true;")
+
+            # Fourth: a project whose plan file is damaged. The real error comes back from the
+            # backend and shows as the damaged-project state in plain words, with the raw text
+            # behind a closed Details, and the board of the project opened before is gone.
+            _open_folder_with_pick(app, ws_broken)
+            app.wait_for_testid("workspace-error", timeout=15.0)
+            damaged = app.execute_sync(
+                "const e = document.querySelector('[data-testid=\"workspace-error\"]');"
+                " return [e.innerText, !!document.querySelector('[data-testid=\"workspace-error-details\"]'),"
+                " !!document.querySelector('[data-testid=\"view-kanban\"]'),"
+                " !!document.querySelector('[data-testid=\"kanban-card-F01\"]')];"
+            )
+            assert "PRISM could not open this project." in damaged[0], damaged
+            assert "damaged or unreadable" in damaged[0], damaged
+            assert "failed to parse" not in damaged[0], f"The raw error is outside Details: {damaged[0]}"
+            assert damaged[1] is False, "Details are open by default"
+            assert damaged[2] is False and damaged[3] is False, "The old board is still on screen under the error"
+            app.execute_sync(
+                "document.querySelector('[data-testid=\"workspace-error-details-toggle\"]').click(); return true;"
+            )
+            raw = app.wait_for_testid("workspace-error-details", timeout=5.0)
+            assert "tickets-dag.json" in raw, raw
+            shot_damaged = app.screenshot_png(write_evidence("UAT-U06", "damaged-project.png", b""))
 
         ev_path = write_evidence(
             "UAT-U06",
@@ -906,17 +938,18 @@ def run_uat_u06() -> dict[str, Any]:
             {
                 "inspect": info,
                 "cards": {"F01": f01, "F02": f02, "F03": f03},
-                "screenshots": [str(shot), str(shot_done)],
+                "screenshots": [str(shot), str(shot_done), str(shot_damaged)],
+                "damaged": {"text": damaged[0], "details": raw},
                 "newer_format": newer_info,
             },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Folder pick of an existing PRISM project opened it directly: 2 verified tickets Done, header Paused, no wizard, toast shown; a fully finished copy shows Finished with Add features; a newer-format project is refused and untouched",
+            "summary": "Folder pick of an existing PRISM project opened it directly: 2 verified tickets Done, header Paused, no wizard, toast shown; a fully finished copy shows Finished with Add features; a newer-format project is refused and untouched; a project with a damaged plan file shows the plain-words damaged-project state with the raw error behind Details and no stale board",
         }
     finally:
-        for d in (ws_home, ws_proj, ws_done, ws_newer):
+        for d in (ws_home, ws_proj, ws_done, ws_newer, ws_broken):
             shutil.rmtree(d, ignore_errors=True)
 
 

@@ -5,10 +5,14 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { ReleaseMilestone, Ticket } from '../types/prism';
+import { EmptyState } from './common/EmptyState';
+import TimelineOutlinedIcon from '@mui/icons-material/TimelineOutlined';
 
 interface GanttViewProps {
   tokens: FacetTokens;
   tickets: Ticket[];
+  /** The suggested action of the empty state (a plan with no tickets). */
+  onBackToBoard?: () => void;
   waves: string[][];
   milestones: ReleaseMilestone[];
   selectedTicketId: string | null;
@@ -59,6 +63,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
   selectedTicketId,
   onSelectTicket,
   onWatchReview,
+  onBackToBoard,
 }) => {
   const ticketById = useMemo(
     () => new Map(tickets.map((t) => [t.id, t])),
@@ -134,6 +139,20 @@ export const GanttView: React.FC<GanttViewProps> = ({
       canvasHeight: height,
     };
   }, [tickets, waves]);
+
+  if (tickets.length === 0) {
+    return (
+      <Box data-testid="view-gantt" sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+        <EmptyState
+          testId="timeline-empty"
+          icon={<TimelineOutlinedIcon />}
+          title="There is nothing to draw yet"
+          sentence="The timeline shows the order of the work once the plan has tickets."
+          primary={onBackToBoard ? { label: 'Back to the board', onClick: onBackToBoard } : undefined}
+        />
+      </Box>
+    );
+  }
 
   return (
     <Box

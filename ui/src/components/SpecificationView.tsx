@@ -1,11 +1,15 @@
 // The Specification view (design spec H1 row 1, batch M7): the project's real specification file in the document
 // editor, with the plan rail beside it. When the file is missing it offers to write a starter from the plan.
 import React from 'react';
-import { Box, Button, Typography } from '@mui/material';
+import { Box, Typography } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import type { TicketDag } from '../types/prism';
 import { SpecRail } from './SpecRail';
+import { EmptyState } from './common/EmptyState';
+import { InlineError } from './common/InlineError';
+import { LoadingState } from './common/LoadingState';
+import type { ErrorWords } from '../utils/errorWords';
 
 /** The first text of a specification written from the plan: the name, the milestones and one section per slice. */
 export function starterSpec(dag: TicketDag): string {
@@ -35,6 +39,9 @@ interface SpecificationViewProps {
   loading: boolean;
   creating: boolean;
   onCreate: () => void;
+  /** Writing the starter file failed: shown in the empty state, next to the button. */
+  createError?: ErrorWords | null;
+  onDismissCreateError?: () => void;
   /** A build is running: agents read the file at the start of every step. */
   running: boolean;
   /** The editor (null until the file has been read). */
@@ -51,6 +58,8 @@ export const SpecificationView: React.FC<SpecificationViewProps> = ({
   loading,
   creating,
   onCreate,
+  createError,
+  onDismissCreateError,
   running,
   children,
 }) => (
@@ -78,23 +87,28 @@ export const SpecificationView: React.FC<SpecificationViewProps> = ({
     <Box sx={{ display: 'flex', flex: 1, minHeight: 0 }}>
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {missing ? (
-          <Box
-            data-testid="spec-missing"
-            sx={{ m: 'auto', maxWidth: 420, textAlign: 'center', display: 'grid', gap: 3, justifyItems: 'center', p: 6 }}
+          <EmptyState
+            testId="spec-missing"
+            icon={<DescriptionOutlinedIcon />}
+            title="This project has no specification file yet"
+            sentence={
+              <>
+                It would be <code>{specPath}</code>. PRISM can write a first version from the plan, which you can then edit.
+              </>
+            }
+            primary={{ label: 'Create the specification', busy: creating, busyLabel: 'Creating…', onClick: onCreate, testId: 'spec-create' }}
           >
-            <DescriptionOutlinedIcon sx={{ fontSize: 40, color: 'text.secondary' }} />
-            <Typography sx={{ fontSize: '16px', fontWeight: 600 }}>This project has no specification file yet</Typography>
-            <Typography sx={{ fontSize: '13px', color: 'text.secondary' }}>
-              It would be <code>{specPath}</code>. PRISM can write a first version from the plan, which you can then edit.
-            </Typography>
-            <Button data-testid="spec-create" variant="contained" disabled={creating} onClick={onCreate}>
-              Create the specification
-            </Button>
-          </Box>
+            {createError && (
+              <InlineError
+                testId="spec-create-error"
+                words={createError}
+                onDismiss={onDismissCreateError}
+                sx={{ textAlign: 'left', alignSelf: 'stretch' }}
+              />
+            )}
+          </EmptyState>
         ) : loading ? (
-          <Typography data-testid="spec-loading" sx={{ m: 'auto', fontSize: '13px', color: 'text.secondary' }}>
-            Opening {specPath}…
-          </Typography>
+          <LoadingState testId="spec-loading" text={`Opening ${specPath}…`} />
         ) : (
           children
         )}

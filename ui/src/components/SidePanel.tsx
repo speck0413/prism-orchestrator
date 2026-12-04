@@ -16,6 +16,9 @@ import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
 import type { FacetTokens } from '../theme/facetTheme';
+import { EmptyState } from './common/EmptyState';
+import ListAltOutlinedIcon from '@mui/icons-material/ListAltOutlined';
+import FolderOffOutlinedIcon from '@mui/icons-material/FolderOffOutlined';
 import type {
   Ticket,
   TicketDag,
@@ -370,6 +373,15 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                       <span>prism.config.toml</span>
                     </Box>
 
+                    {workspaceFiles.length === 0 && (
+                      <EmptyState
+                        testId="files-empty"
+                        size="compact"
+                        icon={<FolderOffOutlinedIcon fontSize="small" />}
+                        title="No other files yet"
+                        sentence="The files PRISM and the build create will be listed here."
+                      />
+                    )}
                     {extraCodeFiles.map((file) => (
                       <Box
                         key={file.relative_path}
@@ -509,9 +521,13 @@ export const SidePanel: React.FC<SidePanelProps> = ({
             </Box>
           ))}
           {planGroups.length === 0 && (
-            <Typography variant="body2" sx={{ px: 1, py: 1, color: tokens.textMuted }}>
-              The plan has no tickets yet.
-            </Typography>
+            <EmptyState
+              testId="plan-empty"
+              size="compact"
+              icon={<ListAltOutlinedIcon fontSize="small" />}
+              title="The plan has no tickets yet"
+              sentence="Tickets appear here once PRISM has planned the project."
+            />
           )}
         </Box>
       </Box>

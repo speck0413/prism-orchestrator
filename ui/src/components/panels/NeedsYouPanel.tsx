@@ -7,6 +7,8 @@ import type { BudgetView, ControlResult, ReleaseMilestone, RunState, Ticket } fr
 import { formatResumeTime } from '../../utils/format';
 import { RequestCard } from './RequestCard';
 import { computeAttention } from '../shell/runAttention';
+import { EmptyState } from '../common/EmptyState';
+import TaskAltOutlinedIcon from '@mui/icons-material/TaskAltOutlined';
 import {
   requestKeyForTicket,
   usageWaitRows,
@@ -169,15 +171,24 @@ export const NeedsYouPanel: React.FC<NeedsYouPanelProps> = ({
           <CloseIcon fontSize="small" />
         </IconButton>
       </Box>
-      <Typography variant="body2" sx={{ px: 2, pb: 1, color: tokens.textMuted }}>
-        {requests.length > 0
-          ? 'The build keeps going on everything else while these wait. Answer in any order.'
-          : 'Nothing needs you right now.'}
-      </Typography>
+      {requests.length > 0 && (
+        <Typography variant="body2" sx={{ px: 2, pb: 1, color: tokens.textMuted }}>
+          The build keeps going on everything else while these wait. Answer in any order.
+        </Typography>
+      )}
       <Box
         data-testid="run-status-details"
         sx={{ flex: 1, overflowY: 'auto', px: 2, pb: 2, display: 'flex', flexDirection: 'column', gap: 1 }}
       >
+        {requests.length === 0 && (
+          <EmptyState
+            testId="needs-empty"
+            size="compact"
+            icon={<TaskAltOutlinedIcon />}
+            title="Nothing needs you right now"
+            sentence="The build carries on by itself. Questions and decisions show up here when it needs you."
+          />
+        )}
         {requests.map(card)}
         {usageWaits.length > 0 &&
           disclosure(
