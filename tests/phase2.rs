@@ -2293,7 +2293,7 @@ fn tokens_4_slice_prompt_is_stack_neutral_frugal_and_points_at_the_configured_sp
     // The spec is mentioned only when the file exists.
     assert!(!first.contains("SPEC.md"), "{first}");
     for advice in [
-        "without pipes, `&&`, `;` or `$VAR`",
+        "Never use `$VAR` or `$( )` in commands.",
         "When every criterion is met and any refactor is done, stop and signal.",
         "The last line of your reply must be exactly one of these JSON signals",
     ] {

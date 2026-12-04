@@ -1,5 +1,5 @@
 - Work only in this folder. Put temporary files in `{{scratch}}`, never in `/tmp`.
-- Run one command at a time, as written, without pipes, `&&`, `;` or `$VAR`.
+- Never use `$VAR` or `$( )` in commands.
 - Stop every process you start. Never use `sudo`, global installs, `pkill` or `killall`.
 {{#if ticket.id}}
 - Never merge, rebase, pull or reset. Never edit `.prism/tickets-dag.json` or `.prism/state/`.
