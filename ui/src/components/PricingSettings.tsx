@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Button, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
-import type { ModelPrice, PricingConfig, PricingSource, PricingView } from '../types/prism';
-import { getPricing } from '../api/prismClient';
+import type { ModelPrice, PriceRow, PricingConfig, PricingSource, PricingView } from '../types/prism';
+import { getPricing, setPriceOverride } from '../api/prismClient';
 import { roleLabel } from './settings/rolesModel';
 import { InlineError } from './common/InlineError';
 
@@ -38,6 +38,65 @@ function cacheText(p: ModelPrice): string {
   return p.cache_read > 0 || p.cache_write > 0 ? `${formatPrice(p.cache_read)} / ${formatPrice(p.cache_write)}` : '–';
 }
 
+/** What a person typed for one model's price: the first problem in words, else the numbers. */
+export function parsePriceFields(f: {
+  input: string;
+  output: string;
+  cacheRead: string;
+  cacheWrite: string;
+}): { error: string } | { price: { input: number; output: number; cache_read?: number; cache_write?: number } } {
+  const num = (text: string, name: string, required: boolean): number | undefined | { error: string } => {
+    const t = text.trim();
+    if (!t) return required ? { error: `${name} price is needed.` } : undefined;
+    const n = Number(t);
+    return Number.isFinite(n) && n >= 0 ? n : { error: `${name} price must be a number, zero or more.` };
+  };
+  const input = num(f.input, 'Input', true);
+  const output = num(f.output, 'Output', true);
+  const cache_read = num(f.cacheRead, 'Cache read', false);
+  const cache_write = num(f.cacheWrite, 'Cache write', false);
+  for (const v of [input, output, cache_read, cache_write]) {
+    if (typeof v === 'object') return v;
+  }
+  return {
+    price: {
+      input: input as number,
+      output: output as number,
+      cache_read: cache_read as number | undefined,
+      cache_write: cache_write as number | undefined,
+    },
+  };
+}
+
+interface Editing {
+  /** Row key, or `new` for a model not in the table. */
+  key: string;
+  harness: string;
+  model: string;
+  hasOverride: boolean;
+  input: string;
+  output: string;
+  cacheRead: string;
+  cacheWrite: string;
+}
+
+const rowKey = (r: PriceRow) => (r.role ? `role-${r.role}` : `other-${r.model}`);
+
+function startEdit(r: PriceRow): Editing {
+  const p = r.price;
+  const text = (v: number | undefined) => (v === undefined || v === 0 ? '' : String(v));
+  return {
+    key: rowKey(r),
+    harness: r.harness,
+    model: r.model,
+    hasOverride: r.origin === 'override',
+    input: p ? String(p.input) : '',
+    output: p ? String(p.output) : '',
+    cacheRead: text(p?.cache_read),
+    cacheWrite: text(p?.cache_write),
+  };
+}
+
 interface Props {
   tokens: FacetTokens;
   /** The source in the page's draft (null = the default, models.dev). */
@@ -55,6 +114,8 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
   const [view, setView] = useState<PricingView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
   const source: PricingSource = pricing?.source ?? 'models.dev';
   const url = pricing?.url ?? '';
   const change = (patch: Partial<PricingConfig>) =>
@@ -91,6 +152,119 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
       setBusy(false);
     }
   };
+
+  const patchEdit = (patch: Partial<Editing>) => setEditing((e) => (e ? { ...e, ...patch } : e));
+  const saveEdit = async (clear: boolean) => {
+    if (!editing) return;
+    let price: { input: number; output: number; cache_read?: number; cache_write?: number } | null = null;
+    if (!clear) {
+      if (!editing.model.trim()) {
+        setEditError('Enter a model id.');
+        return;
+      }
+      const parsed = parsePriceFields(editing);
+      if ('error' in parsed) {
+        setEditError(parsed.error);
+        return;
+      }
+      price = parsed.price;
+    }
+    setBusy(true);
+    setEditError(null);
+    try {
+      setView(await setPriceOverride(editing.harness, editing.model, price));
+      setEditing(null);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const beginNew = () => {
+    setEditError(null);
+    setEditing({
+      key: 'new',
+      harness: view?.rows[0]?.harness ?? '',
+      model: '',
+      hasOverride: false,
+      input: '',
+      output: '',
+      cacheRead: '',
+      cacheWrite: '',
+    });
+  };
+  const beginEdit = (r: PriceRow) => {
+    setEditError(null);
+    setEditing(startEdit(r));
+  };
+  const priceField = (field: 'input' | 'output' | 'cacheRead' | 'cacheWrite', label: string, testId: string) => (
+    <TextField
+      size="small"
+      label={label}
+      value={editing?.[field] ?? ''}
+      onChange={(e) => patchEdit({ [field]: e.target.value })}
+      inputProps={{ 'data-testid': testId, inputMode: 'decimal' }}
+      sx={{ width: 150, '& .MuiInputBase-root': { fontSize: '12px' }, '& label': { fontSize: '12px' } }}
+    />
+  );
+  const editor = editing && (
+    <Box
+      data-testid="pricing-editor"
+      sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, p: 1, border: `1px solid ${tokens.border}`, borderRadius: 1 }}
+    >
+      <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>
+        {editing.key === 'new' ? 'Add a price' : `Price for ${editing.model}`} (USD per million tokens)
+      </Typography>
+      <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+        {editing.key === 'new' && (
+          <TextField
+            size="small"
+            label="Model id"
+            value={editing.model}
+            onChange={(e) => patchEdit({ model: e.target.value })}
+            inputProps={{ 'data-testid': 'pricing-edit-model' }}
+            sx={{ width: 220, '& .MuiInputBase-root': { fontSize: '12px' }, '& label': { fontSize: '12px' } }}
+          />
+        )}
+        {priceField('input', 'Input', 'pricing-edit-input')}
+        {priceField('output', 'Output', 'pricing-edit-output')}
+        {priceField('cacheRead', 'Cache read (optional)', 'pricing-edit-cache-read')}
+        {priceField('cacheWrite', 'Cache write (optional)', 'pricing-edit-cache-write')}
+      </Box>
+      {editError && (
+        <Typography data-testid="pricing-edit-error" role="alert" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
+          {editError}
+        </Typography>
+      )}
+      <Box sx={{ display: 'flex', gap: 1 }}>
+        <Button size="small" variant="contained" data-testid="pricing-edit-save" disabled={busy} onClick={() => void saveEdit(false)}>
+          Save price
+        </Button>
+        {editing.hasOverride && (
+          <Button size="small" data-testid="pricing-edit-clear" disabled={busy} onClick={() => void saveEdit(true)}>
+            Clear
+          </Button>
+        )}
+        <Button size="small" data-testid="pricing-edit-cancel" disabled={busy} onClick={() => setEditing(null)}>
+          Cancel
+        </Button>
+      </Box>
+    </Box>
+  );
+  const editButton = (r: PriceRow) => (
+    <Box component="td" sx={cell}>
+      <Button
+        size="small"
+        data-testid={`pricing-edit-${rowKey(r)}`}
+        aria-label={`Edit price for ${r.model}`}
+        disabled={busy}
+        onClick={() => beginEdit(r)}
+        sx={{ minWidth: 0, height: 24, fontSize: '12px' }}
+      >
+        Edit
+      </Button>
+    </Box>
+  );
 
   const muted = { fontSize: '12px', color: tokens.textMuted };
   const status = view?.status;
@@ -180,6 +354,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
             <th>Output / M</th>
             <th>Cache read / write</th>
             <th>Priced as</th>
+            <th>Manual price</th>
           </tr>
         </thead>
         <tbody>
@@ -198,15 +373,38 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
                 </>
               ) : (
                 <Box component="td" colSpan={4} sx={{ ...cell, color: tokens.textMuted }} data-testid={`pricing-none-${r.role}`}>
-                  no price (unknown or local model; add one in the project\'s pricing file)
+                  no price (unknown or local model; use Edit to type one)
                 </Box>
               )}
+              {editButton(r)}
+            </tr>
+          ))}
+          {(view?.other_overrides ?? []).map((r) => (
+            <tr key={rowKey(r)} data-testid={`pricing-row-${rowKey(r)}`}>
+              <Box component="td" sx={{ ...cell, color: tokens.textMuted }}>Not used by a role</Box>
+              <Box component="td" sx={{ ...cell, fontWeight: 600 }}>{r.model}</Box>
+              {r.price && (
+                <>
+                  <Box component="td" sx={cell}>{formatPrice(r.price.input)}</Box>
+                  <Box component="td" sx={cell}>{formatPrice(r.price.output)}</Box>
+                  <Box component="td" sx={cell}>{cacheText(r.price)}</Box>
+                </>
+              )}
+              <Box component="td" sx={cell}>your override</Box>
+              {editButton(r)}
             </tr>
           ))}
         </tbody>
       </Box>
+      {editor || (
+        <Box>
+          <Button size="small" data-testid="pricing-add" disabled={busy} onClick={beginNew}>
+            Add a price for another model
+          </Button>
+        </Box>
+      )}
       <Typography sx={muted}>
-        Prices in the project's pricing file override any source. Without a price the built-in averages are used.
+        Prices you type here are saved in the project's pricing file (.prism/pricing.toml) and override any source. Without a price the built-in averages are used.
       </Typography>
     </Box>
   );

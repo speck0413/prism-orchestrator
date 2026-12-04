@@ -3980,6 +3980,44 @@ async fn set_pricing_source(
     .map_err(|e| format!("saving the price source failed: {e}"))?
 }
 
+/// Settings: type a price (USD per million tokens) for a model into `.prism/pricing.toml`;
+/// `clear` removes it instead.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn set_price_override(
+    state: State<'_, AppState>,
+    harness: String,
+    model: String,
+    input: Option<f64>,
+    output: Option<f64>,
+    cache_read: Option<f64>,
+    cache_write: Option<f64>,
+    clear: bool,
+    workspace_root: Option<String>,
+) -> Result<prism_core::pricing::PricingView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if clear {
+            prism_core::pricing::clear_override(&root, &harness, &model)?;
+        } else {
+            let entry = prism_core::pricing::OverrideEntry {
+                input,
+                output,
+                cache_read,
+                cache_write,
+            };
+            prism_core::pricing::set_override(&root, &harness, &model, entry)?;
+        }
+        prism_core::pricing::workspace_view(
+            &root,
+            prism_core::pricing::Refresh::CacheOnly,
+            &prism_core::pricing::Env::for_user(),
+        )
+    })
+    .await
+    .map_err(|e| format!("saving the price failed: {e}"))?
+}
+
 /// The cost panel's projection: spent, the cost still to come and the total. None with cost
 /// tracking off or no plan.
 #[tauri::command]
@@ -5712,6 +5750,7 @@ pub fn run() {
             set_budget_enabled,
             get_pricing,
             set_pricing_source,
+            set_price_override,
             get_cost_projection,
             load_full_config,
             save_full_config,

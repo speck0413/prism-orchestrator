@@ -660,6 +660,8 @@ export interface PriceRow {
 export interface PricingView {
   status: PriceStatus;
   rows: PriceRow[];
+  /** Typed prices of models no role uses (role and harness are empty). */
+  other_overrides?: PriceRow[];
 }
 
 /** The cost panel's projection of what the rest of the plan should cost. */

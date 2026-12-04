@@ -8,7 +8,10 @@ mod phase4_support;
 use phase4_support::*;
 use prism_core::budget::{self, Defaults};
 use prism_core::cli::run_cli;
-use prism_core::pricing::{parse_models_dev, Overrides, PriceBook};
+use prism_core::pricing::{
+    clear_override, parse_models_dev, parse_overrides, set_override, Origin, OverrideEntry,
+    Overrides, PriceBook,
+};
 use prism_core::{
     load_run_state, read_board, run_orchestrator, PrismConfig, RunStatus, TicketDag, TicketKind,
 };
@@ -401,3 +404,63 @@ fn the_budget_estimate_command_prints_the_real_prices_it_used() {
 }
 
 use phase4_support::tempdir;
+
+#[test]
+fn typed_prices_round_trip_through_the_pricing_file() {
+    let ws = tempdir::registered(format!("prism-typed-prices-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&ws);
+    fs::create_dir_all(&ws).unwrap();
+    let read = |ws: &Path| {
+        parse_overrides(&fs::read_to_string(ws.join(".prism/pricing.toml")).unwrap()).unwrap()
+    };
+    let entry = |i: f64, o: f64, cr: Option<f64>| OverrideEntry {
+        input: Some(i),
+        output: Some(o),
+        cache_read: cr,
+        cache_write: None,
+    };
+    set_override(
+        &ws,
+        "claude",
+        "claude-opus-5-5",
+        entry(3.0, 15.0, Some(0.3)),
+    )
+    .unwrap();
+    set_override(
+        &ws,
+        "opencode",
+        "my local/model \"x\"",
+        entry(0.05, 0.1, None),
+    )
+    .unwrap();
+    let o = read(&ws);
+    assert_eq!(
+        o["anthropic"]["claude-opus-5-5"],
+        entry(3.0, 15.0, Some(0.3))
+    );
+    assert_eq!(o["my local"]["model \"x\""], entry(0.05, 0.1, None));
+    // The loader prices a model from the file.
+    let book = PriceBook::from_table(parse_models_dev(FIXTURE).unwrap(), o);
+    let l = book.lookup("claude", "claude-opus-5-5").unwrap();
+    assert_eq!(
+        (l.origin, l.price.input, l.price.cache_read),
+        (Origin::Override, 3.0, 0.3)
+    );
+    // Typing again replaces; a model nobody maps goes under `custom`.
+    set_override(&ws, "claude", "claude-opus-5-5", entry(1.0, 2.0, None)).unwrap();
+    set_override(&ws, "", "inkling", entry(0.5, 0.6, None)).unwrap();
+    let o = read(&ws);
+    assert_eq!(o["anthropic"]["claude-opus-5-5"], entry(1.0, 2.0, None));
+    assert_eq!(o["custom"]["inkling"], entry(0.5, 0.6, None));
+    // Clear removes just that entry.
+    clear_override(&ws, "claude", "claude-opus-5-5").unwrap();
+    let o = read(&ws);
+    assert!(!o.contains_key("anthropic"));
+    assert!(o.contains_key("custom"));
+    // Bad numbers write nothing.
+    assert!(set_override(&ws, "claude", "m", entry(-1.0, 2.0, None)).is_err());
+    assert!(set_override(&ws, "claude", "m", entry(f64::NAN, 2.0, None)).is_err());
+    assert!(set_override(&ws, "claude", "m", OverrideEntry::default()).is_err());
+    assert!(set_override(&ws, "claude", " ", entry(1.0, 2.0, None)).is_err());
+    assert_eq!(read(&ws).len(), 2);
+}

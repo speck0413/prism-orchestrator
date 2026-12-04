@@ -4916,6 +4916,8 @@ function previewPrice(model: string): { provider: string; price: PriceRowPrice }
 type PriceRowPrice = NonNullable<PricingView['rows'][number]['price']>;
 
 let previewPricesFetchedAt: number | null = null;
+/** Browser preview of `.prism/pricing.toml`: typed prices by model id. */
+const previewOverrides = new Map<string, PriceRowPrice>();
 
 function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | 'stale' | 'force'): PricingView {
   const cfg = record.config.pricing ?? { source: 'models.dev' as PricingSource, url: null, refresh_hours: 24 };
@@ -4930,6 +4932,7 @@ function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | '
     ['qa', record.config.planning.default_execution_model],
   ];
   const loaded = online && previewPricesFetchedAt !== null;
+  const usedModels = new Set(roles.map(([, model]) => model));
   return {
     status: {
       enabled,
@@ -4940,7 +4943,7 @@ function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | '
       stale: false,
       loaded,
       models: loaded ? 15 : 0,
-      overrides: 0,
+      overrides: previewOverrides.size,
       note:
         cfg.source === 'none'
           ? 'no price source (`prism pricing source models.dev` turns prices on)'
@@ -4948,16 +4951,29 @@ function browserPricingView(record: BrowserWorkspaceRecord, refresh: 'cache' | '
     },
     rows: enabled
       ? roles.map(([role, model]) => {
-          const found = loaded ? previewPrice(model) : null;
+          const typed = previewOverrides.get(model);
+          const found = typed ? { provider: 'custom', price: typed } : loaded ? previewPrice(model) : null;
           return {
             role,
             harness: record.config.harness.active,
             model,
             provider: found?.provider ?? null,
             price: found?.price ?? null,
-            origin: found ? ('source' as const) : null,
+            origin: found ? (typed ? ('override' as const) : ('source' as const)) : null,
           };
         })
+      : [],
+    other_overrides: enabled
+      ? [...previewOverrides]
+          .filter(([model]) => !usedModels.has(model))
+          .map(([model, price]) => ({
+            role: '',
+            harness: '',
+            model,
+            provider: 'custom',
+            price,
+            origin: 'override' as const,
+          }))
       : [],
   };
 }
@@ -4971,6 +4987,38 @@ export async function getPricing(
     return invoke<PricingView>('get_pricing', { refresh, workspaceRoot: workspaceRoot ?? null });
   }
   return browserPricingView(getBrowserWorkspace(workspaceRoot), refresh);
+}
+
+/** A price a person typed for a model (USD per million tokens); `null` removes it. */
+export async function setPriceOverride(
+  harness: string,
+  model: string,
+  price: { input: number; output: number; cache_read?: number; cache_write?: number } | null,
+  workspaceRoot?: string,
+): Promise<PricingView> {
+  if (isTauriRuntime()) {
+    return invoke<PricingView>('set_price_override', {
+      harness,
+      model,
+      input: price?.input ?? null,
+      output: price?.output ?? null,
+      cacheRead: price?.cache_read ?? null,
+      cacheWrite: price?.cache_write ?? null,
+      clear: price === null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+  const id = model.trim();
+  if (!id) throw new Error('Enter a model id.');
+  if (price === null) {
+    previewOverrides.delete(id);
+  } else {
+    for (const [name, v] of [['Input', price.input], ['Output', price.output], ['Cache read', price.cache_read ?? 0], ['Cache write', price.cache_write ?? 0]] as const) {
+      if (!Number.isFinite(v) || v < 0) throw new Error(`${name} price must be a number, zero or more.`);
+    }
+    previewOverrides.set(id, { input: price.input, output: price.output, cache_read: price.cache_read ?? 0, cache_write: price.cache_write ?? 0 });
+  }
+  return browserPricingView(getBrowserWorkspace(workspaceRoot), 'cache');
 }
 
 /** A person chooses where prices come from. */

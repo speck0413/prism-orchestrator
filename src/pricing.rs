@@ -357,6 +357,124 @@ pub fn parse_overrides(text: &str) -> Result<Overrides, String> {
     Ok(out)
 }
 
+/// The file's key `(provider, model)` for a harness + model: the entry already there that the
+/// lookup would use, else the mapped table entry, else `custom` (local and unlisted models).
+fn override_key(overrides: &Overrides, harness: &str, model: &str) -> (String, String) {
+    let raw = model.trim();
+    let mapped = map_model(harness, model);
+    let existing = overrides.iter().find_map(|(prov, models)| {
+        models.keys().find_map(|m| {
+            let hit = match &mapped {
+                Some((mp, id)) if prov == mp => m == id || normalize_id(m) == normalize_id(id),
+                _ => m == raw,
+            };
+            hit.then(|| (prov.clone(), m.clone()))
+        })
+    });
+    existing.unwrap_or_else(|| mapped.unwrap_or_else(|| ("custom".to_string(), raw.to_string())))
+}
+
+fn toml_key(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        s.to_string()
+    } else {
+        toml_string(s)
+    }
+}
+
+/// `.prism/pricing.toml` text for `overrides`, in the documented `[provider."model"]` format.
+pub fn render_overrides(overrides: &Overrides) -> String {
+    let mut out = String::new();
+    for (provider, models) in overrides {
+        for (model, e) in models {
+            out.push_str(&format!(
+                "[{}.{}]\n",
+                toml_key(provider),
+                toml_string(model)
+            ));
+            for (k, v) in [
+                ("input", e.input),
+                ("output", e.output),
+                ("cache_read", e.cache_read),
+                ("cache_write", e.cache_write),
+            ] {
+                if let Some(v) = v {
+                    out.push_str(&format!("{k} = {v:?}\n"));
+                }
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn read_overrides(workspace: &Path) -> Result<Overrides, String> {
+    match std::fs::read_to_string(workspace.join(OVERRIDES_REL)) {
+        Ok(text) => parse_overrides(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Overrides::new()),
+        Err(e) => Err(format!("{OVERRIDES_REL}: {e}")),
+    }
+}
+
+fn write_overrides(workspace: &Path, overrides: &Overrides) -> Result<(), String> {
+    let path = workspace.join(OVERRIDES_REL);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, render_overrides(overrides))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Person: type a price (USD per million tokens) for a model into `.prism/pricing.toml`.
+/// Input and output are required; cache prices are optional. Other entries are kept (comments in
+/// the file are not).
+pub fn set_override(
+    workspace: &Path,
+    harness: &str,
+    model: &str,
+    entry: OverrideEntry,
+) -> Result<(), String> {
+    if model.trim().is_empty() {
+        return Err("Enter a model id.".to_string());
+    }
+    for (name, v) in [
+        ("Input", entry.input),
+        ("Output", entry.output),
+        ("Cache read", entry.cache_read),
+        ("Cache write", entry.cache_write),
+    ] {
+        match v {
+            None if name == "Input" || name == "Output" => {
+                return Err(format!("{name} price is needed."));
+            }
+            Some(n) if !n.is_finite() || n < 0.0 => {
+                return Err(format!("{name} price must be a number, zero or more."));
+            }
+            _ => {}
+        }
+    }
+    let mut all = read_overrides(workspace)?;
+    let (provider, id) = override_key(&all, harness, model);
+    all.entry(provider).or_default().insert(id, entry);
+    write_overrides(workspace, &all)
+}
+
+/// Person: remove the typed price for a model (the source's price applies again).
+pub fn clear_override(workspace: &Path, harness: &str, model: &str) -> Result<(), String> {
+    let mut all = read_overrides(workspace)?;
+    let (provider, id) = override_key(&all, harness, model);
+    if let Some(models) = all.get_mut(&provider) {
+        models.remove(&id);
+        if models.is_empty() {
+            all.remove(&provider);
+        }
+    }
+    write_overrides(workspace, &all)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Fetching and the cache
 // ---------------------------------------------------------------------------------------------
@@ -866,6 +984,9 @@ pub struct PriceRow {
 pub struct PricingView {
     pub status: PriceStatus,
     pub rows: Vec<PriceRow>,
+    /// Typed prices of models no role uses (role and harness are empty).
+    #[serde(default)]
+    pub other_overrides: Vec<PriceRow>,
 }
 
 impl PriceBook {
@@ -883,13 +1004,50 @@ impl PriceBook {
 
     /// The status and a price row for every role of the project.
     pub fn view(&self, cfg: &PrismConfig) -> PricingView {
+        if !cfg.budget_enabled() {
+            return PricingView {
+                status: self.status.clone(),
+                rows: Vec::new(),
+                other_overrides: Vec::new(),
+            };
+        }
+        let rows: Vec<PriceRow> = project_roles(cfg).iter().map(|a| self.row_for(a)).collect();
+        let mut other_overrides = Vec::new();
+        for (provider, models) in &self.overrides {
+            for (model, e) in models {
+                let used = rows.iter().any(|r| {
+                    r.origin == Some(Origin::Override)
+                        && r.provider.as_deref() == Some(provider.as_str())
+                        && self
+                            .lookup(&r.harness, &r.model)
+                            .is_some_and(|l| &l.model == model)
+                });
+                if used {
+                    continue;
+                }
+                let (Some(input), Some(output)) = (e.input, e.output) else {
+                    continue;
+                };
+                other_overrides.push(PriceRow {
+                    role: String::new(),
+                    harness: String::new(),
+                    model: model.clone(),
+                    provider: Some(provider.clone()),
+                    price: Some(Price {
+                        input,
+                        output,
+                        cache_read: e.cache_read.unwrap_or(0.0),
+                        cache_write: e.cache_write.unwrap_or(0.0),
+                        tiers: Vec::new(),
+                    }),
+                    origin: Some(Origin::Override),
+                });
+            }
+        }
         PricingView {
             status: self.status.clone(),
-            rows: if cfg.budget_enabled() {
-                project_roles(cfg).iter().map(|a| self.row_for(a)).collect()
-            } else {
-                Vec::new()
-            },
+            rows,
+            other_overrides,
         }
     }
 }
