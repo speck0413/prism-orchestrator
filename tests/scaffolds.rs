@@ -23,7 +23,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("prism-sc-{tag}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-sc-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -834,3 +834,6 @@ fn an_edited_workspace_kit_file_wins_and_a_bad_design_file_entry_is_a_problem() 
     }
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

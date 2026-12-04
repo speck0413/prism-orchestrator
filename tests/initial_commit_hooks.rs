@@ -7,7 +7,7 @@ use prism_core::{gitread, plan_gen::commit_initial_workspace};
 use std::os::unix::fs::PermissionsExt;
 
 fn repo(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("prism-hookcommit-{name}-{}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-hookcommit-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
@@ -44,3 +44,6 @@ fn without_hooks_the_commit_is_made_in_process() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

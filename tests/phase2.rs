@@ -27,8 +27,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-p2-{prefix}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-p2-{prefix}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -2678,3 +2677,6 @@ agent_spec = ".prism/agents/vision-e2e.md"
     );
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

@@ -95,6 +95,10 @@ pub struct PlanRequest {
     /// With `import_root`: read only these repo-relative folders or globs (empty = everything).
     #[serde(default)]
     pub import_paths: Vec<String>,
+    /// With `import_root`: plan for this scope (`.prism/scopes/<id>.toml` of the folder): the scan
+    /// reads the scope's folders and the plan's tickets carry the scope.
+    #[serde(default)]
+    pub import_scope: Option<String>,
 }
 
 /// Progress of a plan generation, reported to the caller as it happens.
@@ -595,17 +599,21 @@ fn import_data(
     max_docs: usize,
 ) -> PromptData {
     match &source.import {
-        None => data
-            .flag("import", false)
-            .flag("import_needs_harness", false)
-            .set("import_dossier", ""),
-        Some(dossier) => data
-            .flag("import", true)
-            .flag("import_needs_harness", dossier.needs_e2e_harness)
-            .set(
-                "import_dossier",
-                dossier.markdown(&source.root, doc_chars, max_docs),
-            ),
+        None => crate::import::ScopeFacts::prompt_data(
+            data.flag("import", false)
+                .flag("import_needs_harness", false)
+                .set("import_dossier", ""),
+            None,
+        ),
+        Some(dossier) => crate::import::ScopeFacts::prompt_data(
+            data.flag("import", true)
+                .flag("import_needs_harness", dossier.needs_e2e_harness)
+                .set(
+                    "import_dossier",
+                    dossier.markdown(&source.root, doc_chars, max_docs),
+                ),
+            dossier.scope.as_ref(),
+        ),
     }
 }
 
@@ -2983,6 +2991,7 @@ fn merge_plan(
                 paths_not_applicable.insert(id.clone());
             }
             tickets.push(Ticket {
+                scope: None,
                 id: id.clone(),
                 title: slice.title.clone(),
                 description: slice.description.trim().to_string(),
@@ -3026,6 +3035,7 @@ fn merge_plan(
         .milestones
         .iter()
         .map(|m| ReleaseMilestone {
+            scope: None,
             id: m.id.clone(),
             version: m.version.clone(),
             label: m.label.clone(),
@@ -3195,6 +3205,7 @@ fn apply_merge_patch(dag: &mut TicketDag, patch: MergePatch, warnings: &mut Vec<
         .enumerate()
         .filter(|(_, m)| !m.tickets.is_empty())
         .map(|(idx, m)| ReleaseMilestone {
+            scope: None,
             id: m.id.trim().to_string(),
             version: if m.version.trim().is_empty() {
                 format!("v0.{}.0", idx + 1)
@@ -3330,7 +3341,12 @@ where
         Some(root) => Some(
             crate::import::scan_with(
                 Path::new(root),
-                &crate::import::ScanOptions::with_paths(&req.import_paths),
+                &crate::import::scan_options_for(
+                    Path::new(root),
+                    &req.import_paths,
+                    req.import_scope.as_deref(),
+                )
+                .map_err(PlanGenError::Other)?,
             )
             .map_err(PlanGenError::Other)?,
         ),
@@ -4845,6 +4861,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         permissions: None,
         preflight: None,
         nav: None,
+        scopes: None,
         state_machines: crate::config::DualStateMachineConfig {
             planning: SingleStateMachineConfig {
                 policy: planning_sm.policy,
@@ -4862,7 +4879,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
 mod tests {
     #[test]
     fn a_slice_that_changes_scaffold_tested_error_behaviour_must_own_that_test_file() {
-        let root = std::env::temp_dir().join("prism-lint-scaffold-tests");
+        let root = crate::test_tmp::registered("prism-lint-scaffold-tests");
         let outline = Outline {
             scaffold_choice: Some(ScaffoldChoice {
                 id: "rust-cli".into(),
@@ -5017,6 +5034,7 @@ mod tests {
     fn shared_files_must_be_owned_by_the_slices_that_touch_them_and_ordered() {
         use crate::dag::{Assignee, ModelAssignment, Ticket, TicketStatus};
         let ticket = |id: &str, deps: &[&str], desc: &str, owned: &[&str]| Ticket {
+            scope: None,
             id: id.into(),
             title: format!("Ticket {id}"),
             description: desc.into(),

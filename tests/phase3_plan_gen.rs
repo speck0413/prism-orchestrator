@@ -158,7 +158,7 @@ impl HarnessAdapter for FakePlanner {
 fn isolate_pricing() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let dir = tempdir::registered(format!("prism-test-cache-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("PRISM_CACHE_DIR", &dir);
         std::env::set_var("PRISM_PRICING_OFFLINE", "1");
@@ -171,7 +171,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("prism-p3-{tag}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-p3-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -192,6 +192,7 @@ fn request(name: &str, workflows: &str) -> PlanRequest {
         discovery_summary: None,
         import_root: None,
         import_paths: Vec::new(),
+        import_scope: None,
         clarifications: Vec::new(),
     }
 }
@@ -2524,3 +2525,6 @@ fn a_project_that_is_not_a_graphical_app_or_has_no_design_system_gets_no_design_
     assert!(!plan.prd_markdown.contains("## Design"));
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

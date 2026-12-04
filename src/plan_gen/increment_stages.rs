@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::increment::{lint_increment, IncrementRequest};
-use crate::increment::{merge_increment, IncrementError, IncrementPatch, IncrementPlan};
+use crate::increment::{merge_increment_scoped, IncrementError, IncrementPatch, IncrementPlan};
 
 /// Longest dossier text shown to the outline call.
 const DOSSIER_CHARS: usize = 6_000;
@@ -115,6 +115,8 @@ struct Context<'a> {
     gate_commands: String,
     dossier: String,
     next_version: String,
+    /// The scope the increment is planned in (its card goes into every prompt).
+    scope: Option<crate::import::ScopeFacts>,
 }
 
 fn project_context<'a>(
@@ -133,17 +135,32 @@ fn project_context<'a>(
             gates.push(format!("`{command}`"));
         }
     }
-    let dossier =
-        std::fs::read_to_string(root.join(".prism/import/dossier.md")).unwrap_or_default();
+    let dossier_dir = root.join(crate::import::IMPORT_REL_DIR);
+    let scoped = request
+        .scope
+        .as_deref()
+        .map(|id| dossier_dir.join(format!("{}.md", crate::import::dossier_stem(Some(id)))));
+    let dossier = scoped
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .or_else(|| std::fs::read_to_string(dossier_dir.join("dossier.md")).ok())
+        .unwrap_or_default();
     Context {
         dag,
         request,
-        summary: crate::planner::dag_summary(dag, SUMMARY_TICKETS),
+        summary: match request.scope.as_deref() {
+            Some(id) => crate::planner::dag_summary_for_scope(dag, id, SUMMARY_TICKETS),
+            None => crate::planner::dag_summary(dag, SUMMARY_TICKETS),
+        },
         spec_truncated: spec_text.chars().count() > SPEC_EXCERPT_CHARS,
         spec: spec_text.chars().take(SPEC_EXCERPT_CHARS).collect(),
         gate_commands: gates.join(", "),
         dossier: crate::board::clip(dossier.trim(), DOSSIER_CHARS),
         next_version: crate::increment::next_version(&dag.milestones),
+        scope: request
+            .scope
+            .as_deref()
+            .and_then(|id| crate::scope::load(root, id).ok())
+            .map(|s| crate::import::ScopeFacts::of(&s.normalized())),
     }
 }
 
@@ -167,6 +184,7 @@ impl Context<'_> {
             .design
             .for_profile(dag.resolved_domain_profile())
             .with_planned_guide(&dag.conventions.ui_guide);
+        let data = crate::import::ScopeFacts::prompt_data(data, self.scope.as_ref());
         conventions_data(design.apply(data), &dag.conventions)
     }
 
@@ -181,6 +199,10 @@ impl Context<'_> {
             .tickets
             .iter()
             .filter(|t| t.status == TicketStatus::Verified)
+            .filter(|t| match (&self.request.scope, &t.scope) {
+                (Some(mine), Some(theirs)) => mine == theirs,
+                _ => true,
+            })
             .map(|t| {
                 crate::prompts::row([
                     ("id", t.id.clone()),
@@ -646,16 +668,18 @@ where
             }
 
             // Stage 3: a test merge into the existing plan; what is fatal there goes back to the
-            // areas it names, once.
+            // areas it names, once. A scoped increment is also checked against its scope's files.
+            let scope_files = crate::scope::load_all(root);
             let mut round = 0;
             let (tickets, merged) = loop {
                 let (tickets, ids) = new_tickets(dag, &outline, &areas, &execution_model);
                 let patch = IncrementPatch {
                     milestone_label: label.clone(),
+                    scope: req.scope.clone(),
                     tickets: tickets.clone(),
                     ..IncrementPatch::default()
                 };
-                match merge_increment(dag, &patch) {
+                match merge_increment_scoped(dag, &patch, &scope_files) {
                     Ok(merged) => break (tickets, merged),
                     Err(_) if cancel.is_cancelled() => return Err(PlanGenError::Cancelled),
                     Err(err) if round == 0 => {
@@ -756,6 +780,7 @@ where
             });
             let mut plan = IncrementPlan::new(IncrementPatch {
                 milestone_label: label,
+                scope: req.scope.clone(),
                 tickets,
                 spec_addendum,
                 ..IncrementPatch::default()

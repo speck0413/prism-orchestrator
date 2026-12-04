@@ -14,8 +14,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-wizard-{tag}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-wizard-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -118,6 +117,7 @@ fn the_wizards_tool_and_model_write_the_plan_the_answers_and_the_wording() {
         discovery_summary: None,
         import_root: None,
         import_paths: Vec::new(),
+        import_scope: None,
         clarifications: Vec::new(),
     };
     let plan = prism_desktop_lib::generate_wizard_project_plan(
@@ -216,3 +216,6 @@ fn the_wizards_planner_settings_are_its_own() {
     assert_eq!(cfg.harness.binary_path.as_deref(), Some("/some/stub"));
     assert_eq!(prism_core::planner_agent(&cfg).pair.harness, "custom");
 }
+
+#[path = "../../tests/support/tempdir.rs"]
+mod tempdir;

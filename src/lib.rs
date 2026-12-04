@@ -35,10 +35,15 @@ pub mod real_app;
 pub mod run_control;
 pub mod runner;
 pub mod scaffold;
+pub mod scope;
+pub mod scope_cli;
 pub mod scratch;
 pub mod screening;
 pub mod standup;
 pub mod state_machine;
+#[cfg(test)]
+#[path = "../tests/support/tempdir.rs"]
+mod test_tmp;
 pub mod workflow;
 pub mod worktree;
 

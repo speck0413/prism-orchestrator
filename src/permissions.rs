@@ -619,6 +619,25 @@ pub fn project_entries(
         add_command_lines(&mut out, std::iter::once(smoke), "app smoke command");
     }
     if let Some(ws) = workspace {
+        // A scope's own checks are commands the project names, like a plan's gate commands.
+        for scope in crate::scope::load_all(ws) {
+            let id = scope.id.clone();
+            add_command_lines(
+                &mut out,
+                &scope.checks.setup,
+                &format!("setup check of scope {id}"),
+            );
+            add_command_lines(
+                &mut out,
+                &scope.checks.ticket,
+                &format!("ticket check of scope {id}"),
+            );
+            add_command_lines(
+                &mut out,
+                &scope.checks.milestone,
+                &format!("milestone check of scope {id}"),
+            );
+        }
         for (rel, origin) in [
             (".prism/launch.json", "launch command"),
             ("launch.json", "launch command"),
@@ -1307,7 +1326,7 @@ mod tests {
 
     #[test]
     fn section_round_trips_through_the_file() {
-        let dir = std::env::temp_dir().join(format!("prism-perm-{}", std::process::id()));
+        let dir = crate::test_tmp::registered(format!("prism-perm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("prism.config.toml");
         std::fs::write(&file, "# keep me\n[harness]\nactive = \"claude\"\n\n[permissions]\nmode = \"approved_list\"\n\n[planning]\nx = 1\n").unwrap();

@@ -976,6 +976,82 @@ pub(super) fn is_due(config: &PrismConfig, rs: &RunState, dag: &TicketDag) -> bo
     }
 }
 
+/// True when release acceptance has nothing to walk through: the plan has milestones, every one
+/// of them belongs to a scope, and the project has no application to launch (no app-smoke command
+/// in the configuration or the plan's conventions). The scopes' own milestone checks decided
+/// each milestone instead.
+pub(super) fn replaced_by_scope_checks(config: &PrismConfig, dag: &TicketDag) -> bool {
+    !dag.milestones.is_empty()
+        && dag.milestones.iter().all(|m| m.scope.is_some())
+        && dag.conventions.app_smoke.trim().is_empty()
+        && config
+            .runner_config()
+            .app_smoke
+            .is_none_or(|c| c.trim().is_empty())
+}
+
+/// End the stage without a walkthrough when [`replaced_by_scope_checks`] and the build is done,
+/// saying so plainly: what stood in for the walkthrough and that no application was run. Returns
+/// whether the stage was ended now.
+pub(super) fn finish_with_scope_checks(
+    workspace_root: &Path,
+    config: &PrismConfig,
+    rs: &mut RunState,
+    dag: &TicketDag,
+) -> Result<bool, RunnerError> {
+    if !config.acceptance_config().enabled
+        || dag.tickets.is_empty()
+        || !(dag.all_tickets_done() && dag.all_milestones_passed())
+        || !replaced_by_scope_checks(config, dag)
+        || rs
+            .acceptance
+            .as_ref()
+            .is_some_and(|a| a.phase == AcceptancePhase::Finished)
+    {
+        return Ok(false);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut ids: Vec<&str> = dag
+        .milestones
+        .iter()
+        .filter_map(|m| m.scope.as_deref())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    for id in ids {
+        let checks = crate::scope::load(workspace_root, id)
+            .map(|s| s.checks.milestone)
+            .unwrap_or_default();
+        lines.push(if checks.is_empty() {
+            format!("scope `{id}` has no milestone checks")
+        } else {
+            format!("scope `{id}`: {}", checks.join("; "))
+        });
+    }
+    let message = msg(
+        workspace_root,
+        "scope_checks_instead",
+        &[("checks", lines.join(" | "))],
+    );
+    let state = rs.acceptance.get_or_insert_with(AcceptanceState::default);
+    state.phase = AcceptancePhase::Finished;
+    state.outcome = Some("scope_checks".to_string());
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            acceptance_subject(state.round.max(1)),
+            BoardKind::Decision,
+            ORCHESTRATOR_ROLE,
+            message.clone(),
+        )
+        .meta("outcome", "acceptance_scope_checks"),
+    );
+    record_event(workspace_root, rs, info_event(None, "acceptance", message))?;
+    rs.updated_at_epoch_secs = now_epoch_secs();
+    save_run_state(workspace_root, rs)?;
+    Ok(true)
+}
+
 /// True when the stage is enabled and not over yet (the run may not complete).
 pub(super) fn is_open(config: &PrismConfig, rs: &RunState) -> bool {
     config.acceptance_config().enabled

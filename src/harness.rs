@@ -2687,7 +2687,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("system clock after unix epoch")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_tmp::registered(format!(
             "prism-harness-{prefix}-{}-{nanos}",
             std::process::id()
         ));

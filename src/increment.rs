@@ -15,6 +15,7 @@ use crate::harness::HarnessAdapter;
 use crate::plan_gen::{LintFinding, PlanGenError, PlanOptions, PlanProgress, PlanningCall};
 use crate::run_control::{active_run_pid, append_inbox_request, ControlRequest};
 use crate::runner::{default_dag_path, load_run_state, save_run_state, RunState, RunStatus};
+use crate::scope::Scope;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -32,6 +33,9 @@ pub struct IncrementRequest {
     pub planning_model: Option<String>,
     #[serde(default)]
     pub execution_model: Option<String>,
+    /// Plan the work inside this scope (`.prism/scopes/<id>.toml`); none for unscoped work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// A new ticket that must finish before an existing, still queued ticket may start.
@@ -48,6 +52,9 @@ pub struct IncrementPrerequisite {
 pub struct IncrementPatch {
     /// Label of the new release milestone; its id and version are assigned by the merge.
     pub milestone_label: String,
+    /// The scope of the new milestone and its tickets; none for unscoped work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// The new tickets under the ids the plan gave them; the merge renumbers them. Their
     /// dependencies may name each other, existing tickets, or (for a superseded one) its
     /// replacement is used.
@@ -120,6 +127,8 @@ pub enum IncrementError {
     PrerequisiteNotQueued { target: String, status: String },
     #[error("prerequisite link names unknown ticket '{0}'")]
     UnknownPrerequisiteTicket(String),
+    #[error("the increment names scope `{0}`, which has no scope file")]
+    UnknownScope(String),
     #[error("{0}")]
     Wiring(String),
     #[error("the plan after the merge is invalid: {0}")]
@@ -136,6 +145,7 @@ const FATAL_LINT_CODES: &[&str] = &[
     "dependency_cycle",
     "unknown_layer",
     "unknown_output_layer",
+    "owned_outside_scope",
 ];
 
 /// `(major, minor, patch)` of `v1.2.3` / `1.2.3` (missing parts are 0).
@@ -222,10 +232,37 @@ fn replacements_of(dag: &TicketDag, original: &str) -> Vec<String> {
 /// from the highest existing `T<nn>`, nothing else of the finished plan changed (except that a
 /// queued ticket may be told to wait for new work). Pure: `dag` is not modified.
 pub fn merge_increment(dag: &TicketDag, inc: &IncrementPatch) -> Result<TicketDag, IncrementError> {
+    merge_increment_scoped(dag, inc, &[])
+}
+
+/// [`merge_increment`] that also knows the project's scope files: a scoped increment must name a
+/// scope in `scopes`, every `owned_paths` entry of its tickets must lie under one of the scope's
+/// `change` paths (lint code `owned_outside_scope`), and a ticket with no checks of its own gets
+/// the scope's `checks.ticket`. With no scopes given the tag is applied without those checks.
+pub fn merge_increment_scoped(
+    dag: &TicketDag,
+    inc: &IncrementPatch,
+    scopes: &[Scope],
+) -> Result<TicketDag, IncrementError> {
     if inc.tickets.is_empty() {
         return Err(IncrementError::NoTickets);
     }
     let mut merged = dag.clone();
+    let scope_id = inc
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let scope_file = match (&scope_id, scopes.is_empty()) {
+        (Some(id), false) => Some(
+            scopes
+                .iter()
+                .find(|s| &s.id == id)
+                .ok_or_else(|| IncrementError::UnknownScope(id.clone()))?,
+        ),
+        _ => None,
+    };
 
     // New ids: continue the existing numbering, in the plan's order.
     let mut reserved: HashSet<String> = HashSet::new();
@@ -308,11 +345,18 @@ pub fn merge_increment(dag: &TicketDag, inc: &IncrementPatch) -> Result<TicketDa
         ticket.status = TicketStatus::Queued;
         ticket.worktree_branch = None;
         ticket.milestone_id = Some(milestone_id.clone());
+        ticket.scope = scope_id.clone();
+        if let Some(scope) = scope_file {
+            if ticket.gate_commands.is_empty() {
+                ticket.gate_commands = scope.checks.ticket.clone();
+            }
+        }
         new_ids.push(ticket.id.clone());
         merged.tickets.push(ticket);
     }
 
     merged.milestones.push(ReleaseMilestone {
+        scope: scope_id.clone(),
         id: milestone_id.clone(),
         version: next_version(&dag.milestones),
         label: inc.milestone_label.trim().to_string(),
@@ -349,7 +393,11 @@ pub fn merge_increment(dag: &TicketDag, inc: &IncrementPatch) -> Result<TicketDa
     }
 
     merged.validate()?;
-    let fatal: Vec<String> = lint_increment(&merged, &new_ids)
+    let mut findings = lint_increment(&merged, &new_ids);
+    if let Some(scope) = scope_file {
+        findings.extend(lint_scope(&merged, &new_ids, scope));
+    }
+    let fatal: Vec<String> = findings
         .into_iter()
         .filter(|f| FATAL_LINT_CODES.contains(&f.code.as_str()))
         .map(|f| format!("{}: {}", f.subject, f.message))
@@ -378,6 +426,36 @@ pub fn lint_increment(merged: &TicketDag, new_ids: &[String]) -> Vec<LintFinding
                 .any(|s| new_ids.iter().any(|n| n == s) || Some(s) == new_milestone)
         })
         .collect()
+}
+
+/// `owned_outside_scope`: new tickets of `scope` that own a path outside its `change` paths.
+pub fn lint_scope(merged: &TicketDag, new_ids: &[String], scope: &Scope) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    for ticket in merged.tickets.iter().filter(|t| new_ids.contains(&t.id)) {
+        let outside: Vec<&str> = ticket
+            .owned_paths
+            .iter()
+            .map(String::as_str)
+            .filter(|p| !p.trim().is_empty() && !scope.may_change(p))
+            .collect();
+        if outside.is_empty() {
+            continue;
+        }
+        out.push(LintFinding {
+            code: "owned_outside_scope".into(),
+            subject: ticket.id.clone(),
+            message: crate::prompts::phrase_scoped(
+                "plan/lint-messages",
+                "owned_outside_scope",
+                &[
+                    ("scope", scope.id.clone()),
+                    ("paths", outside.join(", ")),
+                    ("change", scope.change.join(", ")),
+                ],
+            ),
+        });
+    }
+    out
 }
 
 /// `text` with the new release's section appended: "## vX.Y.0: <label>", where `version` is the
@@ -430,7 +508,20 @@ fn write_spec_and_record(
     let spec_file = root.join(&spec_rel);
     if !inc.spec_addendum.trim().is_empty() {
         let current = std::fs::read_to_string(&spec_file).unwrap_or_default();
-        let text = spec_with_addendum(&current, version, &inc.milestone_label, &inc.spec_addendum);
+        let label = match inc.scope.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(id) => {
+                let name = crate::scope::load(root, id)
+                    .map(|s| s.display_name().to_string())
+                    .unwrap_or_else(|_| id.to_string());
+                if inc.milestone_label.trim().is_empty() {
+                    format!("(scope: {name})")
+                } else {
+                    format!("{} (scope: {name})", inc.milestone_label.trim())
+                }
+            }
+            None => inc.milestone_label.clone(),
+        };
+        let text = spec_with_addendum(&current, version, &label, &inc.spec_addendum);
         if let Some(dir) = spec_file.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
@@ -456,7 +547,8 @@ pub(crate) fn apply_to_state(
     dag: &mut TicketDag,
     inc: &IncrementPatch,
 ) -> Result<Vec<String>, String> {
-    let merged = merge_increment(dag, inc).map_err(|e| e.to_string())?;
+    let scopes = crate::scope::load_all(root);
+    let merged = merge_increment_scoped(dag, inc, &scopes).map_err(|e| e.to_string())?;
     let known: HashSet<String> = dag.tickets.iter().map(|t| t.id.clone()).collect();
     // `insert_ticket` gives each new ticket its run state; the DAG it pushes to is a scratch one.
     let mut scratch = merged.clone();
@@ -493,7 +585,8 @@ pub fn apply_increment(root: &Path, inc: &IncrementPlan) -> Result<ApplyMode, St
     let dag_path = default_dag_path(root);
     let dag = TicketDag::load_from_file(&dag_path).map_err(|e| e.to_string())?;
     // Refuse a bad increment before anything is written or queued.
-    merge_increment(&dag, &inc.patch).map_err(|e| e.to_string())?;
+    let scopes = crate::scope::load_all(root);
+    merge_increment_scoped(&dag, &inc.patch, &scopes).map_err(|e| e.to_string())?;
 
     if active_run_pid(root).is_some() {
         append_inbox_request(
@@ -517,7 +610,7 @@ pub fn apply_increment(root: &Path, inc: &IncrementPlan) -> Result<ApplyMode, St
         }
         None => {
             let version = next_version(&dag.milestones);
-            dag = merge_increment(&dag, &inc.patch).map_err(|e| e.to_string())?;
+            dag = merge_increment_scoped(&dag, &inc.patch, &scopes).map_err(|e| e.to_string())?;
             write_spec_and_record(root, &config, &inc.patch, &version)?;
             dag.save_to_file(&dag_path).map_err(|e| e.to_string())?;
         }
@@ -697,6 +790,7 @@ mod tests {
 
     fn milestone(id: &str, version: &str) -> ReleaseMilestone {
         ReleaseMilestone {
+            scope: None,
             id: id.into(),
             version: version.into(),
             label: String::new(),

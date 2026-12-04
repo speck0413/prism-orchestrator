@@ -11,7 +11,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("prism-nav-{tag}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-nav-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -646,3 +646,6 @@ fn agents_may_run_prism_nav_unless_navigation_is_off() {
     let off = entries(&load("[nav]\nenabled = false\nanswer_tokens = 900"));
     assert!(!off.iter().any(|c| c.ends_with("nav")), "{off:?}");
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

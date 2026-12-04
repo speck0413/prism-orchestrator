@@ -118,7 +118,7 @@ impl HarnessAdapter for FakePlanner {
 fn isolate_pricing() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let dir = tempdir::registered(format!("prism-test-cache-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("PRISM_CACHE_DIR", &dir);
         std::env::set_var("PRISM_PRICING_OFFLINE", "1");
@@ -131,7 +131,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("prism-dec-{tag}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-dec-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -747,3 +747,6 @@ fn an_unusable_rewrite_reply_means_no_card() {
     );
     assert!(suggest(&planner, &[("constraints", "It should be fast")], 0).is_empty());
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

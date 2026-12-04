@@ -8,7 +8,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock after unix epoch")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("prism-{prefix}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-{prefix}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -491,3 +491,6 @@ fn prism_run_says_to_use_max_parallel_when_given_j() {
     assert!(err.to_string().contains("--max-parallel"), "{err}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

@@ -133,14 +133,138 @@ pub struct LeftOut {
 pub struct ScanOptions {
     /// Repo-relative folders (`drivers/net`) or globs (`drivers/**/*.c`); empty = everything.
     pub paths: Vec<String>,
+    /// Import for one scope of a very large repository: the scan reads the scope's `change` and
+    /// `read` folders plus the files at the top level, and the dossier describes the scope.
+    #[serde(default)]
+    pub scope: Option<ScopeFacts>,
+}
+
+/// What the dossier and the planner prompts say about a scope.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeFacts {
+    pub id: String,
+    pub name: String,
+    /// What PRISM may change.
+    pub change: Vec<String>,
+    /// What agents may read but not change.
+    pub read: Vec<String>,
+    /// The scope's own checks.
+    #[serde(default)]
+    pub setup: Vec<String>,
+    #[serde(default)]
+    pub ticket: Vec<String>,
+    #[serde(default)]
+    pub milestone: Vec<String>,
+}
+
+impl ScopeFacts {
+    pub fn of(scope: &crate::scope::Scope) -> Self {
+        Self {
+            id: scope.id.clone(),
+            name: scope.display_name().to_string(),
+            change: scope.change.clone(),
+            read: scope.read.clone(),
+            setup: scope.checks.setup.clone(),
+            ticket: scope.checks.ticket.clone(),
+            milestone: scope.checks.milestone.clone(),
+        }
+    }
+
+    /// One line per kind of check the scope has (`setup: ...`, `ticket: ...`, `milestone: ...`).
+    pub fn check_lines(&self) -> Vec<String> {
+        [
+            ("setup", &self.setup),
+            ("ticket", &self.ticket),
+            ("milestone", &self.milestone),
+        ]
+        .into_iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(kind, list)| format!("{kind}: {}", list.join("; ")))
+        .collect()
+    }
+
+    /// The values of the scope card of the planner prompts (`plan/scope-card.md`); `scope.id` is
+    /// empty without a scope, so a template can test it.
+    pub fn prompt_data(
+        data: crate::prompts::Data,
+        facts: Option<&ScopeFacts>,
+    ) -> crate::prompts::Data {
+        let join = |f: fn(&ScopeFacts) -> String| facts.map(f).unwrap_or_default();
+        data.set("scope.id", join(|f| f.id.clone()))
+            .set("scope.name", join(|f| f.name.clone()))
+            .set("scope.change", join(|f| f.change.join(", ")))
+            .set("scope.read", join(|f| f.read.join(", ")))
+            .set("scope.checks_setup", join(|f| f.setup.join(" && ")))
+            .set("scope.checks_ticket", join(|f| f.ticket.join(" && ")))
+            .set("scope.checks_milestone", join(|f| f.milestone.join(" && ")))
+    }
 }
 
 impl ScanOptions {
     pub fn with_paths<S: AsRef<str>>(paths: &[S]) -> Self {
         Self {
             paths: normalize_paths(paths),
+            scope: None,
         }
     }
+
+    /// Scan for one scope: its `change` and `read` folders and the top-level files.
+    pub fn for_scope(scope: &crate::scope::Scope) -> Self {
+        let mut paths = scope.change.clone();
+        paths.extend(scope.read.iter().cloned());
+        Self {
+            paths: normalize_paths(&paths),
+            scope: Some(ScopeFacts::of(scope)),
+        }
+    }
+}
+
+/// The scan options of a request: the scope's when it names one that exists in `root`, else the
+/// plain `paths` filter.
+pub fn scan_options_for(
+    root: &Path,
+    paths: &[String],
+    scope_id: Option<&str>,
+) -> Result<ScanOptions, String> {
+    match scope_id {
+        Some(id) => {
+            let scope = crate::scope::load(root, id)?.normalized();
+            Ok(ScanOptions::for_scope(&scope))
+        }
+        None => Ok(ScanOptions::with_paths(paths)),
+    }
+}
+
+/// The number of tracked files at `HEAD` (0 when `root` is not a repository).
+pub fn tracked_file_count(root: &Path) -> usize {
+    crate::gitread::head_paths(root).map_or(0, |p| p.len())
+}
+
+/// Why an import or planning pass of a very large repository stops until a scope is chosen;
+/// `None` when a scope is given, an explicit path filter already bounds the scan (`import
+/// --path`), the repository is not that large or is not a repository.
+pub fn scope_required_message(
+    root: &Path,
+    config: &crate::config::PrismConfig,
+    scope_id: Option<&str>,
+    import_paths: &[String],
+) -> Option<String> {
+    if scope_id.is_some() || !normalize_paths(import_paths).is_empty() {
+        return None;
+    }
+    let limit = crate::scope::config_of(config).required_above();
+    let count = tracked_file_count(root);
+    if count <= limit {
+        return None;
+    }
+    Some(format!(
+        "This repository has {count} tracked files, more than the {limit} PRISM reads in one piece. \
+Work on one part at a time: a scope names what PRISM may change, what it may only read and how to check it.\n\
+  1. Create one: prism scope new <id> --name \"<what it is>\" --change <folder> [--read <folder>] [--build <folder>] [--check \"<command>\"]\n\
+  2. Try it:     prism scope check <id>\n\
+  3. Run this command again with --scope <id>.\n\
+`prism scope list` shows the scopes that exist."
+    ))
 }
 
 /// Trim, drop `./` and trailing `/`, and drop empty entries and duplicates.
@@ -209,6 +333,12 @@ pub struct Dossier {
     /// True when no end-to-end spec drives the real app and the project is not a library: the
     /// first change of the plan builds one.
     pub needs_e2e_harness: bool,
+    /// The scope this dossier was made for (a very large repository, one part at a time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeFacts>,
+    /// Where the scope sits: the top two levels of the whole repository with file counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_tree: Vec<String>,
 }
 
 impl Dossier {
@@ -378,6 +508,54 @@ impl Dossier {
                     })
                     .collect(),
             )
+            .flag("d.scoped", self.scope.is_some())
+            .set(
+                "d.scope_id",
+                self.scope
+                    .as_ref()
+                    .map(|f| f.id.clone())
+                    .unwrap_or_default(),
+            )
+            .set(
+                "d.scope_name",
+                self.scope
+                    .as_ref()
+                    .map(|f| f.name.clone())
+                    .unwrap_or_default(),
+            )
+            .set(
+                "d.scope_change",
+                self.scope
+                    .as_ref()
+                    .map(|f| f.change.join(", "))
+                    .unwrap_or_default(),
+            )
+            .set(
+                "d.scope_read",
+                self.scope
+                    .as_ref()
+                    .map(|f| f.read.join(", "))
+                    .unwrap_or_default(),
+            )
+            .rows(
+                "d.scope_checks",
+                self.scope
+                    .as_ref()
+                    .map(|f| {
+                        f.check_lines()
+                            .into_iter()
+                            .map(|c| row([("line", c)]))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            )
+            .rows(
+                "d.repo_tree",
+                self.repo_tree
+                    .iter()
+                    .map(|l| row([("line", l.clone())]))
+                    .collect(),
+            )
             .set("d.case_total", self.case_collision_total.to_string())
             .rows(
                 "d.case_collisions",
@@ -437,6 +615,15 @@ pub fn spec_path(root: &Path) -> String {
 }
 
 /// Write the dossier next to the plan: `.prism/import/dossier.json` and `.md`.
+/// File name (without extension) of a dossier in `.prism/import/`: `dossier`, or
+/// `dossier-<scope id>` for one made for a scope.
+pub fn dossier_stem(scope_id: Option<&str>) -> String {
+    match scope_id {
+        Some(id) => format!("dossier-{id}"),
+        None => "dossier".to_string(),
+    }
+}
+
 pub fn write_dossier(root: &Path, dossier: &Dossier) -> Result<(), String> {
     let dir = root.join(IMPORT_REL_DIR);
     std::fs::create_dir_all(&dir)
@@ -444,9 +631,11 @@ pub fn write_dossier(root: &Path, dossier: &Dossier) -> Result<(), String> {
     crate::prompts::ensure_files(root);
     crate::design::ensure_files(root);
     let json = serde_json::to_string_pretty(dossier).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("dossier.json"), format!("{json}\n")).map_err(|e| e.to_string())?;
+    let stem = dossier_stem(dossier.scope.as_ref().map(|f| f.id.as_str()));
+    std::fs::write(dir.join(format!("{stem}.json")), format!("{json}\n"))
+        .map_err(|e| e.to_string())?;
     std::fs::write(
-        dir.join("dossier.md"),
+        dir.join(format!("{stem}.md")),
         dossier.markdown(root, DOC_BYTES, MAX_DOCS),
     )
     .map_err(|e| e.to_string())
@@ -523,6 +712,8 @@ struct Files {
     left_out: BTreeMap<(&'static str, String), usize>,
     /// The folders or globs the scan is limited to.
     paths: Vec<String>,
+    /// With `paths`: files at the top level of the repository are read too (a scope's scan).
+    top_level: bool,
     via_git: bool,
     /// Every path seen, for the case-collision check (git mode keeps the tracked ones).
     all: Vec<String>,
@@ -569,7 +760,7 @@ impl Files {
             return;
         }
         self.total += 1;
-        if !in_paths(&self.paths, &rel) {
+        if !in_paths(&self.paths, &rel) && !(self.top_level && !rel.contains('/')) {
             self.leave_out(LEFT_OUT_FILTER, &rel);
         } else if self.list.len() >= MAX_FILES {
             self.leave_out(LEFT_OUT_LIMIT, &rel);
@@ -1403,8 +1594,22 @@ fn git_subjects(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn collect_docs(root: &Path, files: &[String]) -> Vec<DocExcerpt> {
+fn collect_docs(root: &Path, files: &[String], scope_dirs: &[String]) -> Vec<DocExcerpt> {
     let mut picked: Vec<&String> = Vec::new();
+    // A scope's own README or Kconfig comes before the repository's.
+    for dir in scope_dirs {
+        for f in files {
+            if f.strip_prefix(dir.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+                .is_some_and(|name| {
+                    let l = name.to_ascii_lowercase();
+                    !name.contains('/') && (l.starts_with("readme") || l == "kconfig")
+                })
+            {
+                picked.push(f);
+            }
+        }
+    }
     let is_doc_name = |n: &str| {
         let l = n.to_ascii_lowercase();
         l.ends_with(".md") || l.ends_with(".mdx") || l.ends_with(".rst") || l.ends_with(".txt")
@@ -1456,6 +1661,39 @@ fn collect_docs(root: &Path, files: &[String]) -> Vec<DocExcerpt> {
             })
         })
         .collect()
+}
+
+/// The top two levels of the whole repository with file counts: where a scope sits.
+fn repo_overview(files: &[String]) -> Vec<String> {
+    let mut top: BTreeMap<&str, (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
+    for f in files {
+        let mut parts = f.split('/');
+        let first = parts.next().unwrap_or("");
+        let entry = top.entry(first).or_default();
+        entry.0 += 1;
+        if let (Some(second), true) = (parts.next(), f.matches('/').count() >= 2) {
+            *entry.1.entry(second).or_default() += 1;
+        }
+    }
+    let mut lines = Vec::new();
+    for (name, (count, subs)) in &top {
+        if !f_is_dir(name, files) {
+            continue;
+        }
+        lines.push(format!("{name}/ ({count} files)"));
+        let mut subs: Vec<(&&str, &usize)> = subs.iter().collect();
+        subs.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        for (sub, n) in subs.iter().take(6) {
+            lines.push(format!("  {sub}/ ({n} files)"));
+        }
+    }
+    lines.truncate(MAX_TREE_LINES / 2);
+    lines
+}
+
+fn f_is_dir(name: &str, files: &[String]) -> bool {
+    let prefix = format!("{name}/");
+    files.iter().any(|f| f.starts_with(&prefix))
 }
 
 fn tree_lines(files: &[String]) -> Vec<String> {
@@ -1519,11 +1757,13 @@ pub fn scan_with(root: &Path, options: &ScanOptions) -> Result<Dossier, String> 
     }
     let mut files = Files {
         paths: normalize_paths(&options.paths),
+        top_level: options.scope.is_some(),
         ..Files::default()
     };
     if git_files(root, &mut files).is_none() {
         files = Files {
             paths: files.paths,
+            top_level: files.top_level,
             ..Files::default()
         };
         walk(root, root, 0, &mut files);
@@ -1809,6 +2049,11 @@ pub fn scan_with(root: &Path, options: &ScanOptions) -> Result<Dossier, String> 
     if stack.is_empty() {
         stack = languages.iter().take(2).map(|l| l.name.clone()).collect();
     }
+    let repo_tree = if options.scope.is_some() {
+        repo_overview(&files.all)
+    } else {
+        Vec::new()
+    };
     Ok(Dossier {
         name,
         root: root.display().to_string(),
@@ -1816,12 +2061,31 @@ pub fn scan_with(root: &Path, options: &ScanOptions) -> Result<Dossier, String> 
         stack,
         languages,
         manifests: found.manifests,
-        docs: collect_docs(root, list),
+        docs: collect_docs(
+            root,
+            list,
+            options
+                .scope
+                .as_ref()
+                .map_or(&[][..], |f| f.change.as_slice()),
+        ),
         commands: found.commands,
-        needs_e2e_harness: kind != "library" && tests.e2e_real == 0,
+        // A scope with no application in it is verified by its own checks (see `Scope.checks`),
+        // not by an end-to-end harness it cannot have.
+        needs_e2e_harness: if options.scope.is_some() {
+            kind == "app" && tests.e2e_real == 0
+        } else {
+            kind != "library" && tests.e2e_real == 0
+        },
         tests,
         conventions,
-        tree: tree_lines(list),
+        tree: {
+            let mut tree = tree_lines(list);
+            tree.truncate(MAX_TREE_LINES - repo_tree.len());
+            tree
+        },
+        repo_tree,
+        scope: options.scope.clone(),
         recent_commits: git_subjects(root),
         skipped_sensitive: files.sensitive,
         truncated,

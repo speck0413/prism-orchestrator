@@ -158,12 +158,24 @@ mod tests {
     #[test]
     fn finds_binaries_on_path_and_reports_versions() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("prism-detect-{}", std::process::id()));
+        let dir = crate::test_tmp::registered(format!("prism-detect-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("claude");
         std::fs::write(&bin, "#!/bin/sh\necho '1.2.3 (Claude Code)'\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let list = detect_harnesses_with(Some(dir.as_os_str()), &probe_version);
+        // Running a script right after writing it can fail with "Text file busy" when another
+        // test thread forks while the file is still open for writing; probe again a few times.
+        let mut list = detect_harnesses_with(Some(dir.as_os_str()), &probe_version);
+        for _ in 0..20 {
+            let has_version = list
+                .iter()
+                .any(|h| h.name == "claude" && h.version.is_some());
+            if has_version {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            list = detect_harnesses_with(Some(dir.as_os_str()), &probe_version);
+        }
         let claude = list.iter().find(|h| h.name == "claude").unwrap();
         assert!(claude.found && !claude.experimental);
         assert_eq!(claude.version.as_deref(), Some("1.2.3 (Claude Code)"));
@@ -178,7 +190,7 @@ mod tests {
     #[test]
     fn a_tool_off_path_is_found_at_the_path_the_settings_name() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("prism-detect-cfg-{}", std::process::id()));
+        let dir = crate::test_tmp::registered(format!("prism-detect-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("my-pi");
         std::fs::write(&bin, "#!/bin/sh\necho 'pi 9.9'\n").unwrap();

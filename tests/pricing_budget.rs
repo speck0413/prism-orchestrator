@@ -26,7 +26,7 @@ fn fixture_path() -> PathBuf {
 fn isolate_cache() {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get_or_init(|| {
-        let d = std::env::temp_dir().join(format!("prism-pricing-cache-{}", std::process::id()));
+        let d = tempdir::registered(format!("prism-pricing-cache-{}", std::process::id()));
         let _ = fs::create_dir_all(&d);
         d
     });
@@ -399,3 +399,5 @@ fn the_budget_estimate_command_prints_the_real_prices_it_used() {
     );
     let _ = fs::remove_dir_all(&repo);
 }
+
+use phase4_support::tempdir;

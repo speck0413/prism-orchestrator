@@ -16,7 +16,7 @@ use std::sync::Mutex;
 fn isolate_pricing() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let dir = tempdir::registered(format!("prism-test-cache-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("PRISM_CACHE_DIR", &dir);
         std::env::set_var("PRISM_PRICING_OFFLINE", "1");
@@ -29,7 +29,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
+    let dir = tempdir::registered(format!(
         "prism-incplan-{tag}-{}-{nanos}",
         std::process::id()
     ));
@@ -422,3 +422,94 @@ fn cancelling_between_stages_stops_planning_and_writes_nothing() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+// ---- planning inside a scope -------------------------------------------------------------------
+
+fn scoped_plan(planner: &FakePlanner) -> Outcome {
+    let root = temp_dir("scoped-root");
+    let scratch = temp_dir("scoped-scratch");
+    std::fs::create_dir_all(root.join(".prism/scopes")).unwrap();
+    std::fs::write(
+        root.join(".prism/scopes/core.toml"),
+        "id = \"core\"\nname = \"Core words\"\nchange = [\"src\"]\nread = [\"include\"]\n\n[checks]\nticket = [\"make check\"]\nmilestone = [\"make full\"]\n",
+    )
+    .unwrap();
+    let config = starter_config("claude", "planner-model", "exec-model");
+    let mut dag = existing_dag();
+    // Two finished tickets belong to another scope; T03 is this scope's.
+    for t in dag.tickets.iter_mut().take(2) {
+        t.scope = Some("ext4".into());
+    }
+    dag.tickets[2].scope = Some("core".into());
+    let req = IncrementRequest {
+        description: "Add a search command that finds a word in the files".into(),
+        scope: Some("core".into()),
+        ..IncrementRequest::default()
+    };
+    let result = plan_increment_with(
+        &config,
+        planner,
+        &root,
+        &dag,
+        &req,
+        &scratch,
+        &|_| {},
+        &PlanOptions {
+            prompt_root: &root,
+            stage_dir: None,
+            resume: false,
+            registry: None,
+            cancel: None,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+    Outcome {
+        result,
+        events: Vec::new(),
+        root,
+    }
+}
+
+#[test]
+fn the_scope_card_reaches_the_prompts_and_other_scopes_are_one_line() {
+    let planner = FakePlanner::new(happy);
+    let out = scoped_plan(&planner);
+    let plan = out.result.unwrap();
+    assert_eq!(plan.patch.scope.as_deref(), Some("core"));
+    for step in ["outline", "epic:N1"] {
+        let prompt = planner.prompt(step);
+        assert!(!prompt.contains("{{"), "{step}: {prompt}");
+        for needle in [
+            "Core words",
+            "PRISM may change: src",
+            "Can read, not change: include",
+            "Checks for each slice: make check",
+            "Checks for the whole release: make full",
+            "owned_paths` must lie under the may-change paths",
+        ] {
+            assert!(prompt.contains(needle), "{step} lacks {needle}:\n{prompt}");
+        }
+        assert!(
+            prompt.contains("Scope ext4: 2 tickets, all done"),
+            "{step}:\n{prompt}"
+        );
+        assert!(
+            !prompt.contains("Finished T01"),
+            "the other scope's tickets are not listed in full"
+        );
+        assert!(prompt.contains("T03"), "the scope's own ticket is");
+    }
+    let _ = std::fs::remove_dir_all(&out.root);
+}
+
+#[test]
+fn an_unscoped_plan_has_no_scope_card() {
+    let planner = FakePlanner::new(happy);
+    let out = plan(&planner);
+    out.result.unwrap();
+    assert!(!planner.prompt("outline").contains("PRISM may change"));
+    let _ = std::fs::remove_dir_all(&out.root);
+}
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

@@ -21,8 +21,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock after unix epoch")
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-s6-{prefix}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-s6-{prefix}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -581,6 +580,7 @@ fn dag_validate_with_policy_rejects_disallowed_or_unavailable_models() {
         architectural_layers: vec!["Core".into(), "UI".into()],
         output_layers: vec!["UI".into()],
         tickets: vec![Ticket {
+            scope: None,
             id: "T01".into(),
             title: "Slice".into(),
             description: "Slice".into(),
@@ -905,3 +905,6 @@ fn claude_pool_always_contains_starter_models_and_matches_aliases() {
         assert!(pool.iter().any(|x| x == m), "missing {m} in {pool:?}");
     }
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

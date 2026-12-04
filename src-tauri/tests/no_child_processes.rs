@@ -7,7 +7,7 @@ use prism_desktop_lib::collect_git_diff_report;
 
 #[test]
 fn polling_the_git_report_and_status_spawns_no_process() {
-    let dir = std::env::temp_dir().join(format!("prism-desktop-nospawn-{}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-desktop-nospawn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
@@ -31,3 +31,6 @@ fn polling_the_git_report_and_status_spawns_no_process() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "../../tests/support/tempdir.rs"]
+mod tempdir;

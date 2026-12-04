@@ -22,16 +22,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.uat.common import RESULTS_ROOT, ensure_binaries_exist
+from scripts.uat.common import RESULTS_ROOT, ensure_binaries_exist, kill_all_started_groups, leaked_processes
 from scripts.uat.suite_desktop_ui import SCENARIOS as DESKTOP_SCENARIOS
 from scripts.uat.suite_harnesses import SCENARIOS as HARNESS_SCENARIOS
 from scripts.uat.suite_modalities import SCENARIOS as MODALITY_SCENARIOS
 from scripts.uat.suite_recovery_git import SCENARIOS as RECOVERY_SCENARIOS
+from scripts.uat.suite_scopes import SCENARIOS as SCOPE_SCENARIOS
 
 ALL_HANDLERS: dict[str, Callable[[], dict[str, Any]]] = {
     **HARNESS_SCENARIOS,
     **MODALITY_SCENARIOS,
     **RECOVERY_SCENARIOS,
+    **SCOPE_SCENARIOS,
     **DESKTOP_SCENARIOS,
 }
 
@@ -81,7 +83,16 @@ def main() -> int:
         print(f"\n==> [{sid}] {sc['title']}", flush=True)
         t0 = time.time()
         try:
-            outcome = handler()
+            try:
+                outcome = handler()
+            finally:
+                # No process a scenario started may outlive it. Anything left is reported, then
+                # stopped by its group handle (never by name), and the scenario fails.
+                leaks = leaked_processes()
+                if leaks:
+                    kill_all_started_groups()
+            if leaks:
+                raise AssertionError("the scenario left processes running: " + "; ".join(leaks[:8]))
             elapsed = round(time.time() - t0, 2)
             rec = {
                 "id": sid,

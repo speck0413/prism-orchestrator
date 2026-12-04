@@ -41,12 +41,25 @@ if (missing.length > 0) {
 // its own D-Bus session (WebKitGTK's automation needs a session bus of its own to talk to the app).
 if (onLinux && !process.env.E2E_UNDER_XVFB) {
   const bus = has('dbus-run-session') ? ['dbus-run-session', '--'] : [];
-  const again = spawnSync(
+  // The whole display tree (xvfb-run, Xvfb, the bus, everything below) runs in a process group of
+  // its own, so it can be stopped by that group's handle however this script ends.
+  const tree = spawn(
     'xvfb-run',
     ['-a', '-s', '-screen 0 1280x800x24', ...bus, process.execPath, ...process.argv.slice(1)],
-    { stdio: 'inherit', env: { ...process.env, E2E_UNDER_XVFB: '1' } },
+    { stdio: 'inherit', detached: true, env: { ...process.env, E2E_UNDER_XVFB: '1' } },
   );
-  process.exit(again.status ?? 1);
+  const stopTree = () => {
+    try {
+      process.kill(-tree.pid, 'SIGTERM');
+    } catch {
+      // Already gone.
+    }
+  };
+  process.on('exit', stopTree);
+  process.on('SIGINT', () => process.exit(130));
+  process.on('SIGTERM', () => process.exit(143));
+  const code = await new Promise((resolve) => tree.on('exit', (status) => resolve(status ?? 1)));
+  process.exit(code);
 }
 
 // The embedded UI (not the dev server) is what the binary shows with this feature.
@@ -78,13 +91,18 @@ const binary = path.resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'debug', `
 const driver = spawn(
   'tauri-driver',
   ['--port', String(PORT), '--native-port', String(NATIVE_PORT)],
-  { stdio: 'inherit' },
+  { stdio: 'inherit', detached: true },
 );
 let finished = false;
+// The driver starts the app and WebKitWebDriver below it: stop the driver's whole group.
 const stop = () => {
   if (!finished) {
     finished = true;
-    driver.kill('SIGTERM');
+    try {
+      process.kill(-driver.pid, 'SIGTERM');
+    } catch {
+      driver.kill('SIGTERM');
+    }
   }
 };
 process.on('exit', stop);

@@ -27,8 +27,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-p2s-{prefix}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-p2s-{prefix}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -1788,3 +1787,6 @@ fn assignee_6_assign_during_a_run_goes_through_the_inbox_and_is_rejected_mid_dis
     assert_eq!(state.status, RunStatus::Paused);
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

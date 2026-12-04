@@ -187,6 +187,19 @@
       ]
     },
     {
+      "id": "UAT-S01",
+      "category": "execution_and_recovery",
+      "title": "Scoped work on a 36,000-file repository: two scopes planned and built one after the other",
+      "target": "prism",
+      "assertions": [
+        "Importing the 36,000-file repository without a scope stops and explains how to make one; importing with scope A reads only the scope and plans in it",
+        "Each scoped ticket's folder holds only its scope (under 5% of the files) and the merge lands in the full main folder",
+        "A write outside the scope is put back before commit, reported by name, and sent back to the agent; nothing outside the scope reaches the integration branch",
+        "The scopes' own milestone checks run, and release acceptance does not walk through an application: the evidence says so",
+        "Scope B, created later and planned with `plan extend --scope`, builds the same way; both scopes' tickets end Done"
+      ]
+    },
+    {
       "id": "UAT-U01",
       "category": "desktop_ui_ipc",
       "title": "UI/IPC: multi-workspace switching and strict state/feedback isolation",

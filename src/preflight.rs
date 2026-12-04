@@ -543,7 +543,7 @@ mod tests {
 
     fn fake_path(tag: &str, programs: &[&str]) -> (std::path::PathBuf, String) {
         let dir =
-            std::env::temp_dir().join(format!("prism-preflight-{tag}-{}", std::process::id()));
+            crate::test_tmp::registered(format!("prism-preflight-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for p in programs {

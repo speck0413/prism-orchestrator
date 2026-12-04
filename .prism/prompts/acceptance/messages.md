@@ -79,3 +79,4 @@ invalid_previous_missing: `previous` does not report these earlier issues: {{ids
 invalid_previous_still: `{{id}}` is `still_present` but is missing from `issues`. Keep it in `issues` with its id.
 invalid_previous_fixed: `{{id}}` is `fixed` but is still listed in `issues`. Remove it from `issues` or mark it `still_present`.
 invalid_previous_status: `previous` gives `{{id}}` the status `{{status}}`; it must be `fixed` or `still_present`.
+scope_checks_instead: Release acceptance did not walk through a running application: this project has no application to launch, and every milestone belongs to a scope. The milestones were verified by their scope's own checks instead ({{checks}}); no application was run.

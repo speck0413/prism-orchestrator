@@ -28,7 +28,7 @@ fn harness() -> FakeHarness {
 fn isolate_pricing() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let dir = tempdir::registered(format!("prism-test-cache-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("PRISM_CACHE_DIR", &dir);
         std::env::set_var("PRISM_PRICING_OFFLINE", "1");
@@ -672,3 +672,5 @@ fn each_ticket_sums_the_cost_of_its_own_dispatches_and_status_lists_it() {
     );
     let _ = fs::remove_dir_all(&repo);
 }
+
+use phase4_support::tempdir;

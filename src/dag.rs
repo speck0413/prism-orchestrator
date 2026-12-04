@@ -89,6 +89,9 @@ pub struct ReleaseMilestone {
     /// Optional path to the generated automated stand-up review reel artifact.
     #[serde(default)]
     pub standup_review_artifact: Option<String>,
+    /// The scope this milestone belongs to (`.prism/scopes/<id>.toml`); none for unscoped work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +143,9 @@ pub struct Ticket {
     /// For an integration slice: IDs of the component slices it wires into the shell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub integrates: Vec<String>,
+    /// The scope this ticket works in (equal to its milestone's); none for unscoped work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// The part a slice plays in the plan's structure.
@@ -572,6 +578,11 @@ impl TicketDag {
     /// Returns all Queued tickets whose dependencies are all Verified (safe to spawn in parallel
     /// worktrees). A `superseded` dependency never blocks: its replacements carry the work.
     pub fn ready_tickets(&self) -> Vec<&Ticket> {
+        self.ready_tickets_except(&HashSet::new())
+    }
+
+    /// [`Self::ready_tickets`] without the tickets of the switched-off scopes in `off`.
+    pub fn ready_tickets_except(&self, off: &HashSet<String>) -> Vec<&Ticket> {
         let verified: HashSet<&str> = self
             .tickets
             .iter()
@@ -584,6 +595,7 @@ impl TicketDag {
             .filter(|t| {
                 t.status == TicketStatus::Queued
                     && t.depends_on.iter().all(|d| verified.contains(d.as_str()))
+                    && t.scope.as_ref().is_none_or(|s| !off.contains(s))
             })
             .collect()
     }
@@ -786,6 +798,7 @@ mod tests {
 
     fn sample_ticket(id: &str, deps: Vec<&str>, layers: Vec<&str>, status: TicketStatus) -> Ticket {
         Ticket {
+            scope: None,
             id: id.into(),
             title: format!("Ticket {id}"),
             description: "Thin vertical slice".into(),
@@ -1006,6 +1019,7 @@ mod tests {
                 sample_ticket("I", vec!["C"], vec!["Core"], TicketStatus::Queued),
             ],
             milestones: vec![ReleaseMilestone {
+                scope: None,
                 id: "m".into(),
                 version: "v0.1.0".into(),
                 label: "m".into(),

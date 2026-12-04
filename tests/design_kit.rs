@@ -17,7 +17,7 @@ const KIT: &[&str] = &[
 ];
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = tempdir::registered(format!(
         "prism-design-kit-{tag}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -315,3 +315,6 @@ fn the_markdown_guide_is_a_short_rule_list_the_ui_guide_points_to() {
         "the markdown guide should stay short"
     );
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

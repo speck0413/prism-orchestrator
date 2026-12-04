@@ -27,6 +27,9 @@ intent_and_context:
   - Shared entry points: {{conv.entry_points}}
   - Shared hot-spot files (slices touching one are ordered by dependency): {{conv.shared_files}}
   - Gate commands PRISM runs before a slice is merged: {{#if gate_commands}}{{gate_commands}}{{else}}(none given){{/if}}
+{{#if scope.id}}
+{{> plan/scope-card}}
+{{/if}}
 - The specification so far:
 {{spec_excerpt}}
 {{#if spec_truncated}}

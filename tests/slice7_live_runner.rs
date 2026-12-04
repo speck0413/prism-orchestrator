@@ -19,8 +19,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-s7-{prefix}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-s7-{prefix}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -1191,3 +1190,6 @@ fn parallel_wave_merge_conflict_auto_regresses_and_resolves_cleanly() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

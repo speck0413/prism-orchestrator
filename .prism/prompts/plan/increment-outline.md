@@ -36,6 +36,9 @@ intent_and_context:
 - What a scan of the project folder found:
 {{import_dossier}}
 {{/if}}
+{{#if scope.id}}
+{{> plan/scope-card}}
+{{/if}}
 - The specification so far:
 {{spec_excerpt}}
 {{#if spec_truncated}}

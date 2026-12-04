@@ -931,7 +931,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_tmp::registered(format!(
             "prism-standup-{prefix}-{}-{nanos}",
             std::process::id()
         ));
@@ -941,6 +941,7 @@ mod tests {
 
     fn sample_dag() -> TicketDag {
         let make_ticket = |id: &str| Ticket {
+            scope: None,
             id: id.into(),
             title: format!("Slice {id}"),
             description: "Vertical slice".into(),
@@ -974,6 +975,7 @@ mod tests {
             output_layers: vec!["UI".into()],
             tickets: vec![make_ticket("T01"), make_ticket("T02"), make_ticket("T03")],
             milestones: vec![ReleaseMilestone {
+                scope: None,
                 id: "m1-core".into(),
                 version: "v0.1.0".into(),
                 label: "Core Milestone".into(),

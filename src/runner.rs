@@ -1303,6 +1303,99 @@ fn e2e_lint_log(
     })
 }
 
+/// The scope file a ticket or milestone names, ready to use; `None` without a scope or when its
+/// file cannot be read (the ticket then runs as an unscoped one).
+fn load_scope(workspace_root: &Path, scope_id: Option<&str>) -> Option<crate::scope::Scope> {
+    crate::scope::load(workspace_root, scope_id?)
+        .ok()
+        .map(crate::scope::Scope::normalized)
+}
+
+/// The scope-boundary note sent to an agent (and shown on the board) for these files.
+fn outside_scope_note(
+    workspace_root: &Path,
+    scope: &crate::scope::Scope,
+    files: &[String],
+) -> String {
+    let shown: Vec<String> = files.iter().take(20).cloned().collect();
+    let mut list = shown.join(", ");
+    if files.len() > shown.len() {
+        list.push_str(&format!(" (and {} more)", files.len() - shown.len()));
+    }
+    render_note(
+        workspace_root,
+        "notes/outside-scope",
+        &PromptData::new()
+            .set("files", list)
+            .set("scope.name", scope.display_name().to_string())
+            .set("change", scope.change.join(", ")),
+    )
+}
+
+/// The project's setup commands, then the scope's own (`[checks].setup`), for one ticket folder
+/// or milestone checkout.
+fn with_scope_setup(mut commands: Vec<String>, scope: Option<&crate::scope::Scope>) -> Vec<String> {
+    if let Some(scope) = scope {
+        commands.extend(scope.checks.setup.iter().cloned());
+    }
+    commands
+}
+
+/// The scope's `{base}` and `{changed_files}` placeholders in a check command. Nothing else is
+/// expanded, and a command without them is returned as it is (no Git call is made).
+fn expand_scope_placeholders(
+    workspace_root: &Path,
+    wt_path: &Path,
+    scope: Option<&crate::scope::Scope>,
+    command: &str,
+) -> String {
+    if scope.is_none() || !(command.contains("{base}") || command.contains("{changed_files}")) {
+        return command.to_string();
+    }
+    let integration = detect_git_branch(workspace_root).unwrap_or_else(|_| "master".into());
+    let base = run_git_in(wt_path, &["merge-base", "HEAD", &integration])
+        .map(|sha| sha.trim().to_string())
+        .unwrap_or_else(|_| integration.clone());
+    let changed = files_touched_since(wt_path, &base)
+        .map(|files| {
+            files
+                .iter()
+                .filter(|f| !f.starts_with(".prism/"))
+                .map(|f| format!("'{}'", f.replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    command
+        .replace("{base}", &base)
+        .replace("{changed_files}", &changed)
+}
+
+/// Name of the scope boundary in a gate log (it is PRISM's own check, not a command).
+pub const SCOPE_BOUNDARY_COMMAND: &str = "prism scope-boundary";
+
+/// The scope boundary at the merge: a failing log naming the files the ticket's diff changed
+/// outside its scope's `change` tier. `None` when the ticket has no scope or nothing strays.
+fn scope_boundary_log(
+    workspace_root: &Path,
+    scope: Option<&crate::scope::Scope>,
+    touched: Option<&[String]>,
+) -> Option<CommandExecutionLog> {
+    let scope = scope?;
+    let stray = crate::scope::outside_change(scope, touched?.iter().map(String::as_str));
+    if stray.is_empty() {
+        return None;
+    }
+    Some(CommandExecutionLog {
+        command: SCOPE_BOUNDARY_COMMAND.to_string(),
+        exit_code: Some(1),
+        success: false,
+        stdout: String::new(),
+        stderr: outside_scope_note(workspace_root, scope, &stray),
+        timed_out_after_secs: None,
+    })
+}
+
 /// The write boundary: a failing log naming the files a ticket changed outside its `owned_paths`.
 /// `None` when the check is off, the ticket owns nothing in particular or nothing strays.
 fn write_boundary_log(
@@ -1837,7 +1930,16 @@ fn apply_ticket_submission(
             let _ = std::fs::remove_file(&wt_nm);
         }
     }
-    commit_worktree_changes(&wt_path, &format!("feat({ticket_id}): {title} (human)"))?;
+    let scope = dag
+        .tickets
+        .iter()
+        .find(|t| t.id == ticket_id)
+        .and_then(|t| load_scope(workspace_root, t.scope.as_deref()));
+    commit_worktree_changes(
+        &wt_path,
+        &format!("feat({ticket_id}): {title} (human)"),
+        scope.as_ref(),
+    )?;
 
     let from_id = ts.state_machine.current_state().id.clone();
     let to_id = ts.state_machine.states[target].id.clone();
@@ -4568,6 +4670,8 @@ where
                     let mut guard = lock_state(&state_lock);
                     let (ref mut rs, ref mut current_dag) = *guard;
 
+                    // Scopes switched off since the last pass: their queued tickets wait.
+                    let scopes_off = crate::scope::disabled_ids(workspace_root);
                     let mut selected_ids: Vec<String> = Vec::new();
                     let mut selected_set: HashSet<String> = HashSet::new();
 
@@ -4579,7 +4683,7 @@ where
                         || rs.tickets.values().any(|t| t.waiting_for_usage.is_some())
                     {
                         let ready: HashSet<&str> = current_dag
-                            .ready_tickets()
+                            .ready_tickets_except(&scopes_off)
                             .iter()
                             .map(|t| t.id.as_str())
                             .collect();
@@ -4619,7 +4723,7 @@ where
                     // Tickets that need a tool this computer lacks are held as waiting-on-you.
                     if !rs.missing_prerequisites.is_empty() {
                         let ready: HashSet<String> = current_dag
-                            .ready_tickets()
+                            .ready_tickets_except(&scopes_off)
                             .iter()
                             .map(|t| t.id.clone())
                             .collect();
@@ -4745,7 +4849,7 @@ where
                     }
 
                     // 2. Ready queued tickets whose dependencies are all Verified
-                    for ready in current_dag.ready_tickets() {
+                    for ready in current_dag.ready_tickets_except(&scopes_off) {
                         if selected_ids.len() >= free {
                             break;
                         }
@@ -4836,6 +4940,14 @@ where
                     // Every milestone passed: release acceptance uses the finished product before
                     // the run may complete (unless its agent waits for usage: then the wait below
                     // applies).
+                    if acceptance::finish_with_scope_checks(
+                        workspace_root,
+                        &config,
+                        rs,
+                        current_dag,
+                    )? {
+                        continue;
+                    }
                     if acceptance::is_due(&config, rs, current_dag)
                         && !agent_waits_for_usage(
                             &config,
@@ -5430,7 +5542,19 @@ fn reject_plan(
 
 /// Commit everything in a ticket worktree on its branch (orchestrator-owned paths excluded).
 /// Returns whether a commit was made.
-fn commit_worktree_changes(wt_path: &Path, message: &str) -> Result<bool, RunnerError> {
+fn commit_worktree_changes(
+    wt_path: &Path,
+    message: &str,
+    scope: Option<&crate::scope::Scope>,
+) -> Result<bool, RunnerError> {
+    // A scoped ticket: whatever lies outside its `change` tier is put back first, so staging
+    // never meets a stray file (a sparse folder refuses `git add` of one).
+    if let Some(scope) = scope {
+        crate::scope::revert_outside_change(wt_path, scope).map_err(|stderr| RunnerError::Git {
+            command: "scope guard".into(),
+            stderr,
+        })?;
+    }
     let status =
         crate::gitread::status_entries(wt_path, false).map_err(|stderr| RunnerError::Git {
             command: "git status --porcelain".into(),
@@ -5482,9 +5606,20 @@ fn apply_split_git(
             }
         }
         if inherit_into.is_some() {
+            let scope = TicketDag::load_from_file(workspace_root.join(".prism/tickets-dag.json"))
+                .ok()
+                .and_then(|dag| {
+                    let scope_id = dag
+                        .tickets
+                        .iter()
+                        .find(|t| t.id == original_ticket)
+                        .and_then(|t| t.scope.clone());
+                    load_scope(workspace_root, scope_id.as_deref())
+                });
             commit_worktree_changes(
                 &orig_path,
                 &format!("wip({original_ticket}): work carried over by planner split"),
+                scope.as_ref(),
             )?;
         }
     }
@@ -7035,7 +7170,12 @@ fn wire_dependency(
 /// merge step, which already handles it.
 fn bring_integration_into_worktree(workspace_root: &Path, wt_path: &Path, ticket: &Ticket) {
     let integration = detect_git_branch(workspace_root).unwrap_or_else(|_| "master".into());
-    let _ = commit_worktree_changes(wt_path, &format!("wip({}): {}", ticket.id, ticket.title));
+    let scope = load_scope(workspace_root, ticket.scope.as_deref());
+    let _ = commit_worktree_changes(
+        wt_path,
+        &format!("wip({}): {}", ticket.id, ticket.title),
+        scope.as_ref(),
+    );
     if run_git_in(wt_path, &["merge", "--no-edit", &integration]).is_err() {
         let _ = run_git_in(wt_path, &["merge", "--abort"]);
     }
@@ -7070,7 +7210,10 @@ where
             }
             (expected_path, expected_branch)
         } else {
-            let info = worktree_mgr.prepare(&ticket.id)?;
+            let sparse =
+                crate::scope::sparse_set_for(workspace_root, config, ticket.scope.as_deref())
+                    .map_err(RunnerError::TicketAction)?;
+            let info = worktree_mgr.prepare_with(&ticket.id, sparse.as_ref())?;
             // A new worktree is a new working copy: agents that knew the old one start fresh.
             ts.sessions.clear();
             (info.path, info.branch)
@@ -7133,6 +7276,10 @@ where
             guard.1.setup_commands.clone()
         }
     };
+    let setup_commands = with_scope_setup(
+        setup_commands,
+        load_scope(workspace_root, ticket.scope.as_deref()).as_ref(),
+    );
     let setup_tracker = CommandTracker {
         workspace_root,
         state_lock,
@@ -7243,10 +7390,20 @@ where
                 .unwrap_or_else(|| ticket.clone())
         };
         // A slice's own gate replaces the merge-gate state's commands for its review step; the
-        // full gate still runs before the merge.
-        let current_state = if current_state.is_merge_gate() && !ticket.gate_commands.is_empty() {
+        // full gate still runs before the merge. Without one, a scoped ticket runs its scope's
+        // ticket checks.
+        let scope_now = load_scope(workspace_root, ticket.scope.as_deref());
+        let step_checks: Vec<String> = if !ticket.gate_commands.is_empty() {
+            ticket.gate_commands.clone()
+        } else {
+            scope_now
+                .as_ref()
+                .map(|s| s.checks.ticket.clone())
+                .unwrap_or_default()
+        };
+        let current_state = if current_state.is_merge_gate() && !step_checks.is_empty() {
             StateDefinition {
-                required_commands: ticket.gate_commands.clone(),
+                required_commands: step_checks,
                 ..current_state
             }
         } else {
@@ -7450,7 +7607,16 @@ where
                             "required command"
                         },
                     }
-                    .run(command_runner, cmd_str, &wt_path);
+                    .run(
+                        command_runner,
+                        &expand_scope_placeholders(
+                            workspace_root,
+                            &wt_path,
+                            scope_now.as_ref(),
+                            cmd_str,
+                        ),
+                        &wt_path,
+                    );
                     if shutdown_requested() {
                         persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
                         return Ok(());
@@ -7819,7 +7985,10 @@ where
                         "PRISM_WORKSPACE_ROOT".into(),
                         workspace_root.display().to_string(),
                     ),
-                ],
+                ]
+                .into_iter()
+                .chain(scoped_git_env(workspace_root, ticket.scope.as_deref()))
+                .collect(),
                 resume_session: dispatch_session.clone(),
             };
 
@@ -8622,6 +8791,41 @@ where
             )
         };
 
+        // The changed-paths guard: whatever a scoped ticket's agent changed outside the scope's
+        // `change` tier is put back before anything is committed, and an advance becomes a
+        // regress that names the files.
+        let output_signal = match (step_kind, scope_now.clone()) {
+            (StepKind::Agent, Some(scope)) => {
+                let stray =
+                    crate::scope::revert_outside_change(&wt_path, &scope).map_err(|stderr| {
+                        RunnerError::Git {
+                            command: "scope guard".into(),
+                            stderr,
+                        }
+                    })?;
+                if stray.is_empty() {
+                    output_signal
+                } else {
+                    let note = outside_scope_note(workspace_root, &scope, &stray);
+                    let mut event = info_event(Some(&ticket.id), "scope_guard", note.clone());
+                    event.milestone_id = ticket.milestone_id.clone();
+                    event.state = Some(current_state.id.clone());
+                    persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                    if matches!(output_signal, AgentSignal::Advance { .. }) {
+                        AgentSignal::Regress {
+                            target_state: String::new(),
+                            reason: note,
+                            notes: None,
+                            scope: None,
+                        }
+                    } else {
+                        output_signal
+                    }
+                }
+            }
+            _ => output_signal,
+        };
+
         // The step ended blocked or escalated after the agent was refused commands. An agent that
         // states its own reason keeps its own route (the refusals stay a note on the ticket); the
         // refusal is the likely cause, and gets a card, only when the reason names a refused
@@ -8802,7 +9006,16 @@ where
                     subject: ticket.id.clone(),
                     label: "required command",
                 }
-                .run(command_runner, cmd_str, &wt_path);
+                .run(
+                    command_runner,
+                    &expand_scope_placeholders(
+                        workspace_root,
+                        &wt_path,
+                        scope_now.as_ref(),
+                        cmd_str,
+                    ),
+                    &wt_path,
+                );
                 if shutdown_requested() {
                     persist_ticket_update(workspace_root, dag_path, state_lock, &ts, None)?;
                     return Ok(());
@@ -9763,7 +9976,12 @@ where
             .iter()
             .any(|s| s.is_rework_target() && !s.is_milestone_scope())
             || ts.state_machine.current_index > 0);
-    let gate_commands = merge_gate_commands(config);
+    let ticket_scope = load_scope(workspace_root, ticket.scope.as_deref());
+    // A scoped ticket's merge gate is its scope's milestone check, when it has one.
+    let gate_commands = match ticket_scope.as_ref() {
+        Some(scope) if !scope.checks.milestone.is_empty() => scope.checks.milestone.clone(),
+        _ => merge_gate_commands(config),
+    };
     let (has_setup_commands, conventions) = {
         let guard = lock_state(state_lock);
         (
@@ -9795,7 +10013,11 @@ where
 
         // If agent wrote files in the worktree without committing (or resolved a merge without committing),
         // commit them on the slice branch.
-        commit_worktree_changes(wt_path, &format!("feat({}): {}", ticket.id, ticket.title))?;
+        commit_worktree_changes(
+            wt_path,
+            &format!("feat({}): {}", ticket.id, ticket.title),
+            ticket_scope.as_ref(),
+        )?;
 
         // 1. Bring the current integration branch into the slice so the gate below tests exactly
         //    what the integration branch will contain after this merge.
@@ -9850,6 +10072,7 @@ where
                 guard.1.setup_commands.clone()
             }
         };
+        let setup_commands_now = with_scope_setup(setup_commands_now, ticket_scope.as_ref());
         // Setup commands registered by another ticket since this worktree ran its setup.
         let setup_stale = setup_marker_is_stale(wt_path, &setup_commands_now);
         if !manifests_changed.is_empty() || setup_stale {
@@ -9915,7 +10138,14 @@ where
             break 'merge MergeAttemptResult::GateFailed { integration_branch };
         }
 
-        // 1d. Write boundary: the diff stays inside the ticket's owned paths.
+        // 1d. Scope boundary first (the diff stays inside the scope's `change` paths), then the
+        //     write boundary: the diff stays inside the ticket's owned paths.
+        if let Some(log) =
+            scope_boundary_log(workspace_root, ticket_scope.as_ref(), touched.as_deref())
+        {
+            gate_logs.push(log);
+            break 'merge MergeAttemptResult::GateFailed { integration_branch };
+        }
         if let Some(log) = write_boundary_log(workspace_root, config, ticket, touched.as_deref()) {
             gate_logs.push(log);
             break 'merge MergeAttemptResult::GateFailed { integration_branch };
@@ -9938,7 +10168,11 @@ where
                     subject: ticket.id.clone(),
                     label: "merge gate",
                 }
-                .run(command_runner, cmd, wt_path);
+                .run(
+                    command_runner,
+                    &expand_scope_placeholders(workspace_root, wt_path, ticket_scope.as_ref(), cmd),
+                    wt_path,
+                );
                 let ok = log.success;
                 gate_logs.push(log);
                 if !ok {
@@ -10534,6 +10768,38 @@ fn prepare_detached_checkout(
     name: &str,
     sha: &str,
 ) -> Result<PathBuf, RunnerError> {
+    prepare_detached_checkout_with(
+        workspace_root,
+        worktree_mgr,
+        dag_path,
+        purpose,
+        name,
+        sha,
+        None,
+    )
+}
+
+/// The environment of an agent working for scope `scope_id`: in a partial clone, `GIT_NO_LAZY_FETCH=1`
+/// so a `git grep` or `git show` outside what was copied fails at once instead of fetching one
+/// file at a time over the network.
+fn scoped_git_env(workspace_root: &Path, scope_id: Option<&str>) -> Vec<(String, String)> {
+    if scope_id.is_some() && crate::gitread::has_promisor_remote(workspace_root) {
+        vec![("GIT_NO_LAZY_FETCH".into(), "1".into())]
+    } else {
+        Vec::new()
+    }
+}
+
+/// [`prepare_detached_checkout`] that makes a sparse folder when given a set (a scoped milestone).
+fn prepare_detached_checkout_with(
+    workspace_root: &Path,
+    worktree_mgr: &WorktreeManager,
+    dag_path: &Path,
+    purpose: &str,
+    name: &str,
+    sha: &str,
+    sparse: Option<&crate::scope::SparseSet>,
+) -> Result<PathBuf, RunnerError> {
     let slug: String = name
         .chars()
         .map(|c| {
@@ -10556,10 +10822,28 @@ fn prepare_detached_checkout(
         })?;
     }
     let checkout_str = checkout.to_string_lossy().to_string();
-    run_git_in(
-        workspace_root,
-        &["worktree", "add", "--detach", &checkout_str, sha],
-    )?;
+    if let Some(set) = sparse {
+        run_git_in(
+            workspace_root,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                "--no-checkout",
+                &checkout_str,
+                sha,
+            ],
+        )?;
+        if let Err(e) = crate::worktree::apply_sparse(&checkout, set) {
+            cleanup_milestone_checkout(workspace_root, &checkout);
+            return Err(e.into());
+        }
+    } else {
+        run_git_in(
+            workspace_root,
+            &["worktree", "add", "--detach", &checkout_str, sha],
+        )?;
+    }
 
     #[cfg(unix)]
     {
@@ -10901,18 +11185,32 @@ where
         let Some(milestone) = milestone else {
             continue;
         };
+        // A scoped milestone is verified by its scope's milestone checks, not the project-wide
+        // required commands.
+        let milestone_scope = load_scope(workspace_root, milestone.scope.as_deref());
+        let required_commands: Vec<String> = match milestone_scope.as_ref() {
+            Some(scope) if !scope.checks.milestone.is_empty() => scope.checks.milestone.clone(),
+            _ => required_commands.clone(),
+        };
 
         // (a) Pin the commit under test first, then verify it in a detached temporary worktree.
         let prepared = run_git_in(workspace_root, &["rev-parse", "HEAD"])
             .map(|out| out.trim().to_string())
             .and_then(|sha| {
-                prepare_detached_checkout(
+                let sparse = crate::scope::sparse_set_for(
+                    workspace_root,
+                    config,
+                    milestone.scope.as_deref(),
+                )
+                .map_err(RunnerError::TicketAction)?;
+                prepare_detached_checkout_with(
                     workspace_root,
                     worktree_mgr,
                     dag_path,
                     "milestone-e2e",
                     &milestone.id,
                     &sha,
+                    sparse.as_ref(),
                 )
                 .map(|checkout| (sha, checkout))
             });
@@ -10957,7 +11255,10 @@ where
         };
 
         // The plan's setup commands prepare the milestone checkout like any worktree.
-        let setup_commands = lock_state(state_lock).1.setup_commands.clone();
+        let setup_commands = with_scope_setup(
+            lock_state(state_lock).1.setup_commands.clone(),
+            milestone_scope.as_ref(),
+        );
         let setup_tracker = CommandTracker {
             workspace_root,
             state_lock,
@@ -11088,7 +11389,10 @@ where
                         "PRISM_WORKSPACE_ROOT".into(),
                         workspace_root.display().to_string(),
                     ),
-                ],
+                ]
+                .into_iter()
+                .chain(scoped_git_env(workspace_root, milestone.scope.as_deref()))
+                .collect(),
                 resume_session: None,
             };
 
@@ -11398,7 +11702,16 @@ where
                     subject: milestone_subject(&milestone.id),
                     label: "milestone check",
                 }
-                .run(command_runner, cmd_str, &checkout);
+                .run(
+                    command_runner,
+                    &expand_scope_placeholders(
+                        workspace_root,
+                        &checkout,
+                        milestone_scope.as_ref(),
+                        cmd_str,
+                    ),
+                    &checkout,
+                );
                 if shutdown_requested() {
                     return Ok(());
                 }
@@ -12681,6 +12994,7 @@ mod tests {
     #[test]
     fn slice_prompt_lists_acceptance_criteria_and_owned_paths() {
         let ticket = Ticket {
+            scope: None,
             id: "T01".into(),
             title: "Open a file".into(),
             description: "Opens a text file".into(),
@@ -12709,7 +13023,7 @@ mod tests {
         };
         let machine =
             StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
-        let prompt_root = std::env::temp_dir().join(format!(
+        let prompt_root = crate::test_tmp::registered(format!(
             "prism-prompt-unit-{}-{}",
             std::process::id(),
             now_epoch_secs()
@@ -12748,6 +13062,7 @@ mod tests {
 
     fn fixture_ticket() -> Ticket {
         Ticket {
+            scope: None,
             id: "T01".into(),
             title: "Open a file".into(),
             description: "Opens a text file and prints its line count".into(),
@@ -12782,7 +13097,7 @@ mod tests {
         let machine =
             StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
         let render = |config: Option<&str>| {
-            let root = std::env::temp_dir().join(format!(
+            let root = crate::test_tmp::registered(format!(
                 "prism-nav-prompt-{}-{}",
                 std::process::id(),
                 now_epoch_secs()
@@ -12823,7 +13138,7 @@ mod tests {
         let ticket = fixture_ticket();
         let machine =
             StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
-        let root = std::env::temp_dir().join(format!("prism-sections-{}", std::process::id()));
+        let root = crate::test_tmp::registered(format!("prism-sections-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         for (idx, can_regress) in [(0usize, false), (1usize, true)] {
             let mut state = machine.states[idx].clone();
@@ -12983,7 +13298,7 @@ policy = "to_any"
     /// late result is dropped (and says so) instead of leaving a stale `needs_human`.
     #[test]
     fn a_planner_result_for_a_subject_that_was_resolved_meanwhile_is_discarded() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_tmp::registered(format!(
             "prism-discard-unit-{}-{}",
             std::process::id(),
             now_epoch_secs()

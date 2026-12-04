@@ -29,8 +29,13 @@ pub fn temp_dir(prefix: &str) -> PathBuf {
         std::process::id()
     ));
     fs::create_dir_all(&dir).expect("create temp dir");
+    // Removed when the test process exits, whether the test passed or panicked.
+    tempdir::remove_at_exit(&dir);
     dir
 }
+
+#[path = "../support/tempdir.rs"]
+pub mod tempdir;
 
 pub fn run_git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")

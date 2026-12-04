@@ -1415,7 +1415,7 @@ output = 0.1
     }
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_tmp::registered(format!(
             "prism-pricing-{tag}-{}-{}",
             std::process::id(),
             now_secs()

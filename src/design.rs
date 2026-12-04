@@ -246,7 +246,7 @@ mod tests {
     use super::*;
 
     fn dir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!(
+        let d = crate::test_tmp::registered(format!(
             "prism-design-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

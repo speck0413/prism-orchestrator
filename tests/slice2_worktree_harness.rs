@@ -13,8 +13,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock after unix epoch")
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-s2-{prefix}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-s2-{prefix}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -338,3 +337,6 @@ exit 42
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

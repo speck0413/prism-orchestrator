@@ -302,7 +302,17 @@ pub(super) fn release_reviews(
         // The worktree gets the fixes, so the re-review sees them.
         if let Ok(path) = worktree_mgr.worktree_path_for(&ticket_id) {
             if path.is_dir() {
-                let _ = commit_worktree_changes(&path, "wip: before re-review");
+                let scope = {
+                    let guard = lock_state(state_lock);
+                    let scope_id = guard
+                        .1
+                        .tickets
+                        .iter()
+                        .find(|t| t.id == ticket_id)
+                        .and_then(|t| t.scope.clone());
+                    load_scope(workspace_root, scope_id.as_deref())
+                };
+                let _ = commit_worktree_changes(&path, "wip: before re-review", scope.as_ref());
                 if run_git_in(&path, &["merge", "--no-edit", &integration_branch]).is_err() {
                     let _ = run_git_in(&path, &["merge", "--abort"]);
                 }

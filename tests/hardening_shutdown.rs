@@ -41,7 +41,7 @@ fn read_pid(path: &std::path::Path) -> Option<u32> {
 
 #[test]
 fn registry_terminates_children_and_shutdown_flag_stops_wait_loops() {
-    let dir = std::env::temp_dir().join(format!("prism-shutdown-{}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-shutdown-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
     // 1. terminate_all_children() kills every registered process group.
@@ -108,3 +108,6 @@ fn registry_terminates_children_and_shutdown_flag_stops_wait_loops() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

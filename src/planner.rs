@@ -508,6 +508,7 @@ fn build_ticket(
         spec.layers_impacted.clone()
     };
     Ok(Ticket {
+        scope: None,
         id: id.clone(),
         title: spec.title.trim().to_string(),
         description,
@@ -1608,6 +1609,42 @@ pub fn dag_summary(dag: &TicketDag, max_tickets: usize) -> String {
         out.push_str(&format!(
             "({} more tickets not shown)\n",
             dag.tickets.len() - max_tickets
+        ));
+    }
+    out
+}
+
+/// [`dag_summary`] for planning inside the scope `scope_id`: its own milestones and tickets (and
+/// the unscoped ones) in full, every other scope as one line ("ext4: 4 tickets, all done").
+pub fn dag_summary_for_scope(dag: &TicketDag, scope_id: &str, max_tickets: usize) -> String {
+    let mine = |scope: &Option<String>| scope.as_deref().is_none_or(|s| s == scope_id);
+    let mut shown = dag.clone();
+    shown.milestones.retain(|m| mine(&m.scope));
+    shown.tickets.retain(|t| mine(&t.scope));
+    let mut out = dag_summary(&shown, max_tickets);
+    let mut others: Vec<&str> = dag
+        .tickets
+        .iter()
+        .filter_map(|t| t.scope.as_deref())
+        .filter(|s| *s != scope_id)
+        .collect();
+    others.sort_unstable();
+    others.dedup();
+    for other in others {
+        let tickets: Vec<&Ticket> = dag
+            .tickets
+            .iter()
+            .filter(|t| t.scope.as_deref() == Some(other))
+            .collect();
+        let done = tickets.iter().filter(|t| t.status.is_done()).count();
+        out.push_str(&format!(
+            "Scope {other}: {} tickets, {}\n",
+            tickets.len(),
+            if done == tickets.len() {
+                "all done".to_string()
+            } else {
+                format!("{done} done")
+            }
         ));
     }
     out

@@ -1228,7 +1228,7 @@ mod tests {
 
     #[test]
     fn ungated_env_reads_in_release_sources_are_found_and_gated_ones_are_not() {
-        let root = std::env::temp_dir().join(format!("prism-hooks-{}", std::process::id()));
+        let root = crate::test_tmp::registered(format!("prism-hooks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         write(
             &root,
@@ -1288,7 +1288,7 @@ mod tests {
     }
 
     fn real_layout(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("prism-inv-{name}-{}", std::process::id()));
+        let root = crate::test_tmp::registered(format!("prism-inv-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         write(
             &root,
@@ -1372,7 +1372,7 @@ mod tests {
 
     #[test]
     fn imports_never_leave_the_checkout() {
-        let root = std::env::temp_dir().join(format!("prism-inv-out-{}", std::process::id()));
+        let root = crate::test_tmp::registered(format!("prism-inv-out-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         write(&root, "outside.ts", "__TAURI_INTERNALS__\n");
         write(
@@ -1419,7 +1419,7 @@ mod tests {
 
     #[test]
     fn ppm_blank_and_busy() {
-        let dir = std::env::temp_dir().join(format!("prism-real-app-{}", std::process::id()));
+        let dir = crate::test_tmp::registered(format!("prism-real-app-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let blank = dir.join("blank.png");
         let mut data = b"P6\n64 64\n255\n".to_vec();

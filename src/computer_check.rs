@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn signed_in_comes_from_the_auth_status_answer() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("prism-cc-{}", std::process::id()));
+        let dir = crate::test_tmp::registered(format!("prism-cc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = |name: &str, body: &str| {
             let p = dir.join(name);

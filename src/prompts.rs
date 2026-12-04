@@ -189,6 +189,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "plan",
+        "plan/scope-card",
+        "Planning inside a scope: the card and the rules (included by the outline, area and import prompts)",
+        false
+    ),
+    prompt!(
+        "plan",
         "plan/import-spec",
         "Importing a project: the existing-project rules of plan generation",
         false
@@ -307,6 +313,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
         "notes/harness-retry",
         "After a dispatch ended without a valid signal",
         true
+    ),
+    prompt!(
+        "notes",
+        "notes/outside-scope",
+        "A change outside the scope's may-change paths was put back",
+        false
     ),
     prompt!(
         "notes",

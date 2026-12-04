@@ -53,3 +53,4 @@ scaffold_test_conflict: its text asks for behaviour about an `{{word}}` command 
 unknown_dependency.4: depends on `{{dep}}`, which is neither the key of another slice in this answer nor the id of an existing ticket; use an id exactly as it appears in the existing plan, or leave the dependency out.
 increment_merge_failed: the increment does not fit the existing plan: {{err}}
 increment_spec_fallback: the planner's specification section could not be used ({{err}}); the change request was recorded in its place.
+owned_outside_scope: owns {{paths}}, which lies outside the paths scope `{{scope}}` may change ({{change}}); keep every owned path inside them, or leave the file out of the slice.

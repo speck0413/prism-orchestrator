@@ -1,0 +1,82 @@
+{
+  "prism_format": 1,
+  "project_id": "old-plan",
+  "project_name": "Old plan",
+  "domain_profile": null,
+  "architectural_layers": [
+    "Core",
+    "CLI"
+  ],
+  "output_layers": [
+    "CLI"
+  ],
+  "tickets": [
+    {
+      "id": "T01",
+      "title": "First",
+      "description": "Do the first thing",
+      "status": "verified",
+      "depends_on": [],
+      "layers_impacted": [
+        "Core",
+        "CLI"
+      ],
+      "implementation_state": "implement",
+      "model_assignment": {
+        "model": "fast",
+        "rationale": "small slice",
+        "user_override": false,
+        "context_tokens": 0
+      },
+      "worktree_branch": null,
+      "milestone_id": "M1",
+      "assignee": "model",
+      "acceptance_criteria": [
+        "It works"
+      ],
+      "owned_paths": [
+        "src"
+      ]
+    },
+    {
+      "id": "T02",
+      "title": "Second",
+      "description": "Do the second thing",
+      "status": "queued",
+      "depends_on": [
+        "T01"
+      ],
+      "layers_impacted": [
+        "Core",
+        "CLI"
+      ],
+      "implementation_state": "implement",
+      "model_assignment": {
+        "model": "fast",
+        "rationale": "small slice",
+        "user_override": false,
+        "context_tokens": 0
+      },
+      "worktree_branch": null,
+      "milestone_id": "M1",
+      "assignee": "model",
+      "acceptance_criteria": [
+        "It also works"
+      ]
+    }
+  ],
+  "milestones": [
+    {
+      "id": "M1",
+      "version": "v0.1.0",
+      "label": "First release",
+      "required_tickets": [
+        "T01",
+        "T02"
+      ],
+      "vision_e2e_passed": false,
+      "stable_git_tag": null,
+      "standup_review_artifact": null
+    }
+  ]
+}

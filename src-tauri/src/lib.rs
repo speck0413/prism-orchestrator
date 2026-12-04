@@ -5725,7 +5725,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_tmp::registered(format!(
             "prism-desktop-{prefix}-{}-{nanos}",
             std::process::id()
         ));
@@ -5936,6 +5936,7 @@ mod tests {
                 architectural_layers: vec!["Core".into(), "UI".into()],
                 output_layers: vec!["UI".into()],
                 tickets: vec![Ticket {
+                    scope: None,
                     id: "S01".into(),
                     title: format!("{name} bootstrap slice"),
                     description: "End-to-end vertical slice".into(),
@@ -5960,6 +5961,7 @@ mod tests {
                     integrates: Vec::new(),
                 }],
                 milestones: vec![ReleaseMilestone {
+                    scope: None,
                     id: "m1".into(),
                     version: "v0.1.0".into(),
                     label: "MVP".into(),
@@ -6164,7 +6166,7 @@ mod phase3_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_tmp::registered(format!(
             "prism-desktop-p3-{prefix}-{}-{nanos}",
             std::process::id()
         ));
@@ -6174,6 +6176,7 @@ mod phase3_tests {
 
     fn ticket(id: &str, status: TicketStatus) -> Ticket {
         Ticket {
+            scope: None,
             id: id.into(),
             title: format!("Slice {id}"),
             description: "A slice".into(),
@@ -6246,6 +6249,7 @@ mod phase3_tests {
                     ticket("T02", TicketStatus::InProgress),
                 ],
                 milestones: vec![ReleaseMilestone {
+                    scope: None,
                     id: "m1".into(),
                     version: "v0.1.0".into(),
                     label: "MVP".into(),
@@ -6478,7 +6482,7 @@ mod phase3_tests {
     #[cfg(unix)]
     #[test]
     fn workspace_image_reads_are_contained_typed_and_capped() {
-        let base = std::env::temp_dir().join(format!("prism-img-{}", std::process::id()));
+        let base = crate::test_tmp::registered(format!("prism-img-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let ws = base.join("ws");
         let outside = base.join("outside");
@@ -7132,7 +7136,7 @@ mod app_settings_tests {
 
     #[test]
     fn extras_are_found_in_the_project_and_the_tool_and_only_by_name() {
-        let base = std::env::temp_dir().join(format!("prism-extras-{}", std::process::id()));
+        let base = crate::test_tmp::registered(format!("prism-extras-{}", std::process::id()));
         let root = base.join("project");
         let home = base.join("home");
         std::fs::create_dir_all(root.join(".claude/skills/grill-me")).unwrap();
@@ -7188,7 +7192,7 @@ mod app_settings_tests {
 
     #[test]
     fn settings_round_trip_and_missing_file_is_default() {
-        let dir = std::env::temp_dir().join(format!("prism-app-settings-{}", std::process::id()));
+        let dir = crate::test_tmp::registered(format!("prism-app-settings-{}", std::process::id()));
         let file = dir.join("nested").join("app-settings.json");
         assert_eq!(load_app_settings(&file), AppSettings::default());
         let mut s = AppSettings::default();
@@ -7205,7 +7209,7 @@ mod app_settings_tests {
 
     #[test]
     fn project_cards_follow_the_recent_list_and_report_missing_and_damaged_folders() {
-        let base = std::env::temp_dir().join(format!("prism-cards-{}", std::process::id()));
+        let base = crate::test_tmp::registered(format!("prism-cards-{}", std::process::id()));
         let good = base.join("good");
         let damaged = base.join("damaged");
         std::fs::create_dir_all(good.join(".prism")).unwrap();
@@ -7247,3 +7251,7 @@ mod app_settings_tests {
         assert_eq!(req.harness, "codex");
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tmp;

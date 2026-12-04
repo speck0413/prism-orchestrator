@@ -21,7 +21,7 @@ use std::sync::Mutex;
 fn isolate_pricing() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let dir = tempdir::registered(format!("prism-test-cache-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("PRISM_CACHE_DIR", &dir);
         std::env::set_var("PRISM_PRICING_OFFLINE", "1");
@@ -35,8 +35,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-inccli-{tag}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-inccli-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -368,7 +367,7 @@ fn missing_text_and_a_missing_plan_are_reported() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("needs what to add"), "{err}");
-    let empty = std::env::temp_dir().join(format!("prism-inccli-empty-{}", std::process::id()));
+    let empty = tempdir::registered(format!("prism-inccli-empty-{}", std::process::id()));
     std::fs::create_dir_all(&empty).unwrap();
     let err = run_extend_with_adapter(&[ASK], &empty, &planner)
         .unwrap_err()
@@ -377,3 +376,5 @@ fn missing_text_and_a_missing_plan_are_reported() {
     let _ = std::fs::remove_dir_all(&empty);
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+use phase4_support::tempdir;

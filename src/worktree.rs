@@ -1,4 +1,5 @@
 use crate::dag::TicketDag;
+use crate::scope::SparseSet;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -81,6 +82,16 @@ impl WorktreeManager {
 
     /// Create an isolated git worktree and branch for `ticket_id`.
     pub fn prepare(&self, ticket_id: &str) -> Result<WorktreeInfo, WorktreeError> {
+        self.prepare_with(ticket_id, None)
+    }
+
+    /// [`Self::prepare`], and with a [`SparseSet`] a sparse folder: only the set is checked out
+    /// (see [`apply_sparse`]). `None` is exactly today's full folder.
+    pub fn prepare_with(
+        &self,
+        ticket_id: &str,
+        sparse: Option<&SparseSet>,
+    ) -> Result<WorktreeInfo, WorktreeError> {
         validate_ticket_id(ticket_id)?;
         self.ensure_git_repo()?;
 
@@ -97,10 +108,25 @@ impl WorktreeManager {
         std::fs::create_dir_all(&self.worktree_root)?;
 
         let path_str = path.to_string_lossy().to_string();
-        if self.branch_exists(&branch)? {
-            self.run_git(&["worktree", "add", &path_str, &branch])?;
+        let no_checkout: &[&str] = if sparse.is_some() {
+            &["--no-checkout"]
         } else {
-            self.run_git(&["worktree", "add", "-b", &branch, &path_str, "HEAD"])?;
+            &[]
+        };
+        let mut args = vec!["worktree", "add"];
+        args.extend_from_slice(no_checkout);
+        if self.branch_exists(&branch)? {
+            args.extend_from_slice(&[&path_str, &branch]);
+        } else {
+            args.extend_from_slice(&["-b", &branch, &path_str, "HEAD"]);
+        }
+        self.run_git(&args)?;
+        if let Some(set) = sparse {
+            if let Err(e) = apply_sparse(&path, set) {
+                // A half-made folder would block the next try.
+                let _ = self.run_git(&["worktree", "remove", "--force", &path_str]);
+                return Err(e);
+            }
         }
 
         Ok(WorktreeInfo {
@@ -178,6 +204,34 @@ impl WorktreeManager {
             })
         }
     }
+}
+
+/// Turns the freshly added `--no-checkout` folder at `path` into a sparse checkout of `set` and
+/// checks it out: `git sparse-checkout set` (cone mode, or pattern mode when the set holds files
+/// or name patterns), never the sparse index (libgit2 cannot read it), then `git checkout`.
+/// `.prism/` is always part of the set.
+pub fn apply_sparse(path: &Path, set: &SparseSet) -> Result<(), WorktreeError> {
+    let git = |args: &[&str]| -> Result<(), WorktreeError> {
+        let output = crate::process_util::command("git")
+            .args(args)
+            .current_dir(path)
+            .output()?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(WorktreeError::GitCommand {
+                command: format!("git {}", args.join(" ")),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            })
+        }
+    };
+    let words = set.sparse_checkout_words();
+    let mut args = vec!["sparse-checkout", "set"];
+    args.extend(words.iter().map(String::as_str));
+    git(&args)?;
+    // Whatever the user's own `index.sparse` says, this folder keeps a full index.
+    git(&["config", "--worktree", "index.sparse", "false"])?;
+    git(&["checkout", "-q"])
 }
 
 fn validate_ticket_id(ticket_id: &str) -> Result<(), WorktreeError> {

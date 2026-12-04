@@ -179,6 +179,9 @@ pub struct PrismConfig {
     /// Absent = on, built-in backends only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nav: Option<crate::nav::NavConfig>,
+    /// Optional `[scopes]`: scoped work on very large repositories (see [`crate::scope`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<crate::scope::ScopesConfig>,
 }
 
 /// `[budget]`: cost tracking and limits as a whole.
@@ -1891,8 +1894,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("prism-cfg-{prefix}-{}-{nanos}", std::process::id()));
+        let dir = crate::test_tmp::registered(format!(
+            "prism-cfg-{prefix}-{}-{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

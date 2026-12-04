@@ -171,8 +171,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("prism-fsutil-{tag}-{}-{nanos}", std::process::id()));
+        let dir = crate::test_tmp::registered(format!(
+            "prism-fsutil-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -255,7 +257,7 @@ mod tests {
 
     #[test]
     fn atomic_write_replaces_file_and_leaves_no_temp_files() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_tmp::registered(format!(
             "prism-fsutil-{}-{}",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)

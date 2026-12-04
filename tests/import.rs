@@ -19,7 +19,7 @@ use std::sync::Mutex;
 fn isolate_pricing() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let dir = tempdir::registered(format!("prism-test-cache-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("PRISM_CACHE_DIR", &dir);
         std::env::set_var("PRISM_PRICING_OFFLINE", "1");
@@ -32,8 +32,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-import-{tag}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-import-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -918,8 +917,10 @@ fn scan_the_acrobat_pro_studio_folder_read_only() {
 
 /// A repository of `MAX_FILES + 500` tracked files: `drivers` (20,000), `arch` (10,500) and a few
 /// small folders, plus a tracked `vendor` folder, an ignored folder and one untracked file.
-fn big_repo() -> PathBuf {
-    let root = temp_dir("big");
+fn big_repo() -> tempdir::TempDir {
+    isolate_pricing();
+    // An RAII guard: the 30,000-file tree is deleted as soon as the test ends, even on a panic.
+    let root = tempdir::TempDir::new("import-big");
     git(&root, &["init", "-q"]);
     write(&root, ".gitignore", "ignored/\n");
     write(&root, "Makefile", "all:\n\ttrue\n");
@@ -1113,3 +1114,123 @@ fn prism_import_path_limits_the_scan_and_the_dossier_says_what_was_left_out() {
     assert!(out.contains("(outside the folders you chose)"), "{out}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_scoped_scan_reads_the_scope_and_the_top_level_and_is_not_truncated() {
+    use prism_core::scope::Scope;
+    let root = big_repo();
+    let mut scope = Scope::new("d1", vec!["drivers/d1".into()]);
+    scope.name = "Driver one".into();
+    scope.read = vec!["docs".into()];
+    scope.checks.ticket = vec!["make -C drivers/d1".into()];
+    let scope = scope.normalized();
+    let d = scan_with(&root, &ScanOptions::for_scope(&scope)).unwrap();
+    assert!(!d.truncated, "the scope is far below the safety limit");
+    // drivers/d1 (400 files), docs (30) and the four files at the top level.
+    assert_eq!(d.scanned_files, 400 + 30 + 4, "{:?}", d.left_out);
+    assert_eq!(d.total_files, 20_000 + 10_500 + 30 + 30 + 4);
+    let facts = d.scope.as_ref().expect("the dossier names its scope");
+    assert_eq!(facts.id, "d1");
+    let md = d.markdown(Path::new(env!("CARGO_MANIFEST_DIR")), 500, 3);
+    for needle in [
+        "## Scope: Driver one",
+        "PRISM may change: drivers/d1",
+        "Can read, not change: docs",
+        "ticket: make -C drivers/d1",
+        "drivers/ (20000 files)",
+        "Files read: 434 of 30564",
+    ] {
+        assert!(md.contains(needle), "{needle:?} missing from:\n{md}");
+    }
+    assert!(!md.contains("only the first 30000 files were read"), "{md}");
+    // A scope with no application in it needs no end-to-end harness; the unscoped scan of the
+    // same repository is cut and does.
+    assert!(!d.needs_e2e_harness);
+    let unscoped = scan(&root).unwrap();
+    assert!(unscoped.truncated && unscoped.needs_e2e_harness);
+    assert_eq!(prism_core::import::dossier_stem(Some("d1")), "dossier-d1");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn importing_a_very_large_repository_without_a_scope_stops_and_says_how_to_make_one() {
+    let root = big_repo();
+    let planner = planner("Real-app end-to-end harness");
+    let err = import(&root, &["--dry-run"], &planner)
+        .unwrap_err()
+        .to_string();
+    for needle in [
+        "30563 tracked files",
+        "30000",
+        "prism scope new",
+        "--scope <id>",
+    ] {
+        assert!(err.contains(needle), "{needle:?} missing from {err}");
+    }
+    assert!(
+        planner.steps().is_empty(),
+        "nothing was planned or paid for"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_path_filter_bypasses_the_scope_requirement_and_the_stop_names_it() {
+    let root = big_repo();
+    let planner = planner("Real-app end-to-end harness");
+    let err = import(&root, &["--dry-run"], &planner)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("--path <folder>"), "{err}");
+    let out = import(&root, &["--dry-run", "--path", "drivers/d1"], &planner);
+    let text = match &out {
+        Ok(o) => o.clone(),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        !text.contains("tracked files, more than"),
+        "a path filter is not stopped: {text}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn importing_with_a_scope_reads_the_scope_plans_in_it_and_tags_the_plan() {
+    let root = big_repo();
+    write(
+        &root,
+        ".prism/scopes/d1.toml",
+        "id = \"d1\"\nname = \"Driver one\"\nchange = [\"drivers/d1\"]\nread = [\"docs\"]\n\n[checks]\nticket = [\"make -C drivers/d1\"]\n",
+    );
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "scope"]);
+    let planner = planner("Real-app end-to-end harness");
+    let out = import(&root, &["--scope", "d1", "--skip-suggestions"], &planner).unwrap();
+    assert!(
+        out.contains("Project dossier: .prism/import/dossier-d1.md"),
+        "{out}"
+    );
+    let dossier = std::fs::read_to_string(root.join(".prism/import/dossier-d1.md")).unwrap();
+    assert!(!dossier.contains("only the first 30000 files were read"));
+    assert!(dossier.contains("## Scope: Driver one"), "{dossier}");
+    let outline = planner.prompt("outline");
+    assert!(
+        outline.contains("PRISM may change: drivers/d1") && !outline.contains("{{"),
+        "the planner receives the scope block:\n{outline}"
+    );
+    let dag = TicketDag::load_from_file(root.join(".prism/tickets-dag.json")).unwrap();
+    assert!(!dag.tickets.is_empty());
+    assert!(dag.tickets.iter().all(|t| t.scope.as_deref() == Some("d1")));
+    assert!(dag
+        .tickets
+        .iter()
+        .all(|t| t.gate_commands == vec!["make -C drivers/d1".to_string()]));
+    assert!(dag
+        .milestones
+        .iter()
+        .all(|m| m.scope.as_deref() == Some("d1")));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

@@ -8,8 +8,10 @@ Zero browser-mock fallbacks and zero `PRISM_MOCK_*` flags are ever used.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import signal
 import shutil
 import socket
 import subprocess
@@ -27,6 +29,159 @@ TAURI_DRIVER_BIN = Path(
     shutil.which("tauri-driver") or os.path.expanduser("~/.cargo/bin/tauri-driver")
 )
 RESULTS_ROOT = REPO_ROOT / ".prism" / "uat-results"
+
+
+# --- Process-tree ownership -------------------------------------------------------------------
+# Every tree this harness starts (xvfb-run -> Xvfb, dbus-run-session -> tauri-driver -> app) runs
+# in its own process group, is killed by that group's handle and waited for. Nothing is killed by
+# name, and nothing this harness did not start is ever signalled.
+
+_STARTED_GROUPS: dict[int, "subprocess.Popen[Any]"] = {}
+
+
+def _children_of(pid: int) -> list[int]:
+    """All live descendants of `pid`, read from /proc (Linux only; empty elsewhere)."""
+    parent_of: dict[int, int] = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return []
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            fields = stat[stat.rindex(")") + 2 :].split()
+            if fields[0] == "Z":
+                continue
+            parent_of[int(name)] = int(fields[1])
+        except (OSError, ValueError, IndexError):
+            continue
+    found: list[int] = []
+    frontier = [pid]
+    while frontier:
+        cur = frontier.pop()
+        for child, parent in parent_of.items():
+            if parent == cur and child not in found:
+                found.append(child)
+                frontier.append(child)
+    return found
+
+
+def _group_members(pgid: int) -> list[int]:
+    out: list[int] = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return out
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            fields = stat[stat.rindex(")") + 2 :].split()
+            if fields[0] != "Z" and int(fields[2]) == pgid:
+                out.append(int(name))
+        except (OSError, ValueError, IndexError):
+            continue
+    return out
+
+
+def start_group(cmd: list[str], **kwargs: Any) -> "subprocess.Popen[Any]":
+    """Start `cmd` as the leader of a new process group that this harness owns."""
+    kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    _STARTED_GROUPS[proc.pid] = proc
+    return proc
+
+
+def kill_group(proc: "subprocess.Popen[Any]", grace: float = 5.0) -> None:
+    """Stop the whole tree started by `start_group`: TERM the group, wait, KILL what is left."""
+    pgid = proc.pid
+    # Members that moved to a session or group of their own (still our descendants) go too.
+    stragglers = _children_of(pgid)
+    # INT first: it lets `xvfb-run` run its exit trap (it removes its Xauthority folder); TERM and
+    # KILL follow for whatever ignores it.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        deadline = time.time() + (5.0 if sig == signal.SIGKILL else grace / 2)
+        while time.time() < deadline:
+            if proc.poll() is not None and not _group_members(pgid):
+                break
+            time.sleep(0.05)
+        else:
+            continue
+        break
+    for pid in stragglers:
+        if pid in _children_of(os.getpid()) or os.path.exists(f"/proc/{pid}"):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    for stream in (proc.stdout, proc.stderr, proc.stdin):
+        try:
+            if stream:
+                stream.close()
+        except Exception:
+            pass
+    _STARTED_GROUPS.pop(pgid, None)
+
+
+def kill_all_started_groups() -> None:
+    for proc in list(_STARTED_GROUPS.values()):
+        kill_group(proc)
+    # Anything else this process started and left behind (by its own pid, never by name).
+    for pid in _children_of(os.getpid()):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        while True:
+            if os.waitpid(-1, os.WNOHANG) == (0, 0):
+                break
+    except ChildProcessError:
+        pass
+
+
+def leaked_processes() -> list[str]:
+    """Processes this harness started that are still alive: members of its groups or its descendants."""
+    leaks: dict[int, str] = {}
+    pids = set(_children_of(os.getpid()))
+    for pgid in list(_STARTED_GROUPS):
+        pids.update(_group_members(pgid))
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        except OSError:
+            continue
+        leaks[pid] = f"{pid}: {cmd[:120] or '(no command line)'}"
+    return list(leaks.values())
+
+
+atexit.register(kill_all_started_groups)
+
+
+def _terminate(signum: int, _frame: Any) -> None:
+    raise SystemExit(128 + signum)
+
+
+# A plain TERM would skip atexit; turn it into a normal exit so the trees above are stopped.
+for _sig in (signal.SIGTERM, signal.SIGHUP):
+    try:
+        signal.signal(_sig, _terminate)
+    except (ValueError, OSError):
+        pass
 
 
 def ensure_binaries_exist() -> None:
@@ -122,6 +277,10 @@ def make_temp_dir(prefix: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"prism-uat-{prefix}-"))
 
 
+# The one session-start error that is retried (once); any other error fails the scenario at once.
+RETRYABLE_START_ERROR = "Remote end closed connection without response"
+
+
 class TauriDesktopSession:
     """Drives the real compiled `prism-desktop` binary via `tauri-driver` on `Xvfb` + `dbus-run-session`."""
 
@@ -133,10 +292,14 @@ class TauriDesktopSession:
         self.native_port = find_free_port()
         self._proc: subprocess.Popen[str] | None = None
         self.session_id: str | None = None
+        self.start_retries = 0
         # Where the new-project wizard keeps its draft, so a run never touches the person's own.
         self.draft_dir = Path(tempfile.mkdtemp(prefix="prism-uat-draft-"))
         # Where the app keeps its list of recent projects (app-settings.json), likewise.
         self.settings_dir = Path(tempfile.mkdtemp(prefix="prism-uat-settings-"))
+        # xvfb-run makes a folder for its X authority file with mktemp and leaves it behind when it
+        # is stopped from outside; pointing it here lets the session remove it.
+        self.x_tmp_dir = Path(tempfile.mkdtemp(prefix="prism-uat-xvfb-"))
 
     def recent_projects(self) -> list[str]:
         """The project folders the app remembers, read from its app-settings.json."""
@@ -161,6 +324,32 @@ class TauriDesktopSession:
             raise RuntimeError(f"WebDriver {method} {path} HTTP {e.code}: {err_body}") from e
 
     def __enter__(self) -> "TauriDesktopSession":
+        # `with` never calls __exit__ when __enter__ raises, so a failed start cleans up itself.
+        try:
+            return self._start()
+        except BaseException as first:
+            self.__exit__(None, None, None)
+            # Under load the driver sometimes drops the very first connection. That one error, and
+            # only that one, is retried once on a clean tree (the failed one is already stopped).
+            if not (isinstance(first, Exception) and RETRYABLE_START_ERROR in str(first)):
+                raise
+            print(
+                f"[uat] session start failed with '{RETRYABLE_START_ERROR}'; "
+                "stopped the failed tree, retrying once",
+                flush=True,
+            )
+            self.start_retries += 1
+            for d in (self.draft_dir, self.settings_dir, self.x_tmp_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            self.port = find_free_port()
+            self.native_port = find_free_port()
+            try:
+                return self._start()
+            except BaseException:
+                self.__exit__(None, None, None)
+                raise
+
+    def _start(self) -> "TauriDesktopSession":
         ensure_binaries_exist()
         env = os.environ.copy()
         for k in list(env.keys()):
@@ -175,6 +364,7 @@ class TauriDesktopSession:
         env["PRISM_ALLOW_LOCAL_CLONE"] = "1"
         env["PRISM_WIZARD_DRAFT_DIR"] = str(self.draft_dir)
         env["PRISM_APP_SETTINGS_DIR"] = str(self.settings_dir)
+        env["TMPDIR"] = str(self.x_tmp_dir)
 
         cmd = [
             "xvfb-run",
@@ -189,7 +379,7 @@ class TauriDesktopSession:
             "--native-port",
             str(self.native_port),
         ]
-        self._proc = subprocess.Popen(
+        self._proc = start_group(
             cmd,
             cwd=str(self.workspace_root),
             env=env,
@@ -253,17 +443,11 @@ class TauriDesktopSession:
                 pass
             self.session_id = None
         if self._proc:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=5)
-            except Exception:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
+            kill_group(self._proc)
             self._proc = None
         shutil.rmtree(self.draft_dir, ignore_errors=True)
         shutil.rmtree(self.settings_dir, ignore_errors=True)
+        shutil.rmtree(self.x_tmp_dir, ignore_errors=True)
 
     def execute_sync(self, script: str, args: list[Any] | None = None) -> Any:
         assert self.session_id

@@ -10,7 +10,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prism-inproc-{name}-{}", std::process::id()));
+    let dir = tempdir::registered(format!("prism-inproc-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -275,3 +275,6 @@ fn http_client_sends_headers_and_returns_any_status_without_a_child_process() {
 
     assert_eq!(spawned_process_count(), before);
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

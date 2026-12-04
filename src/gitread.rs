@@ -106,6 +106,82 @@ pub fn is_ignored(dir: &Path, rel: &str) -> bool {
     repo.is_path_ignored(rel).unwrap_or(false)
 }
 
+/// True when the checkout at `dir` is a sparse checkout (`core.sparseCheckout`, or a
+/// `sparse-checkout` file in its own git directory). libgit2 ignores sparse checkout: every file
+/// outside the set looks deleted, so reads and writes that would misreport use the `git` command
+/// line instead (see [`status_entries`], [`diff_workdir_patch`], [`commit_all`]). The sparse
+/// index is never enabled by PRISM, which libgit2 cannot read at all.
+pub fn is_sparse(dir: &Path) -> bool {
+    let Ok(repo) = discover(dir) else {
+        return false;
+    };
+    if repo.path().join("info").join("sparse-checkout").is_file() {
+        return true;
+    }
+    repo.config()
+        .ok()
+        .and_then(|c| c.get_bool("core.sparseCheckout").ok())
+        .unwrap_or(false)
+}
+
+/// `git <args>` in `dir`, without taking optional locks (a read must not write the index).
+fn git_cli(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    crate::process_util::command("git")
+        .arg("--no-optional-locks")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("git {}: {e}", args.first().copied().unwrap_or("")))
+}
+
+fn git_cli_ok(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = git_cli(dir, args)?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!(
+            "git {}: {}",
+            args.first().copied().unwrap_or(""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// `git status --porcelain` through the command line (sparse checkouts). The `-z` form is parsed
+/// and renames are shown as `old -> new`, like the libgit2 path.
+fn status_entries_cli(dir: &Path, untracked_all: bool) -> Result<Vec<StatusEntry>, String> {
+    let untracked = if untracked_all {
+        "--untracked-files=all"
+    } else {
+        "--untracked-files=normal"
+    };
+    let text = git_cli_ok(dir, &["status", "--porcelain=v1", "-z", untracked])?;
+    let mut parts = text.split('\0').filter(|p| !p.is_empty());
+    let mut out = Vec::new();
+    while let Some(part) = parts.next() {
+        if part.len() < 4 {
+            continue;
+        }
+        let (code, path) = part.split_at(2);
+        let path = path[1..].to_string();
+        let path = if code.contains('R') || code.contains('C') {
+            // `-z` puts the original path in the next field.
+            match parts.next() {
+                Some(old) => format!("{old} -> {path}"),
+                None => path,
+            }
+        } else {
+            path
+        };
+        out.push(StatusEntry {
+            code: code.to_string(),
+            path,
+        });
+    }
+    out.sort_by_key(|e| e.code == "??");
+    Ok(out)
+}
+
 /// One `git status --porcelain` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusEntry {
@@ -126,6 +202,9 @@ impl StatusEntry {
 /// listed instead of its folder). Staged renames are detected like the command does.
 pub fn status_entries(dir: &Path, untracked_all: bool) -> Result<Vec<StatusEntry>, String> {
     use git2::Status as S;
+    if is_sparse(dir) {
+        return status_entries_cli(dir, untracked_all);
+    }
     let repo = discover(dir)?;
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
@@ -197,6 +276,9 @@ pub fn status_entries(dir: &Path, untracked_all: bool) -> Result<Vec<StatusEntry
 /// included), in the command's text format. No rename detection applies to this comparison, so it
 /// matches the command.
 pub fn diff_workdir_patch(dir: &Path) -> Result<String, String> {
+    if is_sparse(dir) {
+        return git_cli_ok(dir, &["diff", "--no-color", "--no-ext-diff"]);
+    }
     let repo = discover(dir)?;
     let diff = repo
         .diff_index_to_workdir(None, None)
@@ -216,6 +298,74 @@ pub fn diff_workdir_patch(dir: &Path) -> Result<String, String> {
     })
     .map_err(|e| err("diff", e))?;
     Ok(text)
+}
+
+/// True when the repository has a promisor remote (a partial clone: blobs outside what was
+/// asked for are fetched one by one on demand). `git grep`, `log -p`, `blame` and `show` on such
+/// a repository fetch silently unless `GIT_NO_LAZY_FETCH=1` is set (Git 2.45 and newer).
+pub fn has_promisor_remote(dir: &Path) -> bool {
+    let Ok(repo) = discover(dir) else {
+        return false;
+    };
+    let Ok(cfg) = repo.config() else {
+        return false;
+    };
+    if cfg.get_string("extensions.partialclone").is_ok() {
+        return true;
+    }
+    let Ok(mut entries) = cfg.entries(Some(r"remote\..*\.promisor")) else {
+        return false;
+    };
+    while let Some(Ok(entry)) = entries.next() {
+        if entry
+            .value()
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a path is in `HEAD`'s tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeEntryKind {
+    Dir,
+    File,
+}
+
+/// What `rel` is in `HEAD`'s tree, or `None` when it is not there (or the folder is not a
+/// repository with a commit). Reads tree objects only, so it works in sparse and partial
+/// checkouts.
+pub fn head_entry_kind(dir: &Path, rel: &str) -> Option<TreeEntryKind> {
+    let repo = discover(dir).ok()?;
+    let tree = repo.head().ok()?.peel_to_tree().ok()?;
+    let entry = tree.get_path(Path::new(rel)).ok()?;
+    match entry.kind() {
+        Some(git2::ObjectType::Tree) => Some(TreeEntryKind::Dir),
+        Some(git2::ObjectType::Blob) => Some(TreeEntryKind::File),
+        _ => None,
+    }
+}
+
+/// Every file path of `HEAD`'s tree, in tree order (`git ls-tree -r --name-only HEAD`).
+pub fn head_paths(dir: &Path) -> Result<Vec<String>, String> {
+    let repo = discover(dir)?;
+    let tree = repo
+        .head()
+        .and_then(|h| h.peel_to_tree())
+        .map_err(|e| err("head", e))?;
+    let mut out = Vec::new();
+    tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+        if entry.kind() == Some(git2::ObjectType::Blob) {
+            if let Ok(name) = entry.name() {
+                out.push(format!("{root}{name}"));
+            }
+        }
+        git2::TreeWalkResult::Ok
+    })
+    .map_err(|e| err("tree walk", e))?;
+    Ok(out)
 }
 
 /// `git tag --list <glob> --sort=-creatordate`: newest first (an annotated tag's own date, else
@@ -327,6 +477,9 @@ fn signature(repo: &Repository) -> Result<Signature<'static>, String> {
 /// the folder that `.gitignore` (and the user's global ignore file) leaves in. No hooks run (a
 /// repository PRISM just initialised has none). Returns the new commit id.
 pub fn commit_all(dir: &Path, message: &str) -> Result<String, String> {
+    if is_sparse(dir) {
+        return commit_all_cli(dir, message);
+    }
     let repo = Repository::open(dir).map_err(|e| err("open", e))?;
     let mut index = repo.index().map_err(|e| err("index", e))?;
     index
@@ -356,6 +509,50 @@ pub fn commit_all(dir: &Path, message: &str) -> Result<String, String> {
         )
         .map_err(|e| err("commit", e))?;
     Ok(id.to_string())
+}
+
+/// [`commit_all`] for a sparse checkout: `git add -A` and `git commit` leave the paths outside the
+/// sparse set alone (libgit2 would stage their deletion). Same identity fallback; hooks run, as
+/// the repository is the user's, not one PRISM just created.
+fn commit_all_cli(dir: &Path, message: &str) -> Result<String, String> {
+    let (name, email) = {
+        let repo = Repository::open(dir).map_err(|e| err("open", e))?;
+        let sig = signature(&repo)?;
+        (
+            sig.name().unwrap_or(FALLBACK_NAME).to_string(),
+            sig.email().unwrap_or(FALLBACK_EMAIL).to_string(),
+        )
+    };
+    // `git add` exits 1 when a file lies outside the sparse set ("will not be updated in the
+    // index"): the file stays untracked and out of the commit, the rest is staged.
+    if let Err(e) = git_cli_ok(dir, &["add", "-A"]) {
+        if !e.contains("sparse-checkout definition") {
+            return Err(e);
+        }
+    }
+    if git_cli(dir, &["diff", "--cached", "--quiet"])?
+        .status
+        .success()
+    {
+        return Err("git commit: nothing to commit".to_string());
+    }
+    let user_name = format!("user.name={name}");
+    let user_email = format!("user.email={email}");
+    let msg = format!("{}\n", message.trim_end());
+    git_cli_ok(
+        dir,
+        &[
+            "-c",
+            &user_name,
+            "-c",
+            &user_email,
+            "commit",
+            "-q",
+            "-m",
+            &msg,
+        ],
+    )?;
+    Ok(git_cli_ok(dir, &["rev-parse", "HEAD"])?.trim().to_string())
 }
 
 /// True when the repository at `dir` has a commit hook a `git commit` would run (`pre-commit`,

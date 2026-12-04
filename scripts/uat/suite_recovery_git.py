@@ -15,6 +15,7 @@ from typing import Any
 
 from .common import (
     PRISM_BIN,
+    REPO_ROOT,
     TauriDesktopSession,
     git_init_workspace,
     make_temp_dir,
@@ -643,6 +644,95 @@ else:
         shutil.rmtree(ws, ignore_errors=True)
 
 
+def _scoped_folder_phase(aux: Path) -> dict[str, Any]:
+    """A scoped ticket on the 36,000-file fixture works in a small sparse folder and its merge lands."""
+    ws = make_temp_dir("uat-g01-scoped")
+    try:
+        make = run_cmd(
+            ["python3", str(REPO_ROOT / "scripts" / "uat" / "make_big_repo.py"), str(ws), "--files", "36000"],
+            timeout=120,
+        )
+        assert make.returncode == 0, make.stderr
+        log = aux / "scoped.log"
+        harness_script = _make_executable(
+            aux / "scoped_harness.py",
+            f"""#!/usr/bin/env python3
+import os, subprocess, sys
+from pathlib import Path
+if os.environ.get("PRISM_TICKET_ID", "UNKNOWN") != "T01":
+    print('{{"signal": "advance", "summary": "milestone verified"}}')
+    sys.exit(0)
+count = sum(len(files) for root, dirs, files in os.walk(".") if ".git" not in root.split(os.sep))
+Path("drivers/usb/serial/DONE").write_text("ok\\n")
+check = subprocess.run([sys.executable, "scripts/check.py", "drivers/usb/serial"], capture_output=True, text=True)
+with open({str(log)!r}, "a") as f:
+    f.write(f"files={{count}} check={{check.returncode}} fs_ext4={{os.path.exists('fs/ext4')}}\\n")
+print('{{"signal": "advance", "summary": "added the DONE marker"}}')
+""",
+        )
+        scope = (
+            'id = "usb-serial"\nname = "USB serial drivers"\nchange = ["drivers/usb/serial"]\n'
+            'read = ["include/linux/usb", "drivers/usb/core"]\nbuild = ["scripts"]\n'
+            'checkout = "sparse"\n'
+        )
+        dag = {
+            "project_id": "uat-g01-scoped",
+            "project_name": "UAT G01 Scoped Ticket Folder",
+            "domain_profile": "cli_script",
+            "architectural_layers": ["Core", "CLI"],
+            "output_layers": ["CLI"],
+            "tickets": [
+                {
+                    "id": "T01",
+                    "title": "Mark the USB serial drivers done",
+                    "description": "Add the DONE marker",
+                    "status": "queued",
+                    "depends_on": [],
+                    "layers_impacted": ["Core", "CLI"],
+                    "implementation_state": "make_it_green",
+                    "model_assignment": {"model": "custom-model", "rationale": "g01", "user_override": False, "context_tokens": 0},
+                    "worktree_branch": None,
+                    "milestone_id": "m1",
+                    "owned_paths": ["drivers/usb/serial"],
+                    "scope": "usb-serial",
+                }
+            ],
+            "milestones": [
+                {
+                    "id": "m1",
+                    "version": "v0.1.0",
+                    "label": "USB serial",
+                    "required_tickets": ["T01"],
+                    "vision_e2e_passed": False,
+                    "stable_git_tag": None,
+                    "standup_review_artifact": None,
+                    "scope": "usb-serial",
+                }
+            ],
+        }
+        git_init_workspace(
+            ws,
+            {
+                "prism.config.toml": _custom_config(harness_script),
+                ".prism/tickets-dag.json": json.dumps(dag, indent=2),
+                ".prism/scopes/usb-serial.toml": scope,
+            },
+        )
+        res = run_cmd([str(PRISM_BIN), "run"], cwd=ws, timeout=120)
+        assert res.returncode == 0, f"Scoped run failed: {res.stderr or res.stdout}"
+        rs = json.loads((ws / ".prism" / "state" / "run-state.json").read_text(encoding="utf-8"))
+        assert rs["status"] == "completed", rs["status"]
+        line = log.read_text(encoding="utf-8").strip()
+        files = int(line.split("files=")[1].split()[0])
+        assert files < 36000 * 0.05, f"the ticket folder held {files} files: {line}"
+        assert "check=0" in line and "fs_ext4=False" in line, line
+        assert (ws / "drivers/usb/serial/DONE").is_file(), "the merge landed in the integration branch"
+        assert (ws / "fs/ext4/Kconfig").is_file(), "the main folder is still a full checkout"
+        return {"folder_files": files, "line": line}
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
 def run_uat_g01() -> dict[str, Any]:
     """Parallel worktree merge-conflict auto-regression and clean resolution."""
     ws = make_temp_dir("uat-g01-merge-conflict")
@@ -753,6 +843,8 @@ else:
         # Write boundary: a ticket that owns only `src/` writes `stray.txt` outside it, the merge
         # is refused with the file named, and the next pass removes it and merges.
         boundary = _write_boundary_phase(aux)
+        # Scoped work on a very large repository: the ticket folder is a small sparse checkout.
+        scoped = _scoped_folder_phase(aux)
         ev_path = write_evidence(
             "UAT-G01",
             "evidence.json",
@@ -761,6 +853,7 @@ else:
                 "final_shared_txt": final_shared,
                 "conflict_events": conflict_events,
                 "write_boundary": boundary,
+                "scoped_folder": scoped,
                 "stdout": res.stdout,
             },
         )
@@ -769,7 +862,8 @@ else:
             "evidence": str(ev_path),
             "summary": (
                 f"Parallel worktree merge conflict auto-regressed and resolved cleanly ({final_shared}); "
-                "a write outside owned_paths was refused, named, and fixed"
+                "a write outside owned_paths was refused, named, and fixed; "
+                f"a scoped ticket on the 36,000-file fixture worked in a folder of {scoped['folder_files']} files and merged"
             ),
         }
     finally:

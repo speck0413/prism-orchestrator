@@ -135,6 +135,10 @@
             "default": [],
             "description": "For an integration slice: ids of the component slices it wires in; it must depend on each of them."
           },
+          "scope": {
+            "type": "string",
+            "description": "The scope (.prism/scopes/<id>.toml) the slice works in; equal to its milestone's. Absent for unscoped work."
+          },
           "depends_on": {
             "type": "array",
             "items": {
@@ -236,6 +240,10 @@
               "null"
             ],
             "description": "Optional workspace-relative path to the generated stand-up review reel artifact for this milestone."
+          },
+          "scope": {
+            "type": "string",
+            "description": "The scope (.prism/scopes/<id>.toml) this milestone belongs to. Absent for unscoped work."
           }
         }
       }

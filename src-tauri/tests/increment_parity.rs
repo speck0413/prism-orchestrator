@@ -16,7 +16,7 @@ use std::sync::Mutex;
 fn isolate_pricing() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let dir = tempdir::registered(format!("prism-test-cache-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("PRISM_CACHE_DIR", &dir);
         std::env::set_var("PRISM_PRICING_OFFLINE", "1");
@@ -29,7 +29,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
+    let dir = tempdir::registered(format!(
         "prism-incparity-{tag}-{}-{nanos}",
         std::process::id()
     ));
@@ -279,3 +279,6 @@ fn the_request_as_the_ui_sends_it_defaults_to_the_projects_settings() {
     assert_eq!(used.harness.active, "codex");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[path = "../../tests/support/tempdir.rs"]
+mod tempdir;

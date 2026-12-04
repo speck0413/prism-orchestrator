@@ -34,6 +34,30 @@ What PRISM found by reading the folder (no agent was involved). Nothing here was
 - {{d.skipped}} file(s) that may hold secrets were not read (environment files, keys, credentials).
 {{/if}}
 
+{{#if d.scoped}}
+## Scope: {{d.scope_name}} (`{{d.scope_id}}`)
+This dossier describes one part of a very large repository ({{d.total_files}} files in all). Everything below was read inside the scope, plus the files at the top level.
+- PRISM may change: {{d.scope_change}}
+{{#if d.scope_read}}
+- Can read, not change: {{d.scope_read}}
+{{/if}}
+{{#if d.scope_checks}}
+- The scope's own checks:
+{{#each d.scope_checks}}
+  - {{line}}
+{{/each}}
+{{/if}}
+{{#if d.repo_tree}}
+- Where the scope sits in the whole repository (top two levels, with file counts):
+
+```
+{{#each d.repo_tree}}
+{{line}}
+{{/each}}
+```
+{{/if}}
+
+{{/if}}
 ## Manifests
 {{#each d.manifests}}
 - `{{path}}` ({{kind}}){{#if summary}}: {{summary}}{{/if}}

@@ -27,7 +27,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
+    let dir = tempdir::registered(format!(
         "prism-hard-{prefix}-{}-{nanos}",
         std::process::id()
     ));
@@ -2230,3 +2230,6 @@ fn the_repository_has_no_paths_that_differ_only_by_case() {
         "paths differing only by case: {collisions:?}"
     );
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

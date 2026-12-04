@@ -115,7 +115,7 @@ use prism_core::design::DesignContext;
 use prism_core::prompts::{self, Data};
 
 fn workspace(tag: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!(
+    let root = tempdir::registered(format!(
         "prism-ui-prompts-{tag}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -344,3 +344,6 @@ fn no_ui_wording_lives_in_rust() {
         }
     }
 }
+
+#[path = "support/tempdir.rs"]
+mod tempdir;

@@ -66,12 +66,17 @@ Usage:
                       [--workflow <id>] [--param <name>=<value> ...] [--max-parallel <n>]
                       [--check <text> ...] [--check-self <text> ...] [--decide <N|question>=<choice> ...]
                       [--answers <file.json>] [--skip-suggestions]
-  prism plan extend \"<text>\" [--constraints <text>] [--harness <h>] [--planning-model <m>]
+  prism plan extend \"<text>\" [--scope <id>] [--constraints <text>] [--harness <h>] [--planning-model <m>]
                     [--execution-model <m>] [--dry-run] [--decide <N|question>=<choice> ...]
                     [--run] [--json] [--workspace <path>]
-  prism import <dir> [--want <text>] [--path <folder-or-glob>]... [--answers <file.json>] [--dry-run] [--force]
+  prism import <dir> [--want <text>] [--scope <id>] [--path <folder-or-glob>]... [--answers <file.json>] [--dry-run] [--force]
                      [--harness <h>] [--planning-model <m>] [--execution-model <m>] [--resume]
                      [--check <text> ...] [--decide <N|question>=<choice> ...] [--skip-suggestions]
+  prism scope list [--json] | show <id> [--json] | on <id> | off <id> | check <id> | remove <id> [--workspace <path>]
+  prism scope new <id> --name <text> --change <path>... [--read <path>...] [--build <path>...]
+                       [--build-file <pattern>...] [--check <cmd>...] [--milestone-check <cmd>...]
+                       [--setup <cmd>...] [--sparse | --full] [--workspace <path>]
+  prism scope edit <id> [the same flags]
   prism --help | -h
 
 Commands:
@@ -103,6 +108,9 @@ Commands:
   doctor                         Check that the tools this project's plan needs are installed
   nav <verb> <name>              Code navigation: def, symbol, symbols, refs, callers, callees, outline, includes,
                                  files (capped, labelled answers; --json for tools)
+  scope                          Scopes for very large repositories: what PRISM may change, what it may only
+                                 read and the checks for that part; list, show, make, edit, switch on or off,
+                                 remove
   permissions                    What agents may run: show the mode and the allowed commands (and where each
                                  came from), allow or remove a command, choose the mode, or choose what reviewers may run
   prompts list|diff|restore      Show which prompt and agent files differ from the factory defaults,
@@ -203,6 +211,7 @@ where
         ["usage", rest @ ..] => cmd_usage(rest, cwd),
         ["doctor", rest @ ..] => cmd_doctor(rest, cwd),
         ["nav", rest @ ..] => Ok(crate::nav::cli(rest, cwd).text),
+        ["scope", rest @ ..] => crate::scope_cli::run(rest, cwd),
         ["permissions", rest @ ..] => cmd_permissions(rest, cwd),
         ["clean", rest @ ..] => cmd_clean(rest, cwd),
         ["prompts", rest @ ..] => cmd_prompts(rest, cwd),
@@ -640,7 +649,8 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
 
     match &loaded_dag {
         Some(dag) => {
-            let ready = dag.ready_tickets();
+            let scopes_off = crate::scope::disabled_ids(workspace_root);
+            let ready = dag.ready_tickets_except(&scopes_off);
             if ready.is_empty() {
                 let _ = writeln!(out, "Ready tickets (0): (none)");
             } else {
@@ -659,6 +669,20 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         }
         None => {
             let _ = writeln!(out, "Ready tickets: (none — no ticket DAG found)");
+        }
+    }
+    if let Some(dag) = &loaded_dag {
+        let scopes_off = crate::scope::disabled_ids(workspace_root);
+        if !scopes_off.is_empty() {
+            let waiting: Vec<String> = dag
+                .tickets
+                .iter()
+                .filter(|t| t.status == TicketStatus::Queued)
+                .filter_map(|t| crate::scope::waiting_reason(workspace_root, t, &scopes_off))
+                .collect();
+            for line in waiting {
+                let _ = writeln!(out, "  - {line}");
+            }
         }
     }
 
@@ -729,7 +753,26 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
 fn cmd_worktree_prepare(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let (ticket_id, config_arg) = parse_worktree_args("prepare", args)?;
     let mgr = build_worktree_manager(cwd, config_arg)?;
-    let info = mgr.prepare(ticket_id)?;
+    // A scoped ticket gets the sparse folder its scope describes, like a run would make.
+    let root = match config_arg {
+        Some(path) => resolve_path(cwd, path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cwd.to_path_buf()),
+        None => cwd.to_path_buf(),
+    };
+    let scope_id = TicketDag::load_from_file(crate::runner::default_dag_path(&root))
+        .ok()
+        .and_then(|d| d.tickets.iter().find(|t| t.id == ticket_id)?.scope.clone());
+    let config = PrismConfig::load_from_file(root.join("prism.config.toml")).ok();
+    let sparse = match (&config, scope_id.as_deref()) {
+        (Some(config), Some(id)) => {
+            crate::scope::sparse_set_for(&root, config, Some(id)).map_err(CliError::Import)?
+        }
+        _ => None,
+    };
+    let info = mgr.prepare_with(ticket_id, sparse.as_ref())?;
 
     let mut out = String::new();
     let _ = writeln!(out, "Worktree prepared for ticket {}.", info.ticket_id);
@@ -1856,6 +1899,7 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         write_permission_doctor_lines(&mut out, &root);
         write_design_doctor_line(&mut out, &root);
         write_nav_doctor_lines(&mut out, &root);
+        write_scope_doctor_lines(&mut out, &root);
         write_config_doctor_lines(&mut out, &root);
         return Ok(out);
     }
@@ -1889,8 +1933,16 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     write_permission_doctor_lines(&mut out, &root);
     write_design_doctor_line(&mut out, &root);
     write_nav_doctor_lines(&mut out, &root);
+    write_scope_doctor_lines(&mut out, &root);
     write_config_doctor_lines(&mut out, &root);
     Ok(out)
+}
+
+/// Scopes (`prism doctor`): only for a project that has some.
+fn write_scope_doctor_lines(out: &mut String, root: &Path) {
+    for line in crate::scope::doctor_lines(root) {
+        let _ = writeln!(out, "{line}");
+    }
 }
 
 /// Code navigation (`prism doctor`): on or off, ripgrep, universal-ctags, the provider and the
@@ -3172,6 +3224,7 @@ fn parse_plan_args(args: &[&str], cwd: &Path, import: bool) -> Result<PlanArgs, 
             "--want" if import => parsed.request.core_workflows = value.to_string(),
             "--constraints" => parsed.request.constraints = value.to_string(),
             "--path" if import => parsed.request.import_paths.push(value.to_string()),
+            "--scope" if import => parsed.request.import_scope = Some(value.to_string()),
             "--discovery" => parsed.request.discovery_summary = Some(value.to_string()),
             "--workspace" => parsed.workspace = Some(value.to_string()),
             "--config" => parsed.config = Some(value.to_string()),
@@ -3408,6 +3461,7 @@ fn parse_extend_args(args: &[&str]) -> Result<ExtendArgs, CliError> {
             .ok_or_else(|| usage(format!("missing value for `{flag}` in `prism plan extend`")))?;
         match flag {
             "--constraints" => parsed.request.constraints = value.to_string(),
+            "--scope" => parsed.request.scope = Some(value.to_string()),
             "--harness" => parsed.request.harness = Some(value.to_string()),
             "--planning-model" => parsed.request.planning_model = Some(value.to_string()),
             "--execution-model" => parsed.request.execution_model = Some(value.to_string()),
@@ -3522,6 +3576,14 @@ fn extend_and_apply<A>(
 where
     A: crate::harness::HarnessAdapter + Sync,
 {
+    if let Some(message) = crate::import::scope_required_message(
+        workspace,
+        config,
+        parsed.request.scope.as_deref(),
+        &[],
+    ) {
+        return Err(CliError::Import(message));
+    }
     let mut plan = crate::increment::plan_workspace_increment(
         workspace,
         config,
@@ -3951,6 +4013,19 @@ where
         ProjectFiles, ProjectSetup, ScratchDir, PERMISSION_MODE_UNATTENDED,
     };
 
+    // A very large repository is imported one scope at a time.
+    if let Some(dir) = &parsed.import_dir {
+        if let Some(message) = crate::import::scope_required_message(
+            dir,
+            &config,
+            parsed.request.import_scope.as_deref(),
+            &parsed.request.import_paths,
+        ) {
+            return Err(CliError::Import(format!(
+                "{message}\nTo read only some folders without a scope, `prism import` also takes --path <folder>."
+            )));
+        }
+    }
     // A template that does not exist is refused before any planning is paid for.
     let early_workflow = match parsed.workflow.as_deref() {
         Some(id) => Some(crate::workflow::load(
@@ -4031,7 +4106,12 @@ where
         Some(dir) => Some(
             crate::import::scan_with(
                 dir,
-                &crate::import::ScanOptions::with_paths(&parsed.request.import_paths),
+                &crate::import::scan_options_for(
+                    dir,
+                    &parsed.request.import_paths,
+                    parsed.request.import_scope.as_deref(),
+                )
+                .map_err(CliError::Import)?,
             )
             .map_err(CliError::Import)?,
         ),
@@ -4040,6 +4120,20 @@ where
     let dossier_text = dossier.as_ref().map(|d| d.markdown(prompt_root, 1_500, 6));
     drop(scratch);
 
+    // An imported scope: its plan's milestones and tickets carry the scope, and a ticket with no
+    // checks of its own gets the scope's.
+    if let (Some(dir), Some(id)) = (&parsed.import_dir, parsed.request.import_scope.as_deref()) {
+        let scope = crate::scope::load(dir, id).map_err(CliError::Import)?;
+        for milestone in &mut plan.dag.milestones {
+            milestone.scope = Some(id.to_string());
+        }
+        for ticket in &mut plan.dag.tickets {
+            ticket.scope = Some(id.to_string());
+            if ticket.gate_commands.is_empty() {
+                ticket.gate_commands = scope.checks.ticket.clone();
+            }
+        }
+    }
     let (planning_model, execution_model) = resolve_plan_models(&config, &parsed.request);
     let run_without_asking = match parsed.permission_mode.as_deref() {
         Some(mode) => mode == PERMISSION_MODE_UNATTENDED,
@@ -4226,8 +4320,9 @@ where
         if let Some(text) = &dossier_text {
             let _ = writeln!(
                 out,
-                "\n--- {}/dossier.md ---\n{}",
+                "\n--- {}/{}.md ---\n{}",
                 crate::import::IMPORT_REL_DIR,
+                crate::import::dossier_stem(parsed.request.import_scope.as_deref()),
                 text.trim_end()
             );
         }
@@ -4289,8 +4384,9 @@ where
         crate::import::ensure_prism_ignores(workspace);
         let _ = writeln!(
             out,
-            "  Project dossier: {}/dossier.md and dossier.json",
-            crate::import::IMPORT_REL_DIR
+            "  Project dossier: {dir}/{stem}.md and {stem}.json",
+            dir = crate::import::IMPORT_REL_DIR,
+            stem = crate::import::dossier_stem(parsed.request.import_scope.as_deref()),
         );
     }
     if let Some(b) = &plan.budget {

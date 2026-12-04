@@ -49,7 +49,7 @@ fn acceptance_section(extra: &str) -> String {
 fn isolate_pricing() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("prism-test-cache-{}", std::process::id()));
+        let dir = tempdir::registered(format!("prism-test-cache-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::env::set_var("PRISM_CACHE_DIR", &dir);
         std::env::set_var("PRISM_PRICING_OFFLINE", "1");
@@ -1719,3 +1719,5 @@ fn a_rejected_acceptance_plan_is_corrected_only_where_rejected_and_fix_tickets_g
     assert_eq!(state.lineage_root["FIXB"], "acceptance:round-1");
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+use phase4_support::tempdir;

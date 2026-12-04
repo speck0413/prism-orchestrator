@@ -164,3 +164,4 @@ decision_override_notice: Decision {{id}} overridden for {{ticket}}: {{choice}}\
 decision_follow_up_title: Change behaviour: {{question}}
 decision_follow_up_description: Decision {{question}} was taken automatically for {{ticket}} as `{{old}}`. A person overrode it: the behaviour must now be `{{new}}`. Change the code and its tests to match; the specification already records the new choice.
 decision_follow_up_criterion: {{question}} now behaves as: {{new}} (an end-to-end test shows it).
+scope_off: Its scope is switched off: {{ticket}} waits until scope {{scope}} is switched on again (`prism scope on`).

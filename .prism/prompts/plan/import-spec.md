@@ -4,6 +4,9 @@ import_existing_project:
 
 {{import_dossier}}
 
+{{#if scope.id}}
+{{> plan/scope-card}}
+{{/if}}
 how_to_use_it:
 - Write the specification as three parts: "Current state" (what exists, in at most a page: purpose, stack, structure, how it is built, run and verified, taken from the dossier; point to the documentation files instead of copying them), "Conventions" (the layout and commands above, unchanged) and "Requested changes" (every change the user asked for, with what must not break). A change the user did not ask for does not belong in it.
 - Stack: the project's own. Name it as it is, say in `stack_justification` that it is the existing project's stack, and name no alternative. Never propose a rewrite or a migration unless the user asked for one.
