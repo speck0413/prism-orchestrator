@@ -34,7 +34,8 @@ files/            the template tree
 | `post_commands` | commands run after the files are written (a lock file, an install) |
 | `gate_commands`, `setup_commands`, `ignore_patterns` | the plan's defaults for the checks before every merge, the preparation of a fresh checkout and `.gitignore` |
 | `[[prerequisites]]` | `name`, `check` (exits 0 when present), `install_hint` (one plain sentence) |
-| `[conventions]` | `source_roots`, `module_naming`, `test_location`, `test_naming`, `entry_points`, `shared_files` (hot spots only skeleton and integration slices own), `registration_points` |
+| `[conventions]` | `source_roots`, `module_naming`, `test_location`, `test_naming`, `entry_points`, `shared_files` (hot spots only skeleton and integration slices own), `registration_points`, `ui_guide` (the project's copy of the UI guide, for example `docs/ui-guide.md`: agents are pointed at it) |
+| `[[design_files]]` | a file of the UI kit copied into the project: `from` (a path inside `.prism/design/prism/`; the workspace's own copy wins), `to` (a path inside the project), `guide = true` for the two guide documents. Copied byte for byte, never rendered. `[design] system = "none"` copies none of them; a project's own guide copies all but the `guide = true` ones. Templates and command lists can test `{{#if design_kit}}` (the kit is in the project) and `{{#if design_prism_guide}}` (PRISM's guide documents are too); a list entry or command that renders empty is dropped |
 | `[launch.stable]`, `[launch.experimental]` | how PRISM starts the product for a smoke check; it must end by itself |
 
 Prefer the language's own init tools in `commands` with pinned versions; avoid interactive generators
@@ -49,6 +50,16 @@ filled in by PRISM when the planner leaves them out. From `project_name` these a
 `{{project_lit}}` (safe inside a string literal). `commands` and `post_commands` may only use `identifier`,
 `integer` and `boolean` parameters and the derived `project_slug`/`project_snake`/`project_pascal`: free text
 never reaches a shell.
+
+### UI scaffolds and the `shell` parameter
+
+A scaffold for a graphical app (`project_types = ["ui_ux_app"]`) carries the PRISM UI kit with `[[design_files]]`
+and gates on `node scripts/check-ui-style.mjs`. `typescript-web-app` also declares `shell` (`identifier`, default
+`simple`): the shell of the UI guide (UI-20), `simple`, `workspace` or `data`, chosen by the planner from the
+specification's "Design" section and rendered into `ui/src/app.config.ts` as a typed constant, so a wrong value
+fails `tsc` in the gate. Its starter shell (`ui/src/shell/`, from `.prism/design/prism/shell/`) is phone-ready: a
+command registry, a command row on wide windows, a 48 px top bar and a 56 px bottom bar with a "More" sheet below
+600 px, state helpers (`emptyState`, `loadingState`, `inlineError`, `toast`, `busy`) and layout and theme specs.
 
 ### Templates
 

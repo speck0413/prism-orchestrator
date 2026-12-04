@@ -55,6 +55,36 @@ pub fn ensure_files(workspace_root: &Path) -> Vec<String> {
     .0
 }
 
+/// A compiled kit file (`rel` inside the system folder), ignoring any workspace copy.
+pub fn compiled(system: &str, rel: &str) -> Option<Vec<u8>> {
+    let under = format!("{system}/{rel}");
+    factory::FACTORY_DESIGN_FILES
+        .iter()
+        .find(|(path, _)| *path == under)
+        .map(|(_, bytes)| bytes.to_vec())
+}
+
+/// `[design] system` of the workspace's `prism.config.toml` (`prism` when there is no file, no
+/// section, or the configuration does not load; `none` when the section is invalid, as for the
+/// prompts).
+pub fn configured_system(workspace_root: &Path) -> String {
+    /// Only the `[design]` section: the rest of the configuration is not this module's business.
+    #[derive(serde::Deserialize, Default)]
+    struct OnlyDesign {
+        #[serde(default)]
+        design: Option<DesignConfig>,
+    }
+    let parsed = std::fs::read_to_string(workspace_root.join("prism.config.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<OnlyDesign>(&text).ok())
+        .unwrap_or_default();
+    let design = parsed.design.unwrap_or_default();
+    if design.problem().is_some() {
+        return DESIGN_SYSTEM_NONE.to_string();
+    }
+    design.system.trim().to_string()
+}
+
 /// A kit file of design system `system` (`prism`): the workspace's copy first (the user may have
 /// edited it), then the compiled one. `rel` is the path inside the system folder.
 pub fn read(workspace_root: &Path, system: &str, rel: &str) -> Option<Vec<u8>> {

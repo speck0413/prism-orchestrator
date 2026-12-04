@@ -76,7 +76,11 @@ fn templates_render_with_three_areas_and_leave_no_placeholder() {
             scaffold::plan_defaults(s, &resolved).unwrap_or_else(|e| panic!("{}: {e}", s.spec.id));
         scaffold::render_guide(s, &resolved).unwrap_or_else(|e| panic!("{}: {e}", s.spec.id));
         for file in &files {
-            if let Ok(text) = std::str::from_utf8(&file.bytes) {
+            // Kit files are copied as they are: their examples may hold `{{`.
+            if let Some(text) = std::str::from_utf8(&file.bytes)
+                .ok()
+                .filter(|_| !file.verbatim)
+            {
                 assert!(
                     !text.contains("{{"),
                     "{}: {} still holds a placeholder",
@@ -239,6 +243,7 @@ fn toy_scaffold(toml: &str, files: &[(&str, &str)]) -> Scaffold {
             .map(|(p, c)| scaffold::ScaffoldFile {
                 path: p.to_string(),
                 bytes: c.as_bytes().to_vec(),
+                verbatim: false,
             })
             .collect(),
         Origin::Workspace,
@@ -580,4 +585,231 @@ fn real_scaffolds_generate_and_pass_their_own_gates() {
         let _ = std::fs::remove_dir_all(dir);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The UI kit in the two UI scaffolds
+// ---------------------------------------------------------------------------------------------
+
+const UI_IDS: &[&str] = &["typescript-web-app", "rust-tauri-app"];
+
+fn kit(rel: &str) -> Vec<u8> {
+    prism_core::design::compiled("prism", rel).unwrap_or_else(|| panic!("{rel} is not in the kit"))
+}
+
+fn write_config(root: &Path, design_section: &str) {
+    std::fs::write(root.join("prism.config.toml"), design_section).unwrap();
+}
+
+#[test]
+fn ui_scaffolds_ship_the_design_kit_and_gate_on_the_style_check() {
+    let registry = factory();
+    for id in UI_IDS {
+        let s = registry.get(id).unwrap();
+        let resolved = sample(s, &["Search", "Notes list", "Type"]);
+        let files = scaffold::render_files(s, &resolved).unwrap();
+        let get = |path: &str| {
+            files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("{id}: {path} is not generated"))
+        };
+        assert_eq!(get("docs/ui-guide.md").bytes, kit("ui-guide.md"), "{id}");
+        assert_eq!(
+            get("docs/ui-guide-markdown.md").bytes,
+            kit("ui-guide-markdown.md")
+        );
+        assert_eq!(
+            get("ui/src/theme/tokens.css").bytes,
+            kit("tokens.css"),
+            "{id}"
+        );
+        assert_eq!(get("ui/src/theme/tokens.ts").bytes, kit("tokens.ts"));
+        assert_eq!(get("ui/src/theme/base.css").bytes, kit("base.css"));
+        assert_eq!(
+            get("scripts/check-ui-style.mjs").bytes,
+            kit("check-ui-style.mjs")
+        );
+        let defaults = scaffold::plan_defaults(s, &resolved).unwrap();
+        assert_eq!(defaults.conventions.ui_guide, "docs/ui-guide.md", "{id}");
+        let build = defaults
+            .gate_commands
+            .iter()
+            .position(|c| c == "npm run build")
+            .unwrap();
+        assert_eq!(
+            defaults.gate_commands[build + 1],
+            "node scripts/check-ui-style.mjs",
+            "{id}: the lint follows the build"
+        );
+        for path in ["index.html", "harness.html"] {
+            let html = String::from_utf8(get(path).bytes.clone()).unwrap();
+            assert!(
+                html.contains("viewport-fit=cover") && html.contains("color-scheme"),
+                "{id}: {path}"
+            );
+        }
+        let main = String::from_utf8(get("ui/src/main.ts").bytes.clone()).unwrap();
+        assert!(main.contains("./theme/tokens.css") && main.contains("initTheme"));
+        let guide = scaffold::render_guide(s, &resolved).unwrap();
+        assert!(guide.contains("docs/ui-guide.md") && guide.contains("check-ui-style"));
+        // The starter shell and its `shell` parameter are the web scaffold's for now.
+        assert_eq!(
+            s.spec.parameters.iter().any(|p| p.name == "shell"),
+            *id == "typescript-web-app"
+        );
+    }
+}
+
+#[test]
+fn the_shell_parameter_is_rendered_into_a_typed_constant() {
+    let registry = factory();
+    let web = registry.get("typescript-web-app").unwrap();
+    let mut given = params(&["Search"]);
+    given.insert("shell".into(), "workspace".into());
+    let resolved = scaffold::resolve_params(&web.spec, &given).unwrap();
+    let files = scaffold::render_files(web, &resolved).unwrap();
+    let config = files
+        .iter()
+        .find(|f| f.path == "ui/src/app.config.ts")
+        .unwrap();
+    let text = String::from_utf8(config.bytes.clone()).unwrap();
+    assert!(text.contains("SHELL: ShellKind = 'workspace'"), "{text}");
+    // The default is the simple tool.
+    let simple = sample(web, &["Search"]);
+    let default = scaffold::render_files(web, &simple).unwrap();
+    let text = String::from_utf8(
+        default
+            .iter()
+            .find(|f| f.path == "ui/src/app.config.ts")
+            .unwrap()
+            .bytes
+            .clone(),
+    )
+    .unwrap();
+    assert!(text.contains("= 'simple'"));
+    // Only a clean word can be given (it is a safe identifier, never free text).
+    given.insert("shell".into(), "x'; rm -rf /".into());
+    assert!(scaffold::resolve_params(&web.spec, &given).is_err());
+}
+
+#[test]
+fn design_system_none_copies_nothing_and_a_custom_guide_copies_the_kit_without_the_guide() {
+    for id in UI_IDS {
+        // none: nothing UI-related, and the project still builds without the kit.
+        let root = temp_dir("design-none");
+        write_config(&root, "[design]\nsystem = \"none\"\n");
+        let s = scaffold::load(&root, id).unwrap();
+        let resolved = sample(&s, &["Search", "Notes list"]);
+        let files = scaffold::render_files(&s, &resolved).unwrap();
+        for path in [
+            "docs/ui-guide.md",
+            "ui/src/theme/tokens.css",
+            "ui/src/shell/shell.ts",
+            "scripts/check-ui-style.mjs",
+        ] {
+            assert!(
+                !files.iter().any(|f| f.path == path),
+                "{id}: {path} in none"
+            );
+        }
+        let defaults = scaffold::plan_defaults(&s, &resolved).unwrap();
+        assert!(defaults.conventions.ui_guide.is_empty(), "{id}");
+        assert!(
+            !defaults
+                .gate_commands
+                .iter()
+                .any(|c| c.contains("check-ui-style")),
+            "{id}"
+        );
+        assert!(defaults.gate_commands.iter().all(|c| !c.trim().is_empty()));
+        assert!(defaults
+            .conventions
+            .shared_files
+            .iter()
+            .all(|f| !f.contains("theme/") && !f.contains("shell/")));
+        let main = files.iter().find(|f| f.path == "ui/src/main.ts").unwrap();
+        let main = String::from_utf8(main.bytes.clone()).unwrap();
+        assert!(!main.contains("theme/tokens"), "{id}");
+        let index = files.iter().find(|f| f.path == "index.html").unwrap();
+        let index = String::from_utf8(index.bytes.clone()).unwrap();
+        assert!(!index.contains("viewport-fit"), "{id}");
+        let guide = scaffold::render_guide(&s, &resolved).unwrap();
+        assert!(!guide.contains("ui-guide"), "{id}");
+        let _ = std::fs::remove_dir_all(root);
+
+        // A project's own guide: tokens, shell and lint, but not PRISM's guide documents.
+        let root = temp_dir("design-custom");
+        write_config(&root, "[design]\nsystem = \"docs/design-system.md\"\n");
+        let s = scaffold::load(&root, id).unwrap();
+        let resolved = sample(&s, &["Search"]);
+        let files = scaffold::render_files(&s, &resolved).unwrap();
+        for path in [
+            "ui/src/theme/tokens.css",
+            "ui/src/theme/base.css",
+            "scripts/check-ui-style.mjs",
+        ] {
+            assert!(files.iter().any(|f| f.path == path), "{id}: {path} missing");
+        }
+        for path in ["docs/ui-guide.md", "docs/ui-guide-markdown.md"] {
+            assert!(!files.iter().any(|f| f.path == path), "{id}: {path}");
+        }
+        if *id == "typescript-web-app" {
+            assert!(files.iter().any(|f| f.path == "ui/src/shell/shell.ts"));
+        }
+        let defaults = scaffold::plan_defaults(&s, &resolved).unwrap();
+        assert!(defaults.conventions.ui_guide.is_empty(), "{id}");
+        assert!(defaults
+            .gate_commands
+            .iter()
+            .any(|c| c == "node scripts/check-ui-style.mjs"));
+        let guide = scaffold::render_guide(&s, &resolved).unwrap();
+        assert!(guide.contains("project's own guide"), "{id}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn an_edited_workspace_kit_file_wins_and_a_bad_design_file_entry_is_a_problem() {
+    let root = temp_dir("design-edit");
+    prism_core::design::ensure_files(&root);
+    std::fs::write(root.join(".prism/design/prism/tokens.css"), "/* mine */\n").unwrap();
+    let s = scaffold::load(&root, "typescript-web-app").unwrap();
+    let resolved = sample(&s, &["Search"]);
+    let files = scaffold::render_files(&s, &resolved).unwrap();
+    let tokens = files
+        .iter()
+        .find(|f| f.path == "ui/src/theme/tokens.css")
+        .unwrap();
+    assert_eq!(tokens.bytes, b"/* mine */\n");
+    let _ = std::fs::remove_dir_all(&root);
+
+    // An unknown `from`, an escaping `to` and a `to` that collides with a template are problems
+    // of that workspace folder, not of the others.
+    let root = temp_dir("design-bad");
+    for (tag, entry) in [
+        ("unknown", "from = \"nope.css\"\nto = \"x.css\"\n"),
+        ("escape", "from = \"tokens.css\"\nto = \"../x.css\"\n"),
+        ("collide", "from = \"tokens.css\"\nto = \"src/lib.rs\"\n"),
+    ] {
+        let dir = root.join(".prism/scaffolds/bad");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("files/src")).unwrap();
+        std::fs::write(dir.join("files/src/lib.rs"), "// x\n").unwrap();
+        std::fs::write(
+            dir.join("scaffold.toml"),
+            format!(
+                "id = \"bad\"\nname = \"Bad\"\ndescription = \"Bad.\"\n[[design_files]]\n{entry}"
+            ),
+        )
+        .unwrap();
+        let registry = scaffold::registry(&root);
+        assert!(
+            registry.problems.iter().any(|(f, _)| f == "bad"),
+            "{tag}: {:?}",
+            registry.problems
+        );
+        assert!(registry.get("bad").is_err(), "{tag}");
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

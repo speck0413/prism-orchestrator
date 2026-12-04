@@ -1,4 +1,13 @@
+{{#if design_kit}}import './theme/tokens.css';
+import './theme/base.css';
+import { APP_NAME, SHELL } from './app.config';
 import { features } from './registry';
+import { mountShell } from './shell/shell';
+import { initTheme } from './theme/tokens';
+
+initTheme();
+mountShell(document.getElementById('app') as HTMLElement, features, { appName: APP_NAME, shell: SHELL });
+{{else}}import { features } from './registry';
 
 const nav = document.getElementById('nav') as HTMLElement;
 const view = document.getElementById('view') as HTMLElement;
@@ -25,3 +34,4 @@ for (const feature of features) {
   nav.append(button);
 }
 if (features.length > 0) show(features[0].id);
+{{/if}}

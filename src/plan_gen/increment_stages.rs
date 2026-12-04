@@ -163,7 +163,11 @@ impl Context<'_> {
             .set("gate_commands", self.gate_commands.clone())
             .set("spec_excerpt", self.spec.clone())
             .flag("spec_truncated", self.spec_truncated);
-        conventions_data(data, &dag.conventions)
+        let design = source
+            .design
+            .for_profile(dag.resolved_domain_profile())
+            .with_planned_guide(&dag.conventions.ui_guide);
+        conventions_data(design.apply(data), &dag.conventions)
     }
 
     fn outline_prompt(

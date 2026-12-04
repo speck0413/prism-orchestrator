@@ -49,6 +49,12 @@ task:
 - `owned_paths` name the existing files and folders a slice changes or the new files next to them, all under a source root. Never recreate or restructure what exists.
 - `gate_commands` (optional, per slice): only the checks this slice owns, such as the one test file it adds. Give them for every slice or none.
 - `kind` (every slice): `component`, `integration` or `vertical`. A component owns only its own files and never a shared hot-spot file; an integration slice lists in `integrates` the keys of the component slices it wires, depends on each of them, and owns the shell files. A small area may use `vertical` throughout.
+{{#if design_guide}}
+- UI slices follow `{{design_guide}}`: a slice that adds or changes a screen says in its `description` where it sits in the shell and cites the rules that shape it{{#if design_prism}} by id ("empty state per UI-48, table per UI-52"){{/if}}; never restate the guide in a criterion. A component slice uses the shared components unchanged and never edits the shell.
+{{#if design_phone}}
+- Each capability with a screen has, in the slice that wires it into the app, one criterion that its main task completes at phone width (390 x 844, touch), proved by an end-to-end test at that size.
+{{/if}}
+{{/if}}
 - `requires` (optional): prerequisites (tool names) this slice cannot be built without.
 
 guardrails:

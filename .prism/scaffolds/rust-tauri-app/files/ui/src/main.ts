@@ -1,5 +1,10 @@
-import { features } from './registry';
+{{#if design_kit}}import './theme/tokens.css';
+import './theme/base.css';
+{{/if}}import { features } from './registry';
+{{#if design_kit}}import { initTheme } from './theme/tokens';
 
+initTheme();
+{{/if}}
 const nav = document.getElementById('nav') as HTMLElement;
 const view = document.getElementById('view') as HTMLElement;
 let unmount: void | (() => void);

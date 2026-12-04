@@ -167,6 +167,12 @@ fn ui_prompts(root: &std::path::Path, design: &DesignContext) -> Vec<(&'static s
             .set("project_name", "Folio")
             .set("area.id", "a1"),
     );
+    let inc_outline = data(Data::new().set("project_name", "Folio"));
+    let inc_area = data(
+        Data::new()
+            .set("project_name", "Folio")
+            .set("area.id", "n1"),
+    );
     let planner = data(
         Data::new()
             .flag("is_acceptance", true)
@@ -179,6 +185,8 @@ fn ui_prompts(root: &std::path::Path, design: &DesignContext) -> Vec<(&'static s
         ("acceptance/walkthrough", walk),
         ("plan/outline", outline),
         ("plan/area", area),
+        ("plan/increment-outline", inc_outline),
+        ("plan/increment-area", inc_area),
         ("planner/intervention", planner),
         ("plan/spec-design", spec),
     ]
@@ -228,6 +236,10 @@ fn ui_prompts_cite_the_guide_and_its_rule_ids_when_the_project_has_prisms_guide(
     assert!(walk.contains("Severity of a broken UI rule"));
     let area = find(&all, "plan/area");
     assert!(area.contains("UI-48") && area.contains("phone width (390 x 844, touch)"));
+    let inc_area = find(&all, "plan/increment-area");
+    assert!(inc_area.contains("UI-48") && inc_area.contains("phone width (390 x 844, touch)"));
+    let inc_outline = find(&all, "plan/increment-outline");
+    assert!(inc_outline.contains("glossary") && inc_outline.contains("also works at phone width"));
     let outline = find(&all, "plan/outline");
     assert!(outline.contains("\"Design\" section") && outline.contains("glossary"));
     assert!(outline.contains("every capability also works at phone width"));

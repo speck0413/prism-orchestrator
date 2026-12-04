@@ -1,6 +1,6 @@
 id = "rust-tauri-app"
 name = "Rust + Tauri desktop app"
-description = "A cargo workspace (core crate, one feature crate per capability behind one registry, thin Tauri app crate) with a Vite + TypeScript UI (one feature folder per capability, found automatically), an isolated component harness and a Playwright end-to-end harness that drives the real built app through tauri-driver."
+description = "A cargo workspace (core crate, one feature crate per capability behind one registry, thin Tauri app crate) with a Vite + TypeScript UI (one feature folder per capability, found automatically) with PRISM UI tokens and a style check, an isolated component harness and a Playwright end-to-end harness that drives the real built app through tauri-driver."
 languages = ["rust", "typescript"]
 project_types = ["ui_ux_app"]
 size = "large"
@@ -9,6 +9,7 @@ post_commands = ["npm install --no-audit --no-fund", "npm run build", "cargo gen
 gate_commands = [
   "npm install --prefer-offline --no-audit --no-fund",
   "npm run build",
+  "{{#if design_kit}}node scripts/check-ui-style.mjs{{/if}}",
   "cargo fmt --all -- --check",
   "cargo clippy --workspace --all-targets -- -D warnings",
   "cargo test --workspace",
@@ -74,7 +75,7 @@ module_naming = "Backend: one feature crate per capability, crates/feature-<slug
 test_location = "crates/feature-<slug>/tests/ for Rust; e2e/component/ (one feature alone) and e2e/app/ (the real app) for the UI."
 test_naming = "Rust: tests/<behaviour>.rs per feature crate, through its public API (the component harness). UI: e2e/app/<slug>.spec.ts through the real built app (WebDriver); e2e/component/<slug>.spec.ts only for a component alone at /harness.html?feature=<slug>."
 entry_points = ["src-tauri/src/main.rs", "crates/registry/src/lib.rs", "ui/src/main.ts", "ui/src/harness.ts"]
-shared_files = ["crates/registry/Cargo.toml", "crates/registry/src/lib.rs", "crates/core/src/lib.rs", "src-tauri/src/main.rs", "src-tauri/tauri.conf.json", "src-tauri/capabilities/default.json", "Cargo.toml", "package.json", "index.html", "harness.html", "ui/src/main.ts", "ui/src/harness.ts", "ui/src/registry.ts", "ui/src/feature.ts", "ui/src/api.ts", "vite.config.ts", "tsconfig.json", "playwright.config.ts", "playwright.app.config.ts", "scripts/e2e-app.mjs"]
+shared_files = ["crates/registry/Cargo.toml", "crates/registry/src/lib.rs", "crates/core/src/lib.rs", "src-tauri/src/main.rs", "src-tauri/tauri.conf.json", "src-tauri/capabilities/default.json", "Cargo.toml", "package.json", "index.html", "harness.html", "ui/src/main.ts", "ui/src/harness.ts", "ui/src/registry.ts", "ui/src/feature.ts", "ui/src/api.ts", "{{#if design_kit}}ui/src/theme/tokens.css{{/if}}", "{{#if design_kit}}ui/src/theme/tokens.ts{{/if}}", "{{#if design_kit}}ui/src/theme/base.css{{/if}}", "{{#if design_kit}}scripts/check-ui-style.mjs{{/if}}", "vite.config.ts", "tsconfig.json", "playwright.config.ts", "playwright.app.config.ts", "scripts/e2e-app.mjs"]
 registration_points = ["crates/registry/Cargo.toml", "crates/registry/src/lib.rs"]
 # PRISM scans these files itself at every merge gate: the app tests must drive the real app, never a
 # fake of its backend (component tests under e2e/component/ may stand in for it, so they are not listed).
@@ -82,6 +83,37 @@ e2e_test_globs = ["e2e/app/**"]
 e2e_forbidden_patterns = ["__TAURI_INTERNALS__", "mockIPC", "window.__TAURI__ =", "vi.mock('@tauri-apps", "fake backend"]
 # At every milestone PRISM runs this, then checks that the screenshot is a real, non-blank picture of the running app.
 app_smoke = "sh scripts/app-smoke.sh {screenshot}"
+# The guide of the UI kit (empty with [design] system = "none" or a project's own guide).
+ui_guide = "docs/ui-guide.md"
+
+# PRISM UI kit: copied byte for byte from .prism/design/prism/ (the workspace's own copy first).
+# With [design] system = "none" none of these is copied; with a project's own guide the two guide
+# documents are left out and the rest is copied. (The phone-ready shell comes to this scaffold later.)
+[[design_files]]
+from = "ui-guide.md"
+to = "docs/ui-guide.md"
+guide = true
+
+[[design_files]]
+from = "ui-guide-markdown.md"
+to = "docs/ui-guide-markdown.md"
+guide = true
+
+[[design_files]]
+from = "tokens.css"
+to = "ui/src/theme/tokens.css"
+
+[[design_files]]
+from = "tokens.ts"
+to = "ui/src/theme/tokens.ts"
+
+[[design_files]]
+from = "base.css"
+to = "ui/src/theme/base.css"
+
+[[design_files]]
+from = "check-ui-style.mjs"
+to = "scripts/check-ui-style.mjs"
 
 [launch.stable]
 command = "npm"

@@ -2,11 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>{{project_name}} component harness</title>
+{{#if design_kit}}    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+{{else}}    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+{{/if}}    <title>{{project_name}} component harness</title>
   </head>
   <body>
-    <main id="view"></main>
+    <main id="view"{{#if design_kit}} class="p-main"{{/if}}></main>
     <script type="module" src="/ui/src/harness.ts"></script>
   </body>
 </html>

@@ -24,3 +24,13 @@ Build order and stale installs
 - `tauri::generate_context!()` fails at compile time when `dist/` is missing, so every cargo command needs the frontend built first. The setup commands run `npm install` then `npm run build`, and the gate list starts with the same two steps, before any cargo command.
 - A slice that adds an npm or cargo dependency makes other checkouts stale once it is merged. The gate runs `npm install` first (cheap when nothing changed) so the checkout matches `package-lock.json`; cargo fetches by itself.
 - The first Tauri compile takes minutes; later ones are incremental.
+{{#if design_kit}}
+
+UI
+{{#if design_prism_guide}}- Design: `docs/ui-guide.md` (rules `UI-01` to `UI-99`; markdown surfaces: `docs/ui-guide-markdown.md`). Read its Quick card before writing UI.
+{{else}}- Design: the project's own guide (`[design] system` in `prism.config.toml`); PRISM's tokens and style check are still here, and `docs/ui-guide.md` is not copied.
+{{/if}}- `ui/src/theme/` holds the tokens (`tokens.css`, `tokens.ts`) and the shared classes (`base.css`), imported by `ui/src/main.ts` and `ui/src/harness.ts` (which also call `initTheme()`). These are shared files: a feature slice never edits them.
+- A feature adds UI only in its own folder, with its own stylesheet (class names that start with its id) built from the `p-` classes and `--prism-*` tokens.
+- The app's own colour: `ACCENT` in `ui/src/theme/tokens.ts`, nowhere else.
+- Gate: `node scripts/check-ui-style.mjs` (colour literals, font sizes under 12 px, inline colours, outside assets); a finding names its rule.
+{{/if}}

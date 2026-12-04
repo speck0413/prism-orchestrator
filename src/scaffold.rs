@@ -123,6 +123,24 @@ pub struct ScaffoldSpec {
     pub conventions: Conventions,
     #[serde(default)]
     pub launch: Option<LaunchConfig>,
+    /// Kit files of the design system copied into the project, byte for byte (see
+    /// [`DesignFileSpec`]).
+    #[serde(default)]
+    pub design_files: Vec<DesignFileSpec>,
+}
+
+/// One `[[design_files]]` entry: a file of the design kit copied into the generated project.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DesignFileSpec {
+    /// Path inside `.prism/design/prism/` (the workspace's copy first, then the compiled one).
+    pub from: String,
+    /// Path inside the generated project.
+    pub to: String,
+    /// A guide document: copied only when `[design] system` is `"prism"` (with a project's own
+    /// guide or `"none"` the project has its own, or no, guide).
+    #[serde(default)]
+    pub guide: bool,
 }
 
 /// Where a scaffold was read from.
@@ -139,6 +157,8 @@ pub struct ScaffoldFile {
     /// Path under `files/`; it may hold placeholders.
     pub path: String,
     pub bytes: Vec<u8>,
+    /// A design kit file: copied byte for byte, never rendered as a template.
+    pub verbatim: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +169,11 @@ pub struct Scaffold {
     pub guide: String,
     pub files: Vec<ScaffoldFile>,
     pub origin: Origin,
+    /// False when `[design] system = "none"`: no kit files were added and the templates leave
+    /// the UI kit out (`{{#if design_kit}}`).
+    pub design_kit: bool,
+    /// True when the PRISM guide documents were added (`{{#if design_prism_guide}}`).
+    pub design_prism_guide: bool,
 }
 
 /// Every scaffold available to a workspace, and the folders that could not be read.
@@ -269,6 +294,8 @@ pub fn parse_scaffold(
         guide,
         files,
         origin,
+        design_kit: true,
+        design_prism_guide: true,
     };
     // The defaults must be valid values of their own type: resolving with nothing given must
     // either succeed or fail only because a required parameter has no default.
@@ -302,13 +329,71 @@ fn walk_files(dir: &Path, base: &Path, out: &mut Vec<ScaffoldFile>) -> std::io::
             out.push(ScaffoldFile {
                 path: rel.to_string_lossy().replace('\\', "/"),
                 bytes: std::fs::read(&path)?,
+                verbatim: false,
             });
         }
     }
     Ok(())
 }
 
-fn load_dir(dir: &Path, folder: &str) -> Result<Scaffold, String> {
+/// The design kit files a scaffold declares, added to its files (or left out) by the workspace's
+/// `[design] system`: `"prism"` adds everything, a project's own guide adds everything but the
+/// PRISM guide documents, `"none"` adds nothing and switches the templates' kit parts off.
+/// `workspace_root` is where the workspace's own kit copy is read first (`None`: the compiled kit).
+fn with_design(mut scaffold: Scaffold, workspace_root: Option<&Path>) -> Result<Scaffold, String> {
+    if scaffold.spec.design_files.is_empty() {
+        return Ok(scaffold);
+    }
+    let system = workspace_root
+        .map(crate::design::configured_system)
+        .unwrap_or_else(|| crate::config::DESIGN_SYSTEM_PRISM.to_string());
+    let none = system == crate::config::DESIGN_SYSTEM_NONE;
+    let prism = system == crate::config::DESIGN_SYSTEM_PRISM;
+    scaffold.design_kit = !none;
+    scaffold.design_prism_guide = prism;
+    if !prism {
+        // The guide the plan inherits is the project's own (or none), not a copy of ours.
+        scaffold.spec.conventions.ui_guide = String::new();
+    }
+    if none {
+        return Ok(scaffold);
+    }
+    for entry in scaffold.spec.design_files.clone() {
+        if entry.guide && !prism {
+            continue;
+        }
+        if crate::fs_util::safe_relative_path(&entry.from).is_none() {
+            return Err(format!("design_files: `{}` is not a safe path", entry.from));
+        }
+        let Some(to) = crate::fs_util::safe_relative_path(&entry.to) else {
+            return Err(format!("design_files: `{}` is not a safe path", entry.to));
+        };
+        let to = to.to_string_lossy().replace('\\', "/");
+        if scaffold.files.iter().any(|f| f.path == to) {
+            return Err(format!(
+                "design_files: `{to}` is also a template file; remove one of them"
+            ));
+        }
+        let bytes = match workspace_root {
+            Some(root) => crate::design::read(root, crate::design::PRISM_SYSTEM_DIR, &entry.from),
+            None => crate::design::compiled(crate::design::PRISM_SYSTEM_DIR, &entry.from),
+        };
+        let Some(bytes) = bytes else {
+            return Err(format!(
+                "design_files: `{}` is not a file of the design kit",
+                entry.from
+            ));
+        };
+        scaffold.files.push(ScaffoldFile {
+            path: to,
+            bytes,
+            verbatim: true,
+        });
+    }
+    Ok(scaffold)
+}
+
+fn load_dir(dir: &Path, folder: &str, workspace_root: &Path) -> Result<Scaffold, String> {
     let toml_text = std::fs::read_to_string(dir.join("scaffold.toml"))
         .map_err(|e| format!("scaffold.toml: {e}"))?;
     let guide = std::fs::read_to_string(dir.join("guide.md")).unwrap_or_default();
@@ -317,7 +402,8 @@ fn load_dir(dir: &Path, folder: &str) -> Result<Scaffold, String> {
     if files_dir.is_dir() {
         walk_files(&files_dir, &files_dir, &mut files).map_err(|e| format!("files/: {e}"))?;
     }
-    parse_scaffold(folder, &toml_text, guide, files, Origin::Workspace)
+    let scaffold = parse_scaffold(folder, &toml_text, guide, files, Origin::Workspace)?;
+    with_design(scaffold, Some(workspace_root))
 }
 
 /// The compiled scaffolds, grouped by folder: `(folder, [(path inside the folder, bytes)])`.
@@ -331,8 +417,12 @@ fn factory_groups() -> BTreeMap<&'static str, Vec<(&'static str, &'static [u8])>
     groups
 }
 
-/// The factory scaffolds (compiled into the binary).
+/// The factory scaffolds (compiled into the binary), with PRISM's own design kit.
 pub fn factory_registry() -> Registry {
+    factory_registry_in(None)
+}
+
+fn factory_registry_in(workspace_root: Option<&Path>) -> Registry {
     let mut registry = Registry::default();
     for (folder, files) in factory_groups() {
         let get = |name: &str| {
@@ -353,6 +443,7 @@ pub fn factory_registry() -> Registry {
                 p.strip_prefix("files/").map(|rest| ScaffoldFile {
                     path: rest.to_string(),
                     bytes: b.to_vec(),
+                    verbatim: false,
                 })
             })
             .collect();
@@ -362,7 +453,9 @@ pub fn factory_registry() -> Registry {
             get("guide.md").unwrap_or_default(),
             template_files,
             Origin::Factory,
-        ) {
+        )
+        .and_then(|s| with_design(s, workspace_root))
+        {
             Ok(s) => registry.scaffolds.push(s),
             Err(e) => registry.problems.push((folder.into(), e)),
         }
@@ -385,12 +478,12 @@ pub fn registry(workspace_root: &Path) -> Registry {
         }
     }
     for folder in &folders {
-        match load_dir(&base.join(folder), folder) {
+        match load_dir(&base.join(folder), folder, workspace_root) {
             Ok(s) => registry.scaffolds.push(s),
             Err(e) => registry.problems.push((folder.clone(), e)),
         }
     }
-    let factory = factory_registry();
+    let factory = factory_registry_in(Some(workspace_root));
     for scaffold in factory.scaffolds {
         if !folders.contains(&scaffold.spec.id) {
             registry.scaffolds.push(scaffold);
@@ -940,6 +1033,14 @@ pub fn params_from_pairs(pairs: &[String]) -> Result<BTreeMap<String, serde_json
 // Rendering
 // ---------------------------------------------------------------------------------------------
 
+/// The two flags the templates read: `design_kit` (tokens, shell and style check are in the
+/// project) and `design_prism_guide` (PRISM's guide documents are too).
+fn kit_flags(scaffold: &Scaffold, data: Data) -> Data {
+    let flag = |on: bool| if on { "true" } else { "" };
+    data.set("design_kit", flag(scaffold.design_kit))
+        .set("design_prism_guide", flag(scaffold.design_prism_guide))
+}
+
 /// One output file, after rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedFile {
@@ -947,6 +1048,8 @@ pub struct RenderedFile {
     pub bytes: Vec<u8>,
     /// True when the file was written once per area.
     pub per_area: bool,
+    /// A design kit file, copied byte for byte (it may contain text that looks like a placeholder).
+    pub verbatim: bool,
 }
 
 fn render_checked(template: &str, data: &Data, what: &str, problems: &mut Vec<String>) -> String {
@@ -969,7 +1072,7 @@ pub fn render_files(
     scaffold: &Scaffold,
     params: &Resolved,
 ) -> Result<Vec<RenderedFile>, ScaffoldError> {
-    let data = params.data(false);
+    let data = kit_flags(scaffold, params.data(false));
     let areas = params.list("areas");
     let mut problems = Vec::new();
     let mut out: Vec<RenderedFile> = Vec::new();
@@ -1011,7 +1114,7 @@ pub fn render_files(
                 continue;
             };
             let path = safe.to_string_lossy().replace('\\', "/");
-            let bytes = match is_text(&file.bytes) {
+            let bytes = match is_text(&file.bytes).filter(|_| !file.verbatim) {
                 Some(text) => {
                     render_checked(text, &ctx, &format!("file `{}`", file.path), &mut problems)
                         .into_bytes()
@@ -1026,6 +1129,7 @@ pub fn render_files(
                 path,
                 bytes,
                 per_area,
+                verbatim: file.verbatim,
             });
         }
     }
@@ -1118,15 +1222,20 @@ pub fn plan_defaults(
     scaffold: &Scaffold,
     params: &Resolved,
 ) -> Result<PlanDefaults, ScaffoldError> {
-    let data = params.data(false);
-    let command_data = params.data(true);
+    let data = kit_flags(scaffold, params.data(false));
+    let command_data = kit_flags(scaffold, params.data(true));
     let mut problems = Vec::new();
     let spec = &scaffold.spec;
     let mut one = |text: &str, what: &str| render_checked(text, &data, what, &mut problems);
-    let many = |items: &[String],
-                what: &str,
-                one: &mut dyn FnMut(&str, &str) -> String|
-     -> Vec<String> { items.iter().map(|i| one(i, what)).collect() };
+    // An entry a `{{#if}}` leaves empty (the UI kit is off) is dropped.
+    let many =
+        |items: &[String], what: &str, one: &mut dyn FnMut(&str, &str) -> String| -> Vec<String> {
+            items
+                .iter()
+                .map(|i| one(i, what))
+                .filter(|rendered| !rendered.trim().is_empty())
+                .collect()
+        };
     let c = &spec.conventions;
     let conventions = Conventions {
         source_roots: many(&c.source_roots, "conventions.source_roots", &mut one),
@@ -1210,7 +1319,7 @@ pub fn render_guide(scaffold: &Scaffold, params: &Resolved) -> Result<String, Sc
     let mut problems = Vec::new();
     let text = render_checked(
         &scaffold.guide,
-        &params.data(false),
+        &kit_flags(scaffold, params.data(false)),
         "guide.md",
         &mut problems,
     );

@@ -46,6 +46,9 @@ task:
 1. Decide what the change needs and outline it as capability areas ("epics"). Their number comes from the size of the change and nothing else: a change that is one capability is ONE epic. Do not pad it and do not redo what exists.
 2. Each epic has a one-paragraph `scope` and `depends_on` (only other epics of THIS answer, and only where one really builds on the other; areas that touch different parts of the project can run in parallel). Size an epic to become roughly 1 to 6 slices.
 3. Give the release a short `milestone_label`: what the person can demonstrate once the change is built.
+{{#if design_guide}}
+   The UI follows `{{design_guide}}`{{#if design_prism}}: an epic that adds or changes a screen names where it sits in the existing shell and keeps the glossary (one word per concept the user sees) and the saving behaviour the specification's "Design" section fixes{{/if}}.{{#if design_phone}} Every capability with a screen also works at phone width, so put that in the scope of the epic that builds it.{{/if}}
+{{/if}}
 4. Propose what the person will be asked, for them to confirm with one click each:
    - `verification_checks`: 2 to 4 plain-language checks, each something a person can try in the finished product and see pass or fail, with a number or an observable result. No vague words, no technical terms. Add `why`: one short line.
    - `edge_case_questions`: at most 2 questions of the form "What should happen when ...?" that are REAL decision points for this change. Skip any the request already answers. Each has 2 or 3 short `options` in plain words, the recommended one first, and `why`.

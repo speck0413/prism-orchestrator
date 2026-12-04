@@ -2,12 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>{{project_name}}</title>
+{{#if design_kit}}    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+{{else}}    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+{{/if}}    <title>{{project_name}}</title>
   </head>
   <body>
-    <nav id="nav" aria-label="Features"></nav>
+{{#if design_kit}}    <div id="app"></div>
+{{else}}    <nav id="nav" aria-label="Features"></nav>
     <main id="view"></main>
-    <script type="module" src="/ui/src/main.ts"></script>
+{{/if}}    <script type="module" src="/ui/src/main.ts"></script>
   </body>
 </html>
