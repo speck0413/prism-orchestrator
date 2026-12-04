@@ -42,44 +42,6 @@ set for the prompts that build, review or plan UI (`slice/frame.md`, `milestone/
 `acceptance/walkthrough.md`, `planner/intervention.md`, `plan/outline.md`, `plan/area.md`,
 `plan/spec-design.md`) and only for graphical-app projects.
 
-## Code navigation values and the `[nav]` section
-
-`nav` is on when code navigation is on for the project (`[nav] enabled`, default true) and turns
-the `shared/nav.md` lines on in `slice/frame.md` and `planner/intervention.md`. `nav_bin` is the
-full path of the `prism` program the agent runs (`"{{nav_bin}}" nav def <name>`); PRISM allows
-`prism nav` for every harness, so agents are not asked to approve it.
-
-```toml
-[nav]
-enabled = true                  # false: no prompt lines, `prism nav` answers "turned off"
-answer_tokens = 1500            # cap of one answer
-provider = "my-nav --stdio"     # optional: exact answers from your own tool; empty = built-in only
-```
-
-`prism nav` uses ripgrep (else `git grep`) and universal-ctags (else a built-in scanner); both are
-optional and Settings › AI tools offers to install them. Every call is logged in
-`.prism/state/nav-log.jsonl` (ticket, step, command, backend, results, tokens, milliseconds).
-
-**The provider.** `provider` is a command template. PRISM replaces `{verb}`, `{name}`, `{root}`,
-`{commit}` and `{path}` in it; a template that never writes `{verb}` gets
-`nav <verb> <name> --root <root> --commit <sha> [--path <dir>] --json` appended. The program runs
-once per call (20 second limit) in the checkout and prints exactly one JSON object on stdout:
-
-```json
-{ "provider": "my-nav 0.3 (clangd)", "exact": true,
-  "results": [ { "path": "src/a.c", "line": 12, "kind": "fn", "text": "int open(void)" } ],
-  "more": 0 }
-```
-
-`path` is relative to the checkout, `line` starts at 1 (0 = whole file), `kind` is `fn`, `type`,
-`macro`, `module`, `var`, `ref`, `call` or `include`, `text` is the line or signature, `more` counts
-results the provider left out. PRISM applies the folder filter, the cap and the log, and labels the
-answer `source: provider <provider> (exact)`. Exit code 3 ("cannot answer this"), any other failure,
-invalid JSON or the time limit makes PRISM answer with the built-in backend and say so on the first
-line. PRISM never installs, starts or configures a provider. Language servers found on the computer
-(typescript-language-server, rust-analyzer, csharp-ls, clangd, pyright) are only reported, as
-"available for exact navigation (later)".
-
 ## The five sections
 
 Every prompt an agent works from follows one plain convention, labels on their own line (not XML
@@ -105,12 +67,11 @@ rules in it. `{{project.summary}}` is the planner's `project_summary` stored in
 
 | File | Used for | Placeholders |
 | --- | --- | --- |
-| `slice/frame.md` | prompt of a fresh agent step | `project.summary`, `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `domain_profile`, `layers`, `description`, `criteria` (list), `owned_paths`, `spec_path`, `required_commands`, `must_fail_commands`, `visual_check`, `note`, `thread`, `agent_spec`, `can_regress`, `regress_target`, `design_guide`, `design_prism`, `design_phone`, `nav`, `nav_bin` |
+| `slice/frame.md` | prompt of a fresh agent step | `project.summary`, `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `domain_profile`, `layers`, `description`, `criteria` (list), `owned_paths`, `spec_path`, `required_commands`, `must_fail_commands`, `visual_check`, `note`, `thread`, `agent_spec`, `can_regress`, `regress_target`, `design_guide`, `design_prism`, `design_phone` |
 | `slice/resume.md` | short prompt of a resumed session | `ticket.id`, `ticket.title`, `state.id`, `state.label`, `role`, `has_updates`, `note`, `updates`, `can_regress`, `regress_target` |
 | `shared/rules.md`, `shared/efficiency.md` | included by the frames | `scratch` |
 | `shared/ui.md` | the UI guide rule for agents that build or review UI (included by `slice/frame.md` when the project has a guide) | `design_guide`, `design_prism`, `design_phone` |
 | `shared/ui-review.md` | how the milestone check and release acceptance review the UI, the phone-width pass included | `design_guide`, `design_prism`, `design_phone` |
-| `shared/nav.md` | how agents use `prism nav` instead of searching broadly (included by `slice/frame.md` and `planner/intervention.md` when code navigation is on) | `nav_bin` |
 | `shared/regress.md` | what a `regress` reason must contain: one required fix per defect, the evidence, the how-to and the don'ts (included by the frames where a regress is possible) | none |
 | `shared/deviation-markers.md` | the phrases PRISM looks for in an agent's summary and notes (`kind: phrase` lines, several per kind; `#` lines are comments): `deviation` (an `advance` containing one becomes an `escalate_to_planning` of kind `declared_deviation`), `environment` (a `blocked` or `escalate_to_planning` containing one, or `"kind": "environment"`, goes straight to a person as `environment_blocker`), `host_error` (a failing gate whose output contains one is the machine's fault: it goes to a person and never back to the implementer), `negation` (a word before a deviation phrase that cancels it, as in "no deviation") | none |
 | `reasons/declared-deviation.md` | escalation text of a declared deviation | `role`, `state.id`, `marker`, `text` |
@@ -123,7 +84,7 @@ rules in it. `{{project.summary}}` is the planner's `project_summary` stored in
 | `acceptance/correction.md` | asks the same walkthrough session to correct a report that failed validation (no second walkthrough) | `round`, `error`, `evidence_dir` |
 | `acceptance/subject.md` | the acceptance issues as the planner reads them | `round`, `percent`, `report`, `issues` (list: `id`, `severity`, `title`, `area`, `origin`, `repro`, `expected`, `actual`, `evidence`, `files`) |
 | `acceptance/messages.md` | wording of acceptance events and of the issues PRISM itself finds (`key: text`) | `allowed`, `area`, `attempt`, `checkout`, `command`, `commands_ok`, `commands_total`, `count`, `counts`, `critical`, `detail`, `e2e_summary`, `e2e_total`, `err`, `error`, `exit_code`, `failed`, `field`, `files`, `globs`, `harness`, `head`, `id`, `ids`, `issues`, `major`, `max_rounds`, `minor`, `model`, `name`, `next`, `output`, `pair`, `passed`, `path`, `places`, `percent`, `problem`, `reason`, `report`, `result`, `round`, `shots_dir`, `evidence_dir`, `stand_in`, `status`, `subject`, `tag`, `tickets`, `total`, `until` |
-| `planner/intervention.md` | the autonomous planner | `project.summary`, `is_ticket`, `is_base`, `is_restricted`, `signature`, `is_review`, `is_acceptance`, `subject.id`, `subject.title`, `kind`, `reason`, `description`, `current_state`, `state_ids`, `attempt`, `max_attempts`, `previous_error`, `rejected_plan`, `gate_output`, `thread`, `planner_guidance`, and the values of `planner/plan-summary.md`, `design_guide`, `design_prism`, `design_phone`, `nav`, `nav_bin` |
+| `planner/intervention.md` | the autonomous planner | `project.summary`, `is_ticket`, `is_base`, `is_restricted`, `signature`, `is_review`, `is_acceptance`, `subject.id`, `subject.title`, `kind`, `reason`, `description`, `current_state`, `state_ids`, `attempt`, `max_attempts`, `previous_error`, `rejected_plan`, `gate_output`, `thread`, `planner_guidance`, and the values of `planner/plan-summary.md`, `design_guide`, `design_prism`, `design_phone` |
 | `planner/host-remedies.md` | remedies for a host-fault signature the planner may apply inside the project (included in the planner prompt when `signature` is set) | `signature` |
 | `planner/plan-summary.md` | the plan as the planner sees it (included) | `layers`, `output_layers`, `milestones` (list: `id`, `version`, `requires`, `passed`), `tickets` (list: `id`, `status`, `human`, `milestone`, `deps`, `title`), `more_tickets` |
 | `plan/outline.md` | plan generation, step 1 | `project_name`, `target_user`, `core_workflows`, `constraints`, `discovery`, `planner_guidance` (the role files of the planning states, shown under `role:`), `scaffolds` (list: `id`, `name`, `description`, `languages`, `project_types`, `size`, `parameters`), `has_scaffolds`, `import` (flag), `import_needs_harness` (flag), `import_dossier`, `findings` (list: `code`, `subject`, `message`), `previous_json`, `design_guide`, `design_prism`, `design_phone` |

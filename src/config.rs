@@ -175,10 +175,6 @@ pub struct PrismConfig {
     /// Optional `[preflight]`: what the command preflight rewrote (see [`crate::preflight`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight: Option<crate::preflight::PreflightRecord>,
-    /// Optional `[nav]`: code navigation for agents (`prism nav`; see [`crate::nav::NavConfig`]).
-    /// Absent = on, built-in backends only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nav: Option<crate::nav::NavConfig>,
 }
 
 /// `[budget]`: cost tracking and limits as a whole.
