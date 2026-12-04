@@ -15,7 +15,7 @@ qa = "planning"
 [[parameters]]
 name = "gate_commands"
 type = "commands"
-description = "Commands that must pass before a slice merges (tests, linters)."
+description = "Commands that must pass before a ticket merges (tests, linters)."
 default_from = "gate_commands"
 optional = true
 

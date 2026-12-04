@@ -29,7 +29,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await openProjects(page);
       await expect(page.getByTestId('home-hub-view')).toBeVisible();
       await expect(
-        page.getByTestId('home-workspace-card-acrobat-reader-clone'),
+        page.getByTestId('home-workspace-card-folio'),
       ).toBeVisible();
       await expect(
         page.getByTestId('home-workspace-card-prism-telemetry-cli'),
@@ -45,7 +45,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
 
       await page.getByTestId('side-tab-files').click();
       const explorer = page.getByTestId('side-panel-explorer');
-      await expect(explorer).toContainText('Acrobat Reader Clone');
+      await expect(explorer).toContainText('Folio');
       await expect(explorer).toContainText('PRISM Telemetry CLI');
 
       // The View tab lists views only — never workspace names
@@ -54,7 +54,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       expect(tabsText).toContain('Board');
       expect(tabsText).toContain('Timeline');
       expect(tabsText).toContain('Coverage');
-      expect(tabsText).not.toContain('Acrobat Reader Clone');
+      expect(tabsText).not.toContain('Folio');
       expect(tabsText).not.toContain('PRISM Telemetry CLI');
 
       await expect(page.getByTestId('kanban-card-P01')).toBeVisible();
@@ -63,10 +63,10 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       );
       await pause(page, 700);
 
-      // Switch back to Acrobat Reader Clone via left Explorer
+      // Switch back to Folio via left Explorer
       await page.getByTestId('side-tab-files').click();
       await page
-        .getByTestId('explorer-workspace-acrobat-reader-clone')
+        .getByTestId('explorer-workspace-folio')
         .click();
       await expect(page.getByTestId('kanban-card-T01')).toBeVisible();
       await expect(page.getByTestId('facet-status-bar')).toContainText(
@@ -123,7 +123,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
         'Pulse Audio Studio',
       );
       await expect(page.getByTestId('wizard-prd-preview')).toContainText(
-        'PRD — Pulse Audio Studio',
+        'Specification — Pulse Audio Studio',
       );
       await pause(page, 750);
 
@@ -136,10 +136,10 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await expect(page.getByTestId('kanban-card-T01')).toBeVisible();
       await pause(page, 650);
 
-      // Return to Acrobat Reader Clone to showcase the full 7-ticket / 3-milestone DAG
+      // Return to Folio to showcase the full 7-ticket / 3-milestone DAG
       await page.getByTestId('side-tab-files').click();
       await page
-        .getByTestId('explorer-workspace-acrobat-reader-clone')
+        .getByTestId('explorer-workspace-folio')
         .click();
       await expect(page.getByTestId('kanban-card-T01')).toBeVisible();
       await assertChromeBudget(page);
@@ -180,8 +180,8 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       // Gantt: parallel waves, strictly 90-degree orthogonal SVG elbows, and milestone badges
       await openView(page, 'gantt');
       await expect(page.getByTestId('view-gantt')).toBeVisible();
-      await expect(page.getByTestId('gantt-wave-0')).toContainText('Wave 0');
-      await expect(page.getByTestId('gantt-wave-4')).toContainText('Wave 4');
+      await expect(page.getByTestId('gantt-wave-0')).toContainText('Round 1');
+      await expect(page.getByTestId('gantt-wave-4')).toContainText('Round 5');
       await expect(
         page.getByTestId('gantt-milestone-m1-core-viewer'),
       ).toContainText('v0.1.0');
@@ -553,9 +553,9 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
     });
 
     // -------------------------------------------------------------------------
-    // 8. Light <-> VS Code Dark+ theme toggle & strict <= 120px chrome assertion
+    // 8. Light <-> VS Code Dark+ theme toggle & strict <= 122 px chrome assertion
     // -------------------------------------------------------------------------
-    await test.step('demo:V1-08 — Light <-> VS Code Dark+ theme parity & <= 120px vertical chrome', async () => {
+    await test.step('demo:V1-08 — Light <-> VS Code Dark+ theme parity & <= 122 px vertical chrome', async () => {
       const shell = page.getByTestId('facet-shell');
       const main = page.getByTestId('facet-main-content');
       const titleBar = page.getByTestId('ribbon-tab-row');

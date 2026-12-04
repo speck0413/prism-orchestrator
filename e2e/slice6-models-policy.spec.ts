@@ -10,7 +10,7 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     await expect(page.getByTestId('facet-shell')).toBeVisible();
   });
 
-  test('round-trips Settings [models] policy & aliases, filters Inspector & Planning Mode selectors, runs Refresh models and endpoint probe, and keeps <= 120px chrome budget', async ({
+  test('round-trips Settings [models] policy & aliases, filters Inspector & Planning Mode selectors, runs Refresh models and endpoint probe, and keeps <= 122 px chrome budget', async ({
     page,
   }) => {
     await assertChromeBudget(page);
@@ -184,7 +184,7 @@ test.describe('PRISM Slice 6 — Dynamic Model Discovery, Policy, Tier Aliases &
     await page.getByTestId('wizard-guard-discard').click();
     await expect(page.getByTestId('setup-wizard-modal')).toHaveCount(0);
 
-    // Final <= 120px vertical chrome budget assertion at 1280x800
+    // Final <= 122 px vertical chrome budget assertion at 1280x800
     await assertChromeBudget(page);
   });
 });

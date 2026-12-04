@@ -1,5 +1,6 @@
 //! Phase 5, B3: the command timeout is configurable. Its own test binary, because the timeout is
 //! a process-wide setting.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 
 mod phase4_support;
 

@@ -754,8 +754,8 @@ mod tests {
     #[test]
     fn computes_parallel_waves_and_ready_tickets() {
         let dag = TicketDag {
-            project_id: "acrobat-clone".into(),
-            project_name: "Acrobat Reader Clone".into(),
+            project_id: "folio".into(),
+            project_name: "Folio".into(),
             project_summary: String::new(),
             domain_profile: Some("ui_ux_app".into()),
             architectural_layers: vec!["FS".into(), "Parser".into(), "UI".into()],

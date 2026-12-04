@@ -42,7 +42,7 @@ test.describe('What agents may run', () => {
     const projectRows = page.getByTestId('settings-permission-project-row');
     await expect(projectRows.first()).toBeVisible();
     await expect(projectRows.filter({ hasText: 'cargo test' }).first()).toContainText(
-      'required command of state perform_qa',
+      'needed by the step "Checks"',
     );
     await expect(projectRows.filter({ hasText: 'git status' })).toContainText('git (read-only)');
     await expect(page.getByTestId('settings-permission-user-row')).toHaveCount(0);

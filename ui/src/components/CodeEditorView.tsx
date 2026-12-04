@@ -5,7 +5,8 @@ import Editor, { loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { ThemeMode, WorkspaceFileContent } from '../types/prism';
-import { FILE_SAVE_EVENT } from '../editor/events';
+import { FILE_SAVE_EVENT, FOCUS_EDITOR_EVENT } from '../editor/events';
+import { registerFileEditor } from '../editor/fileEditors';
 import { DiskNotice } from '../editor/DiskNotice';
 
 // Configure Monaco locally so zero external CDN requests are ever made.
@@ -36,6 +37,10 @@ interface CodeEditorViewProps {
   themeMode: ThemeMode;
   file: WorkspaceFileContent;
   onSaveFile?: (relativePath: string, content: string) => Promise<unknown>;
+  /** False while another tab shows (the editor stays mounted so unsaved edits survive). */
+  active?: boolean;
+  /** Told when the file gains or loses unsaved edits, so closing it or the window can ask first. */
+  onDirtyChange?: (relativePath: string, dirty: boolean) => void;
 }
 
 export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
@@ -43,6 +48,8 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
   themeMode,
   file,
   onSaveFile,
+  active = true,
+  onDirtyChange,
 }) => {
   const [draft, setDraft] = useState(file.content);
   // What the file held when this text was loaded or saved. Unsaved edits are the difference from it.
@@ -100,8 +107,45 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
 
   const saveRef = useRef(handleSave);
   saveRef.current = handleSave;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
+  // Unsaved edits are reported, and the "Save your changes?" ask can save this buffer.
+  const path = file.relative_path;
   useEffect(() => {
-    const onSave = () => void saveRef.current();
+    onDirtyChange?.(path, isDirty);
+  }, [path, isDirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(path, false), [path, onDirtyChange]);
+  useEffect(
+    () =>
+      registerFileEditor(path, {
+        save: async () => {
+          try {
+            await saveRef.current();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      }),
+    [path],
+  );
+
+  // Showing the tab, or a double-click in the Project panel: the caret goes into the file.
+  useEffect(() => {
+    if (active) editorRef.current?.focus();
+  }, [active]);
+  useEffect(() => {
+    const onFocus = () => {
+      if (activeRef.current) editorRef.current?.focus();
+    };
+    window.addEventListener(FOCUS_EDITOR_EVENT, onFocus);
+    return () => window.removeEventListener(FOCUS_EDITOR_EVENT, onFocus);
+  }, []);
+  useEffect(() => {
+    const onSave = () => {
+      if (activeRef.current) void saveRef.current();
+    };
     window.addEventListener(FILE_SAVE_EVENT, onSave);
     return () => window.removeEventListener(FILE_SAVE_EVENT, onSave);
   }, []);
@@ -207,6 +251,7 @@ export const CodeEditorView: React.FC<CodeEditorViewProps> = ({
           value={draft}
           onMount={(editor) => {
             editorRef.current = editor;
+            if (activeRef.current) editor.focus();
           }}
           onChange={(val) => setDraft(val ?? '')}
           theme={themeMode === 'dark' ? 'vs-dark' : 'vs'}

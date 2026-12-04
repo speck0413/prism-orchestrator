@@ -277,7 +277,7 @@ fn applying_writes_the_plan_the_specification_and_a_commit() {
     assert_eq!(ids, ["T01", "T02", "T03", "T04", "T05"]);
     assert_eq!(dag.milestones.len(), 2);
     let spec = std::fs::read_to_string(repo.join("docs/PRD.md")).unwrap();
-    assert!(spec.contains("## Increment 1: Search"), "{spec}");
+    assert!(spec.contains("## v0.2.0: Search"), "{spec}");
     assert!(spec.contains("Search finds words in files."), "{spec}");
     assert_eq!(
         run_git(&repo, &["log", "-1", "--format=%s"]).trim(),

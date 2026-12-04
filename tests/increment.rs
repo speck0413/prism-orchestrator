@@ -270,7 +270,7 @@ fn a_completed_run_reopens_with_acceptance_reset_and_the_spec_and_record_grow() 
     let spec = std::fs::read_to_string(repo.join("docs/PRD.md")).unwrap();
     assert!(spec.starts_with("# Product\n\nIt does things."), "{spec}");
     assert!(
-        spec.contains("## Increment 1: Search\n\nSearch lets people find things."),
+        spec.contains("## v0.2.0: Search\n\nSearch lets people find things."),
         "{spec}"
     );
     let record = SpecRecord::load(&repo);
@@ -285,7 +285,7 @@ fn a_completed_run_reopens_with_acceptance_reset_and_the_spec_and_record_grow() 
     // A second increment numbers itself on.
     apply_increment(&repo, &plan_for(patch(vec![ticket("B", &[])]))).unwrap();
     let spec = std::fs::read_to_string(repo.join("docs/PRD.md")).unwrap();
-    assert!(spec.contains("## Increment 2: Search"), "{spec}");
+    assert!(spec.contains("## v0.3.0: Search"), "{spec}");
     assert_eq!(dag_of(&repo).milestones[2].version, "v0.3.0");
     let _ = std::fs::remove_dir_all(&repo);
 }
@@ -360,6 +360,6 @@ fn an_active_run_gets_the_increment_in_its_inbox_and_the_runner_applies_it() {
     assert!(dag.milestones.iter().all(|m| m.vision_e2e_passed));
     assert_eq!(dag.tickets[1].depends_on, ["A"]);
     let spec = std::fs::read_to_string(repo.join("docs/PRD.md")).unwrap();
-    assert!(spec.contains("## Increment 1: Search"), "{spec}");
+    assert!(spec.contains("## v0.2.0: Search"), "{spec}");
     let _ = std::fs::remove_dir_all(&repo);
 }

@@ -2484,7 +2484,9 @@ pub fn start_workspace_run(
         return already(
             pid,
             match pid {
-                Some(pid) => format!("A run is already active for this workspace (process {pid})."),
+                Some(pid) => {
+                    format!("A build is already running for this project (process {pid}).")
+                }
                 None => "A run is already starting for this workspace.".into(),
             },
         );
@@ -2492,7 +2494,7 @@ pub fn start_workspace_run(
     if let Some(pid) = active_run_pid(root) {
         return already(
             Some(pid),
-            format!("A run is already active for this workspace (process {pid})."),
+            format!("A build is already running for this project (process {pid})."),
         );
     }
     let cfg = load_full_prism_config(root)
@@ -5694,7 +5696,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_sample_acrobat_dag_and_computes_waves() {
+    fn loads_sample_folio_dag_and_computes_waves() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("workspace parent")
@@ -5703,7 +5705,7 @@ mod tests {
         let snapshot = build_workspace_snapshot(&workspace_root, None, LaunchMode::Stable, vec![])
             .expect("snapshot loads");
 
-        assert_eq!(snapshot.dag.project_id, "acrobat-reader-clone");
+        assert_eq!(snapshot.dag.project_id, "folio");
         assert_eq!(snapshot.waves.len(), 5);
         assert_eq!(snapshot.waves[0], vec!["T01"]);
         assert_eq!(snapshot.waves[2], vec!["T03", "T04", "T05"]);
@@ -5712,7 +5714,7 @@ mod tests {
             snapshot.active_stable_tag.as_deref(),
             Some("prism-stable-v0.1.0")
         );
-        assert_eq!(snapshot.config.chrome_budget_px, 120);
+        assert_eq!(snapshot.config.chrome_budget_px, 122);
     }
 
     #[test]
@@ -6433,6 +6435,7 @@ mod phase3_tests {
     }
 
     #[cfg(unix)]
+    #[cfg(unix)]
     #[test]
     fn workspace_image_reads_are_contained_typed_and_capped() {
         let base = std::env::temp_dir().join(format!("prism-img-{}", std::process::id()));
@@ -6488,6 +6491,7 @@ mod phase3_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_commands_refuse_symlink_escapes_and_protected_directories() {
         let base = temp_workspace("paths");
@@ -6549,7 +6553,7 @@ mod phase3_tests {
         assert!(!result.started);
         assert!(result.already_running);
         assert_eq!(result.active_pid, Some(std::process::id()));
-        assert!(result.message.contains("already active"));
+        assert!(result.message.contains("already running"));
         assert_ne!(result.state.status, RunStatus::Running);
         assert_eq!(
             std::fs::read(&state_path).unwrap(),

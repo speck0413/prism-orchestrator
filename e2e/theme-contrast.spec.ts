@@ -49,8 +49,8 @@ for (const mode of ['light', 'dark'] as ResolvedThemeMode[]) {
       expect(ratio(t.accent.fg, t.surface.app)).toBeGreaterThanOrEqual(AA);
       expect(ratio(t.accent.fg, t.accent.soft)).toBeGreaterThanOrEqual(AA);
       expect(ratio(t.primary.contrastText, t.primary.main)).toBeGreaterThanOrEqual(AA);
-      // The spec's dark hover colour (#4674EA) is a transient state; white on it is 4.2:1, so only 4.0 is required.
-      expect(ratio(t.primary.contrastText, t.primary.hover)).toBeGreaterThanOrEqual(4.0);
+      // The hover colour is not a transient state any more: white on #3F6DE3 is 4.66:1.
+      expect(ratio(t.primary.contrastText, t.primary.hover)).toBeGreaterThanOrEqual(AA);
     });
   });
 }

@@ -85,11 +85,11 @@ test.describe('Add features: entry points', () => {
     await close();
 
     await openProjects(page);
-    await page.getByTestId('home-card-menu-acrobat-reader-clone').click();
+    await page.getByTestId('home-card-menu-folio').click();
     await expect(page.getByTestId('home-card-menu-open')).toBeVisible();
     await page.getByTestId('home-card-menu-add-features').click();
     await expect(dialog).toBeVisible();
-    await expect(page.getByTestId('add-wizard-title')).toContainText('Add to Acrobat Reader Clone');
+    await expect(page.getByTestId('add-wizard-title')).toContainText('Add to Folio');
   });
 });
 

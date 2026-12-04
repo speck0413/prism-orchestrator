@@ -222,7 +222,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   return (
     <Box
       component="aside"
-      aria-label="Ticket inspector"
+      aria-label="Ticket details"
       data-testid="facet-inspector"
       sx={{
         width: 340,
@@ -569,7 +569,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 border: `1px solid ${tokens.accent}`,
               }}
             >
-              <Typography variant="caption" sx={{ fontWeight: 600, color: tokens.accent, display: 'block' }}>
+              <Typography variant="caption" sx={{ fontWeight: 600, color: tokens.focusRing, display: 'block' }}>
                 The planner replied ({modelDisplayName(lastPlanningResponse.model, catalog.entries)})
               </Typography>
               <MarkdownView source={lastPlanningResponse.summary} variant="message" compact />

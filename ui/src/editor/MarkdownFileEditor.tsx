@@ -50,7 +50,7 @@ import { dirOf } from '../markdown/urlPolicy';
 import { findLanguage } from '../markdown/highlight';
 import { countWords, parseDocText } from './bytes';
 import { DiskNotice } from './DiskNotice';
-import { DOC_MODE_EVENT, FILE_SAVE_EVENT } from './events';
+import { DOC_MODE_EVENT, FILE_SAVE_EVENT, FOCUS_EDITOR_EVENT } from './events';
 import { focusTracker } from './extensions/blockState';
 import { docContext } from './extensions/docContext';
 import { livePreview } from './extensions/livePreview';
@@ -776,6 +776,17 @@ const MarkdownFileEditor: React.FC<MarkdownFileEditorProps> = ({
     window.addEventListener(DOC_MODE_EVENT, onMode);
     return () => window.removeEventListener(DOC_MODE_EVENT, onMode);
   }, [changeMode]);
+
+  // A double-click in the Project panel: the caret goes into the document once the click is over.
+  useEffect(() => {
+    const onFocus = () => {
+      if (!activeRef.current) return;
+      if (modeRef.current === 'read') readRef.current?.focus();
+      else viewRef.current?.focus();
+    };
+    window.addEventListener(FOCUS_EDITOR_EVENT, onFocus);
+    return () => window.removeEventListener(FOCUS_EDITOR_EVENT, onFocus);
+  }, []);
 
   // File › Save in the ribbon.
   useEffect(() => {

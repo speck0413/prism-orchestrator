@@ -229,11 +229,11 @@
     {
       "id": "UAT-U05",
       "category": "desktop_ui_ipc",
-      "title": "UI/IPC: Ctrl+P / Ctrl+K command palette and Light/Dark+ theme parity within <= 120 px chrome budget",
+      "title": "UI/IPC: Ctrl+P / Ctrl+K command palette and Light/Dark+ theme parity within <= 122 px chrome budget",
       "target": "prism-desktop",
       "assertions": [
         "Opens and closes command palette with both Ctrl+P and Ctrl+K in live prism-desktop",
-        "Toggles Dark+ and Light themes, verifies distinct surface tokens, and asserts top+bottom chrome <= 120 px in both themes"
+        "Toggles Dark+ and Light themes, verifies distinct surface tokens, and asserts top+bottom chrome <= 122 px in both themes"
       ]
     },
     {

@@ -15,7 +15,7 @@ import type {
   Ticket,
 } from '../types/prism';
 import { formatUsage } from '../utils/format';
-import { stepWords } from '../utils/words';
+import { eventWords, stepWords } from '../utils/words';
 import { EmptyState } from './common/EmptyState';
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import SellOutlinedIcon from '@mui/icons-material/SellOutlined';
@@ -160,7 +160,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
         const resumed = ev.session?.resumed ? ' · continued session' : '';
         return {
           level: 'COST',
-          source: [subject, ev.state].filter(Boolean).join(' · '),
+          source: [subject, ev.state ? stepWords(ev.state) : null].filter(Boolean).join(' · '),
           message: `${ev.model ?? 'model'} used ${
             ev.usage ? formatUsage(ev.usage) : `${(ev.tokens ?? 0).toLocaleString()} tokens`
           }${resumed}`,
@@ -183,7 +183,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
               ev.event_type === 'milestone_e2e'
             ? 'PASS'
             : 'LIVE';
-      const source = [ev.ticket_id, ev.milestone_id, ev.state, ev.event_type]
+      const source = [ev.ticket_id, ev.milestone_id, ev.state ? stepWords(ev.state) : null, eventWords(ev.event_type)]
         .filter(Boolean)
         .join(' · ');
       const suffix = [
@@ -505,7 +505,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                   <Box component="span" sx={{ color: tokens.textMuted, flexShrink: 0 }}>
                     {log.source}:
                   </Box>
-                  <span>{log.message}</span>
+                  <span data-log-text>{log.message}</span>
                 </Box>
               ))}
             </Box>

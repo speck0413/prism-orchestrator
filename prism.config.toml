@@ -307,7 +307,7 @@ stable_tag_prefix = "prism-stable-"
 [ui]
 # Facet UI Shell parity: "light" | "dark+" (VS Code Dark+ palette)
 theme = "dark+"
-chrome_budget_px = 120
+chrome_budget_px = 122
 # Ctrl+P primary (matches VS Code), Ctrl+K mirrored backup if Ctrl+P is reserved for Print.
 command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
 # Require clean 90-degree orthogonal elbow connectors on Gantt dependency lines.

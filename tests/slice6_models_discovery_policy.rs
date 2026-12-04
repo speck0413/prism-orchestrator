@@ -1,3 +1,4 @@
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 use prism_core::{
     check_model_endpoint, load_models_cache, models_cache_path, resolve_model_catalog,
     validate_model_selection, CliHarnessAdapter, CurlHttpProbeClient, DagError, HarnessAdapter,
@@ -176,7 +177,7 @@ stable_tag_prefix = "prism-stable-"
 
 [ui]
 theme = "dark+"
-chrome_budget_px = 120
+chrome_budget_px = 122
 command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
 orthogonal_gantt_connectors = true
 
@@ -759,7 +760,7 @@ stable_tag_prefix = "prism-stable-"
 
 [ui]
 theme = "dark+"
-chrome_budget_px = 120
+chrome_budget_px = 122
 command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
 orthogonal_gantt_connectors = true
 

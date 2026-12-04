@@ -239,7 +239,7 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
           component="button"
           type="button"
           data-testid="command-palette-trigger"
-          aria-label={`Search commands and tickets (${editorFocused ? 'Ctrl+P' : 'Ctrl+K'})`}
+          aria-keyshortcuts={editorFocused ? 'Control+P' : 'Control+K'}
           onClick={palette.run}
           sx={(t) => ({
             alignSelf: 'center',
@@ -293,8 +293,9 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
               sx={iconBtnSx}
             >
               <Badge
-                badgeContent={needs.badge ?? 0}
+                badgeContent={needs.badge || undefined}
                 max={99}
+                slotProps={{ badge: { 'aria-hidden': true } }}
                 sx={(t) => ({
                   '& .MuiBadge-badge': {
                     backgroundColor: t.prism.status.needsYou.solid,

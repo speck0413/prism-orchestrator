@@ -46,8 +46,10 @@ export const StateStepOptions: React.FC<StateStepOptionsProps> = ({
   const effectiveKind = state.kind ?? (state.agent_spec ? 'agent' : 'human_gate');
 
   const field = (label: string, control: React.ReactNode) => (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, minWidth: 0 }}>
-      <Typography sx={labelSx}>{label}</Typography>
+    <Box component="label" sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, minWidth: 0 }}>
+      <Typography component="span" sx={labelSx}>
+        {label}
+      </Typography>
       {control}
     </Box>
   );

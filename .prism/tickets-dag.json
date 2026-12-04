@@ -1,6 +1,6 @@
 {
-  "project_id": "acrobat-reader-clone",
-  "project_name": "Acrobat Reader Clone",
+  "project_id": "folio",
+  "project_name": "Folio",
   "domain_profile": "ui_ux_app",
   "architectural_layers": [
     "File System & Cache",
@@ -96,7 +96,7 @@
       "milestone_id": "m2-navigation-search",
       "model_assignment": {
         "model": "claude-haiku",
-        "rationale": "Bounded UI slice reusing existing page metadata; Haiku is fast and stays under 40k context tokens.",
+        "rationale": "Bounded UI ticket reusing existing page metadata; Haiku is fast and stays under 40k context tokens.",
         "user_override": false,
         "context_tokens": 29400
       }
@@ -118,7 +118,7 @@
       "milestone_id": "m2-navigation-search",
       "model_assignment": {
         "model": "claude-haiku",
-        "rationale": "Small bounded slice with clear text-span contract from T02; default smallest capable model.",
+        "rationale": "Small bounded ticket with clear text-span contract from T02; default smallest capable model.",
         "user_override": false,
         "context_tokens": 34100
       }

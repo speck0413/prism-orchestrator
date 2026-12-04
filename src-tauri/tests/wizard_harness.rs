@@ -2,6 +2,7 @@
 //! plan itself and for the calls after it (the answers written into the plan, sharper wording),
 //! whatever project happens to be open. A stub planner program stands in for the tool and records
 //! the model every call ran on.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 
 use prism_core::decisions::{CheckSource, EdgeDecision, PlanDecisions, SpecCheck, VagueAnswer};
 use prism_core::plan_gen::{PlanProgress, PlanRequest};

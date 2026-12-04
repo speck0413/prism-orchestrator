@@ -27,8 +27,8 @@ intent_and_context:
 {{/if}}
 
 task:
-- Write the increment's section in Markdown: what is added and why, what users will be able to do, and what is explicitly not part of it. Use the specification's own terms. Keep it short: a few paragraphs or a short list, no more than the change needs.
-- Do not write a heading for the increment itself (PRISM adds "Increment N: {{milestone_label}}"); use `###` for sub-headings if you need any.
+- Write the new release's section in Markdown: what is added and why, what users will be able to do, and what is explicitly not part of it. Use the specification's own terms. Keep it short: a few paragraphs or a short list, no more than the change needs.
+- Do not write a heading for the section itself (PRISM adds "vX.Y.0: {{milestone_label}}" with the new release's version); use `###` for sub-headings if you need any.
 
 guardrails:
 - Do not create or modify any files — the reply is the only thing PRISM reads.

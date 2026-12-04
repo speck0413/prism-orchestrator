@@ -272,7 +272,6 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
         data-testid={testId}
         data-model={value}
         data-harness={valueHarness}
-        aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
@@ -313,6 +312,10 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
               Same as {inherit.what}
             </Box>
           )}
+          {/* What the button is for, for a screen reader; the name starts with what it shows. */}
+          <Box component="span" sx={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
+            {`, ${label}`}
+          </Box>
         </Box>
       </Button>
       <Popover

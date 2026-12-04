@@ -1,4 +1,4 @@
 {
-  "_note": "Files not migrated yet because a later batch deletes or rewrites them. Remove an entry when its file is clean; the list only shrinks (empty by batch 12).",
+  "_note": "Files not migrated yet because a later batch deletes or rewrites them. Remove an entry when its file is clean; it stays empty (scripts/check-ui-style.mjs fails on any entry).",
   "files": []
 }

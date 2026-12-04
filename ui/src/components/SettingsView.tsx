@@ -688,13 +688,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Typography sx={{ fontSize: '14px', color: tokens.textMuted }}>{sectionInfo.lead}</Typography>
             </Box>
             {sectionError && (
-              <Typography
-                data-testid="settings-section-error"
-                role="alert"
-                sx={{ fontSize: '13px', color: 'var(--prism-status-error-fg)' }}
-              >
-                Could not save: {sectionError}
-              </Typography>
+              <InlineError testId="settings-section-error" error={sectionError} doing="saving these settings" />
             )}
 
             {section === 'ai' && (
@@ -1166,6 +1160,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <TextField
               size="small"
               placeholder="Add model key (e.g. gpt-5-mini)"
+              inputProps={{ 'aria-label': 'Model to limit' }}
               value={newModelKey}
               onChange={(e) => setNewModelKey(e.target.value)}
               sx={{ width: 220 }}
@@ -1173,6 +1168,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <TextField
               size="small"
               type="number"
+              inputProps={{ 'aria-label': 'Context limit for the new model' }}
               value={newModelLimit}
               onChange={(e) => setNewModelLimit(e.target.value)}
               sx={{ width: 130 }}
@@ -1284,6 +1280,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 size="small"
                 value={currentMachine.policy}
                 data-testid="sm-policy-select"
+                SelectDisplayProps={{ 'aria-label': 'Transition policy preset' } as object}
                 onChange={(e) => {
                   setSavedBanner(false);
                   const nextPolicy = e.target.value as TransitionPolicy;
@@ -1679,7 +1676,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 size="small"
                 checked={standupDraft.enabled}
                 inputProps={{
-                  'aria-label': 'Automated Stand-Up Review Reels',
+                  'aria-label': 'Automated stand-up review reels',
                   'data-testid': 'settings-standup-enabled-toggle',
                 } as React.InputHTMLAttributes<HTMLInputElement>}
                 onChange={(e) => updateStandupDraft({ ...standupDraft, enabled: e.target.checked })}
@@ -1687,7 +1684,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }
             label={
               <Typography sx={{ fontSize: '12px' }}>
-                Automated Stand-Up Review Reels (opt-in)
+                Automated stand-up review reels (opt-in)
               </Typography>
             }
           />
@@ -1756,6 +1753,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={selectedReviewMilestone || milestones[0]?.id || ''}
                   onChange={(e) => setSelectedReviewMilestone(String(e.target.value))}
                   data-testid="settings-standup-milestone-select"
+                  SelectDisplayProps={{ 'aria-label': 'Milestone to make a review for' } as object}
                   sx={{ fontSize: '12px', minWidth: 150, height: 30 }}
                 >
                   {milestones.map((m) => (
@@ -1789,7 +1787,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }
                   }}
                 >
-                  {generatingReview ? 'Generating…' : 'Generate Stand-Up Review'}
+                  {generatingReview ? 'Generating…' : 'Generate stand-up review'}
                 </Button>
               </>
             )}
@@ -1803,12 +1801,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </Typography>
           )}
           {reviewGenError && (
-            <Typography
-              data-testid="settings-standup-generate-error"
-              sx={{ mt: 1, fontSize: '12px', color: 'var(--prism-status-error-fg)', fontFamily: 'monospace' }}
-            >
-              {reviewGenError}
-            </Typography>
+            <InlineError testId="settings-standup-generate-error" error={reviewGenError} doing="making the review video" sx={{ mt: 1 }} />
           )}
         </Box>
 </Disclosure>

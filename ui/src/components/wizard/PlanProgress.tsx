@@ -60,7 +60,7 @@ export const PlanProgress: React.FC<PlanProgressProps> = ({ stages, bar, elapsed
             key={s.id}
             data-testid={`plan-stage-${s.id}`}
             data-state={s.state}
-            sx={{ display: 'flex', gap: 1.5, alignItems: 'flex-start', opacity: s.state === 'pending' ? 0.7 : 1 }}
+            sx={{ display: 'flex', gap: 1.5, alignItems: 'flex-start', opacity: 1 }}
           >
             <Box
               aria-hidden

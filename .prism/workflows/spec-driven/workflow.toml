@@ -1,6 +1,6 @@
 id = "spec-driven"
 name = "Spec-driven (Spec Kit)"
-description = "Plan the slice from the spec, a person approves the plan, implement, check the code against the spec, then QA."
+description = "Plan the ticket from the spec, a person approves the plan, implement, check the code against the spec, then QA."
 best_for = "Work where getting the requirements right matters more than speed and a person wants to sign off on the approach first."
 attribution_note = "Taken from the source: the spec is the source of truth, a technical plan is written from it and reviewed before implementation, the implementation follows the plan, and the result is checked against the spec (Spec Kit's plan, implement and analyze steps). Adapted for PRISM: the spec and slice list come from PRISM's plan generation instead of Spec Kit's specify and tasks commands; the plan is written per slice by an agent so the human gate has something to approve; the convergence check is an agent that sends gaps back to implementation; QA is added as the merge gate."
 
@@ -17,7 +17,7 @@ qa = "planning"
 [[parameters]]
 name = "gate_commands"
 type = "commands"
-description = "Commands QA must see pass before a slice merges (tests, linters)."
+description = "Commands QA must see pass before a ticket merges (tests, linters)."
 default_from = "gate_commands"
 optional = true
 
@@ -35,7 +35,7 @@ id = "approve_plan"
 kind = "human_gate"
 label = "Approve the plan"
 on_fail = "plan"
-description = "Read the plan on the ticket board. Does it satisfy the spec and the slice's acceptance criteria, and is the approach one you accept? Reject with what to change."
+description = "Read the plan on the ticket board. Does it satisfy the spec and the ticket's acceptance criteria, and is the approach one you accept? Reject with what to change."
 
 [[state_machines.implementation.states]]
 id = "implement"

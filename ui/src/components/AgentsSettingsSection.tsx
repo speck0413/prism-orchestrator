@@ -113,6 +113,7 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
   ) => (
     <select
       className="prism-select"
+      aria-label="AI coding tool"
       data-testid={testId}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -230,6 +231,7 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
               />
               <select
                 className="prism-select"
+                aria-label={`When usage runs out: ${role}`}
                 data-testid={`settings-role-fallback-${role}`}
                 value={mode}
                 onChange={(e) => {
@@ -299,6 +301,7 @@ export const AgentsSettingsSection: React.FC<AgentsSettingsSectionProps> = ({
               <Typography sx={{ fontSize: '12px', textAlign: 'center' }}>→</Typography>
               <select
                 className="prism-select"
+                aria-label={`When usage runs out, rule ${index + 1}`}
                 data-testid={`settings-fallback-mode-${index}`}
                 value={mode}
                 onChange={(e) =>

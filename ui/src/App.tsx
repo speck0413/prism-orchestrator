@@ -1368,12 +1368,6 @@ export const App: React.FC = () => {
       : `${formatTokens(tokensUsed)} tokens`;
   }, [activity, costEnabled]);
 
-  const activeFileContent = useMemo(() => {
-    if (!activeTab.startsWith('file:')) return null;
-    const relPath = activeTab.slice('file:'.length);
-    return openFileContents[relPath] ?? null;
-  }, [activeTab, openFileContents]);
-
   // ---- The command registry: one list for the ribbon, the palette and the shortcuts ----
   const projectName = missingProject
     ? 'No project open'
@@ -1667,13 +1661,24 @@ export const App: React.FC = () => {
     needsPrevCount.current = needsCount;
   }, [needsCount, closeNeedsYou]);
 
-  // Added work that nobody has started yet: its tickets are all still waiting.
+  // Added work that nobody has started yet: its tickets are all still waiting. The in-session marker
+  // is used when there is one; after a restart the plan says it: the newest milestone's tickets are
+  // all queued while every ticket outside it is done.
   const newWorkForHeader = useMemo(() => {
-    if (!addedWork || addedWork.root !== snapshot?.workspace_root) return null;
     const live = snapshot?.dag.tickets ?? [];
-    const mine = live.filter((t) => addedWork.tickets.includes(t.id));
+    if (addedWork && addedWork.root === snapshot?.workspace_root) {
+      const mine = live.filter((t) => addedWork.tickets.includes(t.id));
+      if (mine.length === 0 || mine.some((t) => t.status !== 'queued')) return null;
+      return { count: mine.length, version: addedWork.version, earlier: addedWork.earlier };
+    }
+    const milestones = snapshot?.dag.milestones ?? [];
+    const newest = milestones[milestones.length - 1];
+    if (!newest || milestones.length < 2) return null;
+    const mine = live.filter((t) => newest.required_tickets.includes(t.id));
+    const others = live.filter((t) => !newest.required_tickets.includes(t.id) && t.status !== 'superseded');
     if (mine.length === 0 || mine.some((t) => t.status !== 'queued')) return null;
-    return { count: mine.length, version: addedWork.version, earlier: addedWork.earlier };
+    if (others.length === 0 || others.some((t) => t.status !== 'verified')) return null;
+    return { count: mine.length, version: newest.version, earlier: others.length };
   }, [addedWork, snapshot]);
 
   const headline = useMemo(() => {
@@ -2210,16 +2215,6 @@ export const App: React.FC = () => {
                     />
                   )}
 
-                  {activeFileContent && !(isDocumentFile(activeFileContent) && !codeFiles.includes(activeFileContent.relative_path)) && (
-                    <Suspense fallback={null}>
-                      <CodeEditorView
-                        tokens={tokens}
-                        themeMode={themeMode}
-                        file={activeFileContent}
-                        onSaveFile={handleSaveWorkspaceFile}
-                      />
-                    </Suspense>
-                  )}
                 </>
               )}
 
@@ -2259,6 +2254,27 @@ export const App: React.FC = () => {
                   )}
                 </SpecificationView>
               )}
+
+              {/* Code files stay mounted while another tab shows, so their unsaved edits survive. */}
+              {openFileTabs.map((relPath) => {
+                const file = openFileContents[relPath];
+                if (!file || (isDocumentFile(file) && !codeFiles.includes(relPath))) return null;
+                const showing = activeTab === `file:${relPath}` && !settingsOpen && !homeHubOpen;
+                return (
+                  <Box key={relPath} sx={{ height: '100%', display: showing ? 'block' : 'none' }}>
+                    <Suspense fallback={null}>
+                      <CodeEditorView
+                        tokens={tokens}
+                        themeMode={themeMode}
+                        file={file}
+                        onSaveFile={handleSaveWorkspaceFile}
+                        active={showing}
+                        onDirtyChange={handleDirtyChange}
+                      />
+                    </Suspense>
+                  </Box>
+                );
+              })}
 
               {/* Documents stay mounted while another tab or Settings shows, so their unsaved edits survive. */}
               {openFileTabs.map((relPath) => {
@@ -2675,7 +2691,7 @@ export const App: React.FC = () => {
           PaperProps={{ 'data-testid': 'standup-review-dialog' } as object}
         >
           <DialogTitle>
-            Stand-Up Review Reel — {reviewMilestone?.version} {reviewMilestone?.label}
+            Stand-up review — {reviewMilestone?.version} {reviewMilestone?.label}
           </DialogTitle>
           <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
             <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
@@ -2686,7 +2702,7 @@ export const App: React.FC = () => {
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
               <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                Covered slices:
+                Covered tickets:
               </Typography>
               {reviewMilestone?.required_tickets.map((ticketId) => (
                 <Chip

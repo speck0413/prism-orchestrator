@@ -129,7 +129,7 @@ export const SpecRail: React.FC<SpecRailProps> = ({ specPath, dag, selectedTicke
                 Real-app check: {passed ? `Passed (${m.stable_git_tag ?? 'tagged'})` : 'Pending'}
               </Typography>
               <Typography sx={{ fontSize: '12px', color: 'text.secondary', pl: 5 }}>
-                Required slices: {m.required_tickets.join(', ')}
+                Required tickets: {m.required_tickets.join(', ')}
               </Typography>
             </Box>
           );

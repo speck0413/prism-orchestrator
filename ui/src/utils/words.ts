@@ -196,3 +196,98 @@ export const TICKET_STATUS_WORD: Record<string, string> = {
 export function ticketStatusWord(status: string): string {
   return TICKET_STATUS_WORD[status] ?? sentence(spaced(status));
 }
+
+/** What named a permitted command, in words: "required command of state perform_qa" -> "needed by the step Checks". */
+export function originWords(origin: string): string {
+  const m = /^required command of state (\S+)$/.exec(origin);
+  return m ? `needed by the step "${stepNoun(m[1])}"` : origin;
+}
+
+/**
+ * One word per concept (design spec F1). `say` is the word the default UI uses; `never` are the words
+ * it does not use, except in a closed "Details", a tooltip or Settings > Advanced. e2e/wording.spec.ts
+ * holds the banned list as patterns and walks every surface for them; keep the two in step.
+ */
+export const GLOSSARY: { say: string; never: string[]; note?: string }[] = [
+  { say: 'project', never: ['workspace'], note: '"folder" only for the place on disk' },
+  { say: 'ticket', never: ['slice', 'vertical slice'] },
+  { say: 'step', never: ['state', 'phase', 'gate'], note: 'the stage a ticket is in' },
+  { say: 'milestone', never: ['wave', 'release'], note: 'Timeline columns say "Round"' },
+  { say: 'build / building', never: ['run', 'execution'] },
+  { say: 'AI coding tool', never: ['harness'] },
+  { say: 'model', never: ['tier', 'alias'] },
+  { say: 'specification', never: ['PRD', 'spec'] },
+  { say: 'plan', never: ['DAG', 'tickets-dag'] },
+  { say: 'Board', never: ['Kanban'] },
+  { say: 'Activity', never: ['Agent Chat'] },
+  { say: 'Timeline', never: ['Gantt'] },
+  { say: 'Coverage', never: ['Vertical Slices Matrix'] },
+  { say: 'Details', never: ['Inspector'] },
+  { say: 'Changes and logs', never: ['Engineering Drawer', 'audit'] },
+  { say: 'Needs you / Waiting for you', never: ['Blocked', 'escalation', 'human gate'] },
+  { say: 'stuck', never: ['blocked', 'failed (for a ticket)'] },
+  { say: 'checked version', never: ['stable'] },
+  { say: 'spending cap', never: ['budget', 'max_run_usd'] },
+  { say: 'usage', never: ['quota', 'rate limit'] },
+  { say: 'checks', never: ['QA', 'gates', 'e2e'] },
+  { say: 'note for the planner', never: ['feedback', 'planning chat'] },
+  { say: 'Add features', never: ['increment', 'extend', 'addendum'] },
+  { say: 'copy (a repository)', never: ['clone', 'fetch', 'pull'] },
+  { say: 'repository', never: ['repo', 'remote', 'origin'] },
+  { say: 'GitHub sign-in', never: ['credentials', 'token', 'PAT'] },
+];
+
+/** The words for who wrote an Activity entry or does a role. */
+export const ROLE_WORD: Record<string, string> = {
+  planner: 'Planning',
+  implement: 'Building',
+  reviewer: 'Reviewing',
+  qa: 'Milestone check',
+};
+
+/** A prompt file's state (`default`, `modified`...) in words. */
+export function promptStatusWords(status: string): string {
+  switch (status) {
+    case 'default':
+    case 'factory':
+      return 'Built-in';
+    case 'modified':
+    case 'custom':
+    case 'user':
+      return 'Changed by you';
+    case 'outdated':
+      return 'Newer built-in available';
+    case 'missing':
+      return 'Missing';
+    default:
+      return sentence(spaced(status));
+  }
+}
+
+/** A permission mode (`project_commands`, ...) in words. */
+export function permissionModeWords(mode: string): string {
+  switch (mode) {
+    case 'project_commands':
+      return "The project's own commands";
+    case 'allow_everything':
+      return 'Everything, without asking';
+    case 'ask':
+      return 'Ask me every time';
+    default:
+      return sentence(spaced(mode));
+  }
+}
+
+/** A run event's kind (`command_exit`, `milestone_e2e`...) in words, for the Logs and checks tab. */
+export function eventWords(eventType: string): string {
+  const known: Record<string, string> = {
+    command_exit: 'check finished',
+    milestone_e2e: 'milestone check',
+    escalation: 'stuck',
+    merge: 'merge',
+    error: 'error',
+    usage: 'usage',
+    planner: 'planner',
+  };
+  return known[eventType] ?? spaced(eventType);
+}

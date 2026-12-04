@@ -1,5 +1,6 @@
 import { MarkdownView } from '../markdown/MarkdownView';
 import React, { useEffect, useState } from 'react';
+import { InlineError } from './common/InlineError';
 import { Box, Button, Switch, TextField, Typography } from '@mui/material';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { BudgetProposal, BudgetView } from '../types/prism';
@@ -271,9 +272,7 @@ export const RunCapSettings: React.FC<SettingsProps> = ({
           </Typography>
         )}
         {error && (
-          <Typography data-testid="settings-run-cap-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
-            {error}
-          </Typography>
+          <InlineError testId="settings-run-cap-error" error={error} doing="saving the spending cap" />
         )}
       </Box>
 

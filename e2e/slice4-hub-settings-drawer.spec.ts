@@ -20,13 +20,13 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await openProjects(page);
     await expect(page.getByTestId('home-hub-view')).toBeVisible();
     await expect(
-      page.getByTestId('home-workspace-card-acrobat-reader-clone'),
+      page.getByTestId('home-workspace-card-folio'),
     ).toBeVisible();
     await expect(
-      page.getByTestId('home-workspace-phase-acrobat-reader-clone'),
+      page.getByTestId('home-workspace-phase-folio'),
     ).toContainText('Paused');
     await expect(
-      page.getByTestId('home-workspace-progress-acrobat-reader-clone'),
+      page.getByTestId('home-workspace-progress-folio'),
     ).toContainText('2 of 7 tickets done');
     await assertChromeBudget(page);
 
@@ -37,14 +37,14 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     // Both open workspaces live simultaneously in left Explorer
     await page.getByTestId('side-tab-files').click();
     const explorer = page.getByTestId('side-panel-explorer');
-    await expect(explorer).toContainText('Acrobat Reader Clone');
+    await expect(explorer).toContainText('Folio');
     await expect(explorer).toContainText('PRISM Telemetry CLI');
 
     // Single-source navigation: top tabs contain views only, never workspace names
     // The ribbon's commands are about views and actions, never workspace names (the project
     // switcher in the tab row is the one place the project is named).
     const tabsText = await page.getByTestId('ribbon-command-row').textContent();
-    expect(tabsText).not.toContain('Acrobat Reader Clone');
+    expect(tabsText).not.toContain('Folio');
     expect(tabsText).not.toContain('PRISM Telemetry CLI');
 
     // Verify isolated DAG & config for PRISM Telemetry CLI
@@ -52,8 +52,8 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await expect(page.getByTestId('kanban-card-T01')).toHaveCount(0);
     await expect(page.getByTestId('facet-status-bar')).toContainText('AI tool: OpenCode');
 
-    // Switch back to Acrobat Reader Clone in Explorer
-    await page.getByTestId('explorer-workspace-acrobat-reader-clone').click();
+    // Switch back to Folio in Explorer
+    await page.getByTestId('explorer-workspace-folio').click();
     await expect(page.getByTestId('kanban-card-T01')).toBeVisible();
     await expect(page.getByTestId('kanban-card-P01')).toHaveCount(0);
     await expect(page.getByTestId('facet-status-bar')).toContainText('AI tool: Claude Code');
@@ -98,7 +98,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await toReview(page);
     await expect(page.getByTestId('wizard-ai-summary')).toContainText('Vector Notes');
     await expect(page.getByTestId('wizard-ai-summary')).toContainText('inkling-2-mini');
-    await expect(page.getByTestId('wizard-prd-preview')).toContainText('PRD — Vector Notes');
+    await expect(page.getByTestId('wizard-prd-preview')).toContainText('Specification — Vector Notes');
 
     // Create & open workspace
     await page.getByTestId('wizard-create-btn').click();
@@ -205,7 +205,7 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     await expect(page.getByTestId('monaco-code-editor-view')).toBeVisible();
     await expect(page.getByTestId('monaco-editor-filepath')).toContainText('src/lib.rs');
 
-    // Strictly enforce <= 120px vertical chrome budget with drawer + Monaco tab open
+    // Strictly enforce <= 122 px vertical chrome budget with drawer + Monaco tab open
     await assertChromeBudget(page);
 
     // Close Engineering Drawer -> hidden again

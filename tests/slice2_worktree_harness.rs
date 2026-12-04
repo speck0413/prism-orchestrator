@@ -1,3 +1,4 @@
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 use prism_core::{
     skill_file_path, AgentSignal, CliHarnessAdapter, HarnessAdapter, HarnessError,
     HarnessInvocation, HarnessKind, StateMachine, TicketDag, WorktreeManager,

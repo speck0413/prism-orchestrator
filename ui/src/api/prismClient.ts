@@ -375,7 +375,7 @@ function createDefaultConfig(overrides?: Partial<PrismConfig>): PrismConfig {
     },
     ui: {
       theme: 'dark',
-      chrome_budget_px: 120,
+      chrome_budget_px: 122,
       command_palette_shortcuts: ['Ctrl+P', 'Ctrl+K'],
       orthogonal_gantt_connectors: true,
     },
@@ -399,13 +399,13 @@ function createDefaultConfig(overrides?: Partial<PrismConfig>): PrismConfig {
           },
           {
             id: 'spec_prd',
-            label: 'Specification & PRD',
+            label: 'Specification',
             agent_spec: '.prism/agents/spec-architect.md',
             required_commands: [],
           },
           {
             id: 'decomposition',
-            label: 'Vertical slice decomposition',
+            label: 'Break the work into tickets',
             agent_spec: '.prism/agents/slice-planner.md',
             required_commands: [],
           },
@@ -469,7 +469,7 @@ function defaultAgentSpecs(): AgentSpecFile[] {
       name: 'qa-style-reviewer.md',
       relative_path: '.prism/agents/qa-style-reviewer.md',
       content:
-        '# QA & Style Reviewer\n\nAudit diffs against linters, WCAG 2.1 AA focus rings, and <= 120 px vertical chrome invariants.\n',
+        '# QA & Style Reviewer\n\nAudit diffs against linters, WCAG 2.1 AA focus rings, and <= 122 px vertical chrome invariants.\n',
     },
     {
       name: 'vision-e2e.md',
@@ -597,14 +597,14 @@ const SECONDARY_DAG: TicketDag = {
     {
       id: 'P01',
       title: 'Structured JSONL event collector & CLI tail',
-      description: 'Stream structured harness telemetry events to stdout.',
+      description: 'Stream structured telemetry events to stdout.',
       status: 'verified',
       depends_on: [],
       layers_impacted: ['Collector', 'CLI Output'],
       implementation_state: 'vision_e2e',
       model_assignment: {
         model: 'claude-haiku',
-        rationale: 'Compact CLI vertical slice.',
+        rationale: 'A small command-line ticket.',
         user_override: false,
         context_tokens: 24500,
       },
@@ -683,7 +683,7 @@ function makeDefaultFiles(projectName: string, dag: TicketDag): Record<string, W
     'docs/PRD.md': {
       relative_path: 'docs/PRD.md',
       language: 'markdown',
-      content: `# PRD — ${projectName}\n\n## Overview\nVertical-slice orchestrated workspace.\n`,
+      content: `# Specification — ${projectName}\n\n## Overview\nA project built ticket by ticket.\n`,
     },
   };
 }
@@ -727,7 +727,7 @@ const browserWorkspaces = new Map<string, BrowserWorkspaceRecord>([
         },
       ],
       agent_specs: defaultAgentSpecs(),
-      files: makeDefaultFiles('Acrobat Reader Clone', sampleDagJson as TicketDag),
+      files: makeDefaultFiles('Folio', sampleDagJson as TicketDag),
       git_report: {
         branch: 'master',
         status_entries: [
@@ -810,7 +810,7 @@ function previewProposal(): BudgetProposal {
     confidence: 0.55,
     rationale: previewMarkdownOn()
       ? FIXTURE_PLACE
-      : 'Eight component slices and one integration pass; the OCR runtime is unproven here.',
+      : 'Eight component tickets and one integration pass; the OCR runtime is unproven here.',
     baseline_usd: 32,
     source: 'planner',
   };
@@ -973,6 +973,41 @@ if (!isTauriRuntime() && RUN_HEADER_SCENARIOS.includes(previewScenario() ?? ''))
     } else if (scenario === 'finished') {
       for (const t of record.dag.tickets) t.status = 'verified';
       record.run_state.status = 'completed';
+      // `&newwork=1`: a release was added to the finished project and nothing has started (a restart after "Add features").
+      if (new URLSearchParams(window.location.search).get('newwork') === '1') {
+        const base = record.dag.tickets[0];
+        const fresh: Ticket = {
+          ...structuredClone(base),
+          id: 'T11',
+          title: 'Sign a PDF with a drawn signature',
+          status: 'queued',
+          depends_on: [],
+          implementation_state: 'make_it_red',
+          worktree_branch: null,
+          milestone_id: 'm4-signing',
+        };
+        record.dag.tickets.push(fresh);
+        record.dag.milestones.push({
+          id: 'm4-signing',
+          version: 'v0.4.0',
+          label: 'Signing',
+          required_tickets: ['T11'],
+          vision_e2e_passed: false,
+          stable_git_tag: null,
+          standup_review_artifact: null,
+        });
+        record.run_state.tickets['T11'] = {
+          ticket_id: 'T11',
+          status: 'queued',
+          resolved_model: fresh.model_assignment.model,
+          worktree_branch: null,
+          worktree_path: null,
+          context_tokens: 0,
+          attempts: 0,
+          escalation: null,
+        };
+        record.run_state.status = 'idle';
+      }
       spend(11.37);
     }
   }
@@ -1023,7 +1058,16 @@ if (!isTauriRuntime() && (previewScenario() === 'cards' || previewScenario() ===
     try {
       const human = new URLSearchParams(window.location.search).get('human');
       const mine = human ? record.dag.tickets.find((t) => t.id === human) : undefined;
-      if (mine) mine.assignee = 'human';
+      if (mine) {
+        mine.assignee = 'human';
+        // Its work folder is ready: the path shows in Details.
+        const state = record.run_state.tickets[mine.id];
+        if (state && new URLSearchParams(window.location.search).get('folder') === '1') {
+          state.worktree_path = `${record.dag.project_id}/.prism/worktrees/${mine.id}`;
+          state.status = 'awaiting_human';
+          mine.status = 'awaiting_human';
+        }
+      }
     } catch {
       /* no URL, nothing to hand over */
     }
@@ -1070,9 +1114,24 @@ if (!isTauriRuntime() && (previewScenario() === 'cards' || previewScenario() ===
         },
       };
     }
+    // `&replaced=1` replaces T09 with T08 and T10, and shows a late refusal on T08's card.
+    if (previewReplaced()) {
+      const t09 = record.dag.tickets.find((t) => t.id === 'T09');
+      if (t09) t09.status = 'superseded';
+      record.run_state.tickets['T09'].status = 'superseded';
+    }
     record.run_state.status = paused ? 'paused' : 'running';
     record.run_state.stopped = false;
     record.run_state.updated_at_epoch_secs = now - 200;
+  }
+}
+
+/** Browser preview, with `?preview=cards&replaced=1`: a replaced ticket with its replacements and a refused change. */
+function previewReplaced(): boolean {
+  try {
+    return previewScenario() === 'cards' && new URLSearchParams(window.location.search).get('replaced') === '1';
+  } catch {
+    return false;
   }
 }
 
@@ -1267,7 +1326,7 @@ if (!isTauriRuntime() && previewScenario() === 'spendcap') {
         {
           id: 'BR-1',
           proposed_usd: 30,
-          reason: 'The OCR slices need more retries than planned.',
+          reason: 'The OCR tickets need more retries than planned.',
           requested_by: 'implement',
           created_epoch_secs: now,
           status: 'pending',
@@ -1676,7 +1735,7 @@ export async function openWorkspace(workspaceRoot: string): Promise<WorkspaceSna
     tickets: [
       {
         id: 'T01',
-        title: `${name} initial vertical slice`,
+        title: `${name} first ticket`,
         description: 'Bootstrap project skeleton and smoke test.',
         status: 'queued',
         depends_on: [],
@@ -1735,6 +1794,7 @@ export async function createProjectWorkspace(
     return invoke<WorkspaceSnapshot>('create_project_workspace', { request });
   }
   await previewDelay();
+  previewFail('create_project_workspace');
   // Preview only: lets the browser tests see what the wizard sent.
   (window as unknown as { __prismPreviewLastCreate?: CreateProjectRequest }).__prismPreviewLastCreate =
     structuredClone(request);
@@ -2526,11 +2586,13 @@ export async function pauseExecutionRun(workspaceRoot?: string): Promise<Control
 }
 
 /** Browser preview: changes apply at once, there is never a separate run process. */
+/** Browser preview, for tests: `window.__PRISM_PREVIEW_QUEUE_CONTROLS = true` answers like a running build: queued, not applied. */
 function browserControlResult(record: BrowserWorkspaceRecord, message: string): ControlResult {
+  const queued = (window as unknown as { __PRISM_PREVIEW_QUEUE_CONTROLS?: boolean }).__PRISM_PREVIEW_QUEUE_CONTROLS === true;
   return {
-    applied: true,
-    run_active: false,
-    message,
+    applied: !queued,
+    run_active: queued,
+    message: queued ? 'Asked the planner to unblock it. The build applies this at its next safe point.' : message,
     state: structuredClone(record.run_state),
   };
 }
@@ -2589,6 +2651,21 @@ export async function getWorkspaceActivity(workspaceRoot?: string): Promise<Work
                   : {},
             usage: idx < 2 ? { ...emptyUsage(), dispatches: 1, input_tokens: 18000, output_tokens: 2200, cost_micro_usd: 70000 } : null,
           })),
+          ...(new URLSearchParams(window.location.search).get('override') === '1' ? [
+          {
+            // A choice the planner made for you, with the other options to switch to.
+            id: 'preview-5',
+            timestamp_epoch_secs: now - 45,
+            subject: 'T05',
+            kind: 'decision' as const,
+            author_role: 'planner',
+            author_model: 'claude-opus-5-5',
+            state_id: null,
+            body: 'Chose SQLite for the notes.',
+            metadata: { outcome: 'decision_auto', decision_id: 'D1', options: ['Use SQLite', 'Use plain files'] },
+            usage: null,
+          }
+          ] : []),
           {
             id: 'preview-4',
             timestamp_epoch_secs: now - 30,
@@ -2630,7 +2707,34 @@ export async function getWorkspaceActivity(workspaceRoot?: string): Promise<Work
   return {
     active_run_pid: null,
     starting: previewScenario() === 'starting' ? true : undefined,
-    board: [],
+    board: previewReplaced()
+      ? [
+          {
+            id: 'preview-replaced',
+            timestamp_epoch_secs: Math.floor(Date.now() / 1000) - 120,
+            subject: 'T09',
+            kind: 'plan_change' as const,
+            author_role: 'planner',
+            author_model: null,
+            state_id: null,
+            body: 'Split into two smaller tickets.',
+            metadata: { replacements: ['T08', 'T10'] },
+            usage: null,
+          },
+          {
+            id: 'preview-rejected',
+            timestamp_epoch_secs: Math.floor(Date.now() / 1000) - 60,
+            subject: 'T08',
+            kind: 'attempt' as const,
+            author_role: 'orchestrator',
+            author_model: null,
+            state_id: null,
+            body: 'Rejected assignment: the build is running.',
+            metadata: { outcome: 'rejected' },
+            usage: null,
+          },
+        ]
+      : [],
     usage_by_model: {},
     usage_by_role: {},
     fresh: emptyUsage(),
@@ -2997,7 +3101,7 @@ export async function dispatchPlanningChat(
   const summary = previewMarkdownOn()
     ? FIXTURE_PLACE
     : contextKind === 'setup_wizard'
-      ? `Planning agent (${planningModel}) reviewed Setup Wizard scope under ${record.run_state.domain_profile}: thin vertical slices confirmed.`
+      ? `Planning agent (${planningModel}) reviewed Setup Wizard scope under ${record.run_state.domain_profile}: thin tickets confirmed.`
       : `Dispatched ${dispatchedIds.length} queued feedback item(s) to ${planningModel} on ${record.config.harness.active}; plan updated.`;
 
   const now = Math.floor(Date.now() / 1000);
@@ -3047,8 +3151,8 @@ const PREVIEW_PROMPT_DEFAULTS: Record<string, { group: string; purpose: string; 
   },
   '.prism/agents/slice-planner.md': {
     group: 'agents',
-    purpose: 'Planner guidance: slices, layout, environment',
-    text: '# Planner guidance\n- One slice is ONE user-visible capability.\n',
+    purpose: 'Planner guidance: tickets, layout, environment',
+    text: '# Planner guidance\n- One ticket is ONE user-visible capability.\n',
   },
 };
 // The role files the preview project lists are prompt files too (the Prompts and Advanced editors open them).
@@ -3603,7 +3707,7 @@ function previewGeneratedPlan(
       title: wf,
       description: previewMarkdownOn()
         ? FIXTURE_PLACE
-        : `Vertical slice for ${wf} under constraints: ${request.constraints}.`,
+        : `A ticket for ${wf} under constraints: ${request.constraints}.`,
       ...(previewMarkdownOn() ? { acceptance_criteria: [FIXTURE_PLACE] } : {}),
       status: 'queued',
       depends_on: idx === 0 ? [] : ['T01'],
@@ -3611,7 +3715,7 @@ function previewGeneratedPlan(
       implementation_state: 'make_it_red',
       model_assignment: {
         model: request.execution_model || 'inkling-2-mini',
-        rationale: 'Fast execution model assigned for vertical slice.',
+        rationale: 'Fast building model assigned for this ticket.',
         user_override: false,
         context_tokens: 0,
       },
@@ -3633,13 +3737,13 @@ function previewGeneratedPlan(
   return {
     model: request.planning_model,
     harness: record.config.harness.active,
-    summary: `Generated PRD and ${dag.tickets.length} vertical slice(s) on ${request.planning_model}.`,
+    summary: `Wrote the specification and ${dag.tickets.length} ticket(s) on ${request.planning_model}.`,
     ...(previewMarkdownOn()
       ? { warnings: [{ code: 'sample', subject: 'T01', message: FIXTURE_PLACE }] }
       : {}),
     prd_markdown: previewMarkdownOn()
-      ? `# PRD — ${request.project_name}\n\n${FIXTURE_PLACE}`
-      : `# PRD — ${request.project_name}\n\n## Overview\n${request.target_user}\n\n## Workflows\n${workflows.map((w) => `- ${w}`).join('\n')}\n`,
+      ? `# Specification — ${request.project_name}\n\n${FIXTURE_PLACE}`
+      : `# Specification — ${request.project_name}\n\n## Overview\n${request.target_user}\n\n## Workflows\n${workflows.map((w) => `- ${w}`).join('\n')}\n`,
     dag,
     qa_required_commands: imported
       ? ['npm run build', 'npm run lint', 'npm test', 'npm run test:e2e']
@@ -4491,8 +4595,8 @@ const PREVIEW_WORKFLOWS: WorkflowSummary[] = [
     name: 'PRISM end-to-end',
     description: previewMarkdownOn()
       ? FIXTURE_PLACE
-      : 'Implement the slice with end-to-end tests, gate it with QA, then verify the whole milestone end to end.',
-    best_for: 'Most projects: thin slices proven through the real user-facing surface.',
+      : 'Implement the ticket with end-to-end tests, gate it with QA, then check the whole milestone end to end.',
+    best_for: 'Most projects: thin tickets proven through the real user-facing surface.',
     source_title: 'PRISM default flow',
     source_url: '',
     attribution_note: "PRISM's own default flow. Nothing is taken from an outside source.",
@@ -4510,7 +4614,7 @@ const PREVIEW_WORKFLOWS: WorkflowSummary[] = [
     id: 'prism-tdd',
     name: 'PRISM test-first',
     description:
-      'A test author writes failing tests first, the implementer turns them green, QA gates, the milestone is verified end to end.',
+      'A test author writes failing tests first, the implementer turns them green, QA gates, the milestone is checked end to end.',
     best_for: 'Libraries and logic-heavy code where the contract can be written down as tests first.',
     source_title: 'PRISM test-first flow',
     source_url: '',
@@ -4530,8 +4634,8 @@ const PREVIEW_WORKFLOWS: WorkflowSummary[] = [
     id: 'stripe-minions',
     name: 'Stripe Minions (one-shot, then CI)',
     description:
-      'One agent run per slice, then deterministic lint and CI with at most two repair rounds, then a person reviews.',
-    best_for: 'Teams with fast linters and a reliable CI, where most slices should land from a single agent run.',
+      'One agent run per ticket, then deterministic lint and CI with at most two repair rounds, then a person reviews.',
+    best_for: 'Teams with fast linters and a reliable CI, where most tickets should land from a single agent run.',
     source_title: "Minions: Stripe's one-shot, end-to-end coding agents (parts 1 and 2)",
     source_url: 'https://stripe.dev/blog/minions-stripes-one-shot-end-to-end-coding-agents',
     attribution_note:
@@ -4555,7 +4659,7 @@ const PREVIEW_WORKFLOWS: WorkflowSummary[] = [
     id: 'spec-driven',
     name: 'Spec-driven (Spec Kit)',
     description:
-      'Plan the slice from the spec, a person approves the plan, implement, check the code against the spec, then QA.',
+      'Plan the ticket from the spec, a person approves the plan, implement, check the code against the spec, then QA.',
     best_for: 'Work where getting the requirements right matters more than speed.',
     source_title: 'GitHub Spec Kit',
     source_url: 'https://github.com/github/spec-kit',

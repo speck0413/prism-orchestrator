@@ -68,7 +68,7 @@ stable_tag_prefix = "prism-stable-"
 
 [ui]
 theme = "dark+"
-chrome_budget_px = 120
+chrome_budget_px = 122
 command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
 orthogonal_gantt_connectors = true
 

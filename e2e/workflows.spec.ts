@@ -22,7 +22,7 @@ test.describe('Workflow templates', () => {
 
     // One line, "best for" and the source link of a template.
     const stripe = page.getByTestId('workflow-item-stripe-minions');
-    await expect(stripe).toContainText('One agent run per slice');
+    await expect(stripe).toContainText('One agent run per ticket');
     await expect(stripe).toContainText('Best for:');
     await expect(page.getByTestId('workflow-source-stripe-minions')).toHaveAttribute(
       'href',
@@ -95,7 +95,7 @@ test.describe('Workflow templates', () => {
     await select.click();
     await page.getByTestId('wizard-workflow-option-stripe-minions').click();
     await expect(page.getByTestId('wizard-workflow-description')).toContainText(
-      'One agent run per slice',
+      'One agent run per ticket',
     );
     await expect(
       page.getByTestId('wizard-workflow-diagram-stripe-minions').getByTestId(

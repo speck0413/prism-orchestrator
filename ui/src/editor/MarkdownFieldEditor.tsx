@@ -61,7 +61,7 @@ function fieldTheme(t: Theme, minLines: number, maxLines: number): Extension {
         '.cm-scroller': { fontFamily: t.prism.font.family, lineHeight: `${LINE}px`, overflow: 'auto' },
         '.cm-content': { padding: `${PAD / 2}px 0`, minHeight: `${minLines * LINE + PAD}px` },
         '.cm-line': { padding: '0 8px' },
-        '.cm-placeholder': { color: t.prism.text.disabled },
+        '.cm-placeholder': { color: t.prism.text.secondary },
       }),
     ),
   ];

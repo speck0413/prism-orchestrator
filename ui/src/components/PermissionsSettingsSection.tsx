@@ -4,6 +4,7 @@ import type { FacetTokens } from '../theme/facetTheme';
 import type { AllowEntry, PermissionMode, PrismConfig, ReviewerPermissions } from '../types/prism';
 import { getEffectivePermissions } from '../api/prismClient';
 import { SettingsCard } from './settings/SettingsParts';
+import { originWords } from '../utils/words';
 
 export const PERMISSION_MODES: { value: PermissionMode; label: string; description: string }[] = [
   {
@@ -46,7 +47,7 @@ export const REVIEWER_PERMISSIONS: {
 ];
 
 export const ALLOW_EVERYTHING_WARNING =
-  'Warning: allow everything lets agents run ANY command and touch ANY file your account can, with no prompt and no review. Use it only in a sandbox, container or VM with no secrets or production credentials in reach.';
+  'Warning: allow everything lets agents run ANY command and touch ANY file your account can, with no prompt and no review. Use it only in a sandbox, container or VM with no secrets or live accounts in reach.';
 
 interface PermissionsSettingsSectionProps {
   tokens: FacetTokens;
@@ -171,7 +172,7 @@ export const PermissionsSettingsSection: React.FC<PermissionsSettingsSectionProp
             <Box key={row.command} sx={rowSx} data-testid="settings-permission-project-row">
               <code>{row.command}</code>
               <span style={{ color: tokens.textMuted }}>{row.source}</span>
-              <span style={{ color: tokens.textMuted }}>{row.origin}</span>
+              <span style={{ color: tokens.textMuted }}>{originWords(row.origin)}</span>
               <span />
             </Box>
           ))}

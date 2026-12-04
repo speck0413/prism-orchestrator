@@ -122,12 +122,13 @@ export const AiToolsCard: React.FC<AiToolsCardProps> = ({ workspaceRoot, draft, 
       </Box>
 
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-        <Typography component="label" htmlFor="settings-harness-select" sx={{ fontSize: '13px', fontWeight: 600 }}>
+        <Typography component="label" id="settings-harness-label" htmlFor="settings-harness-select" sx={{ fontSize: '13px', fontWeight: 600 }}>
           This project uses
         </Typography>
         <Select
           size="small"
           id="settings-harness-select"
+          labelId="settings-harness-label"
           value={active}
           data-testid="settings-harness-select"
           title="harness.active"

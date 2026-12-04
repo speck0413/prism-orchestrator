@@ -9,7 +9,7 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     await expect(page.getByTestId('facet-shell')).toBeVisible();
   });
 
-  test('toggles opt-in Stand-Up Review settings, surfaces milestone review badges in Gantt & Matrix, and preserves <= 120px chrome budget', async ({
+  test('toggles opt-in Stand-Up Review settings, surfaces milestone review badges in Gantt & Matrix, and preserves <= 122 px chrome budget', async ({
     page,
   }) => {
 
@@ -51,14 +51,14 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     );
     await page.getByRole('button', { name: 'Close' }).click();
 
-    // 2. Gantt view: completed milestone shows "Watch Stand-Up Review", incomplete does not
+    // 2. Gantt view: completed milestone shows "Watch stand-up review", incomplete does not
     await openView(page, 'gantt');
     await expect(page.getByTestId('view-gantt')).toBeVisible();
     await assertChromeBudget(page);
 
     const ganttWatchBtn = page.getByTestId('gantt-watch-review-m1-core-viewer');
     await expect(ganttWatchBtn).toBeVisible();
-    await expect(ganttWatchBtn).toContainText('Watch Stand-Up Review');
+    await expect(ganttWatchBtn).toContainText('Watch stand-up review');
     await expect(
       page.getByTestId('gantt-watch-review-m2-navigation-search'),
     ).toHaveCount(0);
@@ -76,14 +76,14 @@ test.describe('PRISM Automated Stand-Up Review Reels (Slice 5)', () => {
     await page.getByRole('button', { name: 'Close' }).click();
     await expect(reviewDialog).toHaveCount(0);
 
-    // 3. Vertical Slices Matrix view: completed milestone shows "Watch Stand-Up Review"
+    // 3. Vertical Slices Matrix view: completed milestone shows "Watch stand-up review"
     await openView(page, 'matrix');
     await expect(page.getByTestId('view-matrix')).toBeVisible();
     await assertChromeBudget(page);
 
     const matrixWatchBtn = page.getByTestId('matrix-watch-review-m1-core-viewer');
     await expect(matrixWatchBtn).toBeVisible();
-    await expect(matrixWatchBtn).toContainText('Watch Stand-Up Review');
+    await expect(matrixWatchBtn).toContainText('Watch stand-up review');
     await expect(
       page.getByTestId('matrix-watch-review-m2-navigation-search'),
     ).toHaveCount(0);

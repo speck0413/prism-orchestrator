@@ -55,7 +55,7 @@ for (const mode of ['light', 'dark'] as ResolvedThemeMode[]) {
         await expect(card).toHaveCSS('border-left-color', rgb(edge));
         // The card reads as one sentence to a screen reader.
         await expect(card).toHaveAttribute('aria-label', new RegExp(`^${c.id}, `));
-        await expect(card).toHaveAttribute('role', 'button');
+        await expect(card).toHaveAttribute('role', 'group');
       }
 
       // Active: the activity mark, step dots and an elapsed chip (about 3 minutes in).
@@ -100,7 +100,7 @@ test('selection draws a 2px accent outline and opens details', async ({ page }) 
   await open(page);
   const t = PRISM_TOKENS.dark;
   await page.getByTestId('kanban-card-T04').click();
-  await expect(page.getByTestId('kanban-card-T04')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('kanban-card-T04')).toHaveAttribute('aria-current', 'true');
   await expect(page.getByTestId('kanban-card-T04')).toHaveCSS('outline-width', '2px');
   await expect(page.getByTestId('kanban-card-T04')).toHaveCSS('outline-color', rgb(t.accent.fg));
   await expect(page.getByTestId('facet-inspector')).toBeVisible();
@@ -188,7 +188,7 @@ test.describe('card menu', () => {
     // "Change who builds it" is a desktop-only command (the preview cannot assign).
     await expect(page.getByTestId('card-menu-model')).toHaveCount(0);
     // Opening the menu does not select the card.
-    await expect(page.getByTestId('kanban-card-T04')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('kanban-card-T04')).not.toHaveAttribute('aria-current', 'true');
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
     await expect(button).toBeFocused();
@@ -213,7 +213,7 @@ test.describe('card menu', () => {
     await open(page);
     await page.getByTestId('kanban-card-T08').click({ button: 'right' });
     await page.getByTestId('card-menu-details').click();
-    await expect(page.getByTestId('kanban-card-T08')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('kanban-card-T08')).toHaveAttribute('aria-current', 'true');
     await expect(page.getByTestId('facet-inspector')).toBeVisible();
   });
 

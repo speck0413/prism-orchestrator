@@ -69,7 +69,7 @@ export const Disclosure: React.FC<DisclosureProps> = ({ id, title, summary, keyN
           · {summary}
         </Typography>
         {keyName && (
-          <Typography component="span" sx={{ fontSize: '12px', color: 'text.disabled', fontFamily: 'monospace' }}>
+          <Typography component="span" sx={{ fontSize: '12px', color: 'text.secondary', fontFamily: 'monospace' }}>
             {keyName}
           </Typography>
         )}

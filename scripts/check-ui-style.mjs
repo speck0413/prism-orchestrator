@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Style lint for ui/src: no hex colour literals and no font size under 12 px outside ui/src/theme/.
-// Files listed in scripts/ui-style-allowlist.json are not migrated yet; the list only shrinks.
-// A listed file that is now clean is reported so it can be removed (the check fails on it).
+// scripts/ui-style-allowlist.json must stay empty: the migration is finished, so any file listed there
+// fails the check, and so does a listed file that is clean or missing.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,10 @@ export function scan(text, allowHtml = false) {
 }
 
 let failed = false;
+if (allow.size > 0) {
+  failed = true;
+  console.error(`scripts/ui-style-allowlist.json must stay empty (it lists ${allow.size} file(s)); fix the files instead`);
+}
 for (const file of walk(srcDir)) {
   const rel = relative(root, file).split(sep).join('/');
   if (rel.startsWith('ui/src/theme/')) continue;
@@ -63,4 +67,4 @@ for (const rel of allow) {
   }
 }
 if (failed) process.exit(1);
-console.log(`ui style check passed (${allow.size} files still on the allow-list)`);
+console.log('ui style check passed (the allow-list is empty)');

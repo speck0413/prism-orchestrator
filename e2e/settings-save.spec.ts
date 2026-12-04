@@ -153,7 +153,10 @@ test.describe('Settings: one save', () => {
     await changeCap(page, '30');
     await page.getByTestId('settings-save-all-btn').click();
     await expect(page.getByTestId('settings-bar-error')).toContainText('the disk is full');
-    await expect(page.getByTestId('settings-section-error')).toContainText('the disk is full');
+    // The page says it in plain words; what the backend said is under Details.
+    await expect(page.getByTestId('settings-section-error')).toContainText('saving these settings');
+    await page.getByTestId('settings-section-error-details-toggle').click();
+    await expect(page.getByTestId('settings-section-error-details')).toContainText('the disk is full');
     await expect(page.getByTestId('settings-run-cap-field-error')).toContainText('the disk is full');
     await expect(page.getByTestId('settings-run-cap')).toHaveValue('30');
     await expect(bar(page)).toBeVisible();
@@ -179,7 +182,9 @@ test.describe('Settings: one save', () => {
     await page.getByTestId('settings-permission-mode-allow_everything').check();
     await page.getByTestId('settings-save-all-btn').click();
     await expect(page.getByTestId('settings-bar-error')).toContainText('permission denied');
-    await expect(page.getByTestId('settings-section-error')).toContainText('permission denied');
+    await expect(page.getByTestId('settings-section-error')).toContainText('not allowed to change');
+    await page.getByTestId('settings-section-error-details-toggle').click();
+    await expect(page.getByTestId('settings-section-error-details')).toContainText('permission denied');
   });
 });
 
@@ -242,19 +247,19 @@ test.describe('Settings: leaving with unsaved changes', () => {
 
   test('switching project asks; Stay keeps the project, Discard switches', async ({ page }) => {
     await openSettings(page);
-    await expect(page.getByTestId('project-switcher-name')).toHaveText('Acrobat Reader Clone');
+    await expect(page.getByTestId('project-switcher-name')).toHaveText('Folio');
     await changeCap(page);
     await page.getByTestId('project-switcher').click();
     await page.getByTestId('project-switch-prism-telemetry-cli').click();
     await expect(dialog(page)).toBeVisible();
     await page.getByTestId('unsaved-stay').click();
-    await expect(page.getByTestId('project-switcher-name')).toHaveText('Acrobat Reader Clone');
+    await expect(page.getByTestId('project-switcher-name')).toHaveText('Folio');
     await expect(page.getByTestId('settings-run-cap')).toHaveValue('15');
 
     await page.getByTestId('project-switcher').click();
     await page.getByTestId('project-switch-prism-telemetry-cli').click();
     await page.getByTestId('unsaved-discard').click();
-    await expect(page.getByTestId('project-switcher-name')).not.toHaveText('Acrobat Reader Clone');
+    await expect(page.getByTestId('project-switcher-name')).not.toHaveText('Folio');
     await expect(page.getByTestId('settings-view')).toHaveCount(0);
   });
 

@@ -1,6 +1,6 @@
 id = "prism-tdd"
 name = "PRISM test-first"
-description = "A test author writes failing tests first, the implementer turns them green, QA gates, the milestone is verified end to end."
+description = "A test author writes failing tests first, the implementer turns them green, QA gates, the milestone is checked end to end."
 best_for = "Libraries and logic-heavy code where the contract can be written down as tests before the code exists."
 test_strategy = "tdd"
 attribution_note = "PRISM's own test-first flow. Nothing is taken from an outside source."
@@ -17,7 +17,7 @@ milestone_e2e = "planning"
 [[parameters]]
 name = "gate_commands"
 type = "commands"
-description = "Commands QA must see pass before a slice merges (tests, linters)."
+description = "Commands QA must see pass before a ticket merges (tests, linters)."
 default_from = "gate_commands"
 optional = true
 

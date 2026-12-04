@@ -4,12 +4,13 @@ import type { FacetTokens } from '../theme/facetTheme';
 import type { ModelPrice, PricingConfig, PricingSource, PricingView } from '../types/prism';
 import { getPricing } from '../api/prismClient';
 import { roleLabel } from './settings/rolesModel';
+import { InlineError } from './common/InlineError';
 
 const SOURCES: { value: PricingSource; label: string }[] = [
   { value: 'models.dev', label: 'models.dev (public price table)' },
   { value: 'aws', label: 'AWS Bedrock (needs the aws CLI)' },
   { value: 'url', label: 'A URL (models.dev format)' },
-  { value: 'file', label: 'Only .prism/pricing.toml' },
+  { value: 'file', label: 'Only the project\'s own prices' },
   { value: 'none', label: 'No prices' },
 ];
 
@@ -114,8 +115,11 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
         Model prices for estimates and projections. What you actually spend is always what the agents report.
       </Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-        <Typography sx={{ fontSize: '12px', fontWeight: 600 }}>Price source</Typography>
+        <Typography component="label" htmlFor="settings-pricing-source" sx={{ fontSize: '12px', fontWeight: 600 }}>
+          Price source
+        </Typography>
         <select
+          id="settings-pricing-source"
           className="prism-select"
           data-testid="settings-pricing-source"
           value={source}
@@ -151,7 +155,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
         </Button>
       </Box>
       <Typography data-testid="settings-pricing-fetched" sx={{ fontSize: '12px' }}>
-        {online ? fetchedText(status?.fetched_at ?? null) : 'No online source: only .prism/pricing.toml is used'}
+        {online ? fetchedText(status?.fetched_at ?? null) : 'No online source: only the project\'s own prices are used'}
         {status && online ? ` · refreshed at most every ${status.refresh_hours} hours` : ''}
         {status && status.models > 0 ? ` · ${status.models} models` : ''}
       </Typography>
@@ -166,9 +170,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
         </Typography>
       )}
       {error && (
-        <Typography data-testid="settings-pricing-error" sx={{ fontSize: '12px', color: 'var(--prism-status-error-fg)' }}>
-          {error}
-        </Typography>
+        <InlineError testId="settings-pricing-error" error={error} doing="saving the prices" />
       )}
       <Box component="table" data-testid="settings-pricing-table" sx={{ borderCollapse: 'collapse', width: '100%' }}>
         <thead>
@@ -197,7 +199,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
                 </>
               ) : (
                 <Box component="td" colSpan={4} sx={{ ...cell, color: tokens.textMuted }} data-testid={`pricing-none-${r.role}`}>
-                  no price (unknown or local model; add one to .prism/pricing.toml)
+                  no price (unknown or local model; add one in the project\'s pricing file)
                 </Box>
               )}
             </tr>
@@ -205,7 +207,7 @@ export const PricingSettings: React.FC<Props> = ({ tokens, pricing, onChange, sa
         </tbody>
       </Box>
       <Typography sx={muted}>
-        Prices in .prism/pricing.toml override any source. Without a price the built-in averages are used.
+        Prices in the project's pricing file override any source. Without a price the built-in averages are used.
       </Typography>
     </Box>
   );

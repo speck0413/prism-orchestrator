@@ -1,7 +1,7 @@
 id = "prism-e2e"
 name = "PRISM end-to-end"
-description = "Implement the slice with end-to-end tests, gate it with QA, then verify the whole milestone end to end."
-best_for = "Most projects: thin slices proven through the real user-facing surface."
+description = "Implement the ticket with end-to-end tests, gate it with QA, then check the whole milestone end to end."
+best_for = "Most projects: thin tickets proven through the real user-facing surface."
 test_strategy = "e2e_only"
 attribution_note = "PRISM's own default flow. Nothing is taken from an outside source."
 
@@ -16,7 +16,7 @@ milestone_e2e = "planning"
 [[parameters]]
 name = "gate_commands"
 type = "commands"
-description = "Commands QA must see pass before a slice merges (tests, linters)."
+description = "Commands QA must see pass before a ticket merges (tests, linters)."
 default_from = "gate_commands"
 optional = true
 

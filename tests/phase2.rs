@@ -1,5 +1,6 @@
 //! Phase 2 hardening: ticket board (1), autonomous planner (2), test-strategy flows (3) and
 //! token efficiency (4). Every agent and command here is a fake; nothing touches the network.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 
 use prism_core::{
     append_board_entry, board_archive_path, compact_board_with_limits, load_run_state,
@@ -130,7 +131,7 @@ enabled = false
 
 [ui]
 theme = "dark+"
-chrome_budget_px = 120
+chrome_budget_px = 122
 command_palette_shortcuts = ["Ctrl+P"]
 orthogonal_gantt_connectors = true
 

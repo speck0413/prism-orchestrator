@@ -79,7 +79,7 @@ export const PRISM_TOKENS: Record<ResolvedThemeMode, PrismTokens> = {
     action: { hover: '#2A2F39', selected: '#26365C' },
     text: { primary: '#E6E9EF', secondary: '#A3ACBA', disabled: '#6B7482' },
     border: { hairline: '#2E333D', strong: '#434A57' },
-    primary: { main: '#3564DB', hover: '#4674EA', contrastText: '#FFFFFF' },
+    primary: { main: '#3564DB', hover: '#3F6DE3', contrastText: '#FFFFFF' },
     accent: { fg: '#8FB0FF', soft: '#1B2747' },
     status: {
       needsYou: { fg: '#FFC66B', bg: '#3A2A0C', border: '#7A5718', solid: '#F2A93B', onSolid: '#1B1300' },

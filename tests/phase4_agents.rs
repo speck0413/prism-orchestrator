@@ -1,6 +1,7 @@
 //! Phase 4, part 1: roles name a harness plus a model; one-to-one fallbacks; usage limits make
 //! work wait instead of blocking. Every harness here is a fake (in-process, or a shell script that
 //! prints the verified error texts); nothing spends tokens or touches the network.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 
 mod phase4_support;
 

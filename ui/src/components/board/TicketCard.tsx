@@ -158,10 +158,14 @@ export const TicketCard: React.FC<TicketCardProps> = ({
 
   return (
     <Box
-      role="button"
+      // A group, not a button: the card holds real buttons (the menu, the answer), and a control
+      // must not nest another. Enter or Space on the focused card still opens its details.
+      role="group"
       tabIndex={0}
       aria-label={label}
-      aria-pressed={selected}
+      aria-roledescription="ticket card"
+      aria-current={selected ? 'true' : undefined}
+      aria-keyshortcuts="Enter"
       data-testid={`kanban-card-${ticket.id}`}
       data-state={view.state}
       data-ticket={ticket.id}

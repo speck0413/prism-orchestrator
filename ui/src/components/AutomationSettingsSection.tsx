@@ -80,7 +80,9 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
     onChange: (value: number) => void,
   ) => (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-      <Typography sx={labelSx}>{label}</Typography>
+      <Typography component="label" htmlFor={testId} sx={labelSx}>
+        {label}
+      </Typography>
       <TextField
         size="small"
         type="number"
@@ -89,7 +91,7 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
           const parsed = Number(e.target.value);
           if (Number.isFinite(parsed) && parsed >= 0) onChange(Math.floor(parsed));
         }}
-        inputProps={{ 'data-testid': testId, min: 0 }}
+        inputProps={{ 'data-testid': testId, id: testId, min: 0 }}
         sx={{ '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
       />
       {keyHelp(help)}
@@ -109,7 +111,9 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
         </Typography>
         <Box sx={gridSx}>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-          <Typography sx={labelSx}>Tools the agents get</Typography>
+          <Typography component="label" htmlFor="settings-harness-tools" sx={labelSx}>
+            Tools the agents get
+          </Typography>
           <TextField
             size="small"
             value={tools.join(', ')}
@@ -121,7 +125,7 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
                   .filter(Boolean),
               })
             }
-            inputProps={{ 'data-testid': 'settings-harness-tools' }}
+            inputProps={{ 'data-testid': 'settings-harness-tools', id: 'settings-harness-tools' }}
             sx={{ '& .MuiInputBase-root': { fontSize: '12px', height: 28 } }}
           />
           {keyHelp('claude_tools, comma-separated. Empty = all tools.')}
@@ -167,10 +171,11 @@ export const AutomationSettingsSection: React.FC<AutomationSettingsSectionProps>
               size="small"
               value={draft.planning.spec_path ?? 'docs/PRD.md'}
               onChange={(e) => setPlanning({ spec_path: e.target.value })}
-              inputProps={{ 'data-testid': 'settings-planning-spec-path' }}
+              inputProps={{ 'data-testid': 'settings-planning-spec-path', id: 'settings-planning-spec-path' }}
               sx={{ '& .MuiInputBase-root': { fontSize: '13px', height: 30 } }}
             />,
             'spec_path. Agents are pointed at it when it exists.',
+            'settings-planning-spec-path',
           )}
         </Box>
       </SettingsCard>

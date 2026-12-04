@@ -191,7 +191,7 @@ test.describe('Project panel', () => {
     await expect(page.getByTestId('outline-ticket-T07')).toContainText('Stuck');
     await expect(page.getByTestId('outline-ticket-T06')).toContainText('Waiting for you');
     // Waves belong to Timeline now.
-    await expect(page.getByTestId('side-panel-outline')).not.toContainText('Wave');
+    await expect(page.getByTestId('side-panel-outline')).not.toContainText('Round');
   });
 
   test('Plan and Files switch, and each keeps its own content', async ({ page }) => {
@@ -199,7 +199,7 @@ test.describe('Project panel', () => {
     await page.getByTestId('side-tab-files').click();
     await expect(page.getByTestId('side-tab-files')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('side-panel-explorer')).toBeVisible();
-    await expect(page.getByTestId('side-panel-explorer')).toContainText('Acrobat Reader Clone');
+    await expect(page.getByTestId('side-panel-explorer')).toContainText('Folio');
     await expect(page.getByTestId('side-panel-outline')).toBeHidden();
     await page.getByTestId('side-tab-plan').click();
     await expect(page.getByTestId('side-panel-outline')).toBeVisible();
@@ -209,7 +209,7 @@ test.describe('Project panel', () => {
   test('selecting a ticket in the plan selects it on the board, and the other way round', async ({ page }) => {
     await open(page);
     await page.getByTestId('outline-ticket-T05').click();
-    await expect(page.getByTestId('kanban-card-T05')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('kanban-card-T05')).toHaveAttribute('aria-current', 'true');
     await expect(page.getByTestId('inspector-ticket-id')).toHaveText('T05');
     await expect(page.getByTestId('outline-ticket-T05')).toHaveAttribute('aria-current', 'true');
 

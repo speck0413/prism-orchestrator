@@ -54,7 +54,7 @@ pub struct IncrementPatch {
     pub tickets: Vec<Ticket>,
     #[serde(default)]
     pub prerequisite_for: Vec<IncrementPrerequisite>,
-    /// Markdown appended to the specification under an "Increment N" heading.
+    /// Markdown appended to the specification under a "vX.Y.0: label" heading.
     #[serde(default)]
     pub spec_addendum: String,
     /// Checks and decisions that go into `.prism/spec-record.json` next to the earlier ones.
@@ -380,18 +380,13 @@ pub fn lint_increment(merged: &TicketDag, new_ids: &[String]) -> Vec<LintFinding
         .collect()
 }
 
-/// `text` with the increment's section appended: "## Increment N: <label>", N counting the
-/// increments the spec already has.
-pub fn spec_with_addendum(spec: &str, label: &str, addendum: &str) -> String {
-    let number = spec
-        .lines()
-        .filter(|l| l.trim_start().starts_with("## Increment "))
-        .count()
-        + 1;
+/// `text` with the new release's section appended: "## vX.Y.0: <label>", where `version` is the
+/// version the new milestone gets.
+pub fn spec_with_addendum(spec: &str, version: &str, label: &str, addendum: &str) -> String {
     let heading = if label.trim().is_empty() {
-        format!("## Increment {number}")
+        format!("## {}", version.trim())
     } else {
-        format!("## Increment {number}: {}", label.trim())
+        format!("## {}: {}", version.trim(), label.trim())
     };
     let mut out = spec.trim_end().to_string();
     if !out.is_empty() {
@@ -429,12 +424,13 @@ fn write_spec_and_record(
     root: &Path,
     config: &PrismConfig,
     inc: &IncrementPatch,
+    version: &str,
 ) -> Result<String, String> {
     let spec_rel = config.planning.spec_path.clone();
     let spec_file = root.join(&spec_rel);
     if !inc.spec_addendum.trim().is_empty() {
         let current = std::fs::read_to_string(&spec_file).unwrap_or_default();
-        let text = spec_with_addendum(&current, &inc.milestone_label, &inc.spec_addendum);
+        let text = spec_with_addendum(&current, version, &inc.milestone_label, &inc.spec_addendum);
         if let Some(dir) = spec_file.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
@@ -471,7 +467,8 @@ pub(crate) fn apply_to_state(
         new_ids.push(ticket.id.clone());
     }
     // Existing queued tickets that now wait for new work: their run state needs no change.
-    write_spec_and_record(root, config, inc)?;
+    let version = next_version(&dag.milestones);
+    write_spec_and_record(root, config, inc, &version)?;
     *dag = merged;
 
     if rs.status == RunStatus::Completed {
@@ -519,8 +516,9 @@ pub fn apply_increment(root: &Path, inc: &IncrementPlan) -> Result<ApplyMode, St
             save_run_state(root, &rs).map_err(|e| e.to_string())?;
         }
         None => {
+            let version = next_version(&dag.milestones);
             dag = merge_increment(&dag, &inc.patch).map_err(|e| e.to_string())?;
-            write_spec_and_record(root, &config, &inc.patch)?;
+            write_spec_and_record(root, &config, &inc.patch, &version)?;
             dag.save_to_file(&dag_path).map_err(|e| e.to_string())?;
         }
     }
@@ -750,14 +748,14 @@ mod tests {
     }
 
     #[test]
-    fn addendum_is_numbered_by_the_increments_already_there() {
-        let first = spec_with_addendum("# Spec\n\nBody.\n", "Search", "Find things.");
+    fn addendum_is_headed_by_the_new_version() {
+        let first = spec_with_addendum("# Spec\n\nBody.\n", "v0.2.0", "Search", "Find things.");
         assert!(
-            first.ends_with("## Increment 1: Search\n\nFind things.\n"),
+            first.ends_with("## v0.2.0: Search\n\nFind things.\n"),
             "{first}"
         );
-        let second = spec_with_addendum(&first, "Export", "Save things.");
-        assert!(second.contains("## Increment 2: Export"), "{second}");
+        let second = spec_with_addendum(&first, "v0.3.0", "Export", "Save things.");
+        assert!(second.contains("## v0.3.0: Export"), "{second}");
         assert!(second.contains("# Spec\n\nBody."), "{second}");
     }
 }

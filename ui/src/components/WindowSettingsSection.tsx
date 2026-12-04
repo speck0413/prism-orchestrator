@@ -3,6 +3,7 @@ import { Box, FormControlLabel, Radio, RadioGroup, Switch, TextField, Typography
 import type { FacetTokens } from '../theme/facetTheme';
 import type { ThemeMode, WindowPrefs } from '../types/prism';
 import { SettingsCard } from './settings/SettingsParts';
+import { InlineError } from './common/InlineError';
 
 /** Fired after the Window settings are saved, so the shell reads them again. */
 export const WINDOW_PREFS_EVENT = 'prism-window-prefs';
@@ -87,9 +88,7 @@ export const WindowSettingsSection: React.FC<WindowSettingsSectionProps> = ({
   return (
     <>
       {error && (
-        <Typography data-testid="window-settings-error" role="alert" sx={{ fontSize: '13px', color: 'var(--prism-status-error-fg)' }}>
-          {error}
-        </Typography>
+        <InlineError testId="window-settings-error" error={error} doing="saving the window settings" />
       )}
       <SettingsCard title="Theme" testId="settings-section-window">
         <RadioGroup

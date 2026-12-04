@@ -666,7 +666,7 @@ mod tests {
             .find("an editor like Photoshop")
             .contains(&"like photoshop".to_string()));
         assert!(words
-            .find("An Adobe Acrobat Pro alternative to the paid one")
+            .find("A PDF editor alternative to the paid one")
             .contains(&"alternative to".to_string()));
         // Whole words only.
         assert!(words.find("The breakfast menu").is_empty());

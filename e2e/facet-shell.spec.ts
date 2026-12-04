@@ -36,7 +36,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     await expect(page.getByTestId('outline-ticket-T01')).toBeVisible();
     await page.getByTestId('side-tab-files').click();
     await expect(page.getByTestId('side-panel-explorer')).toContainText(
-      'Acrobat Reader Clone',
+      'Folio',
     );
     await page.getByTestId('side-tab-plan').click();
 
@@ -188,8 +188,8 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     // Gantt view: waves, milestones, and strictly 90-degree orthogonal SVG connectors
     await openView(page, 'gantt');
     await expect(page.getByTestId('view-gantt')).toBeVisible();
-    await expect(page.getByTestId('gantt-wave-0')).toContainText('Wave 0');
-    await expect(page.getByTestId('gantt-wave-4')).toContainText('Wave 4');
+    await expect(page.getByTestId('gantt-wave-0')).toContainText('Round 1');
+    await expect(page.getByTestId('gantt-wave-4')).toContainText('Round 5');
     await expect(page.getByTestId('gantt-milestone-m1-core-viewer')).toContainText(
       'v0.1.0',
     );
@@ -231,7 +231,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     // PRD view
     await openView(page, 'prd');
     await expect(page.getByTestId('view-prd')).toContainText(
-      'PRD — Acrobat Reader Clone',
+      'Specification — Folio',
     );
     await expect(page.getByTestId('spec-rail')).toBeVisible();
   });

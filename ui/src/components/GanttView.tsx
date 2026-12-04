@@ -237,7 +237,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
                     borderRadius: 1,
                     border: `1px solid ${tokens.accent}`,
                     bgcolor: 'transparent',
-                    color: tokens.accent,
+                    color: tokens.focusRing,
                     cursor: 'pointer',
                     fontSize: '12px',
                     fontWeight: 600,
@@ -249,7 +249,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
                   }}
                 >
                   <PlayCircleOutlineIcon sx={{ fontSize: 13 }} />
-                  <span>Watch Stand-Up Review</span>
+                  <span>Watch stand-up review</span>
                 </Box>
               )}
             </Box>
@@ -275,7 +275,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
             height: canvasHeight,
           }}
         >
-          {/* Wave column headers & guide lines */}
+          {/* Round column headers & guide lines */}
           {waves.map((_, waveIdx) => (
             <Box
               key={waveIdx}
@@ -299,7 +299,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
                   color: tokens.textMuted,
                 }}
               >
-                Wave {waveIdx}
+                Round {waveIdx + 1}
               </Typography>
             </Box>
           ))}
@@ -394,7 +394,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
                     sx={{
                       fontSize: '12px',
                       fontWeight: 700,
-                      color: isSelected ? tokens.selectionFg : tokens.accent,
+                      color: isSelected ? tokens.selectionFg : tokens.focusRing,
                     }}
                   >
                     {ticket.id}

@@ -220,7 +220,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
           data-roving
           data-primary={c.primary ? 'true' : undefined}
           data-icon-only={hideLabel ? 'true' : undefined}
-          aria-label={p.label}
+          aria-label={c.badge && !hideLabel ? undefined : c.badge ? `${p.label} ${c.badge}` : p.label}
           aria-disabled={!c.enabled || undefined}
           aria-pressed={c.kind === 'toggle' ? pressed : undefined}
           aria-haspopup={isMenu ? 'menu' : undefined}

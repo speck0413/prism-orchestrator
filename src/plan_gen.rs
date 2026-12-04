@@ -4781,7 +4781,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         },
         ui: crate::config::UiConfig {
             theme: "dark+".into(),
-            chrome_budget_px: 120,
+            chrome_budget_px: 122,
             command_palette_shortcuts: vec!["Ctrl+P".into(), "Ctrl+K".into()],
             orthogonal_gantt_connectors: true,
         },

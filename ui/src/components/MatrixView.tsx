@@ -126,7 +126,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                       borderRadius: 1,
                       border: `1px solid ${tokens.accent}`,
                       bgcolor: 'transparent',
-                      color: tokens.accent,
+                      color: tokens.focusRing,
                       cursor: 'pointer',
                       fontSize: '12px',
                       fontWeight: 600,
@@ -138,7 +138,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                     }}
                   >
                     <PlayCircleOutlineIcon sx={{ fontSize: 13 }} />
-                    <span>Watch Stand-Up Review</span>
+                    <span>Watch stand-up review</span>
                   </Box>
                 )}
               </Box>
@@ -191,7 +191,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                   width: 72,
                 }}
               >
-                Wave
+                Round
               </th>
               {dag.architectural_layers.map((layer) => {
                 const isOutput = outputLayerSet.has(layer);
@@ -214,7 +214,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                       <div
                         style={{
                           fontSize: '12px',
-                          color: tokens.accent,
+                          color: tokens.focusRing,
                           fontWeight: 500,
                         }}
                       >

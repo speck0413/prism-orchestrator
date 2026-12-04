@@ -1,5 +1,6 @@
 //! Cloning a repository, against a local bare repository (no network). Local paths are allowed
 //! by passing the test flag explicitly; the process-wide setting stays off.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 
 use prism_core::clone::{
     clone_repo_with, gh_status_with, list_github_repos_with, validate_repo_url_with, CancelFlag,

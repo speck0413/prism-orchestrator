@@ -299,7 +299,7 @@ test.describe('Ribbon shell (batch 1b)', () => {
   });
 
   test('the project switcher lists projects and the search box opens the palette', async ({ page }) => {
-    await expect(page.getByTestId('project-switcher-name')).toHaveText('Acrobat Reader Clone');
+    await expect(page.getByTestId('project-switcher-name')).toHaveText('Folio');
     await page.getByTestId('project-switcher').click();
     await expect(page.getByTestId('project-switch-all')).toBeVisible();
     await expect(page.getByTestId('project-switch-new')).toBeVisible();

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { FOCUS_EDITOR_EVENT } from '../editor/events';
 import { Box, Typography } from '@mui/material';
 import { ticketStatusWord } from '../utils/words';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
@@ -73,6 +74,11 @@ export const SidePanel: React.FC<SidePanelProps> = ({
   onSwitchWorkspace,
   onOpenFileInEditor,
 }) => {
+  /** A double-click opens the file and then puts the caret in it (the second click would take focus back). */
+  const openAndFocus = (relativePath: string) => {
+    onOpenFileInEditor(relativePath);
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent(FOCUS_EDITOR_EVENT)), 60);
+  };
   const [width, setWidth] = useState<number>(236);
   const [tab, setTab] = useState<SideTab>('plan');
 
@@ -294,7 +300,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                       type="button"
                       data-testid="explorer-file-dag"
                       onClick={() => onSelectTab('kanban')}
-                      onDoubleClick={() => onOpenFileInEditor('.prism/tickets-dag.json')}
+                      onDoubleClick={() => openAndFocus('.prism/tickets-dag.json')}
                       title="Show the board; double-click to edit the file"
                       sx={{
                         width: '100%',
@@ -322,7 +328,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                       type="button"
                       data-testid="explorer-file-prd"
                       onClick={() => onSelectTab('prd')}
-                      onDoubleClick={() => onOpenFileInEditor('docs/PRD.md')}
+                      onDoubleClick={() => openAndFocus('docs/PRD.md')}
                       title="Show the specification; double-click to edit the file"
                       sx={{
                         width: '100%',
@@ -350,7 +356,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                       type="button"
                       data-testid="explorer-file-config"
                       onClick={() => onOpenFileInEditor('prism.config.toml')}
-                      onDoubleClick={() => onOpenFileInEditor('prism.config.toml')}
+                      onDoubleClick={() => openAndFocus('prism.config.toml')}
                       title="Open prism.config.toml in the code editor"
                       sx={{
                         width: '100%',
@@ -389,7 +395,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
                         type="button"
                         data-testid={`explorer-file-${file.relative_path}`}
                         onClick={() => onOpenFileInEditor(file.relative_path)}
-                        onDoubleClick={() => onOpenFileInEditor(file.relative_path)}
+                        onDoubleClick={() => openAndFocus(file.relative_path)}
                         title={`Open ${file.relative_path} in the code editor`}
                         sx={{
                           width: '100%',

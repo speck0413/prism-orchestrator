@@ -1,6 +1,6 @@
 id = "anthropic-feature-list"
 name = "Anthropic feature list"
-description = "One coding agent per feature verifies it end to end before calling it done; tests may not be changed to get a pass; QA gates the merge."
+description = "One coding agent per feature checks it end to end before calling it done; tests may not be changed to get a pass; QA gates the merge."
 best_for = "Long builds made of many features, where an agent must not declare a feature done on its own say-so."
 attribution_note = "Taken from the source: the coding agent works one feature at a time, verifies the feature end to end before marking it as passing, and it is unacceptable to remove or edit tests. Adapted for PRISM: the feature list is PRISM's ticket list (the plan), 'marking it passing' is the `advance` signal, and an independent QA gate is added after the coding agent."
 

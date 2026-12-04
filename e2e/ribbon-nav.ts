@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 
 /** Select a ribbon tab (Home, Plan, Review, View, Settings) by its id. */
-export async function openTab(page: Page, tab: 'home' | 'plan' | 'review' | 'view' | 'settings' | 'ticket') {
+export async function openTab(page: Page, tab: 'home' | 'plan' | 'review' | 'view' | 'settings' | 'ticket' | 'file' | 'format') {
   await page.locator(`[data-tab="${tab}"]`).click();
 }
 

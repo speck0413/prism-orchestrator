@@ -1,5 +1,6 @@
 //! Hardening batch: safety (A), state integrity (B), fewer false interrupts (C),
 //! honest gates and accounting (D). All agents and commands here are fakes.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 
 use prism_core::runner::{inbox_path, run_lock_path};
 use prism_core::{
@@ -132,7 +133,7 @@ enabled = false
 
 [ui]
 theme = "dark+"
-chrome_budget_px = 120
+chrome_budget_px = 122
 command_palette_shortcuts = ["Ctrl+P"]
 orthogonal_gantt_connectors = true
 

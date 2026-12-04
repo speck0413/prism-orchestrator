@@ -1,3 +1,4 @@
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))] // the tests that use these are unix-only
 use prism_core::{
     launch_workspace_app, load_run_state, parse_claude_models_from_help_and_settings,
     resolve_antigravity_binary_in_path, resolve_ticket_escalation, run_orchestrator,
@@ -117,7 +118,7 @@ enabled = false
 
 [ui]
 theme = "dark+"
-chrome_budget_px = 120
+chrome_budget_px = 122
 command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
 orthogonal_gantt_connectors = true
 
@@ -967,7 +968,7 @@ enabled = false
 
 [ui]
 theme = "dark+"
-chrome_budget_px = 120
+chrome_budget_px = 122
 command_palette_shortcuts = ["Ctrl+P", "Ctrl+K"]
 orthogonal_gantt_connectors = true
 

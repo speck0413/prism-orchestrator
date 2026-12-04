@@ -1,7 +1,7 @@
 id = "anthropic-generator-evaluator"
 name = "Anthropic generator and evaluator"
-description = "A generator builds the slice, a separate evaluator drives the running app and grades it against criteria, failures go back with feedback."
-best_for = "Slices where quality is judged by using the result (UI, interactive apps) and a self-review by the author is not enough."
+description = "A generator builds the ticket, a separate evaluator drives the running app and grades it against criteria, failures go back with feedback."
+best_for = "Tickets where quality is judged by using the result (UI, interactive apps) and a self-review by the author is not enough."
 attribution_note = "Taken from the source: separate generator and evaluator agents, the evaluator exercises the running application end to end and grades it against explicit criteria, and its failures return to the generator as feedback. The plan generation PRISM already does stands in for the article's planner. Adapted for PRISM: the evaluator's pass is the merge gate (with a round limit), grading criteria are the ticket's acceptance criteria, and the milestone check is PRISM's own."
 
 [source]
@@ -16,7 +16,7 @@ milestone_e2e = "planning"
 [[parameters]]
 name = "gate_commands"
 type = "commands"
-description = "Commands that must pass when the evaluator approves, before the slice merges."
+description = "Commands that must pass when the evaluator approves, before the ticket merges."
 default_from = "gate_commands"
 optional = true
 

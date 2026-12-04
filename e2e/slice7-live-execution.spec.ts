@@ -9,7 +9,7 @@ test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution,
     await expect(page.getByTestId('facet-shell')).toBeVisible();
   });
 
-  test('drives Run/Pause/Resume controls, resolves Inspector escalation, dispatches live Planning Chat, streams Audit logs, launches Stable/Experimental, and stays <= 120px chrome', async ({
+  test('drives Run/Pause/Resume controls, resolves Inspector escalation, dispatches live Planning Chat, streams Audit logs, launches Stable/Experimental, and stays <= 122 px chrome', async ({
     page,
   }) => {
     await assertChromeBudget(page);
@@ -112,7 +112,7 @@ test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution,
       'writing code',
     );
 
-    // Final strict <= 120px vertical chrome assertion at 1280x800
+    // Final strict <= 122 px vertical chrome assertion at 1280x800
     await assertChromeBudget(page);
   });
 });

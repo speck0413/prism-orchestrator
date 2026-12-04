@@ -32,12 +32,12 @@ test.describe('Your projects', () => {
     for (const id of ['home-new-project-btn', 'home-import-project-btn', 'home-github-btn', 'home-return-workspace-btn']) {
       await expect(page.getByTestId(id), id).toBeVisible();
     }
-    const card = page.getByTestId('home-workspace-card-acrobat-reader-clone');
+    const card = page.getByTestId('home-workspace-card-folio');
     await expect(card).toBeVisible();
     // The project that is open shows the run header's word for it.
-    await expect(page.getByTestId('home-workspace-phase-acrobat-reader-clone')).toHaveText('Paused');
-    await expect(page.getByTestId('home-workspace-progress-acrobat-reader-clone')).toHaveText('2 of 7 tickets done');
-    await expect(page.getByTestId('home-open-workspace-acrobat-reader-clone')).toHaveText('Open now');
+    await expect(page.getByTestId('home-workspace-phase-folio')).toHaveText('Paused');
+    await expect(page.getByTestId('home-workspace-progress-folio')).toHaveText('2 of 7 tickets done');
+    await expect(page.getByTestId('home-open-workspace-folio')).toHaveText('Open now');
     await expect(page.getByTestId('home-workspace-path-prism-telemetry-cli')).toContainText('/');
     // A project that is not open shows the word its plan gives.
     await expect(page.getByTestId('home-workspace-phase-prism-telemetry-cli')).not.toHaveText('');
@@ -72,7 +72,7 @@ test.describe('Your projects', () => {
     await expect(page.getByTestId('home-project-relocate-deleted-notes')).toHaveCount(0); // no folder dialog in this preview
     // The other projects are untouched and the hub is still open.
     await expect(page.getByTestId('home-hub-view')).toBeVisible();
-    await expect(page.getByTestId('home-workspace-card-acrobat-reader-clone')).toBeVisible();
+    await expect(page.getByTestId('home-workspace-card-folio')).toBeVisible();
     await page.getByTestId('home-project-remove-deleted-notes').click();
     await expect(err).toHaveCount(0);
     await expect(page.getByTestId('home-hub-view')).toBeVisible();
@@ -120,7 +120,7 @@ test.describe('Your projects', () => {
     });
     await openProjects(page);
     await expect(page.getByTestId('home-projects-loading')).toBeVisible();
-    await expect(page.getByTestId('home-workspace-card-acrobat-reader-clone')).toBeVisible();
+    await expect(page.getByTestId('home-workspace-card-folio')).toBeVisible();
     await expect(page.getByTestId('home-projects-loading')).toHaveCount(0);
     await expect(page.getByTestId('home-open-folder-input')).toBeVisible();
     await expect(page.getByTestId('home-choose-folder-btn')).toHaveCount(0);
@@ -141,7 +141,7 @@ test.describe('Your projects', () => {
       await boot(page, 'recents');
       await setTheme(page, mode);
       await openProjects(page);
-      const card = page.getByTestId('home-workspace-card-acrobat-reader-clone');
+      const card = page.getByTestId('home-workspace-card-folio');
       await expect(card).toBeVisible();
       const bg = await card.evaluate((e) => getComputedStyle(e).backgroundColor);
       expect(bg).toBe(mode === 'dark' ? 'rgb(35, 39, 47)' : 'rgb(255, 255, 255)');
@@ -359,7 +359,7 @@ test.describe('Timeline and Coverage', () => {
     await boot(page);
     await openView(page, 'gantt');
     await expect(page.getByTestId('view-gantt').getByRole('heading', { name: 'Timeline' })).toBeVisible();
-    await expect(page.getByTestId('gantt-wave-0')).toContainText('Wave 0');
+    await expect(page.getByTestId('gantt-wave-0')).toContainText('Round 1');
     await expect(page.getByTestId('gantt-connectors-svg')).toBeVisible();
     await expect(page.getByTestId('gantt-milestones')).toBeVisible();
     await page.getByTestId('gantt-ticket-T01').click();
