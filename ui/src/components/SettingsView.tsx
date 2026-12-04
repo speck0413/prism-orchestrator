@@ -43,6 +43,7 @@ import { DesignSettingsCard, designProblem } from './settings/DesignSettingsCard
 import { StateStepOptions } from './StateStepOptions';
 import { WINDOW_PREFS_EVENT, WindowSettingsSection } from './WindowSettingsSection';
 import { AiToolsCard } from './settings/AiToolsCard';
+import { NavToolsCard } from './settings/NavToolsCard';
 import { RolesTable } from './settings/RolesTable';
 import { SettingsBar } from './settings/SettingsBar';
 import { Disclosure } from './settings/SettingsParts';
@@ -712,6 +713,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {section === 'ai' && (
               <>
                 <AiToolsCard workspaceRoot={workspaceRoot || undefined} draft={draft} setDraft={setDraftSaved} />
+                <NavToolsCard draft={draft} setDraft={setDraftSaved} />
                 <Box data-testid="settings-models-status" sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
                   <Typography sx={{ fontSize: '13px', color: tokens.textMuted }}>
                     The model lists the pickers show come from the tools above.

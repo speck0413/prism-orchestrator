@@ -12564,6 +12564,7 @@ fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
         .set("regress_target", p.implement_state_id)
         .set("scratch", scratch_path_text(p.root, &p.ticket.id));
     let data = p.design.apply_reporting(p.root, data);
+    let data = crate::nav::apply_prompt_data(p.root, data);
     render_prompt(p.root, "slice/frame", &data)
 }
 
@@ -12773,6 +12774,48 @@ mod tests {
             kind: Default::default(),
             integrates: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_slice_prompt_tells_agents_about_prism_nav_only_when_navigation_is_on() {
+        let ticket = fixture_ticket();
+        let machine =
+            StateMachine::default_implementation_for(crate::state_machine::TestStrategy::E2eOnly);
+        let render = |config: Option<&str>| {
+            let root = std::env::temp_dir().join(format!(
+                "prism-nav-prompt-{}-{}",
+                std::process::id(),
+                now_epoch_secs()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            if let Some(text) = config {
+                std::fs::write(root.join("prism.config.toml"), text).unwrap();
+            }
+            build_slice_prompt(&SlicePrompt {
+                root: &root,
+                ticket: &ticket,
+                state: &machine.states[0],
+                agent_spec: None,
+                domain_profile: "cli_script",
+                project_summary: "A tool.",
+                resolution_note: None,
+                implement_state_id: "implement",
+                can_regress: false,
+                spec_path: None,
+                thread: "",
+                design: &crate::design::DesignContext::none(),
+            })
+        };
+        let on = render(None);
+        assert!(on.contains("Code navigation: before"), "{on}");
+        assert!(on.contains("nav def <name>") && on.contains("nav outline <file>"));
+        assert!(!on.contains("{{"), "no placeholder is left: {on}");
+        assert!(render(Some("[nav]\nenabled = true\n")).contains("Code navigation: before"));
+        let off = render(Some("[nav]\nenabled = false\n"));
+        assert!(
+            !off.contains("Code navigation") && !off.contains("nav def"),
+            "{off}"
+        );
     }
 
     #[test]

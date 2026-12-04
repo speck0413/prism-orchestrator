@@ -49,6 +49,9 @@ guardrails:
 {{#if design_guide}}
 {{> shared/ui}}
 {{/if}}
+{{#if nav}}
+{{> shared/nav}}
+{{/if}}
 {{> shared/rules}}{{> shared/efficiency}}
 output_format:
 End your final response with ONE single-line JSON AgentSignal on its own line, nothing after it. Valid signals for this step: {{#if can_regress}}`advance`, `regress`, `escalate_to_planning`, `blocked`{{else}}`advance`, `escalate_to_planning`, `blocked` (this is the first step: there is nothing to `regress` to){{/if}}.

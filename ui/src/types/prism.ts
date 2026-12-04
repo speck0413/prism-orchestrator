@@ -307,6 +307,8 @@ export interface PrismConfig {
   design?: DesignConfig | null;
   /** `[budget]`: the switch for cost tracking and limits (absent = on). */
   budget?: BudgetConfig | null;
+  /** `[nav]`: code navigation for agents (absent = on, built-in backends only). */
+  nav?: NavConfig | null;
   /** `[pricing]`: where model prices come from (absent = models.dev, refreshed daily). */
   pricing?: PricingConfig | null;
   roles?: Record<string, RoleConfig>;
@@ -1291,6 +1293,31 @@ export interface HarnessInfo {
   version: string | null;
   path: string | null;
   experimental: boolean;
+}
+
+/** One program code navigation can use (the backend's `detect_nav_tools`). */
+export interface NavTool {
+  /** `rg`, `ctags`, or a language server's binary name. */
+  id: string;
+  name: string;
+  /** `tool` (baseline) or `language_server` (reported only: available for exact navigation later). */
+  kind: 'tool' | 'language_server';
+  found: boolean;
+  version: string | null;
+  path: string | null;
+  purpose: string;
+  install_hint: string;
+  /** PRISM can run the install itself after the person confirms. */
+  can_install: boolean;
+  /** The exact command PRISM would run (empty when it cannot). */
+  install_command: string;
+}
+
+/** `[nav]`: code navigation for agents (`prism nav`). Absent = on, built-in backends only. */
+export interface NavConfig {
+  enabled?: boolean | null;
+  provider?: string | null;
+  answer_tokens?: number | null;
 }
 
 /** What the new-project wizard's "This computer is ready" card shows (the backend's `check_computer`). */

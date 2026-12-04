@@ -33,6 +33,7 @@ import type {
   ModelEntry,
   ModelSource,
   HarnessInfo,
+  NavTool,
   RecentProjects,
   ModelCheckReport,
   ModelsConfig,
@@ -3560,6 +3561,56 @@ export async function detectHarnesses(fresh = false, workspaceRoot?: string): Pr
     tool('codex', 'Codex', false, null, true),
     tool('pi', 'Pi', false, null, true),
   ];
+}
+
+/** What code navigation can use on this computer: ripgrep, universal-ctags, and the language servers that were found. */
+export async function detectNavTools(): Promise<NavTool[]> {
+  if (isTauriRuntime()) return invoke<NavTool[]>('detect_nav_tools');
+  // The browser preview: `window.__PRISM_PREVIEW_NAV_TOOLS` (a list of NavTool) stands in for the machine.
+  const set = (window as unknown as { __PRISM_PREVIEW_NAV_TOOLS?: NavTool[] }).__PRISM_PREVIEW_NAV_TOOLS;
+  if (set) return set.map((t) => ({ ...t }));
+  const tool = (id: string, name: string, found: boolean, hint: string): NavTool => ({
+    id,
+    name,
+    kind: 'tool',
+    found,
+    version: found ? '1.0' : null,
+    path: found ? `/usr/bin/${id}` : null,
+    purpose: '',
+    install_hint: hint,
+    can_install: true,
+    install_command: hint,
+  });
+  const server = (id: string, found: boolean): NavTool => ({
+    id,
+    name: id,
+    kind: 'language_server',
+    found,
+    version: null,
+    path: found ? `/usr/bin/${id}` : null,
+    purpose: 'Available for exact navigation (later). PRISM does not use it yet.',
+    install_hint: '',
+    can_install: false,
+    install_command: '',
+  });
+  return [
+    tool('rg', 'ripgrep', true, 'brew install ripgrep'),
+    tool('ctags', 'universal-ctags', false, 'brew install universal-ctags'),
+    server('rust-analyzer', true),
+    server('clangd', true),
+    server('csharp-ls', false),
+  ];
+}
+
+/** Installs ripgrep or universal-ctags with the computer's package manager. Only after the person confirmed. */
+export async function installNavTool(id: string): Promise<string> {
+  if (isTauriRuntime()) return invoke<string>('install_nav_tool', { id });
+  // The browser preview: the install "works" and the tool is found afterwards.
+  const w = window as unknown as { __PRISM_PREVIEW_NAV_TOOLS?: NavTool[]; __PRISM_PREVIEW_NAV_INSTALLED?: string[] };
+  w.__PRISM_PREVIEW_NAV_INSTALLED = [...(w.__PRISM_PREVIEW_NAV_INSTALLED ?? []), id];
+  const tools = await detectNavTools();
+  w.__PRISM_PREVIEW_NAV_TOOLS = tools.map((t) => (t.id === id ? { ...t, found: true, version: '1.0', path: `/usr/bin/${id}` } : t));
+  return 'Installed.';
 }
 
 /** Is this computer ready for a new project: Claude Code, Git, the GitHub CLI, other AI tools. Never calls a model. */

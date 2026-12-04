@@ -26,6 +26,9 @@ description: Invoke PRISM's deterministic Rust orchestrator CLI and emit structu
 
 # Leave a note other agents will see in their prompt (API contracts, shared files, traps)
 "{{bin}}" board comment <subject> <text>
+
+# Code navigation: capped, sorted answers that name their source (exit 1 = nothing found)
+"{{bin}}" nav def|symbol|refs|callers|callees|outline|includes|files|symbols <name-or-path> [--path <dir>] [--json]
 ```
 
 PRISM itself owns orchestration (starting runs, worktrees, merges, tags). Do not start runs or

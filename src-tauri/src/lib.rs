@@ -5175,6 +5175,23 @@ async fn detect_harnesses(
     .await
 }
 
+/// What code navigation can use on this computer: ripgrep, universal-ctags and the language
+/// servers that were found (only reported). Looks at `PATH`; starts each baseline tool once.
+#[tauri::command]
+async fn detect_nav_tools() -> Result<Vec<prism_core::nav::NavTool>, String> {
+    blocking(move || Ok(prism_core::nav::detect_nav_tools())).await
+}
+
+/// Installs ripgrep or universal-ctags with this computer's package manager. The window asks the
+/// person first and shows the command; nothing else calls this.
+#[tauri::command]
+async fn install_nav_tool(id: String) -> Result<String, String> {
+    if !matches!(id.as_str(), "rg" | "ctags") {
+        return Err(format!("PRISM does not install `{id}`."));
+    }
+    blocking(move || prism_core::nav::install_tool(&id)).await
+}
+
 /// The model picker's list: one entry per model, sorted. `typed` are ids the person entered by
 /// hand. The arguments are those of `list_available_models`.
 #[tauri::command]
@@ -5306,6 +5323,8 @@ pub fn run() {
             list_your_projects,
             reopen_last_project,
             detect_harnesses,
+            detect_nav_tools,
+            install_nav_tool,
             check_computer,
             save_wizard_draft,
             load_wizard_draft,

@@ -556,7 +556,7 @@ def _write_boundary_phase(aux: Path) -> dict[str, Any]:
         harness_script = _make_executable(
             aux / "boundary_harness.py",
             f"""#!/usr/bin/env python3
-import os, sys
+import os, subprocess, sys
 from pathlib import Path
 ticket = os.environ.get("PRISM_TICKET_ID", "UNKNOWN")
 if ticket != "T01":
@@ -564,6 +564,10 @@ if ticket != "T01":
     sys.exit(0)
 with open({str(log)!r}, "a") as f:
     f.write("PROMPT-NAMES-STRAY=" + str("stray.txt" in sys.argv[-1]) + "\\n")
+# Code navigation from the ticket's worktree: the agent asks PRISM where a function is defined.
+nav = subprocess.run([os.environ["PRISM_BIN"], "nav", "def", "greet_user"], capture_output=True, text=True)
+with open({str(log) + ".nav"!r}, "a") as f:
+    f.write(str(nav.returncode) + "\\n" + nav.stdout)
 stray = Path("stray.txt")
 if stray.exists():
     stray.unlink()
@@ -612,6 +616,7 @@ else:
             ws,
             {
                 "README.md": "boundary\n",
+                "lib/greet.py": "def greet_user(name):\n    return 'hi ' + name\n",
                 "prism.config.toml": _custom_config(harness_script),
                 ".prism/tickets-dag.json": json.dumps(dag, indent=2),
             },
@@ -622,6 +627,15 @@ else:
         assert rs["status"] == "completed", rs["status"]
         calls = log.read_text(encoding="utf-8").splitlines()
         assert calls == ["PROMPT-NAMES-STRAY=False", "PROMPT-NAMES-STRAY=True"], calls
+        nav_out = (aux / "boundary.log.nav").read_text(encoding="utf-8").splitlines()
+        assert nav_out[0] == "0", nav_out
+        assert nav_out[1].startswith("source: "), nav_out
+        assert "lib/greet.py:1  fn  def greet_user(name):" in nav_out, nav_out
+        nav_log = [
+            json.loads(l)
+            for l in (ws / ".prism" / "state" / "nav-log.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert nav_log and nav_log[0]["ticket"] == "T01" and nav_log[0]["command"] == "def" and nav_log[0]["results"] == 1, nav_log
         assert (ws / "src" / "ok.txt").exists(), "the owned file is merged"
         assert not (ws / "stray.txt").exists(), "the file outside src/ never reached the integration branch"
         return {"dispatches": calls}

@@ -635,6 +635,14 @@ pub fn project_entries(
     for g in GIT_READ_ONLY {
         add(&mut out, g.to_string(), AllowSource::Git, "git (read-only)");
     }
+    for n in crate::nav::allow_prefixes(&config.nav.clone().unwrap_or_default()) {
+        add(
+            &mut out,
+            n,
+            AllowSource::Project,
+            "code navigation (prism nav)",
+        );
+    }
     for g in GIT_LOCAL_WRITE {
         add(
             &mut out,

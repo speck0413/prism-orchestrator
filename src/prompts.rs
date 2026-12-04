@@ -99,6 +99,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "shared",
+        "shared/nav",
+        "How agents use `prism nav` instead of broad searching (when code navigation is on)",
+        false
+    ),
+    prompt!(
+        "shared",
         "shared/ui",
         "The UI guide rule for agents that build or review UI",
         false

@@ -126,6 +126,7 @@ fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_t
         "git ls-files",
         "git blame",
         "git describe",
+        "prism nav",
         "git add",
         "git commit",
         "git restore",

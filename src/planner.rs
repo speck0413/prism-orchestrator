@@ -1729,5 +1729,6 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
             },
         );
     let data = input.design.apply_reporting(input.workspace_root, data);
+    let data = crate::nav::apply_prompt_data(input.workspace_root, data);
     crate::prompts::render(input.workspace_root, "planner/intervention", &data)
 }

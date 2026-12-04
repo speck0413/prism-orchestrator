@@ -28,6 +28,7 @@ export function normalizeConfig(cfg: PrismConfig): PrismConfig {
       reviewers: cfg.permissions?.reviewers ?? 'allow_everything',
       allowed_commands: cfg.permissions?.allowed_commands ?? [],
     },
+    nav: { enabled: cfg.nav?.enabled !== false, provider: cfg.nav?.provider?.trim() || null, answer_tokens: cfg.nav?.answer_tokens ?? null },
     design: { system: cfg.design?.system ?? 'prism', phone: cfg.design?.phone !== false },
     planning: { ...cfg.planning, test_strategy: cfg.planning.test_strategy ?? 'e2e_only', spec_path: cfg.planning.spec_path ?? 'docs/PRD.md' },
   };
@@ -57,6 +58,7 @@ export function dirtySections(
     'ai',
     differs(without(draft.harness, HARNESS_ELSEWHERE), without(saved.harness, HARNESS_ELSEWHERE)) ||
       differs(draft.harnesses, saved.harnesses) ||
+      differs(draft.nav, saved.nav) ||
       differs(draft.roles, saved.roles) ||
       differs(draft.fallbacks, saved.fallbacks) ||
       differs(draft.planning?.default_model, saved.planning?.default_model) ||
