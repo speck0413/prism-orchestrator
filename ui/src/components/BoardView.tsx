@@ -1,8 +1,11 @@
 import { MarkdownView } from '../markdown/MarkdownView';
 import { MarkdownField } from '../markdown/MarkdownField';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Typography } from '@mui/material';
+import { Box, Button, Typography, useTheme } from '@mui/material';
 import SendOutlinedIcon from '@mui/icons-material/SendOutlined';
+import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import { STATUS_VAR } from '../theme/tokens';
+import { modelDisplayName, stepWords } from '../utils/words';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import type { FacetTokens } from '../theme/facetTheme';
@@ -41,19 +44,19 @@ interface BoardViewProps {
 }
 
 const GROUP_COLORS: Record<string, string> = {
-  planner: 'var(--prism-status-needs-you-fg)',
-  implementer: 'var(--prism-status-running-fg)',
-  qa: 'var(--prism-status-needs-you-fg)',
-  e2e: 'var(--prism-status-ok-fg)',
-  orchestrator: 'var(--prism-status-waiting-fg)',
-  human: 'var(--prism-status-error-fg)',
+  planner: STATUS_VAR.usage.fg,
+  implementer: STATUS_VAR.running.fg,
+  qa: STATUS_VAR.needsYou.fg,
+  e2e: STATUS_VAR.ok.fg,
+  orchestrator: STATUS_VAR.waiting.fg,
+  human: STATUS_VAR.running.fg,
 };
 
 const selectSx = (tokens: FacetTokens) => ({
-  height: 26,
-  fontSize: '12px',
-  padding: '0 6px',
-  borderRadius: '3px',
+  height: 28,
+  fontSize: '13px',
+  padding: '0 8px',
+  borderRadius: '4px',
   border: `1px solid ${tokens.border}`,
   backgroundColor: tokens.contentBg,
   color: tokens.textPrimary,
@@ -82,6 +85,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   onSelectTicket,
   subjectRequest = null,
 }) => {
+  const theme = useTheme();
   const [subjectFilter, setSubjectFilter] = useState(subjectRequest?.subject ?? 'all');
   useEffect(() => {
     if (subjectRequest) setSubjectFilter(subjectRequest.subject);
@@ -89,6 +93,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const [roleFilter, setRoleFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState('all');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  /** Entries whose Details are open; every entry starts with them closed. */
+  const [factsOpen, setFactsOpen] = useState<Record<string, boolean>>({});
   const [commentSubject, setCommentSubject] = useState('general');
   const [commentBody, setCommentBody] = useState('');
   const [sending, setSending] = useState(false);
@@ -152,29 +158,33 @@ export const BoardView: React.FC<BoardViewProps> = ({
     return subject;
   };
 
+  const fieldLabelSx = { fontSize: '12px', color: tokens.textMuted, display: 'inline-flex', alignItems: 'center', gap: 0.75 } as const;
+
   return (
     <Box
       data-testid="view-board"
-      sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+      sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', bgcolor: tokens.contentBg }}
     >
-      {/* Filters */}
+      {/* Header: title, filters, count */}
       <Box
         sx={{
-          px: 3,
-          py: 1,
+          px: 4,
+          py: 2,
           display: 'flex',
           alignItems: 'center',
-          gap: 1.5,
+          gap: 2,
           flexWrap: 'wrap',
           borderBottom: `1px solid ${tokens.border}`,
           flexShrink: 0,
         }}
       >
-        <Typography sx={{ fontSize: '13px', fontWeight: 600, mr: 1 }}>Agent Chat</Typography>
-        <label style={{ fontSize: 12, color: tokens.textMuted }}>
-          Show{' '}
+        <Typography component="h2" sx={{ fontSize: '18px', fontWeight: 600, mr: 1 }}>
+          Activity
+        </Typography>
+        <label style={fieldLabelSx as React.CSSProperties}>
+          Ticket
           <select
-className="prism-select"
+            className="prism-select"
             data-testid="board-filter-subject"
             aria-label="Filter by ticket or milestone"
             value={subjectFilter}
@@ -195,12 +205,12 @@ className="prism-select"
             ))}
           </select>
         </label>
-        <label style={{ fontSize: 12, color: tokens.textMuted }}>
-          From{' '}
+        <label style={fieldLabelSx as React.CSSProperties}>
+          Who
           <select
-className="prism-select"
+            className="prism-select"
             data-testid="board-filter-role"
-            aria-label="Filter by author"
+            aria-label="Filter by who wrote it"
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value)}
             style={selectSx(tokens)}
@@ -213,10 +223,10 @@ className="prism-select"
             ))}
           </select>
         </label>
-        <label style={{ fontSize: 12, color: tokens.textMuted }}>
-          Kind{' '}
+        <label style={fieldLabelSx as React.CSSProperties}>
+          Kind
           <select
-className="prism-select"
+            className="prism-select"
             data-testid="board-filter-kind"
             aria-label="Filter by kind of entry"
             value={kindFilter}
@@ -231,10 +241,7 @@ className="prism-select"
             ))}
           </select>
         </label>
-        <Typography
-          data-testid="board-count"
-          sx={{ fontSize: '12px', color: tokens.textMuted, ml: 'auto' }}
-        >
+        <Typography data-testid="board-count" sx={{ fontSize: '12px', color: tokens.textMuted, ml: 'auto' }}>
           {visible.length} of {entries.length} entries
           {runActive ? ' · live' : ''}
         </Typography>
@@ -248,22 +255,13 @@ className="prism-select"
           const el = e.currentTarget;
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: 'auto',
-          px: 3,
-          py: 1.5,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 0.75,
-        }}
+        sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 4, py: 3, display: 'flex', flexDirection: 'column', gap: 2 }}
       >
         {visible.length === 0 && (
           <EmptyState
             testId="board-empty"
             icon={entries.length === 0 ? <ForumOutlinedIcon /> : <FilterAltOffOutlinedIcon />}
-            title={entries.length === 0 ? 'Nothing in Agent Chat yet' : 'No entries match these filters'}
+            title={entries.length === 0 ? 'Nothing in Activity yet' : 'No entries match these filters'}
             sentence={
               entries.length === 0
                 ? 'When the build runs, every attempt, review, check and decision shows up here, and you can leave notes for the agents below.'
@@ -274,17 +272,20 @@ className="prism-select"
         {visible.map((entry) => {
           const group = authorGroup(entry.author_role);
           const isOpen = expanded[entry.id] ?? false;
+          const detailsOpen = factsOpen[entry.id] ?? false;
           const files = changedFiles(entry);
           const command = metaString(entry, 'command');
           const exitCode = entry.metadata?.exit_code;
           const outputTail = metaString(entry, 'output_tail');
           const outcome = metaString(entry, 'outcome');
-          const isTicket = ticketById.has(entry.subject);
+          const ticket = ticketById.get(entry.subject);
           const failed =
             outcome === 'rejected' ||
             outcome === 'changes_requested' ||
             outcome === 'failed' ||
             (typeof exitCode === 'number' && exitCode !== 0);
+          const modelName = entry.author_model ? modelDisplayName(entry.author_model) : null;
+          const edge = failed ? STATUS_VAR.error.solid : GROUP_COLORS[group];
           return (
             <Box
               key={entry.id}
@@ -292,17 +293,16 @@ className="prism-select"
               data-kind={entry.kind}
               data-subject={entry.subject}
               data-author={group}
+              data-failed={failed ? 'true' : undefined}
               sx={{
-                borderLeft: `3px solid ${GROUP_COLORS[group]}`,
-                bgcolor: group === 'human' ? tokens.hoverBg : tokens.panelBg,
-                border: `1px solid ${failed ? 'var(--prism-status-error-fg)' : tokens.border}`,
-                borderLeftWidth: 3,
-                borderLeftColor: GROUP_COLORS[group],
-                borderRadius: '3px',
-                px: 1.5,
-                py: 0.75,
-                // Lines stay readable on wide and 4K windows.
+                bgcolor: group === 'human' ? tokens.selectionBg : tokens.cardBg,
+                border: `1px solid ${failed ? STATUS_VAR.error.border : tokens.border}`,
+                borderLeft: `3px solid ${edge}`,
+                borderRadius: 1.5,
+                px: 3,
+                py: 2,
                 width: '100%',
+                // Lines stay readable on wide and 4K windows.
                 maxWidth: '110ch',
               }}
             >
@@ -315,43 +315,46 @@ className="prism-select"
                 sx={{
                   display: 'flex',
                   alignItems: 'center',
+                  flexWrap: 'wrap',
                   gap: 1,
                   width: '100%',
                   border: 'none',
                   bgcolor: 'transparent',
                   color: 'inherit',
+                  fontFamily: 'inherit',
                   p: 0,
                   cursor: 'pointer',
                   textAlign: 'left',
-                  fontSize: '12px',
+                  fontSize: '13px',
                 }}
               >
-                {isOpen ? (
-                  <ExpandMoreIcon sx={{ fontSize: 14 }} />
-                ) : (
-                  <ChevronRightIcon sx={{ fontSize: 14 }} />
-                )}
+                {isOpen ? <ExpandMoreIcon sx={{ fontSize: 16 }} /> : <ChevronRightIcon sx={{ fontSize: 16 }} />}
                 <strong style={{ color: GROUP_COLORS[group] }}>{authorLabel(entry.author_role)}</strong>
+                {modelName && <span style={{ color: tokens.textMuted }}>{modelName}</span>}
                 <span
+                  data-testid={`board-entry-kind-${entry.id}`}
                   style={{
-                    padding: '0 6px',
-                    borderRadius: 2,
-                    background: tokens.chipBg,
-                    border: `1px solid ${tokens.border}`,
+                    padding: '0 8px',
+                    borderRadius: 999,
+                    fontSize: 12,
+                    background: failed ? STATUS_VAR.error.bg : tokens.chipBg,
+                    color: failed ? STATUS_VAR.error.fg : tokens.textPrimary,
+                    border: `1px solid ${failed ? STATUS_VAR.error.border : tokens.border}`,
                   }}
                 >
                   {kindLabel(entry.kind)}
-                  {outcome ? ` · ${outcome.replace('_', ' ')}` : ''}
+                  {outcome ? ` · ${outcome.replace(/_/g, ' ')}` : ''}
                 </span>
                 <span style={{ fontWeight: 600 }}>{subjectLabel(entry.subject)}</span>
-                <span style={{ color: tokens.textMuted, marginLeft: 'auto', flexShrink: 0 }}>
+                <span style={{ color: tokens.textMuted, marginLeft: 'auto', flexShrink: 0, fontSize: 12 }}>
                   {formatClock(entry.timestamp_epoch_secs)}
                 </span>
               </Box>
               <Typography
+                component="div"
                 sx={{
-                  fontSize: '12px',
-                  mt: 0.5,
+                  fontSize: '13px',
+                  mt: 1,
                   wordBreak: 'break-word',
                   ...(isOpen
                     ? {}
@@ -373,7 +376,7 @@ className="prism-select"
               {outcome === 'decision_auto' && onOverrideDecision && (
                 <Box
                   data-testid={`board-entry-override-${entry.id}`}
-                  sx={{ mt: 0.75, display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}
+                  sx={{ mt: 1, display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}
                 >
                   <span style={{ fontSize: 12, color: tokens.textMuted }}>Override with:</span>
                   {(Array.isArray(entry.metadata?.options) ? (entry.metadata?.options as string[]) : []).map(
@@ -405,24 +408,86 @@ className="prism-select"
                   )}
                 </Box>
               )}
-              {isOpen && (
+
+              <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 2 }}>
                 <Box
+                  component="button"
+                  type="button"
+                  data-testid={`board-entry-details-toggle-${entry.id}`}
+                  aria-expanded={detailsOpen}
+                  aria-controls={`board-entry-details-${entry.id}`}
+                  onClick={() => setFactsOpen((prev) => ({ ...prev, [entry.id]: !detailsOpen }))}
+                  sx={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 0.5,
+                    border: 'none',
+                    bgcolor: 'transparent',
+                    color: tokens.textMuted,
+                    fontFamily: 'inherit',
+                    p: 0,
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                    '&:hover': { color: tokens.textPrimary },
+                  }}
+                >
+                  {detailsOpen ? <ExpandMoreIcon sx={{ fontSize: 16 }} /> : <ChevronRightIcon sx={{ fontSize: 16 }} />}
+                  Details
+                </Box>
+                {ticket && (
+                  <Box
+                    component="button"
+                    type="button"
+                    data-testid={`board-entry-open-ticket-${entry.id}`}
+                    aria-label={`Open ticket ${entry.subject}: ${ticket.title}`}
+                    title={`${entry.subject} — ${ticket.title}`}
+                    onClick={() => onSelectTicket(entry.subject)}
+                    sx={{
+                      ml: 'auto',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 0.5,
+                      border: 'none',
+                      bgcolor: 'transparent',
+                      color: tokens.focusRing,
+                      fontFamily: 'inherit',
+                      p: 0,
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      '&:hover': { textDecoration: 'underline' },
+                    }}
+                  >
+                    Open ticket {entry.subject}
+                    <ArrowForwardIcon sx={{ fontSize: 14 }} />
+                  </Box>
+                )}
+              </Box>
+              {detailsOpen && (
+                <Box
+                  id={`board-entry-details-${entry.id}`}
                   data-testid={`board-entry-details-${entry.id}`}
                   sx={{
                     mt: 1,
-                    pt: 1,
-                    borderTop: `1px dashed ${tokens.border}`,
+                    pt: 1.5,
+                    borderTop: `1px solid ${tokens.border}`,
                     display: 'grid',
-                    gridTemplateColumns: '110px 1fr',
-                    rowGap: 0.5,
-                    columnGap: 1,
+                    gridTemplateColumns: '130px 1fr',
+                    rowGap: 0.75,
+                    columnGap: 2,
                     fontSize: '12px',
                   }}
                 >
                   <span style={{ color: tokens.textMuted }}>Model</span>
-                  <span>{entry.author_model ?? (group === 'human' ? 'a person' : 'not recorded')}</span>
+                  <span data-testid={`board-entry-model-${entry.id}`}>
+                    {entry.author_model
+                      ? `${modelName} (${entry.author_model})`
+                      : group === 'human'
+                        ? 'a person'
+                        : 'not recorded'}
+                  </span>
                   <span style={{ color: tokens.textMuted }}>Step</span>
-                  <span>{entry.state_id ?? '—'}</span>
+                  <span data-testid={`board-entry-step-${entry.id}`}>{entry.state_id ? stepWords(entry.state_id) : '—'}</span>
                   <span style={{ color: tokens.textMuted }}>Tokens and cost</span>
                   <span data-testid={`board-entry-usage-${entry.id}`}>
                     {entry.usage
@@ -434,25 +499,26 @@ className="prism-select"
                   {files.length > 0 && (
                     <>
                       <span style={{ color: tokens.textMuted }}>Changed files</span>
-                      <span style={{ fontFamily: 'ui-monospace, Menlo, monospace', whiteSpace: 'pre-line' }}>
+                      <Box component="span" data-testid={`board-entry-files-${entry.id}`} sx={{ fontFamily: theme.prism.font.mono, whiteSpace: 'pre-line' }}>
                         {files.join('\n')}
-                      </span>
+                      </Box>
                     </>
                   )}
                   {command && (
                     <>
                       <span style={{ color: tokens.textMuted }}>Check command</span>
-                      <span style={{ fontFamily: 'ui-monospace, Menlo, monospace' }}>
+                      <Box component="span" data-testid={`board-entry-command-${entry.id}`} sx={{ fontFamily: theme.prism.font.mono }}>
                         {command}
                         {typeof exitCode === 'number' ? ` (exit ${exitCode})` : ''}
-                      </span>
+                      </Box>
                     </>
                   )}
                   {outputTail && (
                     <>
-                      <span style={{ color: tokens.textMuted }}>Output (end)</span>
+                      <span style={{ color: tokens.textMuted }}>End of the output</span>
                       <Box
                         component="pre"
+                        data-testid={`board-entry-output-${entry.id}`}
                         sx={{
                           m: 0,
                           p: 1,
@@ -460,36 +526,14 @@ className="prism-select"
                           overflow: 'auto',
                           bgcolor: tokens.contentBg,
                           border: `1px solid ${tokens.border}`,
+                          borderRadius: 0.5,
+                          fontFamily: theme.prism.font.mono,
                           fontSize: '12px',
                           whiteSpace: 'pre-wrap',
                         }}
                       >
                         {outputTail}
                       </Box>
-                    </>
-                  )}
-                  {isTicket && (
-                    <>
-                      <span style={{ color: tokens.textMuted }}>Ticket</span>
-                      <span>
-                        <Box
-                          component="button"
-                          type="button"
-                          data-testid={`board-entry-open-ticket-${entry.id}`}
-                          onClick={() => onSelectTicket(entry.subject)}
-                          sx={{
-                            border: 'none',
-                            bgcolor: 'transparent',
-                            color: tokens.focusRing,
-                            cursor: 'pointer',
-                            p: 0,
-                            fontSize: '12px',
-                            textDecoration: 'underline',
-                          }}
-                        >
-                          Open {entry.subject} — {ticketById.get(entry.subject)?.title}
-                        </Box>
-                      </span>
                     </>
                   )}
                 </Box>
@@ -499,15 +543,15 @@ className="prism-select"
         })}
       </Box>
 
-      {/* Comment box */}
+      {/* Note composer */}
       <Box
         sx={{
-          px: 3,
-          py: 1,
+          px: 4,
+          py: 2,
           borderTop: `1px solid ${tokens.border}`,
           display: 'flex',
           flexDirection: 'column',
-          gap: 0.75,
+          gap: 1,
           flexShrink: 0,
           bgcolor: tokens.panelBg,
         }}
@@ -515,16 +559,17 @@ className="prism-select"
         {notice && (
           <Typography
             data-testid="board-notice"
-            sx={{ fontSize: '12px', color: notice.error ? 'var(--prism-status-error-fg)' : 'var(--prism-status-ok-fg)' }}
+            role={notice.error ? 'alert' : 'status'}
+            sx={{ fontSize: '12px', color: notice.error ? STATUS_VAR.error.fg : STATUS_VAR.ok.fg }}
           >
             {notice.text}
           </Typography>
         )}
-        <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 1 }}>
-          <label style={{ fontSize: 12, color: tokens.textMuted }}>
-            Write to{' '}
+        <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 1.5 }}>
+          <label style={fieldLabelSx as React.CSSProperties}>
+            About
             <select
-className="prism-select"
+              className="prism-select"
               data-testid="board-comment-subject"
               aria-label="Where to post the comment"
               value={commentSubject}
@@ -561,9 +606,9 @@ className="prism-select"
             size="small"
             data-testid="board-comment-send"
             disabled={sending || !commentBody.trim()}
-            endIcon={<SendOutlinedIcon sx={{ fontSize: 13 }} />}
+            endIcon={<SendOutlinedIcon sx={{ fontSize: 14 }} />}
             onClick={() => void handleSend()}
-            sx={{ height: 30, flexShrink: 0 }}
+            sx={{ height: 32, flexShrink: 0 }}
           >
             {sending ? 'Sending…' : 'Post'}
           </Button>

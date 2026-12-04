@@ -4856,7 +4856,12 @@ pub fn recent_projects_view(settings: &AppSettings) -> RecentProjects {
     }
 }
 
+/// `app-settings.json` in the app's configuration folder (`PRISM_APP_SETTINGS_DIR` moves it, for
+/// the desktop tests, so a test run never touches the person's own list of projects).
 fn app_settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("PRISM_APP_SETTINGS_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("app-settings.json"));
+    }
     app.path()
         .app_config_dir()
         .map(|dir| dir.join("app-settings.json"))
@@ -4883,12 +4888,93 @@ async fn get_recent_projects(app: tauri::AppHandle) -> Result<RecentProjects, St
     .await
 }
 
+/// One card on "Your projects": a remembered or open project and what is known of it right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCard {
+    pub path: String,
+    /// The project's name when its plan can be read, else the folder's name.
+    pub name: String,
+    /// Whether the folder still exists.
+    pub exists: bool,
+    /// Live status read from the plan; `None` when the folder is missing or has no readable plan.
+    pub summary: Option<WorkspaceSummary>,
+    /// Why there is no summary for a folder that exists (the raw reason, shown behind Details).
+    pub problem: Option<String>,
+}
+
+/// The cards for `recent` (most recent first) followed by any `extra` open folders not among them.
+pub fn project_cards(recent: &[String], extra: &[PathBuf], active: &Path) -> Vec<ProjectCard> {
+    let mut paths: Vec<PathBuf> = recent.iter().map(PathBuf::from).collect();
+    for e in extra {
+        if !paths.contains(e) {
+            paths.push(e.clone());
+        }
+    }
+    paths
+        .into_iter()
+        .map(|path| {
+            let folder_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let exists = path.is_dir();
+            let (summary, problem) = if !exists {
+                (None, None)
+            } else {
+                match summarize_workspace(&path, path == active) {
+                    Ok(s) => (Some(s), None),
+                    Err(e) => (None, Some(e)),
+                }
+            };
+            ProjectCard {
+                path: path.display().to_string(),
+                name: summary
+                    .as_ref()
+                    .map(|s| s.project_name.clone())
+                    .unwrap_or(folder_name),
+                exists,
+                summary,
+                problem,
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn list_your_projects(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<ProjectCard>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let settings = load_app_settings(&app_settings_path(&app)?);
+        let active = state
+            .active_workspace_root
+            .lock()
+            .map_err(|_| "failed to lock active_workspace_root".to_string())?
+            .clone();
+        let known = state
+            .known_workspaces
+            .lock()
+            .map_err(|_| "failed to lock known_workspaces".to_string())?
+            .clone();
+        Ok(project_cards(&settings.recent_projects, &known, &active))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn forget_recent_project(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     project: String,
 ) -> Result<RecentProjects, String> {
+    let state = state.inner().clone();
     blocking(move || {
+        // Also off the list of projects opened in this session, so Your projects does not bring it back.
+        if let Ok(mut known) = state.known_workspaces.lock() {
+            known.retain(|p| p != Path::new(&project));
+        }
         let path = app_settings_path(&app)?;
         let mut settings = load_app_settings(&path);
         note_project_forgotten(&mut settings, &project);
@@ -5196,6 +5282,7 @@ pub fn run() {
             open_workspace,
             get_recent_projects,
             forget_recent_project,
+            list_your_projects,
             reopen_last_project,
             detect_harnesses,
             check_computer,
@@ -7070,6 +7157,36 @@ mod app_settings_tests {
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(load_app_settings(&file), AppSettings::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_cards_follow_the_recent_list_and_report_missing_and_damaged_folders() {
+        let base = std::env::temp_dir().join(format!("prism-cards-{}", std::process::id()));
+        let good = base.join("good");
+        let damaged = base.join("damaged");
+        std::fs::create_dir_all(good.join(".prism")).unwrap();
+        std::fs::create_dir_all(damaged.join(".prism")).unwrap();
+        std::fs::write(damaged.join(".prism").join("tickets-dag.json"), "{ nope").unwrap();
+        let gone = base.join("gone");
+        let cards = project_cards(
+            &[
+                gone.display().to_string(),
+                damaged.display().to_string(),
+                good.display().to_string(),
+            ],
+            std::slice::from_ref(&good),
+            &good,
+        );
+        assert_eq!(
+            cards.len(),
+            3,
+            "an open folder already listed is not repeated"
+        );
+        assert!(!cards[0].exists && cards[0].summary.is_none() && cards[0].problem.is_none());
+        assert_eq!(cards[0].name, "gone");
+        assert!(cards[1].exists && cards[1].summary.is_none() && cards[1].problem.is_some());
+        assert!(cards[2].exists);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

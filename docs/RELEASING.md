@@ -35,7 +35,7 @@ The desktop app has no bundled resource files; it launches the `prism` CLI found
 
 Every runner builds natively (no GUI cross-compilation). The `release` job (the only job with `contents: write`) downloads all artifacts, writes `SHA256SUMS` over them with `sha256sum`, portable archives are built by `.github/scripts/package-portable.sh`. `SHA256SUMS` covers every file in the release. The notes (`.github/scripts/release-notes.sh`) list each artifact and also append the unsigned-build caveats and the checksums) and creates the release with `gh release create`.
 
-Toolchain: Rust `1.93.1` (installed with the runners' rustup), Node 22, `@tauri-apps/cli` 2.13.0, `tauri-apps/tauri-action` v0.6.2 (used to build; it does not upload). All third-party actions are pinned to full version tags; pinning to commit SHAs is stronger and is a worthwhile follow-up.
+Toolchain: Rust `1.100.0` (installed with the runners' rustup), Node 22, `@tauri-apps/cli` 2.13.0, `tauri-apps/tauri-action` v0.6.2 (used to build; it does not upload). All third-party actions are pinned to full version tags; pinning to commit SHAs is stronger and is a worthwhile follow-up.
 
 ## Install smoke tests
 

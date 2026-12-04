@@ -6,6 +6,13 @@ import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import { DOC_MODE_EVENT } from '../editor/events';
 import { MODE_HINT, MODE_LABEL, type DocMode } from '../editor/extensions/modes';
 import TerminalOutlinedIcon from '@mui/icons-material/TerminalOutlined';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
+import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
+import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
+import SellOutlinedIcon from '@mui/icons-material/SellOutlined';
+import { STATUS_VAR } from '../theme/tokens';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { LaunchMode } from '../types/prism';
 import { harnessWords } from '../utils/words';
@@ -13,14 +20,17 @@ import { harnessWords } from '../utils/words';
 interface StatusBarProps {
   tokens: FacetTokens;
   activeHarness: string;
-  waveCount: number;
-  readyCount: number;
+  /** The tool's version when it was found ("2.1.4"); null while unknown. */
+  toolVersion?: string | null;
+  /** Whether the project's AI tool was found on this computer; null while unknown. */
+  toolFound?: boolean | null;
   ticketCount: number;
+  milestoneCount?: number;
   launchMode: LaunchMode;
   activeStableTag: string | null;
   drawerOpen: boolean;
   onToggleDrawer: () => void;
-  /** Short usage summary, e.g. "1.2M tokens · $3.20"; opens the usage panel. */
+  /** Short usage summary, e.g. "$3.20 · 1.2M tokens"; opens Usage and cost. */
   usageSummary?: string | null;
   onOpenUsage?: () => void;
   /** An addition is being planned while its dialog is closed. */
@@ -38,9 +48,10 @@ interface StatusBarProps {
 export const StatusBar: React.FC<StatusBarProps> = ({
   tokens,
   activeHarness,
-  waveCount,
-  readyCount,
+  toolVersion = null,
+  toolFound = null,
   ticketCount,
+  milestoneCount = 0,
   launchMode,
   activeStableTag,
   drawerOpen,
@@ -62,6 +73,43 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     return () => window.clearInterval(timer);
   }, [planning]);
   const elapsed = planning ? Math.max(0, Math.floor((clock - planning.startedAt) / 1000)) : 0;
+
+  const toolName = harnessWords(activeHarness);
+  const toolText = `AI tool: ${toolName}${toolVersion ? ` ${toolVersion}` : ''}`;
+  const toolMissing = toolFound === false;
+  const checkedText =
+    launchMode === 'stable'
+      ? activeStableTag
+        ? `Checked version ${activeStableTag.replace(/^prism-stable-/, '')}`
+        : 'No checked version yet'
+      : 'Experimental (HEAD)';
+  const countsText = `${ticketCount} ${ticketCount === 1 ? 'ticket' : 'tickets'} · ${milestoneCount} ${milestoneCount === 1 ? 'milestone' : 'milestones'}`;
+
+  /** The words of an item: shown in full, and below 1100 px hidden from the eye but still read out (7.8). */
+  const label = (text: React.ReactNode, testId?: string) => (
+    <Box component="span" className="sb-label" data-testid={testId}>
+      {text}
+    </Box>
+  );
+  const buttonSx = {
+    height: 20,
+    px: 1,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 0.75,
+    border: 'none',
+    borderRadius: 0.5,
+    bgcolor: 'transparent',
+    color: 'inherit',
+    fontFamily: 'inherit',
+    fontSize: '12px',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+    '&:hover': { bgcolor: tokens.hoverBg, color: tokens.textPrimary },
+  } as const;
+  const plainSx = { display: 'inline-flex', alignItems: 'center', gap: 0.75, whiteSpace: 'nowrap' } as const;
+  const iconSx = { fontSize: 14 } as const;
+
   return (
     <Box
       component="footer"
@@ -75,26 +123,44 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
+        gap: 2,
         px: 2,
-        bgcolor: tokens.statusBarBg,
-        color: tokens.statusBarFg,
+        bgcolor: tokens.panelBg,
+        color: tokens.textMuted,
+        borderTop: `1px solid ${tokens.border}`,
+        fontSize: '12px',
         userSelect: 'none',
+        overflow: 'hidden',
+        '@media (max-width: 1099px)': {
+          '& .sb-label': {
+            position: 'absolute',
+            width: '1px',
+            height: '1px',
+            overflow: 'hidden',
+            clipPath: 'inset(50%)',
+            whiteSpace: 'nowrap',
+          },
+          '& .sb-opt, & .sb-label-rest': { display: 'none' },
+        },
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-        <Typography sx={{ fontSize: '12px', color: 'inherit', fontWeight: 600 }}>
-          AI tool: {harnessWords(activeHarness)}
-        </Typography>
-        <Typography sx={{ fontSize: '12px', color: 'inherit' }}>
-          {ticketCount} slices · {waveCount} waves · {readyCount} ready
-        </Typography>
-      </Box>
-
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 2.5 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 3, minWidth: 0 }}>
+        <Box component="span" data-testid="status-tool" data-found={toolFound === null ? 'unknown' : String(toolFound)} title={toolMissing ? `${toolName} was not found on this computer` : toolText} sx={plainSx}>
+          {toolMissing ? (
+            <WarningAmberOutlinedIcon sx={{ ...iconSx, color: STATUS_VAR.needsYou.fg }} />
+          ) : (
+            <CheckCircleOutlineIcon sx={{ ...iconSx, color: toolFound ? STATUS_VAR.ok.fg : tokens.textMuted }} />
+          )}
+          {label(toolMissing ? `AI tool: ${toolName} not found` : toolText)}
+        </Box>
+        <Box component="span" data-testid="status-counts" title={countsText} sx={plainSx}>
+          <ChecklistOutlinedIcon sx={iconSx} />
+          {label(countsText)}
+        </Box>
         {waitingToJoin > 0 && (
-          <Typography data-testid="status-waiting-to-join" sx={{ fontSize: '12px', color: 'inherit' }}>
+          <Box component="span" data-testid="status-waiting-to-join" sx={plainSx}>
             {waitingToJoin} {waitingToJoin === 1 ? 'ticket' : 'tickets'} waiting to join the build
-          </Typography>
+          </Box>
         )}
         {needsCount > 0 && onOpenNeeds && (
           <Box
@@ -103,11 +169,28 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             data-testid="status-needs-you"
             title="Open the requests that wait for you"
             onClick={onOpenNeeds}
-            sx={{ height: 20, px: 1, border: 'none', borderRadius: '2px', bgcolor: 'transparent', color: 'inherit', fontSize: '12px', fontWeight: 600, cursor: 'pointer', '&:hover': { bgcolor: 'rgba(255,255,255,0.16)' } }}
+            sx={{ ...buttonSx, fontWeight: 600, color: STATUS_VAR.needsYou.fg }}
+            aria-label={`${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you`}
           >
-            {needsCount} {needsCount === 1 ? 'needs' : 'need'} you
+            <PersonOutlineIcon sx={iconSx} />
+            <span>{needsCount}</span>
+            <span className="sb-label-rest">{needsCount === 1 ? ' needs' : ' need'} you</span>
           </Box>
         )}
+        {planning && (
+          <Box
+            component="button"
+            type="button"
+            data-testid="status-add-planning"
+            onClick={onOpenPlanning}
+            sx={buttonSx}
+          >
+            Planning an addition to {planning.project}… {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')} — Open
+          </Box>
+        )}
+      </Box>
+
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 2.5, flexShrink: 0 }}>
         {doc && (
           <Typography component="div" data-testid="status-doc" sx={{ fontSize: '12px', color: 'inherit', display: 'inline-flex', alignItems: 'center', gap: 2.5 }}>
             <Box
@@ -117,7 +200,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               title="Change how this file is shown"
               aria-haspopup="menu"
               onClick={(e: React.MouseEvent<HTMLElement>) => setModeAnchor(e.currentTarget)}
-              sx={{ height: 20, px: 1, border: 'none', borderRadius: '2px', bgcolor: 'transparent', color: 'inherit', fontFamily: 'inherit', fontSize: '12px', cursor: 'pointer', '&:hover': { bgcolor: 'rgba(255,255,255,0.16)' } }}
+              sx={buttonSx}
             >
               {MODE_LABEL[doc.mode]}
             </Box>
@@ -139,20 +222,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                 </MenuItem>
               ))}
             </Menu>
-            <span data-testid="status-doc-words">{doc.words} {doc.words === 1 ? 'word' : 'words'}</span>
-            {doc.line !== null && <span data-testid="status-doc-line">Line {doc.line}</span>}
+            <span className="sb-opt" data-testid="status-doc-words">{doc.words} {doc.words === 1 ? 'word' : 'words'}</span>
+            {doc.line !== null && <span className="sb-opt" data-testid="status-doc-line">Line {doc.line}</span>}
           </Typography>
-        )}
-        {planning && (
-          <Box
-            component="button"
-            type="button"
-            data-testid="status-add-planning"
-            onClick={onOpenPlanning}
-            sx={{ height: 20, px: 1, border: 'none', bgcolor: 'transparent', color: 'inherit', fontSize: '12px', cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' } }}
-          >
-            Planning an addition to {planning.project}… {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')} — Open
-          </Box>
         )}
         {onOpenUsage && (
           <Box
@@ -160,52 +232,35 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             type="button"
             data-testid="status-usage-summary"
             title="Cost and tokens so far. Click for details."
+            aria-label={`Usage and cost: ${usageSummary ?? 'no usage yet'}`}
             onClick={onOpenUsage}
-            sx={{
-              height: 20,
-              px: 1,
-              border: 'none',
-              borderRadius: '2px',
-              bgcolor: 'transparent',
-              color: 'inherit',
-              fontSize: '12px',
-              cursor: 'pointer',
-              '&:hover': { bgcolor: 'rgba(255,255,255,0.16)' },
-            }}
+            sx={buttonSx}
           >
-            {usageSummary ?? 'Usage'}
+            <PaidOutlinedIcon sx={iconSx} />
+            {label(usageSummary ?? 'Usage')}
           </Box>
         )}
+        <Box component="span" data-testid="status-checked-version" title={checkedText} sx={plainSx}>
+          <SellOutlinedIcon sx={iconSx} />
+          {label(checkedText)}
+        </Box>
         <Box
           component="button"
           type="button"
           data-testid="status-engineering-drawer-toggle"
           aria-pressed={drawerOpen}
+          title="Changes and logs"
           onClick={onToggleDrawer}
           sx={{
-            height: 20,
-            px: 1,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 0.75,
-            border: 'none',
-            borderRadius: '2px',
-            bgcolor: drawerOpen ? 'rgba(255,255,255,0.22)' : 'transparent',
-            color: 'inherit',
-            fontSize: '12px',
+            ...buttonSx,
+            bgcolor: drawerOpen ? tokens.selectionBg : 'transparent',
+            color: drawerOpen ? tokens.textPrimary : 'inherit',
             fontWeight: drawerOpen ? 600 : 400,
-            cursor: 'pointer',
-            '&:hover': { bgcolor: 'rgba(255,255,255,0.16)' },
           }}
         >
-          <TerminalOutlinedIcon sx={{ fontSize: 13 }} />
-          <span>Engineering Drawer</span>
+          <TerminalOutlinedIcon sx={iconSx} />
+          {label('Changes and logs')}
         </Box>
-        <Typography sx={{ fontSize: '12px', color: 'inherit' }}>
-          {launchMode === 'stable'
-            ? `Stable (${activeStableTag ?? 'untagged'})`
-            : 'Experimental (HEAD)'}
-        </Typography>
       </Box>
     </Box>
   );

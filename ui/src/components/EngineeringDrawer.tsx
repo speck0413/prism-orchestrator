@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Box, Chip, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Box, IconButton, LinearProgress, Tooltip, Typography, useTheme } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import DifferenceOutlinedIcon from '@mui/icons-material/DifferenceOutlined';
-import AssessmentOutlinedIcon from '@mui/icons-material/AssessmentOutlined';
-import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
+import ListAltOutlinedIcon from '@mui/icons-material/ListAltOutlined';
+import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
+import { STATUS_VAR } from '../theme/tokens';
 import type { FacetTokens } from '../theme/facetTheme';
 import type {
   GitDiffLine,
@@ -14,9 +15,20 @@ import type {
   Ticket,
 } from '../types/prism';
 import { formatUsage } from '../utils/format';
+import { stepWords } from '../utils/words';
 import { EmptyState } from './common/EmptyState';
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import SellOutlinedIcon from '@mui/icons-material/SellOutlined';
+
+/** Changes, Logs and checks, Checked versions, Context use. */
+export type DrawerTab = 'git' | 'audit' | 'versions' | 'context';
+
+const TABS: { id: DrawerTab; label: string; icon: React.ReactNode }[] = [
+  { id: 'git', label: 'Changes', icon: <DifferenceOutlinedIcon sx={{ fontSize: 16 }} /> },
+  { id: 'audit', label: 'Logs and checks', icon: <ListAltOutlinedIcon sx={{ fontSize: 16 }} /> },
+  { id: 'versions', label: 'Checked versions', icon: <SellOutlinedIcon sx={{ fontSize: 16 }} /> },
+  { id: 'context', label: 'Context use', icon: <MemoryOutlinedIcon sx={{ fontSize: 16 }} /> },
+];
 
 interface EngineeringDrawerProps {
   tokens: FacetTokens;
@@ -30,7 +42,7 @@ interface EngineeringDrawerProps {
   /** Tells the app whether the git view is the one showing, so it polls git only then. */
   onGitViewChange?: (open: boolean) => void;
   /** The ribbon asked for one of the two views (`n` changes with every request). */
-  requestedTab?: { tab: 'git' | 'audit'; n: number } | null;
+  requestedTab?: { tab: DrawerTab; n: number } | null;
   onClose: () => void;
 }
 
@@ -109,15 +121,23 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
   requestedTab = null,
   onClose,
 }) => {
-  const [drawerTab, setDrawerTab] = useState<'git' | 'audit'>(requestedTab?.tab ?? 'git');
+  const theme = useTheme();
+  const mono = theme.prism.font.mono;
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>(requestedTab?.tab ?? 'git');
   useEffect(() => {
     if (requestedTab) setDrawerTab(requestedTab.tab);
   }, [requestedTab]);
+  // The git report is read only while a tab that shows it is open.
   useEffect(() => {
-    onGitViewChange?.(drawerTab === 'git');
+    onGitViewChange?.(drawerTab === 'git' || drawerTab === 'versions');
     return () => onGitViewChange?.(false);
   }, [drawerTab, onGitViewChange]);
   const [selectedDiffPath, setSelectedDiffPath] = useState<string>('');
+
+  // The drawer's height: drag the bar on its top edge, or use the arrow keys on it.
+  const [height, setHeight] = useState(260);
+  const drag = useRef<{ startY: number; startH: number } | null>(null);
+  const clampHeight = useCallback((h: number) => Math.max(160, Math.min(Math.round(window.innerHeight * 0.6), h)), []);
 
   const activeDiffFile = useMemo(() => {
     if (!gitReport || gitReport.diff_files.length === 0) return null;
@@ -191,6 +211,19 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
     return liveEvents;
   }, [runState, lastLaunchResult]);
 
+  const changedCount = gitReport?.status_entries.length ?? 0;
+  const tagCount = gitReport?.stable_tags.length ?? 0;
+
+  const onTabKey = (e: React.KeyboardEvent) => {
+    const i = TABS.findIndex((t) => t.id === drawerTab);
+    const next = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : null;
+    if (next === null) return;
+    e.preventDefault();
+    const target = TABS[(next + TABS.length) % TABS.length];
+    setDrawerTab(target.id);
+    window.setTimeout(() => document.querySelector<HTMLElement>(`[data-testid="drawer-tab-${target.id}"]`)?.focus(), 0);
+  };
+
   const tabBtnSx = (active: boolean) => ({
     height: '100%',
     px: 2,
@@ -201,21 +234,33 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
     borderBottom: active ? `2px solid ${tokens.accent}` : '2px solid transparent',
     bgcolor: 'transparent',
     color: active ? tokens.textPrimary : tokens.textMuted,
-    fontSize: '12px',
+    fontFamily: 'inherit',
+    fontSize: '13px',
     fontWeight: active ? 600 : 400,
     cursor: 'pointer',
-    '&:hover': { color: tokens.textPrimary },
+    '&:hover': { color: tokens.textPrimary, bgcolor: tokens.hoverBg },
   });
+
+  const logColor = (level: string) =>
+    level === 'PASS'
+      ? STATUS_VAR.ok.fg
+      : level === 'WARN'
+        ? STATUS_VAR.error.fg
+        : level === 'COST' || level === 'PLAN'
+          ? STATUS_VAR.needsYou.fg
+          : STATUS_VAR.running.fg;
+
+  const sectionTitle = (text: string) => (
+    <Typography sx={{ fontSize: '12px', fontWeight: 600, color: tokens.textMuted, mb: 0.5 }}>{text}</Typography>
+  );
 
   return (
     <Box
       component="section"
-      aria-label="Engineering drawer"
+      aria-label="Changes and logs"
       data-testid="engineering-drawer"
       sx={{
-        height: 230,
-        minHeight: 190,
-        maxHeight: 280,
+        height,
         flexShrink: 0,
         display: 'flex',
         flexDirection: 'column',
@@ -225,10 +270,41 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
         overflow: 'hidden',
       }}
     >
-      {/* Drawer Header Bar */}
+      {/* Drag bar: resizes the drawer */}
+      <Box
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize the changes and logs panel"
+        aria-valuenow={height}
+        tabIndex={0}
+        data-testid="drawer-resize"
+        onPointerDown={(e) => {
+          drag.current = { startY: e.clientY, startH: height };
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (drag.current) setHeight(clampHeight(drag.current.startH + (drag.current.startY - e.clientY)));
+        }}
+        onPointerUp={() => {
+          drag.current = null;
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp') setHeight((h) => clampHeight(h + 24));
+          else if (e.key === 'ArrowDown') setHeight((h) => clampHeight(h - 24));
+          else return;
+          e.preventDefault();
+        }}
+        sx={{
+          height: 4,
+          flexShrink: 0,
+          cursor: 'row-resize',
+          bgcolor: 'transparent',
+          '&:hover, &:focus-visible': { bgcolor: tokens.accent },
+        }}
+      />
       <Box
         sx={{
-          height: 28,
+          height: 34,
           px: 1.5,
           display: 'flex',
           alignItems: 'center',
@@ -237,207 +313,121 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
           flexShrink: 0,
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', height: '100%', gap: 1 }}>
-          <Box
-            component="button"
-            type="button"
-            data-testid="drawer-tab-git"
-            onClick={() => setDrawerTab('git')}
-            sx={tabBtnSx(drawerTab === 'git')}
-          >
-            <DifferenceOutlinedIcon sx={{ fontSize: 14 }} />
-            <span>Git &amp; Release Diff</span>
-          </Box>
-          <Box
-            component="button"
-            type="button"
-            data-testid="drawer-tab-audit"
-            onClick={() => setDrawerTab('audit')}
-            sx={tabBtnSx(drawerTab === 'audit')}
-          >
-            <AssessmentOutlinedIcon sx={{ fontSize: 14 }} />
-            <span>Audit &amp; Observability</span>
-          </Box>
+        <Box role="tablist" aria-label="Changes and logs" onKeyDown={onTabKey} sx={{ display: 'flex', alignItems: 'center', height: '100%', gap: 0.5 }}>
+          {TABS.map((t) => (
+            <Box
+              key={t.id}
+              component="button"
+              type="button"
+              role="tab"
+              aria-selected={drawerTab === t.id}
+              tabIndex={drawerTab === t.id ? 0 : -1}
+              data-testid={`drawer-tab-${t.id}`}
+              onClick={() => setDrawerTab(t.id)}
+              sx={tabBtnSx(drawerTab === t.id)}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+              {t.id === 'git' && changedCount > 0 && (
+                <Box component="span" data-testid="drawer-changes-count" sx={{ fontSize: '12px', color: tokens.textMuted }}>
+                  {changedCount}
+                </Box>
+              )}
+              {t.id === 'versions' && tagCount > 0 && (
+                <Box component="span" sx={{ fontSize: '12px', color: tokens.textMuted }}>
+                  {tagCount}
+                </Box>
+              )}
+            </Box>
+          ))}
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-          {drawerTab === 'git' && (
-            <Tooltip title="Refresh git status and diff">
-              <IconButton
-                size="small"
-                aria-label="Refresh git diff"
-                onClick={onRefreshGit}
-                sx={{ width: 22, height: 22, color: tokens.textMuted }}
-              >
-                <RefreshOutlinedIcon sx={{ fontSize: 14 }} />
+          {(drawerTab === 'git' || drawerTab === 'versions') && (
+            <Tooltip title="Refresh the changes and versions">
+              <IconButton size="small" aria-label="Refresh git diff" onClick={onRefreshGit} sx={{ color: tokens.textMuted }}>
+                <RefreshOutlinedIcon sx={{ fontSize: 16 }} />
               </IconButton>
             </Tooltip>
           )}
-          <Tooltip title="Close Engineering Drawer">
+          <Tooltip title="Close">
             <IconButton
               size="small"
               data-testid="engineering-drawer-close-btn"
-              aria-label="Close engineering drawer"
+              aria-label="Close changes and logs"
               onClick={onClose}
-              sx={{ width: 22, height: 22, color: tokens.textMuted }}
+              sx={{ color: tokens.textMuted }}
             >
-              <CloseIcon sx={{ fontSize: 14 }} />
+              <CloseIcon sx={{ fontSize: 16 }} />
             </IconButton>
           </Tooltip>
         </Box>
       </Box>
 
-      {/* Drawer Body */}
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex' }}>
         {drawerTab === 'git' && (
           <Box
             data-testid="drawer-panel-git"
-            sx={{
-              flex: 1,
-              minWidth: 0,
-              display: 'grid',
-              gridTemplateColumns: '230px 1fr',
-              overflow: 'hidden',
-            }}
+            role="tabpanel"
+            sx={{ flex: 1, minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(180px, 260px) 1fr', overflow: 'hidden' }}
           >
-            {/* Left column: Status + Stable Tags */}
-            <Box
-              sx={{
-                borderRight: `1px solid ${tokens.border}`,
-                p: 1.5,
-                overflowY: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 1.5,
-              }}
-            >
-              <Box>
-                <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted, mb: 0.5 }}>
-                  GIT STATUS ({gitReport?.branch ?? 'master'})
-                </Typography>
-                {gitReport && gitReport.status_entries.length > 0 ? (
-                  gitReport.status_entries.map((entry) => (
+            <Box sx={{ borderRight: `1px solid ${tokens.border}`, p: 1.5, overflowY: 'auto' }}>
+              {sectionTitle(`Changed files${gitReport?.branch ? ` on ${gitReport.branch}` : ''}`)}
+              {gitReport && gitReport.status_entries.length > 0 ? (
+                gitReport.status_entries.map((entry) => {
+                  const selected = activeDiffFile?.path === entry.path;
+                  return (
                     <Box
                       key={`${entry.code}-${entry.path}`}
                       component="button"
                       type="button"
+                      data-testid={`drawer-file-${entry.path}`}
+                      aria-pressed={selected}
                       onClick={() => setSelectedDiffPath(entry.path)}
                       sx={{
                         width: '100%',
-                        height: 22,
+                        minHeight: 26,
                         px: 1,
                         display: 'flex',
                         alignItems: 'center',
                         gap: 1,
                         border: 'none',
-                        borderRadius: '2px',
-                        bgcolor:
-                          activeDiffFile?.path === entry.path
-                            ? tokens.selectionBg
-                            : 'transparent',
-                        color:
-                          activeDiffFile?.path === entry.path
-                            ? tokens.selectionFg
-                            : tokens.textPrimary,
+                        borderRadius: 0.5,
+                        bgcolor: selected ? tokens.selectionBg : 'transparent',
+                        color: tokens.textPrimary,
                         cursor: 'pointer',
+                        fontFamily: 'inherit',
                         fontSize: '12px',
                         textAlign: 'left',
+                        '&:hover': { bgcolor: selected ? tokens.selectionBg : tokens.hoverBg },
                       }}
                     >
-                      <span style={{ fontWeight: 700, color: 'var(--prism-status-needs-you-fg)', width: 16 }}>
+                      <Box component="span" sx={{ fontWeight: 700, color: STATUS_VAR.needsYou.fg, width: 16, flexShrink: 0 }}>
                         {entry.code}
-                      </span>
-                      <span
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
+                      </Box>
+                      <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: mono }}>
                         {entry.path}
-                      </span>
+                      </Box>
                     </Box>
-                  ))
-                ) : (
-                  <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-                    Working tree clean.
-                  </Typography>
-                )}
-              </Box>
-
-              <Box>
-                <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted, mb: 0.5 }}>
-                  STABLE RELEASE TAGS
-                </Typography>
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
-                  {gitReport && gitReport.stable_tags.length > 0 ? (
-                    gitReport.stable_tags.map((tag) => (
-                      <Chip
-                        key={tag}
-                        size="small"
-                        icon={<LocalOfferOutlinedIcon sx={{ fontSize: 12 }} />}
-                        label={tag}
-                        data-testid={`git-stable-tag-${tag}`}
-                        sx={{
-                          height: 20,
-                          fontSize: '12px',
-                          bgcolor: tokens.contentBg,
-                          color: 'var(--prism-status-ok-fg)',
-                          border: `1px solid ${tokens.border}`,
-                        }}
-                      />
-                    ))
-                  ) : (
-                    <EmptyState
-                      testId="drawer-tags-empty"
-                      size="compact"
-                      icon={<SellOutlinedIcon fontSize="small" />}
-                      title="No checked versions yet"
-                      sentence="A version is tagged prism-stable-… once a milestone passes its real-app check."
-                    />
-                  )}
-                </Box>
-              </Box>
+                  );
+                })
+              ) : (
+                <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>Nothing has changed since the last save point.</Typography>
+              )}
             </Box>
 
-            {/* Right column: Side-by-Side Diff */}
             <Box
               data-testid="git-side-by-side-diff"
-              sx={{
-                flex: 1,
-                minWidth: 0,
-                overflow: 'auto',
-                bgcolor: tokens.contentBg,
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                fontSize: '12px',
-              }}
+              sx={{ flex: 1, minWidth: 0, overflow: 'auto', bgcolor: tokens.contentBg, fontFamily: mono, fontSize: '12px' }}
             >
               {activeDiffFile ? (
                 <Box>
-                  <Box
-                    sx={{
-                      px: 2,
-                      py: 0.5,
-                      bgcolor: tokens.panelBg,
-                      borderBottom: `1px solid ${tokens.border}`,
-                      fontWeight: 600,
-                    }}
-                  >
-                    {activeDiffFile.path} (Side-by-side diff)
+                  <Box sx={{ px: 2, py: 0.5, bgcolor: tokens.panelBg, borderBottom: `1px solid ${tokens.border}`, fontWeight: 600, position: 'sticky', top: 0 }}>
+                    {activeDiffFile.path}
                   </Box>
                   {sideBySideRows.map((row, idx) => (
-                    <Box
-                      key={idx}
-                      sx={{
-                        display: 'grid',
-                        gridTemplateColumns: '36px 1fr 36px 1fr',
-                        borderBottom: `1px solid ${tokens.border}22`,
-                        lineHeight: '20px',
-                      }}
-                    >
-                      <Box sx={{ px: 1, color: tokens.textMuted, textAlign: 'right', userSelect: 'none' }}>
-                        {row.leftNum ?? ''}
-                      </Box>
+                    <Box key={idx} sx={{ display: 'grid', gridTemplateColumns: '40px 1fr 40px 1fr', lineHeight: '20px' }}>
+                      <Box sx={{ px: 1, color: tokens.textMuted, textAlign: 'right', userSelect: 'none' }}>{row.leftNum ?? ''}</Box>
                       <Box
                         sx={{
                           px: 1,
@@ -445,27 +435,19 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           borderRight: `1px solid ${tokens.border}`,
-                          bgcolor:
-                            row.leftKind === 'removed'
-                              ? 'rgba(241, 76, 76, 0.16)'
-                              : 'transparent',
+                          bgcolor: row.leftKind === 'removed' ? STATUS_VAR.error.bg : 'transparent',
                         }}
                       >
                         {row.leftText}
                       </Box>
-                      <Box sx={{ px: 1, color: tokens.textMuted, textAlign: 'right', userSelect: 'none' }}>
-                        {row.rightNum ?? ''}
-                      </Box>
+                      <Box sx={{ px: 1, color: tokens.textMuted, textAlign: 'right', userSelect: 'none' }}>{row.rightNum ?? ''}</Box>
                       <Box
                         sx={{
                           px: 1,
                           whiteSpace: 'pre',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
-                          bgcolor:
-                            row.rightKind === 'added'
-                              ? 'rgba(78, 201, 176, 0.16)'
-                              : 'transparent',
+                          bgcolor: row.rightKind === 'added' ? STATUS_VAR.ok.bg : 'transparent',
                         }}
                       >
                         {row.rightText}
@@ -489,87 +471,23 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
         {drawerTab === 'audit' && (
           <Box
             data-testid="drawer-panel-audit"
-            sx={{
-              flex: 1,
-              minWidth: 0,
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              overflow: 'hidden',
-            }}
+            role="tabpanel"
+            sx={{ flex: 1, minWidth: 0, overflow: 'hidden', display: 'flex' }}
           >
-            {/* Context Token Usage Bars */}
-            <Box
-              sx={{
-                p: 1.5,
-                borderRight: `1px solid ${tokens.border}`,
-                overflowY: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 1,
-              }}
-            >
-              <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted }}>
-                PER-TICKET CONTEXT TOKEN USAGE VS [context_limits]
-              </Typography>
-              {tickets.map((t) => {
-                const liveTicket = runState?.tickets[t.id];
-                const modelName = liveTicket?.resolved_model || t.model_assignment.model;
-                const ceiling =
-                  contextLimits[modelName] ??
-                  contextLimits[t.model_assignment.model] ??
-                  contextLimits.default ??
-                  100000;
-                const used =
-                  liveTicket?.context_tokens ?? t.model_assignment.context_tokens;
-                const pct = Math.min(100, Math.round((used / ceiling) * 100));
-                const barColor =
-                  pct >= 85 ? 'var(--prism-status-error-fg)' : pct >= 65 ? 'var(--prism-status-needs-you-fg)' : 'var(--prism-status-ok-fg)';
-                return (
-                  <Box
-                    key={t.id}
-                    data-testid={`audit-token-bar-${t.id}`}
-                    sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}
-                  >
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                      <span>
-                        <strong>{t.id}</strong> ({modelName}) · {t.implementation_state}
-                      </span>
-                      <span style={{ color: tokens.textMuted }}>
-                        {used.toLocaleString()} / {ceiling.toLocaleString()} ({pct}%)
-                      </span>
-                    </Box>
-                    <LinearProgress
-                      variant="determinate"
-                      value={pct}
-                      sx={{
-                        height: 5,
-                        borderRadius: '2px',
-                        bgcolor: tokens.contentBg,
-                        '& .MuiLinearProgress-bar': { bgcolor: barColor },
-                      }}
-                    />
-                  </Box>
-                );
-              })}
-            </Box>
-
-            {/* Execution & Linter Logs */}
             <Box
               data-testid="audit-logs-panel"
               sx={{
+                flex: 1,
                 p: 1.5,
                 overflowY: 'auto',
                 bgcolor: tokens.contentBg,
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontFamily: mono,
                 fontSize: '12px',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 0.75,
               }}
             >
-              <Typography sx={{ fontSize: '12px', fontWeight: 700, color: tokens.textMuted, fontFamily: 'inherit' }}>
-                RUN EVENTS
-              </Typography>
               {executionLogs.length === 0 && (
                 <EmptyState
                   testId="audit-logs-empty"
@@ -581,31 +499,101 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
               )}
               {executionLogs.map((log, idx) => (
                 <Box key={idx} sx={{ display: 'flex', gap: 1 }}>
-                  <span
-                    style={{
-                      color:
-                        log.level === 'PASS'
-                          ? 'var(--prism-status-ok-fg)'
-                          : log.level === 'WARN'
-                            ? 'var(--prism-status-error-fg)'
-                            : log.level === 'COST'
-                              ? 'var(--prism-status-needs-you-fg)'
-                              : log.level === 'PLAN'
-                                ? 'var(--prism-status-needs-you-fg)'
-                                : tokens.accent,
-                      fontWeight: 700,
-                      flexShrink: 0,
-                    }}
-                  >
+                  <Box component="span" sx={{ color: logColor(log.level), fontWeight: 700, flexShrink: 0 }}>
                     [{log.level}]
-                  </span>
-                  <span style={{ color: tokens.textMuted, flexShrink: 0 }}>
+                  </Box>
+                  <Box component="span" sx={{ color: tokens.textMuted, flexShrink: 0 }}>
                     {log.source}:
-                  </span>
+                  </Box>
                   <span>{log.message}</span>
                 </Box>
               ))}
             </Box>
+          </Box>
+        )}
+
+        {drawerTab === 'versions' && (
+          <Box data-testid="drawer-panel-versions" role="tabpanel" sx={{ flex: 1, minWidth: 0, p: 1.5, overflowY: 'auto' }}>
+            {sectionTitle('Checked versions')}
+            {gitReport && gitReport.stable_tags.length > 0 ? (
+              <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.5, maxWidth: 520 }}>
+                {gitReport.stable_tags.map((tag) => (
+                  <Box
+                    component="li"
+                    key={tag}
+                    data-testid={`git-stable-tag-${tag}`}
+                    title={tag}
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 1,
+                      px: 1.5,
+                      py: 0.75,
+                      border: `1px solid ${STATUS_VAR.ok.border}`,
+                      bgcolor: STATUS_VAR.ok.bg,
+                      color: STATUS_VAR.ok.fg,
+                      borderRadius: 1,
+                      fontSize: '13px',
+                    }}
+                  >
+                    <SellOutlinedIcon sx={{ fontSize: 16 }} />
+                    <strong>{tag.replace(/^prism-stable-/, '')}</strong>
+                    <Box component="span" sx={{ ml: 'auto', fontFamily: mono, fontSize: '12px', color: tokens.textMuted }}>
+                      {tag}
+                    </Box>
+                  </Box>
+                ))}
+              </Box>
+            ) : (
+              <EmptyState
+                testId="drawer-tags-empty"
+                size="compact"
+                icon={<SellOutlinedIcon fontSize="small" />}
+                title="No checked versions yet"
+                sentence="A version is marked as checked once a milestone passes its real-app check."
+              />
+            )}
+          </Box>
+        )}
+
+        {drawerTab === 'context' && (
+          <Box data-testid="drawer-panel-context" role="tabpanel" sx={{ flex: 1, minWidth: 0, p: 1.5, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+            {sectionTitle("How full each agent's memory is")}
+            {tickets.length === 0 && (
+              <EmptyState
+                testId="drawer-context-empty"
+                size="compact"
+                icon={<MemoryOutlinedIcon fontSize="small" />}
+                title="No tickets yet"
+                sentence="Each ticket's memory use shows here once there is a plan."
+              />
+            )}
+            {tickets.map((t) => {
+              const liveTicket = runState?.tickets[t.id];
+              const modelName = liveTicket?.resolved_model || t.model_assignment.model;
+              const ceiling = contextLimits[modelName] ?? contextLimits[t.model_assignment.model] ?? contextLimits.default ?? 100000;
+              const used = liveTicket?.context_tokens ?? t.model_assignment.context_tokens;
+              const pct = Math.min(100, Math.round((used / ceiling) * 100));
+              const tone = pct >= 85 ? STATUS_VAR.error : pct >= 65 ? STATUS_VAR.needsYou : STATUS_VAR.ok;
+              return (
+                <Box key={t.id} data-testid={`audit-token-bar-${t.id}`} data-level={pct >= 85 ? 'high' : pct >= 65 ? 'medium' : 'low'} sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, maxWidth: 720 }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, fontSize: '12px' }}>
+                    <span>
+                      <strong>{t.id}</strong> ({modelName}) · {stepWords(t.implementation_state)}
+                    </span>
+                    <Box component="span" sx={{ color: tokens.textMuted, flexShrink: 0 }}>
+                      {used.toLocaleString()} / {ceiling.toLocaleString()} ({pct}%)
+                    </Box>
+                  </Box>
+                  <LinearProgress
+                    variant="determinate"
+                    value={pct}
+                    aria-label={`${t.id} memory use ${pct} percent`}
+                    sx={{ height: 6, borderRadius: 1, bgcolor: tokens.chipBg, '& .MuiLinearProgress-bar': { bgcolor: tone.solid } }}
+                  />
+                </Box>
+              );
+            })}
           </Box>
         )}
       </Box>

@@ -62,6 +62,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceSnapshot,
   WorkspaceSummary,
+  ProjectCard,
   FolderInspection,
   RepoUrlInfo,
   CloneErrorKind,
@@ -1397,8 +1398,15 @@ export async function loadDagWorkspace(
   }
   if (previewReadsFail()) throw new Error('The project folder cannot be read.');
   await previewDelay();
+  // `?preview=reopen-last`: the folder the app starts in has no project, so the last project reopens.
+  if (previewScenario() === 'reopen-last' && !workspaceRoot && !previewStartupLoadFailed) {
+    previewStartupLoadFailed = true;
+    throw new Error(previewFolderProblem('/home/demo/no-project') ?? 'no project');
+  }
   return buildBrowserSnapshot(getBrowserWorkspace(workspaceRoot));
 }
+
+let previewStartupLoadFailed = false;
 
 export async function listWorkspaces(): Promise<WorkspaceSummary[]> {
   if (isTauriRuntime()) {
@@ -1424,7 +1432,7 @@ export async function listOpenWorkspaces(): Promise<WorkspaceSummary[]> {
  */
 function previewFolderProblem(workspaceRoot: string): string | null {
   const dagFile = `${workspaceRoot.replace(/\/+$/, '')}/.prism/tickets-dag.json`;
-  if (workspaceRoot.includes('no-project')) {
+  if (workspaceRoot.includes('no-project') || previewFolderGone(workspaceRoot)) {
     return `failed to read ticket DAG file '${dagFile}': No such file or directory (os error 2)`;
   }
   if (workspaceRoot.includes('broken-project')) {
@@ -1640,6 +1648,9 @@ export async function openWorkspace(workspaceRoot: string): Promise<WorkspaceSna
   await previewDelay();
   const problem = previewFolderProblem(workspaceRoot);
   if (problem) throw new Error(problem);
+  // The project is remembered: first in Your projects.
+  previewForgotten.delete(workspaceRoot);
+  previewRecentPaths = [workspaceRoot, ...previewRecentPaths.filter((p) => p !== workspaceRoot)];
   const existing = browserWorkspaces.get(workspaceRoot);
   if (existing) {
     existing.is_open = true;
@@ -2554,17 +2565,43 @@ export async function getWorkspaceActivity(workspaceRoot?: string): Promise<Work
         4,
       );
     const board: WorkspaceActivity['board'] = previewHas('phase5') || previewMarkdownOn()
-      ? ['attempt', 'review', 'gate', 'handoff'].map((kind, idx) => ({
-          id: `preview-${idx}`,
-          timestamp_epoch_secs: now - 60 * (4 - idx),
-          subject: 'T04',
-          kind: kind as WorkspaceActivity['board'][number]['kind'],
-          author_role: idx % 2 === 0 ? 'implement' : 'qa',
-          author_model: 'claude-haiku-5-5',
-          state_id: 'make_it_green',
-          body: previewMarkdownOn() ? FIXTURE_PLACE : long,
-          metadata: {},
-        }))
+      ? [
+          ...['attempt', 'review', 'gate', 'handoff'].map((kind, idx) => ({
+            id: `preview-${idx}`,
+            timestamp_epoch_secs: now - 60 * (5 - idx),
+            subject: 'T04',
+            kind: kind as WorkspaceActivity['board'][number]['kind'],
+            author_role: idx % 2 === 0 ? 'implement' : 'qa',
+            author_model: 'claude-haiku-5-5',
+            state_id: 'make_it_green',
+            body: previewMarkdownOn() ? FIXTURE_PLACE : long,
+            // The first entry carries every fact an entry can have; the second was sent back.
+            metadata:
+              idx === 0
+                ? {
+                    changed_files: ['src/export.rs', 'tests/export.rs'],
+                    command: 'cargo test --workspace',
+                    exit_code: 0,
+                    output_tail: 'test result: ok. 14 passed; 0 failed',
+                  }
+                : idx === 1
+                  ? { outcome: 'changes_requested' }
+                  : {},
+            usage: idx < 2 ? { ...emptyUsage(), dispatches: 1, input_tokens: 18000, output_tokens: 2200, cost_micro_usd: 70000 } : null,
+          })),
+          {
+            id: 'preview-4',
+            timestamp_epoch_secs: now - 30,
+            subject: 'T05',
+            kind: 'comment' as const,
+            author_role: 'human',
+            author_model: null,
+            state_id: null,
+            body: 'Keep the export under two seconds.',
+            metadata: {},
+            usage: null,
+          },
+        ]
       : [];
     // Cost per input token differs by tool, so a share of cost is not a share of tokens.
     const used = (dispatches: number, input: number, microPerToken = 10) => ({
@@ -3415,6 +3452,19 @@ export async function clearWizardDraft(): Promise<void> {
   previewWizardPlanFile = null;
 }
 
+// Preview only: the projects Your projects remembers beyond the sample ones, and the ones taken off the list.
+let previewRecentPaths: string[] = [];
+const previewForgotten = new Set<string>();
+/** Preview: the folder was moved or deleted. */
+const previewFolderGone = (path: string): boolean => /gone|deleted/.test(path);
+
+function previewSeedRecents(): void {
+  // `?preview=recents`: a project whose folder is gone is on the list.
+  if (previewScenario() === 'recents' && !previewRecentPaths.includes('/home/demo/deleted-notes')) {
+    previewRecentPaths = ['/home/demo/deleted-notes', ...previewRecentPaths];
+  }
+}
+
 /** The recent projects and the last-opened one. */
 export async function getRecentProjects(): Promise<RecentProjects> {
   if (isTauriRuntime()) {
@@ -3423,10 +3473,43 @@ export async function getRecentProjects(): Promise<RecentProjects> {
   return { recent: [], last: null };
 }
 
+/** The cards on Your projects: remembered projects first, each with its live status. */
+export async function listYourProjects(): Promise<ProjectCard[]> {
+  if (isTauriRuntime()) {
+    return invoke<ProjectCard[]>('list_your_projects');
+  }
+  previewFail('list_your_projects');
+  await previewDelay();
+  // `?preview=noprojects`: nothing is listed on Your projects.
+  if (previewScenario() === 'noprojects') return [];
+  previewSeedRecents();
+  const known = [...browserWorkspaces.values()].map(summarizeBrowserWorkspace);
+  const cards: ProjectCard[] = [];
+  for (const path of previewRecentPaths) {
+    if (previewForgotten.has(path)) continue;
+    const summary = known.find((k) => k.workspace_root === path) ?? null;
+    cards.push({
+      path,
+      name: summary?.project_name ?? path.split('/').filter(Boolean).pop() ?? path,
+      exists: !previewFolderGone(path),
+      summary: previewFolderGone(path) ? null : summary,
+      problem: null,
+    });
+  }
+  for (const summary of known) {
+    if (previewForgotten.has(summary.workspace_root) || cards.some((c) => c.path === summary.workspace_root)) continue;
+    cards.push({ path: summary.workspace_root, name: summary.project_name, exists: true, summary, problem: null });
+  }
+  return cards;
+}
+
 export async function forgetRecentProject(project: string): Promise<RecentProjects> {
   if (isTauriRuntime()) {
     return invoke<RecentProjects>('forget_recent_project', { project });
   }
+  previewFail('forget_recent_project');
+  previewForgotten.add(project);
+  previewRecentPaths = previewRecentPaths.filter((p) => p !== project);
   return { recent: [], last: null };
 }
 
@@ -3435,7 +3518,31 @@ export async function reopenLastProject(): Promise<WorkspaceSnapshot | null> {
   if (isTauriRuntime()) {
     return invoke<WorkspaceSnapshot | null>('reopen_last_project');
   }
+  // `?preview=reopen-last`: the project that was open last is the second sample one.
+  if (previewScenario() === 'reopen-last' && previewStartupLoadFailed) {
+    const record = browserWorkspaces.get(secondaryWorkspaceRoot);
+    if (record) {
+      record.is_open = true;
+      activeBrowserWorkspaceRoot = secondaryWorkspaceRoot;
+      previewForgotten.delete(secondaryWorkspaceRoot);
+      return buildBrowserSnapshot(record);
+    }
+  }
   return null;
+}
+
+/** Shows a project's folder in the system file manager (the opener plugin; nothing in the preview). */
+export async function revealProjectFolder(path: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    previewFail('reveal_project_folder');
+    (window as unknown as { __prismRevealed?: string[] }).__prismRevealed = [
+      ...((window as unknown as { __prismRevealed?: string[] }).__prismRevealed ?? []),
+      path,
+    ];
+    return;
+  }
+  const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
+  await revealItemInDir(path);
 }
 
 export async function generateProjectPlan(

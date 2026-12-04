@@ -107,6 +107,17 @@ const HARNESS_WORDS: Record<string, string> = {
 };
 
 /** "claude" -> "Claude Code"; unknown tools keep their own name. The one name for an AI coding tool everywhere. */
+/** "Just now", "5 minutes ago", "3 hours ago", "2 days ago" for a time in epoch seconds. */
+export function formatRelativeTime(epochSecs: number, nowMs: number = Date.now()): string {
+  if (!epochSecs) return 'Just now';
+  const secs = Math.max(0, Math.floor(nowMs / 1000) - epochSecs);
+  const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  if (secs < 60) return 'Just now';
+  if (secs < 3600) return plural(Math.floor(secs / 60), 'minute');
+  if (secs < 86400) return plural(Math.floor(secs / 3600), 'hour');
+  return plural(Math.floor(secs / 86400), 'day');
+}
+
 export function harnessWords(harness: string): string {
   return HARNESS_WORDS[harness] ?? harness;
 }

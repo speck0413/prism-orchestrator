@@ -1607,13 +1607,20 @@ pub fn init_run_state_from_workspace(
     let now = now_epoch_secs();
     let integration_branch = detect_git_branch(workspace_root).unwrap_or_else(|_| "master".into());
     let mut tickets = HashMap::new();
+    let worktrees = crate::worktree::WorktreeManager::with_default_root(workspace_root);
 
     for ticket in &dag.tickets {
         let mut ts = new_ticket_run_state(ticket, config)?;
-        // A ticket the committed plan shows mid-build has no worktree on this computer (a fresh
-        // copy of a project): start it again from the first step so Resume can pick it up. The
-        // committed plan itself is left as it is.
-        if matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa) {
+        // A ticket the committed plan shows mid-build but whose worktree is not on this computer
+        // (a fresh copy of a project): start it again from the first step so Resume can pick it
+        // up. When the worktree is here (an interrupted run on this machine) it carries on where
+        // it stopped. The committed plan itself is left as it is.
+        let worktree_here = worktrees
+            .worktree_path_for(&ticket.id)
+            .map(|p| p.is_dir())
+            .unwrap_or(false);
+        if matches!(ticket.status, TicketStatus::InProgress | TicketStatus::InQa) && !worktree_here
+        {
             ts.status = TicketStatus::Queued;
             ts.worktree_branch = None;
             ts.state_machine.current_index = 0;

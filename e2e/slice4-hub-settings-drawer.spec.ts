@@ -24,10 +24,10 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     ).toBeVisible();
     await expect(
       page.getByTestId('home-workspace-phase-acrobat-reader-clone'),
-    ).toContainText('QA & Verification');
+    ).toContainText('Paused');
     await expect(
       page.getByTestId('home-workspace-progress-acrobat-reader-clone'),
-    ).toContainText('2 / 7 verified');
+    ).toContainText('2 of 7 tickets done');
     await assertChromeBudget(page);
 
     // Open second workspace (PRISM Telemetry CLI)
@@ -183,13 +183,19 @@ test.describe('PRISM Slice 4 — Home Hub, Setup Wizard, Full Settings & Enginee
     // Git & Release Diff tab
     await expect(page.getByTestId('drawer-panel-git')).toBeVisible();
     await expect(page.getByTestId('git-side-by-side-diff')).toContainText('src/lib.rs');
+
+    // Checked versions tab
+    await page.getByTestId('drawer-tab-versions').click();
     await expect(page.getByTestId('git-stable-tag-prism-stable-v0.1.0')).toBeVisible();
 
-    // Audit & Observability tab
-    await page.getByTestId('drawer-tab-audit').click();
-    await expect(page.getByTestId('drawer-panel-audit')).toBeVisible();
+    // Context use tab
+    await page.getByTestId('drawer-tab-context').click();
     await expect(page.getByTestId('audit-token-bar-T01')).toBeVisible();
     await expect(page.getByTestId('audit-token-bar-T03')).toBeVisible();
+
+    // Logs and checks tab
+    await page.getByTestId('drawer-tab-audit').click();
+    await expect(page.getByTestId('drawer-panel-audit')).toBeVisible();
     await expect(page.getByTestId('audit-logs-panel')).toContainText('cargo clippy');
 
     // Double-click workspace file in Explorer -> opens in embedded Monaco Editor as a top file tab

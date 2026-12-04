@@ -457,17 +457,21 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
       await expect(page.getByTestId('git-side-by-side-diff')).toContainText(
         'src/lib.rs',
       );
+      await page.getByTestId('drawer-tab-versions').click();
       await expect(
         page.getByTestId('git-stable-tag-prism-stable-v0.1.0'),
       ).toBeVisible();
       await assertChromeBudget(page);
       await pause(page, 750);
 
-      // Switch to Audit & Observability -> token bars + execution logs
-      await page.getByTestId('drawer-tab-audit').click();
-      await expect(page.getByTestId('drawer-panel-audit')).toBeVisible();
+      // Context use -> token bars
+      await page.getByTestId('drawer-tab-context').click();
       await expect(page.getByTestId('audit-token-bar-T01')).toBeVisible();
       await expect(page.getByTestId('audit-token-bar-T03')).toBeVisible();
+
+      // Logs and checks -> execution logs
+      await page.getByTestId('drawer-tab-audit').click();
+      await expect(page.getByTestId('drawer-panel-audit')).toBeVisible();
       await expect(page.getByTestId('audit-logs-panel')).toContainText(
         'cargo clippy',
       );
@@ -559,7 +563,7 @@ test.describe('PRISM v1 Full GUI Walkthrough (Continuous 1280x800 Recording)', (
 
       await expect(shell).toHaveAttribute('data-theme-mode', 'dark');
       await expect(main).toHaveCSS('background-color', 'rgb(20, 22, 26)');
-      await expect(statusBar).toHaveCSS('background-color', 'rgb(53, 100, 219)');
+      await expect(statusBar).toHaveCSS('background-color', 'rgb(28, 31, 37)');
       await assertChromeBudget(page);
       await pause(page, 600);
 

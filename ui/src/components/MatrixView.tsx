@@ -5,6 +5,7 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
 import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import type { FacetTokens } from '../theme/facetTheme';
+import { STATUS_VAR } from '../theme/tokens';
 import type { ReleaseMilestone, TicketDag } from '../types/prism';
 import { EmptyState } from './common/EmptyState';
 import GridOnOutlinedIcon from '@mui/icons-material/GridOnOutlined';
@@ -56,8 +57,8 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        p: 3,
-        gap: 2,
+        p: 4,
+        gap: 3,
       }}
     >
       <Box
@@ -71,11 +72,11 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
         }}
       >
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-          <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
-            Vertical Slices &amp; Separation of Concerns Matrix
+          <Typography component="h2" sx={{ fontSize: '18px', fontWeight: 600 }}>
+            Coverage
           </Typography>
           <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
-            Highlighted cells show layers impacted per slice; every slice reaches an Output layer
+            Highlighted cells show which parts of the product each ticket touches; every ticket reaches an output layer
           </Typography>
         </Box>
 
@@ -94,16 +95,16 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 0.75,
-                  borderRadius: '3px',
+                  borderRadius: 1.5,
                   border: `1px solid ${
-                    m.vision_e2e_passed ? 'var(--prism-status-ok-fg)' : tokens.border
+                    m.vision_e2e_passed ? STATUS_VAR.ok.fg : tokens.border
                   }`,
                   bgcolor: tokens.panelBg,
                   fontSize: '12px',
                 }}
               >
                 {m.vision_e2e_passed ? (
-                  <CheckCircleOutlineIcon sx={{ fontSize: 13, color: 'var(--prism-status-ok-fg)' }} />
+                  <CheckCircleOutlineIcon sx={{ fontSize: 13, color: STATUS_VAR.ok.fg }} />
                 ) : (
                   <FlagOutlinedIcon sx={{ fontSize: 13, color: tokens.accent }} />
                 )}
@@ -122,7 +123,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 0.5,
-                      borderRadius: '2px',
+                      borderRadius: 1,
                       border: `1px solid ${tokens.accent}`,
                       bgcolor: 'transparent',
                       color: tokens.accent,
@@ -132,7 +133,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                       lineHeight: 1,
                       '&:hover': {
                         bgcolor: tokens.accent,
-                        color: tokens.statusBarFg,
+                        color: tokens.selectionFg,
                       },
                     }}
                   >
@@ -152,7 +153,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
           minHeight: 0,
           overflow: 'auto',
           border: `1px solid ${tokens.border}`,
-          borderRadius: '3px',
+          borderRadius: 1.5,
           bgcolor: tokens.panelBg,
         }}
       >
@@ -177,7 +178,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                   minWidth: 240,
                 }}
               >
-                Vertical Slice Ticket
+                Ticket
               </th>
               <th
                 style={{
@@ -292,7 +293,7 @@ export const MatrixView: React.FC<MatrixViewProps> = ({
                               gap: 0.5,
                               px: 1,
                               height: 20,
-                              borderRadius: '2px',
+                              borderRadius: 1,
                               border: `1px solid ${tokens.impactedCellBorder}`,
                               color: tokens.textPrimary,
                               fontWeight: 600,

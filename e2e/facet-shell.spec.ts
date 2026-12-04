@@ -78,7 +78,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     await expect(main).toHaveCSS('background-color', 'rgb(20, 22, 26)'); // #14161A
     await expect(tabRow).toHaveCSS('background-color', 'rgb(28, 31, 37)'); // #1C1F25
     await expect(commandRow).toHaveCSS('background-color', 'rgb(20, 22, 26)'); // #14161A
-    await expect(statusBar).toHaveCSS('background-color', 'rgb(53, 100, 219)'); // #3564DB
+    await expect(statusBar).toHaveCSS('background-color', 'rgb(28, 31, 37)'); // #1C1F25, the neutral surface
 
     // Switch to Light theme
     await page.getByTestId('theme-toggle-btn').click();
@@ -86,7 +86,7 @@ test.describe('PRISM Facet UI Shell (Slice 3)', () => {
     await expect(main).toHaveCSS('background-color', 'rgb(243, 244, 247)'); // #F3F4F7
     await expect(tabRow).toHaveCSS('background-color', 'rgb(255, 255, 255)'); // #FFFFFF
     await expect(commandRow).toHaveCSS('background-color', 'rgb(243, 244, 247)'); // #F3F4F7
-    await expect(statusBar).toHaveCSS('background-color', 'rgb(36, 88, 211)'); // #2458D3
+    await expect(statusBar).toHaveCSS('background-color', 'rgb(255, 255, 255)'); // #FFFFFF
 
     // Switch back to Dark
     await page.getByTestId('theme-toggle-btn').click();

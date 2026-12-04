@@ -204,7 +204,7 @@ test.describe('Empty states', () => {
     await openTab(page, 'view');
     await page.getByTestId('view-tab-board').click();
     await expect(page.getByTestId('board-empty')).toBeVisible();
-    await expect(page.getByTestId('board-empty-title')).toHaveText('Nothing in Agent Chat yet');
+    await expect(page.getByTestId('board-empty-title')).toHaveText('Nothing in Activity yet');
     await expect(page.getByTestId('board-empty-sentence')).toContainText('every attempt, review, check and decision');
   });
 

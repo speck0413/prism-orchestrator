@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 import tomllib
@@ -202,6 +203,7 @@ def run_uat_u01() -> dict[str, Any]:
     """Multi-workspace switching & isolation (zero feedback/state bleed)."""
     ws_a = make_temp_dir("uat-u01-alpha")
     ws_b = make_temp_dir("uat-u01-beta")
+    ws_gone = make_temp_dir("uat-u01-gone")
     try:
         git_init_workspace(
             ws_a,
@@ -222,6 +224,16 @@ def run_uat_u01() -> dict[str, Any]:
             },
         )
 
+        git_init_workspace(
+            ws_gone,
+            {
+                "prism.config.toml": _base_config(),
+                ".prism/tickets-dag.json": json.dumps(
+                    _simple_dag("ws-gone", "Workspace Gone", "G01", "Gone Ticket"), indent=2
+                ),
+            },
+        )
+
         with TauriDesktopSession(ws_a) as app:
             # Queue feedback strictly in Workspace A
             fb_a = app.invoke_tauri(
@@ -238,6 +250,8 @@ def run_uat_u01() -> dict[str, Any]:
             # Open Workspace B via the real Home Hub UI ("Open folder")
             app.click_testid("activity-home-btn")
             app.wait_for_testid("home-workspace-card-ws-alpha")
+            # With a folder dialog the typed path box is behind "Type a path instead".
+            app.click_testid("home-type-path-toggle")
             app.set_input_value("home-open-folder-input", str(ws_b))
             app.click_testid("home-open-folder-btn")
             app.wait_for_testid("outline-ticket-B01", timeout=10.0)
@@ -278,6 +292,54 @@ def run_uat_u01() -> dict[str, Any]:
             assert card and card[0] == "done" and "Done" in card[1], f"Unexpected card state: {card}"
             assert "Blocked" not in app.execute_sync("return document.body.innerText;")
 
+            # Your projects with a project whose folder was deleted: the hub stays open with the
+            # inline message, Remove from this list takes it out of app-settings.json.
+            app.invoke_tauri("open_workspace", {"workspaceRoot": str(ws_gone)})
+            app.invoke_tauri("open_workspace", {"workspaceRoot": str(ws_a)})
+            assert str(ws_gone) in app.recent_projects(), "Opening a project did not remember it"
+            shutil.rmtree(ws_gone)
+            app.click_testid("activity-home-btn")
+            gone_key = re.sub(r"[^a-z0-9-]+", "-", ws_gone.name.lower())
+            gone_card = f"home-project-error-{gone_key}"
+            message = app.wait_for_testid(f"{gone_card}-sentence", timeout=10.0)
+            assert message == f"PRISM could not open {ws_gone.name}", message
+            suggestion = app.wait_for_testid(f"{gone_card}-suggestion")
+            assert "moved or deleted" in suggestion, suggestion
+            assert "Choose where it is now" in app.wait_for_testid(f"home-project-relocate-{gone_key}")
+            assert app.execute_sync("return !!document.querySelector('[data-testid=\"home-hub-view\"]');"), "The hub closed"
+            assert app.execute_sync("return !document.querySelector('[data-testid=\"" + gone_card + "-details\"]');"), "Details are open by default"
+            shot_gone = app.screenshot_png(write_evidence("UAT-U01", "your-projects-missing-folder.png", b""))
+            app.click_testid(f"home-project-remove-{gone_key}")
+            deadline = time.time() + 10.0
+            while time.time() < deadline and app.execute_sync(
+                "return !!document.querySelector('[data-testid=\"" + gone_card + "\"]');"
+            ):
+                time.sleep(0.2)
+            assert not app.execute_sync(
+                "return !!document.querySelector('[data-testid=\"" + gone_card + "\"]');"
+            ), "The message is still on screen after Remove from this list"
+            assert str(ws_gone) not in app.recent_projects(), "The project is still in app-settings.json"
+            assert str(ws_a) in app.recent_projects() and str(ws_b) in app.recent_projects()
+            # The last project reopens at the next start: ask for it the way the app does.
+            last = app.invoke_tauri("reopen_last_project", {})
+            assert last and last["workspace_root"] == str(ws_a), f"Reopen last: {last and last.get('workspace_root')}"
+            app.click_testid("home-open-workspace-ws-alpha")
+            app.wait_for_testid("kanban-card-A01", timeout=10.0)
+
+            # The Changes and logs drawer lists a file changed since the last save point.
+            (ws_a / "notes.txt").write_text("a change made after the last commit\n", encoding="utf-8")
+            app.click_testid("status-engineering-drawer-toggle")
+            app.wait_for_testid("engineering-drawer")
+            app.click_testid("drawer-tab-git")
+            changed = app.wait_for_testid("drawer-file-notes.txt", timeout=15.0)
+            assert "notes.txt" in changed, changed
+            tabs = app.execute_sync(
+                "return Array.from(document.querySelectorAll('[data-testid=\"engineering-drawer\"] [role=\"tab\"]')).map(t => t.innerText.replace(/\\s+/g, ' ').trim());"
+            )
+            assert [t.split(" ")[0] for t in tabs] == ["Changes", "Logs", "Checked", "Context"], tabs
+            shot_drawer = app.screenshot_png(write_evidence("UAT-U01", "changes-drawer.png", b""))
+            app.click_testid("engineering-drawer-close-btn")
+
         ev_path = write_evidence(
             "UAT-U01",
             "evidence.json",
@@ -287,16 +349,19 @@ def run_uat_u01() -> dict[str, Any]:
                 "ws_b_tickets": [t["id"] for t in snap_b["dag"]["tickets"]],
                 "wizard_draft": wizard,
                 "screenshot": str(shot_hub),
+                "missing_folder": {"message": message, "suggestion": suggestion, "screenshot": str(shot_gone)},
+                "drawer": {"changed_file": changed, "tabs": tabs, "screenshot": str(shot_drawer)},
             },
         )
         return {
             "status": "PASS",
             "evidence": str(ev_path),
-            "summary": "Multi-workspace switching verified with zero feedback or ticket state bleed; then New project in the real app: the computer check read Claude Code and Git, a draft kept with Keep draft and close was written to its file and came back on reopening, and Start fresh instead removed it",
+            "summary": "Multi-workspace switching verified with zero feedback or ticket state bleed; a recent project whose folder was deleted kept Your projects open with the inline message and Remove from this list took it out of app-settings.json; the last project reopens; the Changes and logs drawer lists a changed file under its four tabs; then New project in the real app: the computer check read Claude Code and Git, a draft kept with Keep draft and close was written to its file and came back on reopening, and Start fresh instead removed it",
         }
     finally:
         shutil.rmtree(ws_a, ignore_errors=True)
         shutil.rmtree(ws_b, ignore_errors=True)
+        shutil.rmtree(ws_gone, ignore_errors=True)
 
 
 def run_uat_u02() -> dict[str, Any]:
@@ -1038,6 +1103,12 @@ def run_uat_u07() -> dict[str, Any]:
             assert f03 and f03[0] != "done", f"F03: {f03}"
             body = app.execute_sync("return document.body.innerText;")
             assert "Found an existing PRISM project: Folio Fixture, 2 of 3 tickets done" in body, body[:400]
+            # The dialog finishes closing a moment after the board shows.
+            deadline = time.time() + 5.0
+            while time.time() < deadline and app.execute_sync(
+                "return !!document.querySelector('[data-testid=\"setup-wizard-modal\"]');"
+            ):
+                time.sleep(0.2)
             assert not app.execute_sync(
                 "return !!document.querySelector('[data-testid=\"setup-wizard-modal\"]');"
             ), "The setup wizard stayed open for a PRISM project"
@@ -1385,10 +1456,18 @@ def run_uat_u09() -> dict[str, Any]:
             _run_word(app, "Waiting for you", timeout=30.0)
             primary = text_of(app, "run-primary")
             assert primary == "Review 1 request", f"The header's primary reads {primary!r}"
+            # Below 1100 px the status bar shows icons and the number; the words stay in the page
+            # for a screen reader, so the full text is read from the element, not from what is drawn.
+            def needs_words() -> str:
+                return app.execute_sync(
+                    "const e = document.querySelector('[data-testid=\"status-needs-you\"]');"
+                    " return e ? e.textContent.trim() : '';"
+                )
+
             deadline = time.time() + 15.0
-            while time.time() < deadline and text_of(app, "status-needs-you") != "1 needs you":
+            while time.time() < deadline and needs_words() != "1 needs you":
                 time.sleep(0.25)
-            assert text_of(app, "status-needs-you") == "1 needs you", text_of(app, "facet-status-bar")
+            assert needs_words() == "1 needs you", text_of(app, "facet-status-bar")
             shot_waiting = app.screenshot_png(write_evidence("UAT-U09", "waiting.png", b""))
 
             app.execute_sync(

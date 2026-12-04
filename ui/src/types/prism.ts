@@ -1313,6 +1313,18 @@ export interface RecentProjects {
   last: string | null;
 }
 
+/** One card on Your projects: a remembered or open project and what is known of it right now. */
+export interface ProjectCard {
+  path: string;
+  name: string;
+  /** False when the folder was moved or deleted. */
+  exists: boolean;
+  /** Live status read from the plan; null for a missing folder or one whose plan cannot be read. */
+  summary: WorkspaceSummary | null;
+  /** Raw reason a folder that exists has no summary. */
+  problem: string | null;
+}
+
 /** What a chosen folder is (the backend's `inspect_folder`). */
 export interface FolderInspection {
   exists: boolean;

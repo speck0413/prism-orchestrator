@@ -107,8 +107,9 @@ test.describe('PRISM Slice 7 — Live Parallel Execution, Escalation Resolution,
     await expect(logs).toContainText('launch:experimental');
 
     // Token counter bar reflects live state + updated tokens for T05
+    await page.getByTestId('drawer-tab-context').click();
     await expect(page.getByTestId('audit-token-bar-T05')).toContainText(
-      'make_it_green',
+      'writing code',
     );
 
     // Final strict <= 120px vertical chrome assertion at 1280x800

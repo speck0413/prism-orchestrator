@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
   # Rust toolchain used everywhere (also by release.yml). Installed with the rustup that ships on
   # the runners, so no third-party toolchain action is needed.
-  RUST_VERSION: "1.93.1"
+  RUST_VERSION: "1.100.0"
   NODE_VERSION: "22"
 
 # Third-party actions are pinned to full version tags. Pinning to commit SHAs is stronger

@@ -48,7 +48,7 @@ test.describe('Dialogs match the theme', () => {
 
     for (const kind of ['model', 'role', 'harness']) {
       const table = page.getByTestId(`usage-table-${kind}`);
-      const headers = (await table.locator('span[style*="font-size: 12px"]').allTextContents()).map(
+      const headers = (await table.locator('p').allTextContents()).map(
         (h) => h.trim(),
       );
       expect(headers.slice(0, 3), kind).toEqual(['', 'Cost', 'Share of cost']);

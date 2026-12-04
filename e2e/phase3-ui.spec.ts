@@ -16,14 +16,13 @@ test.describe('PRISM Phase 3 — Agent Chat, run status, usage, plain-language w
   test('Agent Chat tab, run status banner, usage panel and an honest Engineering Drawer', async ({
     page,
   }) => {
-    // Agent Chat is a first-class tab next to Kanban.
-    // The view is named "Activity" in the ribbon; its page still says Agent Chat until batch 11.
+    // Activity is a first-class view next to the board.
     await openTab(page, 'view');
     await expect(page.getByTestId('view-tab-board')).toContainText('Activity');
     await openView(page, 'board');
     await expect(page.getByTestId('view-board')).toBeVisible();
-    await expect(page.getByTestId('view-board')).toContainText('Agent Chat');
-    await expect(page.getByTestId('board-empty')).toContainText('Nothing in Agent Chat yet');
+    await expect(page.getByTestId('view-board')).toContainText('Activity');
+    await expect(page.getByTestId('board-empty')).toContainText('Nothing in Activity yet');
     await expect(page.getByTestId('board-empty')).toBeVisible();
     for (const id of ['board-filter-subject', 'board-filter-role', 'board-filter-kind']) {
       await expect(page.getByTestId(id)).toBeVisible();

@@ -25,8 +25,13 @@ import {
   generateStandupReview,
   getRunState,
   getWorkspaceActivity,
+  forgetRecentProject,
+  detectHarnesses,
   inspectFolder,
   isDesktopRuntime,
+  listYourProjects,
+  reopenLastProject,
+  revealProjectFolder,
   previewCanAssign,
   launchWorkspaceApp,
   listAgentSpecs,
@@ -65,6 +70,8 @@ import { canPickFolder, pickFolder } from './api/folderPicker';
 import { createFacetTheme, FACET_TOKENS, resolveThemeMode } from './theme/facetTheme';
 import type {
   BudgetView,
+  HarnessInfo,
+  ProjectCard,
   AgentSpecFile,
   ControlResult,
   CreateProjectRequest,
@@ -164,7 +171,7 @@ import {
   sumUsage,
   totalTokens,
 } from './utils/format';
-import { stepWords } from './utils/words';
+import { harnessWords, stepWords } from './utils/words';
 
 /** The model list is looked up again in the background when its cache is older than a day. */
 const MODEL_CACHE_MAX_AGE_SECS = 24 * 60 * 60;
@@ -203,6 +210,8 @@ export const App: React.FC = () => {
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [openWorkspaces, setOpenWorkspaces] = useState<WorkspaceSummary[]>([]);
+  /** The cards on Your projects; null until they have been read. */
+  const [yourProjects, setYourProjects] = useState<ProjectCard[] | null>(null);
   const [agentSpecs, setAgentSpecs] = useState<AgentSpecFile[]>([]);
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileEntry[]>([]);
   const [openFileTabs, setOpenFileTabs] = useState<string[]>([]);
@@ -419,6 +428,19 @@ export const App: React.FC = () => {
       // A folder with no project still has a starter configuration the wizard can use.
       const folder = folderFromDagError(message);
       if (isMissingProjectError(message)) {
+        // The app started in a folder that is not a project: carry on with the project that was
+        // open last time, when its folder is still there.
+        try {
+          const last = await reopenLastProject();
+          if (last) {
+            setSnapshot(last);
+            setOpenError(null);
+            await hydrateWorkspaceExtras(last.workspace_root);
+            return;
+          }
+        } catch {
+          // Nothing to reopen: the empty-folder state below is right.
+        }
         setAttemptedRoot(folder);
         await hydrateWorkspaceExtras(folder ?? undefined, false).catch(() => undefined);
       }
@@ -643,6 +665,26 @@ export const App: React.FC = () => {
     [hydrateWorkspaceExtras, actionErrors.clearAll],
   );
   /** Switching project drops the open files, so unsaved edits are asked about first. */
+  /** Read the cards on Your projects (each project's status comes from its own plan). */
+  const reloadYourProjects = useCallback(async () => {
+    try {
+      setYourProjects(await listYourProjects());
+    } catch {
+      setYourProjects([]);
+    }
+  }, []);
+  useEffect(() => {
+    if (homeHubOpen) void reloadYourProjects();
+  }, [homeHubOpen, reloadYourProjects]);
+
+  const handleForgetProject = useCallback(
+    async (path: string) => {
+      await forgetRecentProject(path);
+      await reloadYourProjects();
+    },
+    [reloadYourProjects],
+  );
+
   const handleSwitchWorkspace = useCallback(
     (workspaceRoot: string) =>
       new Promise<void>((resolve) => {
@@ -728,6 +770,18 @@ export const App: React.FC = () => {
       }
     },
     [openChosenFolder],
+  );
+
+  /** A project moved: pick where it is now, take the old entry off the list and open it from there. */
+  const handleRelocateProject = useCallback(
+    async (oldPath: string, name: string) => {
+      const path = await pickFolder({ title: `Where is ${name} now?` });
+      if (!path) return;
+      await forgetRecentProject(oldPath);
+      await openChosenFolder(path);
+      await reloadYourProjects();
+    },
+    [openChosenFolder, reloadYourProjects],
   );
 
   /** Start (or resume) the run of one workspace and show "starting" at once. */
@@ -1052,6 +1106,19 @@ export const App: React.FC = () => {
     };
   }, [snapshot?.workspace_root, runState, activity]);
 
+  // Usage and cost reads the budget afresh when it opens, so a cap saved a moment ago shows at once.
+  useEffect(() => {
+    const root = snapshot?.workspace_root;
+    if (!usageOpen || !root) return;
+    let cancelled = false;
+    void getBudget(root)
+      .then((next) => !cancelled && setBudget(next))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [usageOpen, snapshot?.workspace_root]);
+
   useEffect(() => {
     const timer = window.setInterval(() => setClockSecs(Math.floor(Date.now() / 1000)), 30_000);
     return () => window.clearInterval(timer);
@@ -1267,6 +1334,30 @@ export const App: React.FC = () => {
         : null,
     [selectedTicket, snapshot, runState, controlStatus, clockSecs],
   );
+
+  // The AI tool the status bar names: whether it was found and which version (read from the
+  // backend's cached detection, never by starting a model).
+  const statusHarness =
+    (missingProject ? fullConfig?.harness.active : snapshot?.config.active_harness) ??
+    fullConfig?.harness.active ??
+    STARTER_HARNESS;
+  const [statusTool, setStatusTool] = useState<HarnessInfo | null>(null);
+  const statusRoot = snapshot?.workspace_root;
+  useEffect(() => {
+    let live = true;
+    detectHarnesses(false, statusRoot)
+      .then((tools) => {
+        if (!live) return;
+        const wanted = harnessWords(statusHarness);
+        setStatusTool(
+          tools.find((t) => t.name === statusHarness || t.display_name === wanted || harnessWords(t.name) === wanted) ?? null,
+        );
+      })
+      .catch(() => live && setStatusTool(null));
+    return () => {
+      live = false;
+    };
+  }, [statusHarness, statusRoot]);
 
   const usageSummary = useMemo(() => {
     const total = sumUsage(activity?.usage_by_model);
@@ -1994,7 +2085,10 @@ export const App: React.FC = () => {
               ) : homeHubOpen ? (
                 <HomeHubView
                   tokens={tokens}
-                  workspaces={allWorkspaces}
+                  projects={yourProjects}
+                  liveStatus={
+                    snapshot ? { root: snapshot.workspace_root, word: headline.word, tone: headline.tone } : null
+                  }
                   onOpenWizard={() => {
                     setWizardImport(false);
                     setWizardOpen(true);
@@ -2003,6 +2097,7 @@ export const App: React.FC = () => {
                     setWizardImport(true);
                     setWizardOpen(true);
                   }}
+                  onOpenGithub={openGithubWizard}
                   onOpenWorkspace={(root) => void handleSwitchWorkspace(root)}
                   onAddFeatures={(root) => void openAddFeaturesFor(root)}
                   addFeaturesBlocked={
@@ -2011,6 +2106,9 @@ export const App: React.FC = () => {
                       : null
                   }
                   onPickFolder={canPickFolder() ? () => pickAndOpenFolder() : undefined}
+                  onForget={handleForgetProject}
+                  onRelocate={canPickFolder() ? handleRelocateProject : undefined}
+                  onShowInFolder={revealProjectFolder}
                   onCloseHome={() => setHomeHubOpen(false)}
                 />
               ) : missingProject ? (
@@ -2278,9 +2376,10 @@ export const App: React.FC = () => {
             fullConfig?.harness.active ??
             STARTER_HARNESS
           }
-          waveCount={snapshot?.waves.length ?? 0}
-          readyCount={snapshot?.ready_ticket_ids.length ?? 0}
+          toolVersion={statusTool?.version ?? null}
+          toolFound={statusTool ? statusTool.found : null}
           ticketCount={snapshot?.dag.tickets.length ?? 0}
+          milestoneCount={snapshot?.dag.milestones.length ?? 0}
           launchMode={snapshot?.launch_mode ?? 'stable'}
           activeStableTag={snapshot?.active_stable_tag ?? null}
           drawerOpen={drawerOpen}
@@ -2304,6 +2403,8 @@ export const App: React.FC = () => {
           tokens={tokens}
           activity={activity}
           costEnabled={costEnabled}
+          spentUsd={budget?.spent_usd ?? null}
+          capUsd={budget?.cap_usd ?? null}
           onClose={() => setUsageOpen(false)}
         />
 

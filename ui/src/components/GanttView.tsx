@@ -4,6 +4,7 @@ import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import type { FacetTokens } from '../theme/facetTheme';
+import { STATUS_VAR } from '../theme/tokens';
 import type { ReleaseMilestone, Ticket } from '../types/prism';
 import { EmptyState } from './common/EmptyState';
 import TimelineOutlinedIcon from '@mui/icons-material/TimelineOutlined';
@@ -46,13 +47,13 @@ const TOP_PADDING = 44;
 const LEFT_PADDING = 20;
 
 const STATUS_COLOR: Record<Ticket['status'], string> = {
-  verified: 'var(--prism-status-ok-fg)',
-  in_qa: 'var(--prism-status-needs-you-fg)',
-  in_progress: 'var(--prism-status-running-fg)',
-  queued: 'var(--prism-status-waiting-fg)',
-  blocked: 'var(--prism-status-error-fg)',
-  awaiting_human: 'var(--prism-status-needs-you-fg)',
-  superseded: 'var(--prism-status-waiting-border)',
+  verified: STATUS_VAR.ok.solid,
+  in_qa: STATUS_VAR.needsYou.solid,
+  in_progress: STATUS_VAR.running.solid,
+  queued: STATUS_VAR.waiting.solid,
+  blocked: STATUS_VAR.error.solid,
+  awaiting_human: STATUS_VAR.needsYou.solid,
+  superseded: STATUS_VAR.waiting.border,
 };
 
 export const GanttView: React.FC<GanttViewProps> = ({
@@ -162,8 +163,8 @@ export const GanttView: React.FC<GanttViewProps> = ({
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        p: 3,
-        gap: 2,
+        p: 4,
+        gap: 3,
       }}
     >
       {/* Header + Release Milestones strip */}
@@ -177,9 +178,14 @@ export const GanttView: React.FC<GanttViewProps> = ({
           flexShrink: 0,
         }}
       >
-        <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>
-          Gantt Dependency Timeline (Parallel Waves)
-        </Typography>
+        <Box>
+          <Typography component="h2" sx={{ fontSize: '18px', fontWeight: 600 }}>
+            Timeline
+          </Typography>
+          <Typography sx={{ fontSize: '12px', color: tokens.textMuted }}>
+            Tickets in the order they can be built; an arrow means the ticket waits for the one it leaves.
+          </Typography>
+        </Box>
 
         <Box
           data-testid="gantt-milestones"
@@ -195,16 +201,16 @@ export const GanttView: React.FC<GanttViewProps> = ({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 1,
-                borderRadius: '3px',
+                borderRadius: 999,
                 border: `1px solid ${
-                  m.vision_e2e_passed ? 'var(--prism-status-ok-fg)' : tokens.border
+                  m.vision_e2e_passed ? STATUS_VAR.ok.border : tokens.border
                 }`,
                 bgcolor: tokens.panelBg,
                 fontSize: '12px',
               }}
             >
               {m.vision_e2e_passed ? (
-                <CheckCircleOutlineIcon sx={{ fontSize: 13, color: 'var(--prism-status-ok-fg)' }} />
+                <CheckCircleOutlineIcon sx={{ fontSize: 13, color: STATUS_VAR.ok.fg }} />
               ) : (
                 <FlagOutlinedIcon sx={{ fontSize: 13, color: tokens.accent }} />
               )}
@@ -228,7 +234,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 0.5,
-                    borderRadius: '2px',
+                    borderRadius: 1,
                     border: `1px solid ${tokens.accent}`,
                     bgcolor: 'transparent',
                     color: tokens.accent,
@@ -237,8 +243,8 @@ export const GanttView: React.FC<GanttViewProps> = ({
                     fontWeight: 600,
                     lineHeight: 1,
                     '&:hover': {
-                      bgcolor: tokens.accent,
-                      color: tokens.statusBarFg,
+                      bgcolor: tokens.selectionBg,
+                      color: tokens.selectionFg,
                     },
                   }}
                 >
@@ -258,7 +264,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
           minHeight: 0,
           overflow: 'auto',
           border: `1px solid ${tokens.border}`,
-          borderRadius: '3px',
+          borderRadius: 1.5,
           bgcolor: tokens.panelBg,
         }}
       >
@@ -360,7 +366,7 @@ export const GanttView: React.FC<GanttViewProps> = ({
                   height: rect.height,
                   px: 1.5,
                   py: 1,
-                  borderRadius: '3px',
+                  borderRadius: 1.5,
                   border: `1px solid ${
                     isSelected ? tokens.focusRing : tokens.border
                   }`,

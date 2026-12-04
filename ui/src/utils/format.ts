@@ -74,11 +74,11 @@ export type AuthorGroup = 'planner' | 'implementer' | 'qa' | 'e2e' | 'orchestrat
 
 export const AUTHOR_GROUPS: { id: AuthorGroup; label: string }[] = [
   { id: 'planner', label: 'Planner' },
-  { id: 'implementer', label: 'Implementer' },
-  { id: 'qa', label: 'QA' },
-  { id: 'e2e', label: 'E2E' },
-  { id: 'orchestrator', label: 'Orchestrator' },
-  { id: 'human', label: 'Human' },
+  { id: 'implementer', label: 'Builder' },
+  { id: 'qa', label: 'Reviewer' },
+  { id: 'e2e', label: 'Checks' },
+  { id: 'orchestrator', label: 'PRISM' },
+  { id: 'human', label: 'You' },
 ];
 
 export function authorGroup(role: string): AuthorGroup {
@@ -101,7 +101,6 @@ export function authorGroup(role: string): AuthorGroup {
 
 export function authorLabel(role: string): string {
   if (role === 'human') return 'You';
-  if (role === 'test_author') return 'Test author';
   return AUTHOR_GROUPS.find((g) => g.id === authorGroup(role))?.label ?? role;
 }
 

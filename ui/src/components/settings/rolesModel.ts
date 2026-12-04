@@ -212,5 +212,6 @@ export function roleLabel(role: string): string {
   const row = ROLE_ROWS.find((r) => r.role === role || r.companionRole === role);
   if (row) return row.label;
   if (role === 'acceptance') return 'High-stakes review';
+  if (role === 'other') return 'Other';
   return role;
 }

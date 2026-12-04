@@ -28,7 +28,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_VERSION: "1.93.1"
+  RUST_VERSION: "1.100.0"
   NODE_VERSION: "22"
 
 # Third-party actions are pinned to full version tags. Pinning to commit SHAs is stronger
