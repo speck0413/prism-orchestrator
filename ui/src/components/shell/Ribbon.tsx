@@ -31,6 +31,9 @@ interface RibbonProps {
   onSwitchProject: (root: string) => void;
   onOpenProjects: () => void;
   onNewProject: () => void;
+  /** The scope button next to the project switcher; shown only when the project has scopes. */
+  scopeSwitcher?: { label: string } | null;
+  onOpenScopes?: (anchor: HTMLElement) => void;
 }
 
 /** Responsive levels of design spec B5: 0 labelled, 1 low commands icon-only, 2 only key commands

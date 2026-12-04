@@ -68,6 +68,7 @@ import FindReplaceIcon from '@mui/icons-material/FindReplace';
 import NotesOutlinedIcon from '@mui/icons-material/NotesOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import BuildOutlinedIcon from '@mui/icons-material/BuildOutlined';
+import TrackChangesOutlinedIcon from '@mui/icons-material/TrackChangesOutlined';
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
 import type { ActiveDoc, DocOp } from '../../editor/activeEditor';
@@ -157,6 +158,12 @@ export interface CommandActions {
   openGithub: () => void;
   /** Open "Add features" for the open project. */
   addFeatures: () => void;
+  /** Scopes: make one, change one, choose what the board shows, switch one on or off. */
+  newScope: () => void;
+  editScope: (id: string) => void;
+  showScope: (id: string | null) => void;
+  toggleScope: (id: string, on: boolean) => void;
+  addFeaturesInScope: (id: string) => void;
   openSettings: (section?: SettingsSection) => void;
   openFile: (relativePath: string) => void;
   /** Plan › Read (Reading) and Plan › Edit… (Live preview with the Format tab): the Specification view on the real file. */
@@ -249,6 +256,9 @@ export interface CommandContext {
   doc: ActiveDoc | null;
   /** Why "Add features" cannot open right now (planning another addition), if it cannot. */
   addFeaturesBlocked?: string | null;
+  /** The project's scopes and the one the board shows (null: all of them). */
+  scopes?: { id: string; name: string; enabled: boolean }[];
+  shownScope?: string | null;
   a: CommandActions;
 }
 
@@ -365,6 +375,65 @@ export function buildCommands(ctx: CommandContext): Command[] {
     enabled: ctx.hasProject && !ctx.addFeaturesBlocked,
     disabledReason: ctx.addFeaturesBlocked ?? noProject,
     run: a.addFeatures,
+  });
+
+  const scopes = ctx.scopes ?? [];
+  const shownScope = scopes.find((x) => x.id === ctx.shownScope) ?? null;
+  add({
+    id: 'scope-menu',
+    label: 'Scopes',
+    icon: TrackChangesOutlinedIcon,
+    help: 'Work in one part of a very large repository: choose the part, see what it shows, switch it on or off',
+    category: 'Project',
+    enabled: ctx.hasProject,
+    disabledReason: noProject,
+    places: [at('home', 'Project', 'low')],
+    testid: 'scope-menu-command',
+    children: [
+      ...(scopes.length > 0
+        ? [
+            {
+              id: 'scope-show-all',
+              label: 'Show all scopes on the board',
+              icon: TrackChangesOutlinedIcon,
+              pressed: shownScope === null,
+              run: () => a.showScope(null),
+            } as MenuEntry,
+          ]
+        : []),
+      ...scopes.map<MenuEntry>((x) => ({
+        id: `scope-show-${x.id}`,
+        label: `Show ${x.name} on the board`,
+        icon: TrackChangesOutlinedIcon,
+        pressed: shownScope?.id === x.id,
+        run: () => a.showScope(x.id),
+      })),
+      ...scopes.map<MenuEntry>((x) => ({
+        id: `scope-toggle-${x.id}`,
+        label: `${x.enabled ? 'Switch off' : 'Switch on'} ${x.name}`,
+        help: x.enabled ? 'Its tickets wait until it is switched on again' : 'Its tickets can start again',
+        icon: TrackChangesOutlinedIcon,
+        run: () => a.toggleScope(x.id, !x.enabled),
+      })),
+      { id: 'scope-new', label: 'New scope…', icon: AddCircleOutlineIcon, run: a.newScope },
+      {
+        id: 'scope-edit',
+        label: 'Edit this scope…',
+        icon: EditOutlinedIcon,
+        enabled: shownScope !== null,
+        help: shownScope ? undefined : 'Choose a scope to show first',
+        run: () => shownScope && a.editScope(shownScope.id),
+      },
+      {
+        id: 'scope-add-features',
+        label: 'Add features in this scope…',
+        icon: PlaylistAddOutlinedIcon,
+        enabled: shownScope !== null,
+        help: shownScope ? undefined : 'Choose a scope to show first',
+        run: () => shownScope && a.addFeaturesInScope(shownScope.id),
+      },
+    ],
+    run: () => undefined,
   });
 
   const viewCmd = (

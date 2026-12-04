@@ -6,6 +6,10 @@ import {
   Button,
   Chip,
   Collapse,
+  FormControl,
+  InputLabel,
+  MenuItem,
+  Select,
   Typography,
 } from '@mui/material';
 import CheckIcon from '@mui/icons-material/Check';
@@ -16,7 +20,7 @@ import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
 import { MarkdownField } from '../../markdown/MarkdownField';
 import { ModelPicker } from '../models/ModelPicker';
 import { STATUS_VAR } from '../../theme/tokens';
-import type { QueuedFeedbackItem } from '../../types/prism';
+import type { QueuedFeedbackItem, ScopeView } from '../../types/prism';
 import type { AddProjectState } from './logic';
 import { stateBanner } from './logic';
 
@@ -43,7 +47,60 @@ interface StepDescribeProps {
   onToggleAll: () => void;
   onPlanningModel: (v: string) => void;
   onExecutionModel: (v: string) => void;
+  /** Where in a very large project the work happens: shown only when it has scopes or is too large to plan whole. */
+  scopeChoice?: {
+    scopes: ScopeView[];
+    value: string;
+    tooLarge: boolean;
+    onChange: (id: string) => void;
+    onNew: () => void;
+  } | null;
 }
+
+const NEW_SCOPE = '__new__';
+
+const ScopeChoice: React.FC<{ project: string; c: NonNullable<StepDescribeProps['scopeChoice']> }> = ({ project, c }) => {
+  const chosen = c.scopes.find((s) => s.id === c.value);
+  return (
+    <Box data-testid="add-scope" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+      <FormControl size="small" fullWidth>
+        <InputLabel id="add-scope-label" shrink>{`Where in ${project} should this happen?`}</InputLabel>
+        <Select
+          labelId="add-scope-label"
+          label={`Where in ${project} should this happen?`}
+          value={c.value}
+          displayEmpty
+          notched
+          onChange={(e) => {
+            if (e.target.value === NEW_SCOPE) c.onNew();
+            else c.onChange(e.target.value as string);
+          }}
+          inputProps={{ 'data-testid': 'add-scope-select' }}
+          SelectDisplayProps={{ 'data-testid': 'add-scope-select-button' } as React.HTMLAttributes<HTMLDivElement>}
+        >
+          <MenuItem value="" data-testid="add-scope-option-none">
+            The whole project
+          </MenuItem>
+          {c.scopes.map((s) => (
+            <MenuItem key={s.id} value={s.id} data-testid={`add-scope-option-${s.id}`}>
+              {s.display_name} ({s.change.join(', ')})
+            </MenuItem>
+          ))}
+          <MenuItem value={NEW_SCOPE} data-testid="add-scope-option-new">
+            New scope…
+          </MenuItem>
+        </Select>
+      </FormControl>
+      <Typography data-testid="add-scope-help" sx={{ fontSize: '12px', color: 'text.secondary' }}>
+        {chosen
+          ? `The new tickets may change ${chosen.change.join(', ')} and read ${(chosen.read ?? []).length} more place${(chosen.read ?? []).length === 1 ? '' : 's'}. They are checked with this scope's own checks. Work in other scopes carries on untouched.`
+          : c.tooLarge
+            ? 'This project is very large. Choose a scope so planning reads only the part that matters.'
+            : 'Choose a scope to keep the new work inside one part of the project.'}
+      </Typography>
+    </Box>
+  );
+};
 
 function noteSource(n: QueuedFeedbackItem): string {
   return n.ticket_id ? `Your note on ${n.ticket_id}` : 'Your note';
@@ -91,6 +148,8 @@ export const StepDescribe: React.FC<StepDescribeProps> = (p) => {
           {banner.rest}
         </Typography>
       </Box>
+
+      {p.scopeChoice && <ScopeChoice project={p.project} c={p.scopeChoice} />}
 
       <Box>
         <MarkdownField

@@ -309,6 +309,16 @@ export const SURFACES: Surface[] = [
     },
   },
   {
+    name: 'Wizard, Bring in a very large repository',
+    open: async (p) => {
+      await openProjects(p);
+      await p.getByTestId('home-import-project-btn').click();
+      await p.getByTestId('wizard-workspace-root').fill('/work/huge-kernel');
+      await p.getByTestId('wizard-import-scan-btn').click();
+      await expect(p.getByTestId('wizard-import-scope-gate')).toBeVisible();
+    },
+  },
+  {
     name: 'Wizard, Start from GitHub',
     open: async (p) => {
       await openTab(p, 'home');
@@ -347,6 +357,50 @@ export const SURFACES: Surface[] = [
       });
       await p.getByTestId('add-review-btn').click();
       await expect(p.getByTestId('add-review-stats')).toBeVisible();
+    },
+  },
+  {
+    name: 'Board with scopes',
+    query: 'preview=scopes',
+    open: async (p) => expect(p.getByTestId('scope-strip')).toBeVisible(),
+  },
+  {
+    name: 'Scope menu',
+    query: 'preview=scopes',
+    open: async (p) => {
+      await p.getByTestId('scope-switcher').click();
+      await expect(p.getByTestId('scope-menu')).toBeVisible();
+    },
+  },
+  {
+    name: 'Scope picker',
+    query: 'preview=scopes',
+    open: async (p) => {
+      await p.getByTestId('scope-strip-new').click();
+      await p.getByTestId('scope-expand-drivers').click();
+      await p.getByTestId('scope-change-drivers/gpu').check();
+      await p.getByTestId('scope-name').fill('Graphics');
+      await expect(p.getByTestId('scope-chip-change-drivers/gpu')).toBeVisible();
+    },
+  },
+  {
+    name: 'Scope picker, Describe it',
+    query: 'preview=scopes',
+    open: async (p) => {
+      await p.getByTestId('scope-strip-new').click();
+      await p.getByTestId('scope-view-describe').click();
+      await p.getByTestId('scope-describe-text').fill('The USB serial drivers');
+      await p.getByTestId('scope-describe-find').click();
+      await expect(p.getByTestId('scope-found')).toBeVisible();
+    },
+  },
+  {
+    name: 'Add features, Describe in a scope',
+    query: 'preview=scopes&inc=manual',
+    open: async (p) => {
+      await openTab(p, 'home');
+      await p.locator('[data-cmd="add-features"]').click();
+      await expect(p.getByTestId('add-scope')).toBeVisible();
     },
   },
   {

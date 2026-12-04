@@ -23,6 +23,8 @@ import type {
   PrerequisiteStatus,
   ProjectDossier,
   RewriteSuggestion,
+  ScopeNeed,
+  ScopeView,
   SpecCheck,
   VagueAnswer,
   WorkflowSummary,
@@ -41,12 +43,15 @@ import {
   saveWizardDraft,
   saveWizardPlan,
   scanImportFolder,
+  repoScopeNeed,
   setWindowPrefs,
   suggestRewrites,
 } from '../api/prismClient';
 import { canPickFolder, pickFolder } from '../api/folderPicker';
 import { BusyButton } from './BusyButton';
 import { GithubStartPanel } from './GithubStartPanel';
+import { STATUS_VAR } from '../theme/tokens';
+import { ScopePicker } from './scope/ScopePicker';
 import {
   ChecksCard,
   EdgeCaseCard,
@@ -122,6 +127,7 @@ interface SetupWizardModalProps {
     contextKind?: string,
     importDir?: string,
     importPaths?: string[],
+    importScope?: string,
   ) => Promise<PlanningChatResponse | null>;
   /** A short message for the app's toast ("Planning cancelled. Nothing was created."). */
   onNotice?: (text: string) => void;
@@ -276,6 +282,19 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const onlyPaths = parseOnlyPaths(onlyPathsText);
   const [runHow, setRunHow] = useState('');
   const [gateText, setGateText] = useState('');
+  // A very large repository is brought in one scope at a time: how big it is, the scope chosen
+  // (or "work on all of it anyway"), and the picker.
+  const [scopeNeed, setScopeNeed] = useState<ScopeNeed | null>(null);
+  const [scopeChoice, setScopeChoice] = useState<ScopeView | null>(null);
+  const [scopeAnyway, setScopeAnyway] = useState(false);
+  const [scopePickerOpen, setScopePickerOpen] = useState(false);
+
+  /** A different folder: the scope chosen for the old one no longer applies. */
+  const resetScope = () => {
+    setScopeNeed(null);
+    setScopeChoice(null);
+    setScopeAnyway(false);
+  };
 
   const chooseFolder = async () => {
     setPickingFolder(true);
@@ -398,14 +417,17 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     </BusyButton>
   ) : null;
 
-  const scanFolder = async (pathOverride?: string) => {
+  const scanFolder = async (pathOverride?: string, scopeOverride?: ScopeView | null) => {
     const path = (pathOverride ?? workspaceRoot).trim();
     if (!path) return;
     setScanning(true);
     setScanError(null);
     setDossier(null);
     try {
-      const found = await scanImportFolder(path, onlyPaths);
+      const need = await repoScopeNeed(path).catch(() => null);
+      setScopeNeed(need);
+      const chosen = scopeOverride === undefined ? scopeChoice : scopeOverride;
+      const found = await scanImportFolder(path, onlyPaths, chosen?.id);
       setDossier(found);
       if (!projectName.trim()) setProjectName(found.name);
     } catch (err) {
@@ -862,6 +884,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         .join('\n'),
       import_root: importMode ? workspaceRoot.trim() : null,
       import_paths: importMode ? onlyPaths : [],
+      import_scope: importMode ? (scopeChoice?.id ?? null) : null,
       // The wizard's own tool and models plan, whatever project is open.
       harness,
       planning_model: planningModel,
@@ -1016,6 +1039,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           : (livePlan?.qa_required_commands ?? null),
         import: importMode,
         import_paths: importMode ? onlyPaths : [],
+        import_scope: importMode ? (scopeChoice?.id ?? null) : null,
         launch_config: livePlan?.launch_config ?? null,
         test_strategy: workflowId === 'prism-tdd' ? 'tdd' : 'e2e_only',
         workflow: workflowId,
@@ -1064,6 +1088,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     if (next === source) return;
     setSource(next);
     setDossier(null);
+    resetScope();
     setScanError(null);
     setFolderNote(null);
     if (next === 'new') {
@@ -1215,7 +1240,13 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         />
       )}
       <MarkdownField
-        label={importMode ? 'What do you want to change or add next?' : 'What should people be able to do with it?'}
+        label={
+          importMode
+            ? scopeChoice
+              ? `What should PRISM do next in ${scopeChoice.display_name}?`
+              : 'What do you want to change or add next?'
+            : 'What should people be able to do with it?'
+        }
         placeholder={
           importMode
             ? 'e.g. Let notes be tagged, and filter the list by tag'
@@ -1288,6 +1319,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                           'setup_wizard',
                           importMode ? workspaceRoot.trim() : undefined,
                           importMode ? onlyPaths : undefined,
+                          importMode ? scopeChoice?.id : undefined,
                         );
                         setWizardPlanningResponse(res);
                       } catch (err) {
@@ -1384,6 +1416,95 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     </Box>
   );
 
+  /** Above the size PRISM plans whole, one of the two choices must be made before Continue. */
+  const needsScopeChoice =
+    importMode && scopeNeed?.needs_scope === true && !scopeChoice && !scopeAnyway && onlyPaths.length === 0;
+
+  const scopeView = importMode && dossier && scopeNeed && (
+    <Box data-testid="wizard-import-scope-area" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+      {scopeNeed.needs_scope && (
+        <Box data-testid="wizard-import-big" sx={{ ...cardSx, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+          <Typography sx={{ fontSize: '13px', fontWeight: 700 }}>This is a very large repository</Typography>
+          <Typography sx={{ fontSize: '13px' }}>
+            {scopeNeed.tracked_files.toLocaleString()} files. PRISM read the list of them straight from Git; nothing was opened or changed.
+          </Typography>
+        </Box>
+      )}
+      {scopeChoice ? (
+        <Box
+          data-testid="wizard-import-scope-card"
+          sx={{ ...cardSx, display: 'flex', gap: 1.5, alignItems: 'flex-start', justifyContent: 'space-between', borderColor: STATUS_VAR.ok.border }}
+        >
+          <Box sx={{ minWidth: 0 }}>
+            <Typography data-testid="wizard-import-scope-name" sx={{ fontSize: '13px', fontWeight: 700 }}>
+              Scope: {scopeChoice.display_name}
+            </Typography>
+            <Typography data-testid="wizard-import-scope-facts" sx={{ fontSize: '13px' }}>
+              May change <code>{scopeChoice.change.join(', ')}</code>
+              {(scopeChoice.read ?? []).length > 0 ? ` · can read ${(scopeChoice.read ?? []).join(', ')}` : ''}
+              {(scopeChoice.checks?.ticket ?? []).length > 0
+                ? ` · ${(scopeChoice.checks?.ticket ?? []).length} check${(scopeChoice.checks?.ticket ?? []).length === 1 ? '' : 's'}`
+                : ''}
+            </Typography>
+          </Box>
+          <Button size="small" variant="outlined" data-testid="wizard-import-scope-change" onClick={() => setScopePickerOpen(true)} sx={{ flexShrink: 0 }}>
+            Change…
+          </Button>
+        </Box>
+      ) : scopeNeed.needs_scope ? (
+        <Box
+          data-testid="wizard-import-scope-gate"
+          role="group"
+          aria-label="A scope is needed"
+          sx={{
+            ...cardSx,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1,
+            borderColor: STATUS_VAR.needsYou.border,
+            bgcolor: STATUS_VAR.needsYou.bg,
+          }}
+        >
+          <Typography sx={{ fontSize: '13px' }}>
+            <strong>Choose the part PRISM should work in.</strong> This repository is too large to plan as a whole.
+          </Typography>
+          <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+            <Button size="small" variant="contained" data-testid="wizard-import-scope-choose" onClick={() => setScopePickerOpen(true)}>
+              Choose a scope…
+            </Button>
+            <Box
+              component="button"
+              type="button"
+              data-testid="wizard-import-scope-anyway"
+              aria-pressed={scopeAnyway}
+              onClick={() => setScopeAnyway((v) => !v)}
+              sx={{ border: 'none', bgcolor: 'transparent', color: tokens.focusRing, cursor: 'pointer', p: 0, font: 'inherit', textDecoration: 'underline' }}
+            >
+              {scopeAnyway ? 'Working on all of it. Choose a scope instead.' : 'Work on all of it anyway'}
+            </Box>
+          </Box>
+          {scopeAnyway && (
+            <Typography data-testid="wizard-import-scope-anyway-note" sx={{ fontSize: '12px' }}>
+              PRISM reads only part of a repository this large, so the plan may miss parts of it, and planning costs more.
+            </Typography>
+          )}
+        </Box>
+      ) : (
+        <Box>
+          <Box
+            component="button"
+            type="button"
+            data-testid="wizard-import-scope-optional"
+            onClick={() => setScopePickerOpen(true)}
+            sx={{ border: 'none', bgcolor: 'transparent', color: tokens.focusRing, cursor: 'pointer', p: 0, font: 'inherit', textDecoration: 'underline', fontSize: '13px' }}
+          >
+            Work in one part only…
+          </Box>
+        </Box>
+      )}
+    </Box>
+  );
+
   const foundView = (
     <Box data-testid="wizard-step-1" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
       {draftStrip}
@@ -1397,6 +1518,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     onChange={(e) => {
                       setWorkspaceRoot(e.target.value);
                       setDossier(null);
+                      resetScope();
                       setScanError(null);
                       setFolderNote(null);
                     }}
@@ -1512,6 +1634,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     </Typography>
                   </Box>
                 )}
+                {scopeView}
                 <TextField
                   label="What should we call it?"
                   size="small"
@@ -1698,7 +1821,13 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           run: () => githubSubmit.current?.(),
         };
       case 'found':
-        return { label: checkingAnswers ? 'Checking…' : 'Continue', disabled: busyNext || rewriteActive || dossier === null, busy: false, testId: 'wizard-next-btn', run: () => void goOn() };
+        return {
+          label: checkingAnswers ? 'Checking…' : 'Continue',
+          disabled: busyNext || rewriteActive || dossier === null || needsScopeChoice,
+          busy: false,
+          testId: 'wizard-next-btn',
+          run: () => void goOn(),
+        };
       case 'setup':
         return { label: 'Write the plan', disabled: false, busy: false, testId: 'wizard-next-btn', run: () => void goOn() };
       case 'planning':
@@ -1852,6 +1981,21 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           </>
         )}
       </WizardFrame>
+      <ScopePicker
+        open={scopePickerOpen}
+        workspaceRoot={workspaceRoot.trim()}
+        projectName={dossier?.name || projectName.trim() || 'this repository'}
+        mode={scopeChoice ? 'edit' : 'new'}
+        scopeId={scopeChoice?.id}
+        onClose={() => setScopePickerOpen(false)}
+        onUse={(saved) => {
+          setScopePickerOpen(false);
+          setScopeChoice(saved);
+          setScopeAnyway(false);
+          // The dossier the planner reads is the scope's own.
+          void scanFolder(workspaceRoot.trim(), saved);
+        }}
+      />
       <CloseGuard
         open={open && guardOpen}
         onKeep={() => void keepAndClose()}

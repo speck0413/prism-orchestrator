@@ -13,7 +13,9 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .common import PRISM_BIN, REPO_ROOT, make_temp_dir, run_cmd, write_evidence
+import time
+
+from .common import PRISM_BIN, REPO_ROOT, TauriDesktopSession, make_temp_dir, run_cmd, write_evidence
 from .suite_recovery_git import _custom_config, _make_executable
 
 TOTAL_FILES = 36000
@@ -282,6 +284,207 @@ def run_uat_s01() -> dict[str, Any]:
             shutil.rmtree(d, ignore_errors=True)
 
 
+def _css_click(app: TauriDesktopSession, css: str, timeout: float = 15.0) -> None:
+    """Click the first element that matches `css`, once it is there."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        ok = app.execute_sync(
+            "const el = document.querySelector(arguments[0]);"
+            " if (!el) return false; el.scrollIntoView({block: 'center'}); el.click(); return true;",
+            [css],
+        )
+        if ok:
+            return
+        time.sleep(0.15)
+    raise RuntimeError(f"nothing to click for {css!r} within {timeout}s")
+
+
+def _present(app: TauriDesktopSession, testid: str) -> bool:
+    return bool(app.execute_sync("return !!document.querySelector(`[data-testid=\"${arguments[0]}\"]`);", [testid]))
+
+
+def _text(app: TauriDesktopSession, testid: str) -> str:
+    return str(
+        app.execute_sync(
+            "const el = document.querySelector(`[data-testid=\"${arguments[0]}\"]`); return el ? el.innerText : '';",
+            [testid],
+        )
+        or ""
+    )
+
+
+def _wait_text(app: TauriDesktopSession, testid: str, needle: str, timeout: float = 90.0) -> str:
+    deadline = time.time() + timeout
+    seen = ""
+    while time.time() < deadline:
+        seen = _text(app, testid)
+        if needle in seen:
+            return seen
+        time.sleep(0.3)
+    raise RuntimeError(f"{testid} never said {needle!r} (last: {seen!r})")
+
+
+def _tick(app: TauriDesktopSession, tier: str, path: str) -> None:
+    """Open each folder on the way to `path`, then tick its box in the real picker."""
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        parent = "/".join(parts[:i])
+        child = "/".join(parts[: i + 1])
+        if not _present(app, f"scope-row-node-{child}"):
+            app.click_testid(f"scope-expand-{parent}")
+        app.wait_for_testid(f"scope-row-node-{child}", timeout=20.0)
+    app.click_testid(f"scope-{tier}-{path}")
+
+
+def run_uat_s02() -> dict[str, Any]:
+    """The scope picker in the real app on the 36,000-file repository: scope A made through the
+    window, its checks tried, its tickets on the board, switched off with the waiting reason."""
+    ws = make_temp_dir("uat-s02-repo")
+    aux = make_temp_dir("uat-s02-aux")
+    cache = make_temp_dir("uat-s02-cache")
+    try:
+        make = run_cmd(
+            ["python3", str(REPO_ROOT / "scripts" / "uat" / "make_big_repo.py"), str(ws), "--files", str(TOTAL_FILES)],
+            timeout=180,
+        )
+        assert make.returncode == 0, make.stderr
+        log = aux / "stub.log"
+        harness = _stub_harness(aux, log)
+        template = aux / "template.toml"
+        template.write_text(_custom_config(harness), encoding="utf-8")
+        env = {"PRISM_PRICING_OFFLINE": "1", "PRISM_CACHE_DIR": str(cache)}
+
+        def prism(args: list[str], timeout: int = 300) -> Any:
+            return run_cmd([str(PRISM_BIN), *args], cwd=ws, env=env, timeout=timeout)
+
+        # The project already exists with scope B (ext4), made the command-line way.
+        _scope_new(ws, "fs-ext4", "ext4 file system", "fs/ext4", ["fs/jbd2", "include/linux"])
+        imported = prism(
+            ["import", str(ws), "--scope", "fs-ext4", "--config", str(template), "--want", "Mark ext4 done", "--skip-suggestions"],
+            timeout=600,
+        )
+        assert imported.returncode == 0, f"import failed: {imported.stderr or imported.stdout}"
+
+        with TauriDesktopSession(ws, width=1280, height=900) as app:
+            # a) The board shows the scope the project already has.
+            app.wait_for_testid("scope-strip", timeout=30.0)
+            assert "ext4 file system" in _text(app, "scope-strip"), _text(app, "scope-strip")
+            assert "Scope: All scopes" in _text(app, "scope-switcher")
+
+            # b) Home > Scopes > New scope...: the tree reads one level at a time from Git's tree.
+            _css_click(app, '[data-cmd="scope-menu"]')
+            _css_click(app, '[data-cmd="scope-new"]')
+            app.wait_for_testid("scope-picker", timeout=15.0)
+            app.wait_for_testid("scope-row-node-drivers", timeout=20.0)
+            sub = _text(app, "scope-subline")
+            assert "36," in sub and "files" in sub, sub
+            assert not _present(app, "scope-row-node-drivers/usb"), "the tree must not read below an unopened folder"
+
+            _tick(app, "change", "drivers/usb/serial")
+            _tick(app, "read", "include/linux/usb")
+            app.set_input_value("scope-name", "USB serial")
+            app.click_testid("scope-advanced-toggle")
+            app.set_input_value("scope-build", "scripts")
+            meter = _text(app, "scope-meter-text")
+            assert "of" in meter and "files in each ticket" in meter, meter
+
+            # c) "Check this scope": the first check cannot pass (the change is not made yet).
+            app.set_input_value("scope-checks", "python3 scripts/check.py drivers/usb/serial")
+            app.click_testid("scope-try")
+            app.wait_for_testid("scope-try-advice", timeout=120.0)
+            failed = _text(app, "scope-try-result")
+            assert "did not pass" in failed and "DONE is missing" in failed, failed
+            assert (ws / ".prism/scopes/usb-serial.toml").is_file(), "the check saves the scope first"
+
+            # ... and a check that proves the scope's folder holds only the scope passes.
+            probe = (
+                'python3 -c "import os,sys; sys.exit(0 if os.path.isfile(\'include/linux/usb/serial.h\')'
+                " and not os.path.exists('fs/ext4') else 1)\""
+            )
+            app.set_input_value("scope-checks", probe)
+            app.click_testid("scope-try")
+            ok = _wait_text(app, "scope-try-result", "Tried it", timeout=120.0)
+            assert "the checks pass in a folder that holds only this scope" in ok, ok
+
+            # d) Use this scope: the file is on disk, the switcher and the strip know it.
+            app.click_testid("scope-save")
+            deadline = time.time() + 15.0
+            while time.time() < deadline and _present(app, "scope-picker"):
+                time.sleep(0.2)
+            assert not _present(app, "scope-picker"), "the picker stayed open after Use this scope"
+            toml = (ws / ".prism/scopes/usb-serial.toml").read_text(encoding="utf-8")
+            assert 'change = ["drivers/usb/serial"]' in toml and "include/linux/usb" in toml and '"scripts"' in toml, toml
+            shown = prism(["scope", "show", "usb-serial"])
+            assert shown.returncode == 0 and "drivers/usb/serial" in shown.stdout, shown.stderr
+            _wait_text(app, "scope-strip", "USB serial", timeout=20.0)
+
+            # e) Its tickets (planned the command-line way, in the new scope) reach the board.
+            extended = prism(["plan", "extend", "Mark USB serial done", "--scope", "usb-serial"], timeout=600)
+            assert extended.returncode == 0, f"plan extend failed: {extended.stderr or extended.stdout}"
+            dag = json.loads((ws / ".prism" / "tickets-dag.json").read_text(encoding="utf-8"))
+            mine = [t["id"] for t in dag["tickets"] if t.get("scope") == "usb-serial"]
+            theirs = [t["id"] for t in dag["tickets"] if t.get("scope") == "fs-ext4"]
+            assert mine and theirs, dag["tickets"]
+            app.wait_for_testid(f"kanban-card-{mine[0]}", timeout=30.0)
+            _css_click(app, '[data-testid="scope-chip-usb-serial"]')
+            cards = app.execute_sync(
+                "return Array.from(document.querySelectorAll('[data-testid^=\"kanban-card-\"][data-ticket]')).map((e) => e.dataset.ticket).sort();"
+            )
+            assert cards == sorted(mine), f"the board shows {cards}, expected {sorted(mine)}"
+            assert "Scope: USB serial" in _text(app, "scope-switcher")
+
+            # f) Switch it off through the window: the file says so, and its queued tickets say why.
+            _css_click(app, '[data-testid="scope-switcher"]')
+            app.wait_for_testid("scope-menu", timeout=10.0)
+            app.click_testid("scope-toggle-usb-serial")
+            deadline = time.time() + 15.0
+            while time.time() < deadline and "enabled = false" not in (ws / ".prism/scopes/usb-serial.toml").read_text(encoding="utf-8"):
+                time.sleep(0.2)
+            assert "enabled = false" in (ws / ".prism/scopes/usb-serial.toml").read_text(encoding="utf-8")
+            app.execute_sync("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));")
+            reason = _wait_text(app, f"card-scope-wait-{mine[0]}", "Waiting: its scope is switched off", timeout=30.0)
+            listing = prism(["scope", "list"])
+            assert "off" in listing.stdout and "usb-serial" in listing.stdout, listing.stdout
+            status = prism(["status"])
+            assert status.returncode == 0, status.stderr
+
+            # g) Back on, and the waiting reason goes.
+            _css_click(app, '[data-testid="scope-switcher"]')
+            app.wait_for_testid("scope-menu", timeout=10.0)
+            app.click_testid("scope-toggle-usb-serial")
+            deadline = time.time() + 20.0
+            while time.time() < deadline and _present(app, f"card-scope-wait-{mine[0]}"):
+                time.sleep(0.3)
+            assert not _present(app, f"card-scope-wait-{mine[0]}"), "the waiting reason stayed after switching on"
+            assert "enabled = false" not in (ws / ".prism/scopes/usb-serial.toml").read_text(encoding="utf-8")
+
+        evidence = write_evidence(
+            "UAT-S02",
+            "evidence.json",
+            {
+                "scope_file": toml,
+                "meter": meter,
+                "first_check": failed,
+                "second_check": ok,
+                "tickets": {"usb-serial": mine, "fs-ext4": theirs},
+                "waiting_reason": reason,
+            },
+        )
+        return {
+            "status": "PASS",
+            "evidence": str(evidence),
+            "summary": (
+                f"scope A made in the real picker on a {TOTAL_FILES}-file repository: tree read one level at a time, "
+                "its checks tried (a failing one with its output, then a passing one), the file written, "
+                f"ticket {mine[0]} on the board, switched off with the waiting reason and on again"
+            ),
+        }
+    finally:
+        for d in (ws, aux, cache):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 SCENARIOS = {
     "UAT-S01": run_uat_s01,
+    "UAT-S02": run_uat_s02,
 }

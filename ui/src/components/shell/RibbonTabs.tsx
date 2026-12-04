@@ -6,6 +6,7 @@ import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import SearchIcon from '@mui/icons-material/Search';
 import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined';
 import CheckIcon from '@mui/icons-material/Check';
+import TrackChangesOutlinedIcon from '@mui/icons-material/TrackChangesOutlined';
 import { RIBBON_TABS, type Command, type RibbonTabId } from './commands';
 import type { WorkspaceSummary } from '../../types/prism';
 
@@ -25,6 +26,9 @@ interface RibbonTabsProps {
   onSwitchProject: (root: string) => void;
   onOpenProjects: () => void;
   onNewProject: () => void;
+  /** The scope button next to the project switcher; shown only when the project has scopes. */
+  scopeSwitcher?: { label: string } | null;
+  onOpenScopes?: (anchor: HTMLElement) => void;
 }
 
 const iconBtnSx = (t: Theme) => ({
@@ -53,6 +57,8 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
   onSwitchProject,
   onOpenProjects,
   onNewProject,
+  scopeSwitcher = null,
+  onOpenScopes,
 }) => {
   const [projectAnchor, setProjectAnchor] = useState<HTMLElement | null>(null);
   const byId = (id: string) => commands.find((c) => c.id === id);
@@ -129,6 +135,32 @@ export const RibbonTabs: React.FC<RibbonTabsProps> = ({
             {projectName}
           </span>
         </Button>
+        {scopeSwitcher && (
+          <Button
+            data-testid="scope-switcher"
+            aria-haspopup="dialog"
+            aria-label={`${scopeSwitcher.label}. Choose a scope`}
+            onClick={(e) => onOpenScopes?.(e.currentTarget)}
+            startIcon={<TrackChangesOutlinedIcon sx={{ fontSize: 16 }} />}
+            endIcon={<ExpandMoreIcon sx={{ fontSize: 16 }} />}
+            sx={(t) => ({
+              height: 28,
+              minWidth: 0,
+              maxWidth: 240,
+              flexShrink: 1,
+              px: 2,
+              color: t.prism.text.primary,
+              fontSize: '13px',
+              border: `1px solid ${t.prism.border.hairline}`,
+              '& .MuiButton-endIcon, & .MuiButton-startIcon': { ml: 0.5, mr: 0.5 },
+              '&:hover': { backgroundColor: t.prism.action.hover },
+            })}
+          >
+            <span data-testid="scope-switcher-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {scopeSwitcher.label}
+            </span>
+          </Button>
+        )}
         <Menu anchorEl={projectAnchor} open={Boolean(projectAnchor)} onClose={closeProject}>
           {recentProjects.slice(0, 8).map((p) => (
             <MenuItem

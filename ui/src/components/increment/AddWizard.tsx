@@ -29,6 +29,7 @@ import type {
   IncrementPlan,
   QueuedFeedbackItem,
   RunPhase,
+  ScopeView,
   TicketDag,
 } from '../../types/prism';
 import { chosenCap, type CapChoice } from './CapRaise';
@@ -88,6 +89,12 @@ interface AddWizardProps {
   onPlanningChange: (state: { startedAt: number } | null) => void;
   onNotice: (text: string) => void;
   onOpenSpending: () => void;
+  /** The project's scopes, whether it is too large to plan whole, and a request to preselect one. */
+  scopes?: ScopeView[];
+  tooLarge?: boolean;
+  scopeRequest?: { id: string; n: number } | null;
+  /** "New scope…": the picker opens; the scope made comes back through `scopeRequest`. */
+  onNewScope?: () => void;
 }
 
 type Step = 'describe' | 'planning' | 'review';
@@ -114,6 +121,7 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
   const [startedAt, setStartedAt] = React.useState(0);
   const [now, setNow] = React.useState(() => Date.now());
   const [capChoice, setCapChoice] = React.useState<CapChoice>({ kind: 'keep' });
+  const [scopeId, setScopeId] = React.useState('');
   const [answers, setAnswers] = React.useState<ProposalAnswers>(NO_ANSWERS);
   const [applying, setApplying] = React.useState(false);
   const [applyError, setApplyError] = React.useState<string | null>(null);
@@ -147,7 +155,17 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
     setApplyError(null);
     setAnswers(NO_ANSWERS);
     setCapChoice({ kind: 'keep' });
+    setScopeId('');
   }, [root]);
+
+  // "Add features in this scope" and a scope just made arrive as a request.
+  const scopeRequest = props.scopeRequest;
+  React.useEffect(() => {
+    if (scopeRequest) {
+      setScopeId(scopeRequest.id);
+      setStatus((s) => (s === 'done' ? 'idle' : s));
+    }
+  }, [scopeRequest]);
 
   const persist = (next: Partial<Parameters<typeof saveDraft>[1]>) => {
     saveDraft(root, {
@@ -209,6 +227,7 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
       constraints,
       waiting.filter((n) => included.has(n.id)),
       { planning: planningModel, execution: executionModel },
+      scopeId || null,
     );
     let unsubscribe: () => void = () => undefined;
     try {
@@ -271,7 +290,7 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
   React.useEffect(() => {
     if (!props.open || confirmClose) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('[role="presentation"].MuiPopover-root, .MuiMenu-root')) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('[role="presentation"].MuiPopover-root, .MuiMenu-root, [data-testid="scope-picker"]')) {
         closeRef.current();
       }
     };
@@ -378,6 +397,20 @@ export const AddWizard: React.FC<AddWizardProps> = (props) => {
         <DialogContent sx={{ flex: 1, minHeight: 0, overflowY: 'auto', py: 2.5 }}>
           {step === 'describe' && (
             <StepDescribe
+              scopeChoice={
+                (props.scopes?.length ?? 0) > 0 || props.tooLarge
+                  ? {
+                      scopes: props.scopes ?? [],
+                      value: scopeId,
+                      tooLarge: props.tooLarge === true,
+                      onChange: (id) => {
+                        setScopeId(id);
+                        invalidate();
+                      },
+                      onNew: () => props.onNewScope?.(),
+                    }
+                  : null
+              }
               project={project}
               state={state}
               done={dag.tickets.filter((t) => t.status === 'verified').length}

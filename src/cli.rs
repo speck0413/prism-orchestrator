@@ -77,6 +77,7 @@ Usage:
                        [--build-file <pattern>...] [--check <cmd>...] [--milestone-check <cmd>...]
                        [--setup <cmd>...] [--sparse | --full] [--workspace <path>]
   prism scope edit <id> [the same flags]
+  prism clone <github-link-or-address> [<folder>] [--partial]
   prism --help | -h
 
 Commands:
@@ -108,6 +109,8 @@ Commands:
   doctor                         Check that the tools this project's plan needs are installed
   nav <verb> <name>              Code navigation: def, symbol, symbols, refs, callers, callees, outline, includes,
                                  files (capped, labelled answers; --json for tools)
+  clone <link> [<folder>]        Copy a repository (add --partial to copy the history and the list of
+                                 files now and the files themselves only for the part you choose later)
   scope                          Scopes for very large repositories: what PRISM may change, what it may only
                                  read and the checks for that part; list, show, make, edit, switch on or off,
                                  remove
@@ -212,6 +215,7 @@ where
         ["doctor", rest @ ..] => cmd_doctor(rest, cwd),
         ["nav", rest @ ..] => Ok(crate::nav::cli(rest, cwd).text),
         ["scope", rest @ ..] => crate::scope_cli::run(rest, cwd),
+        ["clone", rest @ ..] => cmd_clone(rest, cwd),
         ["permissions", rest @ ..] => cmd_permissions(rest, cwd),
         ["clean", rest @ ..] => cmd_clean(rest, cwd),
         ["prompts", rest @ ..] => cmd_prompts(rest, cwd),
@@ -1884,6 +1888,71 @@ fn cmd_clean(args: &[&str], cwd: &Path) -> Result<String, CliError> {
 }
 
 /// `prism doctor`: are the tools this project's plan needs installed?
+/// `prism clone <link> [<folder>] [--partial]`: the command-line form of the window's "Get the
+/// repository" step.
+fn cmd_clone(args: &[&str], cwd: &Path) -> Result<String, CliError> {
+    let usage = || {
+        CliError::Usage(
+            "expected `prism clone <github-link-or-address> [<folder>] [--partial]`".into(),
+        )
+    };
+    let mut partial = false;
+    let mut positional: Vec<&str> = Vec::new();
+    for a in args {
+        match *a {
+            "--partial" => partial = true,
+            f if f.starts_with("--") => return Err(usage()),
+            v => positional.push(v),
+        }
+    }
+    let (url, folder) = match positional.as_slice() {
+        [url] => (*url, None),
+        [url, folder] => (*url, Some(*folder)),
+        _ => return Err(usage()),
+    };
+    let repo = crate::clone::validate_repo_url(url).map_err(|e| CliError::Import(e.message))?;
+    let dest = match folder {
+        Some(f) => {
+            let p = Path::new(f);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            }
+        }
+        None => cwd.join(&repo.folder_name),
+    };
+    let mut last = String::new();
+    let cancel = crate::clone::CancelFlag::new();
+    let path = crate::clone::clone_repo_partial_aware(
+        &repo.url,
+        &dest,
+        crate::clone::CloneOptions { partial },
+        &mut |p| {
+            let line = match p.percent {
+                Some(n) => format!("{} {n}%", p.phase),
+                None => p.phase.clone(),
+            };
+            if line != last {
+                eprintln!("{line}");
+                last = line;
+            }
+        },
+        &cancel,
+    )
+    .map_err(|e| CliError::Import(e.message))?;
+    Ok(format!(
+        "Copied {} to {}{}.",
+        repo.url,
+        path.display(),
+        if partial {
+            " (only the history and the list of files; the files themselves come with a scope)"
+        } else {
+            ""
+        }
+    ))
+}
+
 fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let (root, rest) = workspace_arg(args, cwd);
     if !rest.is_empty() {
@@ -4123,16 +4192,7 @@ where
     // An imported scope: its plan's milestones and tickets carry the scope, and a ticket with no
     // checks of its own gets the scope's.
     if let (Some(dir), Some(id)) = (&parsed.import_dir, parsed.request.import_scope.as_deref()) {
-        let scope = crate::scope::load(dir, id).map_err(CliError::Import)?;
-        for milestone in &mut plan.dag.milestones {
-            milestone.scope = Some(id.to_string());
-        }
-        for ticket in &mut plan.dag.tickets {
-            ticket.scope = Some(id.to_string());
-            if ticket.gate_commands.is_empty() {
-                ticket.gate_commands = scope.checks.ticket.clone();
-            }
-        }
+        crate::import::tag_plan_with_scope(&mut plan.dag, dir, id).map_err(CliError::Import)?;
     }
     let (planning_model, execution_model) = resolve_plan_models(&config, &parsed.request);
     let run_without_asking = match parsed.permission_mode.as_deref() {

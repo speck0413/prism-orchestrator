@@ -145,6 +145,9 @@ pub struct CreateProjectRequest {
     /// With `import`: the repo-relative folders or globs the scan was limited to.
     #[serde(default)]
     pub import_paths: Vec<String>,
+    /// With `import`: the scope (`.prism/scopes/<id>.toml` of the folder) the plan was made for.
+    #[serde(default)]
+    pub import_scope: Option<String>,
 }
 
 /// The wizard's brief (see [`prism_core::plan_gen::PlanRequest`]).
@@ -338,8 +341,9 @@ pub fn build_workspace_snapshot(
     let dag = TicketDag::load_from_file(&dag_path).map_err(|e| e.to_string())?;
     dag.validate().map_err(|e| e.to_string())?;
     let waves = dag.compute_parallel_waves().map_err(|e| e.to_string())?;
+    let scopes_off = prism_core::scope::disabled_ids(workspace_root);
     let ready_ticket_ids: Vec<String> = dag
-        .ready_tickets()
+        .ready_tickets_except(&scopes_off)
         .into_iter()
         .map(|t| t.id.clone())
         .collect();
@@ -509,7 +513,11 @@ pub fn initialize_project_workspace_with_template(
         prism_core::import::check_clean_tree(&root)?;
         Some(prism_core::import::scan_with(
             &root,
-            &prism_core::import::ScanOptions::with_paths(&req.import_paths),
+            &prism_core::import::scan_options_for(
+                &root,
+                &req.import_paths,
+                req.import_scope.as_deref(),
+            )?,
         )?)
     } else {
         // A new project in an existing repository: the same rule as an import.
@@ -1227,6 +1235,7 @@ pub fn dispatch_workspace_planning_chat(
     context_kind: Option<&str>,
     import_dir: Option<&Path>,
     import_paths: &[String],
+    import_scope: Option<&str>,
 ) -> Result<PlanningChatResponse, String> {
     let cfg = load_full_prism_config(workspace_root)?;
     let dag_path = workspace_root.join(".prism").join("tickets-dag.json");
@@ -1251,7 +1260,7 @@ pub fn dispatch_workspace_planning_chat(
     let dossier = match import_dir {
         Some(dir) => Some(prism_core::import::scan_with(
             dir,
-            &prism_core::import::ScanOptions::with_paths(import_paths),
+            &prism_core::import::scan_options_for(dir, import_paths, import_scope)?,
         )?),
         None => None,
     };
@@ -1584,9 +1593,11 @@ async fn clone_repository(
     url: String,
     parent_dir: String,
     folder_name: Option<String>,
+    partial: Option<bool>,
 ) -> Result<CloneResult, prism_core::clone::CloneError> {
     use prism_core::clone::{
-        clone_repo, safe_folder_name, validate_repo_url, CancelFlag, CloneError, CloneErrorKind,
+        clone_repo_partial_aware, safe_folder_name, validate_repo_url, CancelFlag, CloneError,
+        CloneErrorKind,
     };
     let repo = validate_repo_url(&url)?;
     let name = match folder_name
@@ -1624,9 +1635,12 @@ async fn clone_repository(
     let url = repo.url.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let dest = Path::new(&parent).join(&name);
-        clone_repo(
+        clone_repo_partial_aware(
             &url,
             &dest,
+            prism_core::clone::CloneOptions {
+                partial: partial.unwrap_or(false),
+            },
             &mut |p| {
                 let _ = app.emit(CLONE_PROGRESS_EVENT, p);
             },
@@ -1670,6 +1684,249 @@ async fn list_github_repos(
     query: Option<String>,
 ) -> Result<Vec<prism_core::clone::GhRepo>, String> {
     blocking(move || prism_core::clone::list_github_repos(query.as_deref())).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scopes (very large repositories, one part at a time)
+// ---------------------------------------------------------------------------------------------
+
+/// Where the scope check reports each step (`scope-check-progress`).
+const SCOPE_CHECK_EVENT: &str = "scope-check-progress";
+
+/// The scopes of a project, the ones that could not be read and why queued tickets of a
+/// switched-off scope wait.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScopeList {
+    pub scopes: Vec<prism_core::scope_app::ScopeView>,
+    pub problems: Vec<String>,
+    /// Ticket id to the sentence its card shows.
+    pub waiting: HashMap<String, String>,
+}
+
+/// How big a repository is, for "Choose a scope".
+#[derive(Debug, Clone, Serialize)]
+pub struct ScopeNeed {
+    pub tracked_files: usize,
+    pub required_above: usize,
+    pub needs_scope: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScopeSaved {
+    pub notes: Vec<String>,
+}
+
+/// A step of "Check this scope" as it starts and as it ends.
+#[derive(Debug, Clone, Serialize)]
+struct ScopeCheckEvent {
+    scope: String,
+    command: String,
+    /// `running`, `passed` or `failed`.
+    state: String,
+}
+
+/// Runs the scope's checks and tells the window about each one.
+struct ReportingRunner {
+    app: tauri::AppHandle,
+    scope: String,
+}
+
+impl prism_core::runner::CommandRunner for ReportingRunner {
+    fn run_command(
+        &self,
+        command: &str,
+        working_dir: &Path,
+    ) -> prism_core::runner::CommandExecutionLog {
+        self.run_command_with_timeout(command, working_dir, None)
+    }
+
+    fn run_command_with_timeout(
+        &self,
+        command: &str,
+        working_dir: &Path,
+        timeout_secs: Option<u64>,
+    ) -> prism_core::runner::CommandExecutionLog {
+        let send = |state: &str| {
+            let _ = self.app.emit(
+                SCOPE_CHECK_EVENT,
+                ScopeCheckEvent {
+                    scope: self.scope.clone(),
+                    command: command.to_string(),
+                    state: state.to_string(),
+                },
+            );
+        };
+        send("running");
+        let log = prism_core::runner::ShellCommandRunner.run_command_with_timeout(
+            command,
+            working_dir,
+            timeout_secs,
+        );
+        send(if log.success { "passed" } else { "failed" });
+        log
+    }
+}
+
+fn scope_config(root: &Path) -> prism_core::scope::ScopesConfig {
+    prism_core::config::PrismConfig::load_from_file(root.join("prism.config.toml"))
+        .map(|c| prism_core::scope::config_of(&c))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn list_scopes(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<ScopeList, String> {
+    let root = state.resolve_root(workspace_root)?;
+    blocking(move || {
+        let (scopes, problems) = prism_core::scope_app::list_views(&root);
+        let mut waiting = HashMap::new();
+        let off = prism_core::scope::disabled_ids(&root);
+        if !off.is_empty() {
+            if let Ok(dag) = TicketDag::load_from_file(prism_core::runner::default_dag_path(&root))
+            {
+                for t in dag.tickets.iter().filter(|t| !t.status.is_done()) {
+                    if let Some(reason) = prism_core::scope::waiting_reason(&root, t, &off) {
+                        waiting.insert(t.id.clone(), reason);
+                    }
+                }
+            }
+        }
+        Ok(ScopeList {
+            scopes,
+            problems,
+            waiting,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_scope(
+    state: State<'_, AppState>,
+    id: String,
+    workspace_root: Option<String>,
+) -> Result<prism_core::scope_app::ScopeView, String> {
+    let root = state.resolve_root(workspace_root)?;
+    blocking(move || prism_core::scope_app::get_view(&root, &id)).await
+}
+
+/// The folders and files one level down from `dir` (`""` = the top) in the repository's last
+/// commit, with how many files each holds. Reads Git's tree, never the disk.
+#[tauri::command]
+async fn scope_tree(
+    state: State<'_, AppState>,
+    dir: String,
+    workspace_root: Option<String>,
+) -> Result<Vec<prism_core::scope_app::TreeNode>, String> {
+    let root = state.resolve_root(workspace_root)?;
+    blocking(move || prism_core::scope_app::tree(&root, &dir)).await
+}
+
+/// Folders whose names match the words (no model is called).
+#[tauri::command]
+async fn suggest_scope(
+    state: State<'_, AppState>,
+    text: String,
+    workspace_root: Option<String>,
+) -> Result<Vec<prism_core::scope_app::Suggestion>, String> {
+    let root = state.resolve_root(workspace_root)?;
+    blocking(move || prism_core::scope_app::suggest(&root, &text)).await
+}
+
+/// Write a scope file (new or changed). A refused scope comes back as plain words.
+#[tauri::command]
+async fn save_scope(
+    state: State<'_, AppState>,
+    scope: prism_core::scope::Scope,
+    is_new: bool,
+    workspace_root: Option<String>,
+) -> Result<ScopeSaved, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        prism_core::scope_app::save(&root, scope, is_new)
+            .map(|notes| ScopeSaved { notes })
+            .map_err(|e| prism_core::scope_app::plain_problem(&e))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_scope_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    on: bool,
+    workspace_root: Option<String>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        prism_core::scope_cli::set_enabled(&root, &id, on)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_scope(
+    state: State<'_, AppState>,
+    id: String,
+    workspace_root: Option<String>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let root = state.resolve_root(workspace_root)?;
+        let lock = state.mutation_lock(&root);
+        let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        prism_core::scope_cli::remove(&root, &id)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Try the scope's checks in a temporary folder made the way a ticket folder is. Each step is
+/// reported as `scope-check-progress` while it runs.
+#[tauri::command]
+async fn check_scope(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    workspace_root: Option<String>,
+) -> Result<prism_core::scope::CheckReport, String> {
+    let root = state.resolve_root(workspace_root)?;
+    blocking(move || {
+        let runner = ReportingRunner {
+            app,
+            scope: id.clone(),
+        };
+        prism_core::scope::check_scope(&root, &scope_config(&root), &id, &runner)
+            .map_err(|e| prism_core::scope_app::plain_problem(&e))
+    })
+    .await
+}
+
+/// How many files a repository holds and whether it is too large to plan as a whole.
+#[tauri::command]
+async fn repo_scope_need(path: String) -> Result<ScopeNeed, String> {
+    blocking(move || {
+        let root = PathBuf::from(path.trim());
+        let cfg = scope_config(&root);
+        let tracked = prism_core::import::tracked_file_count(&root);
+        Ok(ScopeNeed {
+            tracked_files: tracked,
+            required_above: cfg.required_above(),
+            needs_scope: tracked > cfg.required_above(),
+        })
+    })
+    .await
 }
 
 /// A skill or an MCP server that exists on this computer, and where it was found.
@@ -3270,6 +3527,19 @@ pub fn generate_workspace_project_plan_with(
         },
     )
     .map_err(|e| plan_error_text(&e))
+    .and_then(|plan| tag_imported_scope(plan, req))
+}
+
+/// A plan made for one scope of an imported repository carries the scope on its milestones and
+/// tickets (as `prism import --scope` does).
+fn tag_imported_scope(
+    mut plan: GeneratedProjectPlan,
+    req: &GenerateProjectPlanRequest,
+) -> Result<GeneratedProjectPlan, String> {
+    if let (Some(root), Some(id)) = (req.import_root.as_deref(), req.import_scope.as_deref()) {
+        prism_core::import::tag_plan_with_scope(&mut plan.dag, Path::new(root), id)?;
+    }
+    Ok(plan)
 }
 
 /// What the planner could not do, in one line. A cancel is plain; anything else says what was
@@ -3346,6 +3616,7 @@ pub fn generate_wizard_project_plan(
         },
     )
     .map_err(|e| plan_error_text(&e))
+    .and_then(|plan| tag_imported_scope(plan, req))
 }
 
 /// What the wizard shows after the plan: the person's checks and answers go into the
@@ -3757,6 +4028,7 @@ async fn decide_budget_request(
 async fn scan_import_folder(
     path: String,
     paths: Option<Vec<String>>,
+    scope: Option<String>,
 ) -> Result<prism_core::import::Dossier, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = PathBuf::from(path.trim());
@@ -3764,7 +4036,11 @@ async fn scan_import_folder(
         prism_core::import::check_clean_tree(&root)?;
         prism_core::import::scan_with(
             &root,
-            &prism_core::import::ScanOptions::with_paths(&paths.unwrap_or_default()),
+            &prism_core::import::scan_options_for(
+                &root,
+                &paths.unwrap_or_default(),
+                scope.as_deref(),
+            )?,
         )
     })
     .await
@@ -4100,6 +4376,7 @@ async fn apply_project_increment(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // the command's arguments are the window's call
 async fn dispatch_planning_chat(
     state: State<'_, AppState>,
     prompt: String,
@@ -4108,6 +4385,7 @@ async fn dispatch_planning_chat(
     workspace_root: Option<String>,
     import_dir: Option<String>,
     import_paths: Option<Vec<String>>,
+    import_scope: Option<String>,
 ) -> Result<PlanningChatResponse, String> {
     let root = state.resolve_root(workspace_root)?;
     let is_wizard_context = matches!(
@@ -4151,6 +4429,7 @@ async fn dispatch_planning_chat(
             bg_ctx.as_deref(),
             bg_import.as_deref(),
             &bg_import_paths,
+            import_scope.as_deref(),
         )
     })
     .await
@@ -5313,6 +5592,15 @@ pub fn run() {
             default_projects_folder,
             validate_repo_url,
             clone_repository,
+            list_scopes,
+            get_scope,
+            scope_tree,
+            suggest_scope,
+            save_scope,
+            set_scope_enabled,
+            remove_scope,
+            check_scope,
+            repo_scope_need,
             cancel_clone,
             gh_status,
             list_github_repos,
@@ -5928,6 +6216,7 @@ mod tests {
             spec_record: None,
             import: false,
             import_paths: Vec::new(),
+            import_scope: None,
             dag: TicketDag {
                 project_id: id.into(),
                 project_name: name.into(),
@@ -6237,6 +6526,7 @@ mod phase3_tests {
             spec_record: None,
             import: false,
             import_paths: Vec::new(),
+            import_scope: None,
             dag: TicketDag {
                 project_id: "p3".into(),
                 project_name: "Phase 3".into(),

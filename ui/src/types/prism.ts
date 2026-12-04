@@ -333,6 +333,8 @@ export interface ReleaseMilestone {
   vision_e2e_passed: boolean;
   stable_git_tag: string | null;
   standup_review_artifact?: string | null;
+  /** The scope this milestone's tickets work in (very large repositories). */
+  scope?: string | null;
 }
 
 export interface Ticket {
@@ -355,6 +357,8 @@ export interface Ticket {
   kind?: 'skeleton' | 'component' | 'integration' | 'vertical';
   /** For an integration slice: ids of the components it wires in. */
   integrates?: string[];
+  /** The scope this ticket works in; none for work on the whole project. */
+  scope?: string | null;
 }
 
 export interface TicketDag {
@@ -464,6 +468,8 @@ export interface CreateProjectRequest {
   import?: boolean;
   /** With `import`: the folders or globs the scan was limited to. */
   import_paths?: string[];
+  /** With an imported folder: the scope the plan is made for. */
+  import_scope?: string | null;
 }
 
 /** One command the scan of an imported folder found (`setup`, `build`, `test`, `lint`, `e2e`, `launch`). */
@@ -668,6 +674,8 @@ export interface GenerateProjectPlanRequest {
   import_root?: string | null;
   /** With `import_root`: read only these repo-relative folders or globs. */
   import_paths?: string[];
+  /** With an imported folder: the scope the plan is made for. */
+  import_scope?: string | null;
 }
 
 export type CheckSource = 'user-confirmed' | 'agent-proposed';
@@ -800,6 +808,8 @@ export interface IncrementRequest {
   harness?: string | null;
   planning_model?: string | null;
   execution_model?: string | null;
+  /** Plan the work inside this scope; none for work on the whole project. */
+  scope?: string | null;
 }
 
 /** A new ticket that must finish before an existing, still queued ticket may start. */
@@ -1434,4 +1444,91 @@ export interface GhRepo {
   isPrivate: boolean;
   updatedAt?: string | null;
   url: string;
+  /** Size in kilobytes, as GitHub reports it. */
+  diskUsage?: number | null;
+}
+
+// ---- Scopes: one part of a very large repository -------------------------------------------
+
+export interface ScopeChecks {
+  setup?: string[];
+  ticket?: string[];
+  milestone?: string[];
+}
+
+/** A scope file (`.prism/scopes/<id>.toml`). A missing `enabled` means on. */
+export interface Scope {
+  id: string;
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  /** Folders or files PRISM may change. */
+  change: string[];
+  /** Agents may read these; any change is refused. */
+  read?: string[];
+  /** On disk so the checks can run; never shown to agents. */
+  build?: string[];
+  build_files?: string[];
+  checkout?: 'sparse' | 'full' | null;
+  checks?: ScopeChecks;
+}
+
+/** A scope with what the window shows next to it. */
+export interface ScopeView extends Scope {
+  display_name: string;
+  milestones: number;
+  tickets: number;
+  done: number;
+  unfinished: number;
+  /** The step word of the first ticket not done (empty when there is none). */
+  busy: string;
+}
+
+export interface ScopeList {
+  scopes: ScopeView[];
+  problems: string[];
+  /** Ticket id to the sentence its card shows while its scope is switched off. */
+  waiting: Record<string, string>;
+}
+
+export interface ScopeTreeNode {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  files: number;
+}
+
+export interface ScopeSuggestion {
+  path: string;
+  files: number;
+  reason: string;
+  tier: 'change' | 'read';
+}
+
+export interface ScopeCheckStep {
+  phase: 'setup' | 'ticket' | 'milestone';
+  command: string;
+  exit_code: number | null;
+  passed: boolean;
+  seconds: number;
+  output_tail: string;
+}
+
+export interface ScopeCheckReport {
+  scope: string;
+  checkout: 'sparse' | 'full';
+  files_on_disk: number;
+  steps: ScopeCheckStep[];
+}
+
+export interface ScopeCheckEvent {
+  scope: string;
+  command: string;
+  state: 'running' | 'passed' | 'failed';
+}
+
+export interface ScopeNeed {
+  tracked_files: number;
+  required_above: number;
+  needs_scope: boolean;
 }

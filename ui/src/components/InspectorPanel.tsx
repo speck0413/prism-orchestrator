@@ -35,6 +35,7 @@ import type {
   EscalationRecord,
   PlanningChatResponse,
   QueuedFeedbackItem,
+  ScopeView,
   Ticket,
   TicketRunState,
   TicketUsage,
@@ -66,6 +67,8 @@ interface InspectorPanelProps {
     resolutionNote: string,
   ) => Promise<ControlResult | void> | void;
   onResolveMilestone?: (milestoneId: string, note: string) => Promise<ControlResult | void>;
+  /** The scope this ticket works in, when it has one. */
+  scope?: ScopeView | null;
   onRequestsChanged?: (budget?: BudgetView) => void;
   onOpenSpending?: () => void;
   boardEntries?: BoardEntry[];
@@ -128,6 +131,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onQueueFeedback,
   onResolveEscalation,
   onResolveMilestone,
+  scope = null,
   onRequestsChanged,
   onOpenSpending,
   onDispatchPlanningChat,
@@ -333,6 +337,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <Box data-testid="inspector-description" sx={{ ...muted }}>
             <MarkdownView source={ticket.description} variant="message" compact />
           </Box>
+        )}
+
+        {scope && (
+          <DetailsSection tokens={tokens} title="Scope" testId="inspector-scope">
+            <Typography variant="subtitle1" data-testid="inspector-scope-name">
+              {scope.display_name}
+              {scope.enabled === false ? ' (switched off)' : ''}
+            </Typography>
+            <Typography variant="body2" sx={muted}>
+              May change <code>{scope.change.join(', ')}</code>
+              {(scope.read ?? []).length > 0 ? ` · can read ${(scope.read ?? []).length} more place${(scope.read ?? []).length === 1 ? '' : 's'}` : ''}
+            </Typography>
+          </DetailsSection>
         )}
 
         <DetailsSection tokens={tokens} title="What is happening now" testId="inspector-now">

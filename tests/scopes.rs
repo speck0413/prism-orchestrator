@@ -323,3 +323,68 @@ fn removing_a_scope_with_unfinished_tickets_is_refused() {
     assert!(e.contains("unfinished"), "{e}");
     cli(dir, &["scope", "off", "u"]).unwrap();
 }
+
+#[test]
+fn the_tree_loads_one_level_and_suggestions_match_folder_names() {
+    let tmp = repo_with_files();
+    let dir = tmp.path();
+    let top = prism_core::scope_app::tree(dir, "").unwrap();
+    let names: Vec<(&str, bool, usize)> = top
+        .iter()
+        .map(|n| (n.path.as_str(), n.is_dir, n.files))
+        .collect();
+    assert_eq!(names, vec![("drivers", true, 1), ("include", true, 1)]);
+    let sub = prism_core::scope_app::tree(dir, "drivers/usb").unwrap();
+    assert_eq!(sub[0].path, "drivers/usb/serial");
+    assert!(prism_core::scope_app::tree(dir, "nope").is_err());
+
+    let found = prism_core::scope_app::suggest(dir, "the USB serial drivers").unwrap();
+    assert_eq!(found[0].path, "drivers/usb/serial");
+    assert_eq!(found[0].tier, "change");
+    assert!(found[0].reason.contains("serial"), "{:?}", found[0]);
+    assert!(prism_core::scope_app::suggest(dir, "zzz qqq")
+        .unwrap()
+        .is_empty());
+
+    let out = cli(dir, &["scope", "tree", "--json"]).unwrap();
+    assert!(out.contains("\"drivers\""), "{out}");
+    let out = cli(dir, &["scope", "suggest", "usb serial"]).unwrap();
+    assert!(
+        out.contains("drivers/usb/serial") && out.contains("No AI was used"),
+        "{out}"
+    );
+}
+
+#[test]
+fn saving_through_the_app_path_refuses_a_taken_id_and_a_missing_folder() {
+    let tmp = repo_with_files();
+    let dir = tmp.path();
+    let mut s = scope("usb-serial", &["drivers/usb/serial"]);
+    s.name = "USB serial".into();
+    prism_core::scope_app::save(dir, s.clone(), true).unwrap();
+    let again = prism_core::scope_app::save(dir, s, true).unwrap_err();
+    assert!(again.contains("already exists"), "{again}");
+    let bad = prism_core::scope_app::save(dir, scope("other", &["fs/ext4"]), true).unwrap_err();
+    assert!(bad.contains("not in the repository"), "{bad}");
+    let (views, problems) = prism_core::scope_app::list_views(dir);
+    assert!(problems.is_empty());
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].display_name, "USB serial");
+}
+
+#[test]
+fn an_imported_plan_carries_the_scope_and_its_checks() {
+    let tmp = repo_with_files();
+    let dir = tmp.path();
+    let mut s = scope("usb-serial", &["drivers/usb/serial"]);
+    s.checks.ticket = vec!["make M=drivers/usb/serial".into()];
+    prism_core::scope_app::save(dir, s, true).unwrap();
+    let mut dag = base_dag();
+    prism_core::import::tag_plan_with_scope(&mut dag, dir, "usb-serial").unwrap();
+    assert!(dag
+        .tickets
+        .iter()
+        .all(|t| t.scope.as_deref() == Some("usb-serial")
+            && t.gate_commands == vec!["make M=drivers/usb/serial".to_string()]));
+    assert!(prism_core::import::tag_plan_with_scope(&mut dag, dir, "nope").is_err());
+}

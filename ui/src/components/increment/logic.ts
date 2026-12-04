@@ -100,6 +100,7 @@ export function buildRequest(
   constraints: string,
   notes: QueuedFeedbackItem[],
   models: { planning: string; execution: string },
+  scope: string | null = null,
 ): IncrementRequest {
   const text = description.trim();
   const body = notes.length
@@ -110,6 +111,7 @@ export function buildRequest(
     constraints: constraints.trim(),
     planning_model: models.planning || null,
     execution_model: models.execution || null,
+    ...(scope ? { scope } : {}),
   };
 }
 

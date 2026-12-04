@@ -36,6 +36,7 @@ pub mod run_control;
 pub mod runner;
 pub mod scaffold;
 pub mod scope;
+pub mod scope_app;
 pub mod scope_cli;
 pub mod scratch;
 pub mod screening;

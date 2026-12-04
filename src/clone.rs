@@ -418,11 +418,49 @@ pub fn clone_repo(
     clone_repo_with(url, dest, local_clones_allowed(), progress, cancel)
 }
 
+/// [`clone_repo`] with options (the window's "Copy only what is needed").
+pub fn clone_repo_partial_aware(
+    url: &str,
+    dest: &Path,
+    options: CloneOptions,
+    progress: &mut dyn FnMut(CloneProgress),
+    cancel: &CancelFlag,
+) -> Result<PathBuf, CloneError> {
+    clone_repo_options(url, dest, local_clones_allowed(), options, progress, cancel)
+}
+
+/// What a copy is asked to do beyond the plain `git clone`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CloneOptions {
+    /// "Copy only what is needed": the history and the list of files now, the files themselves
+    /// later (`--filter=blob:none --sparse`). History is never cut (no `--depth`).
+    pub partial: bool,
+}
+
 /// [`clone_repo`] with the local-path setting given explicitly.
 pub fn clone_repo_with(
     url: &str,
     dest: &Path,
     allow_local: bool,
+    progress: &mut dyn FnMut(CloneProgress),
+    cancel: &CancelFlag,
+) -> Result<PathBuf, CloneError> {
+    clone_repo_options(
+        url,
+        dest,
+        allow_local,
+        CloneOptions::default(),
+        progress,
+        cancel,
+    )
+}
+
+/// [`clone_repo_with`] with options.
+pub fn clone_repo_options(
+    url: &str,
+    dest: &Path,
+    allow_local: bool,
+    options: CloneOptions,
     progress: &mut dyn FnMut(CloneProgress),
     cancel: &CancelFlag,
 ) -> Result<PathBuf, CloneError> {
@@ -464,7 +502,11 @@ pub fn clone_repo_with(
         percent: None,
     });
     let mut cmd = command("git");
-    cmd.args(["clone", "--progress", "--"])
+    cmd.args(["clone", "--progress"]);
+    if options.partial {
+        cmd.args(["--filter=blob:none", "--sparse"]);
+    }
+    cmd.arg("--")
         .arg(&repo.url)
         .arg(dest)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -688,6 +730,9 @@ pub struct GhRepo {
     #[serde(default)]
     pub updated_at: Option<String>,
     pub url: String,
+    /// Size in kilobytes, as GitHub reports it (the window ticks "copy only what is needed" above 500 MB).
+    #[serde(default)]
+    pub disk_usage: Option<u64>,
 }
 
 fn gh_program() -> String {
@@ -727,7 +772,7 @@ pub fn list_github_repos_with(program: &str, query: Option<&str>) -> Result<Vec<
         "repo",
         "list",
         "--json",
-        "name,nameWithOwner,description,isPrivate,updatedAt,url",
+        "name,nameWithOwner,description,isPrivate,updatedAt,url,diskUsage",
         "--limit",
         "100",
     ]);

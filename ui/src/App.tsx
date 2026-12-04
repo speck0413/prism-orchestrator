@@ -20,6 +20,7 @@ import {
   checkModelEndpoint,
   createProjectWorkspace,
   dispatchPlanningChat,
+  repoScopeNeed,
   generateProjectPlan,
   getGitStatusAndDiff,
   generateStandupReview,
@@ -146,6 +147,9 @@ const MarkdownFileEditor = lazy(() => import('./editor/MarkdownFileEditor'));
 import { BoardView } from './components/BoardView';
 import { RunHeader, type RunHeaderCost } from './components/shell/RunHeader';
 import { AddWizard, type AddedInfo } from './components/increment/AddWizard';
+import { ScopeMenu } from './components/scope/ScopeMenu';
+import { ScopePicker } from './components/scope/ScopePicker';
+import { useScopes } from './components/scope/useScopes';
 import {
   countRequests,
   runHeadline,
@@ -264,6 +268,11 @@ export const App: React.FC = () => {
   // "Add features": the dialog, planning that carries on while it is closed, and the work that was
   // added but has not started (or waits for the build's next safe point).
   const [addOpen, setAddOpen] = useState(false);
+  // Scopes: the menu (tab row or status bar), the picker, and a scope to preselect in "Add features".
+  const [scopeMenuAnchor, setScopeMenuAnchor] = useState<HTMLElement | null>(null);
+  const [scopePicker, setScopePicker] = useState<{ mode: 'new' | 'edit'; id?: string; forAdd?: boolean } | null>(null);
+  const [addScopeRequest, setAddScopeRequest] = useState<{ id: string; n: number } | null>(null);
+  const [tooLarge, setTooLarge] = useState(false);
   const [addPlanning, setAddPlanning] = useState<{ startedAt: number; root: string; project: string } | null>(null);
   const [addNotice, setAddNotice] = useState<string | null>(null);
   const [addedWork, setAddedWork] = useState<{
@@ -1186,6 +1195,7 @@ export const App: React.FC = () => {
       contextKind?: string,
       importDir?: string,
       importPaths?: string[],
+      importScope?: string,
     ): Promise<PlanningChatResponse | null> => {
       const res = await dispatchPlanningChat(
         prompt,
@@ -1194,6 +1204,7 @@ export const App: React.FC = () => {
         snapshot?.workspace_root,
         importDir,
         importPaths,
+        importScope,
       );
       setLastPlanningResponse(res);
       setSnapshot((prev) =>
@@ -1528,7 +1539,38 @@ export const App: React.FC = () => {
     [actionErrors.report],
   );
 
+  const scopes = useScopes(
+    snapshot?.workspace_root ?? null,
+    snapshot
+      ? `${snapshot.dag.tickets.length}/${snapshot.dag.tickets.filter((t) => t.status === 'verified').length}/${snapshot.dag.tickets.filter((t) => t.status === 'in_progress' || t.status === 'in_qa').length}`
+      : '',
+  );
+  const scopeRoot = snapshot?.workspace_root;
+  useEffect(() => {
+    setTooLarge(false);
+    if (!scopeRoot) return undefined;
+    let live = true;
+    void repoScopeNeed(scopeRoot)
+      .then((need) => live && setTooLarge(need.needs_scope))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [scopeRoot]);
+  const openAddFeaturesInScope = useCallback(
+    (id: string) => {
+      setAddScopeRequest({ id, n: Date.now() });
+      openAddFeatures();
+    },
+    [openAddFeatures],
+  );
+
   const actions: CommandActions = {
+    newScope: () => setScopePicker({ mode: 'new' }),
+    editScope: (id) => setScopePicker({ mode: 'edit', id }),
+    showScope: (id) => scopes.setShown(id),
+    toggleScope: (id, on) => void scopes.toggle(id, on),
+    addFeaturesInScope: openAddFeaturesInScope,
     selectView: handleSelectTab,
     openProjects,
     pickFolder: () => void pickAndOpenFolder(openProjects),
@@ -1848,6 +1890,8 @@ export const App: React.FC = () => {
       addPlanning && addPlanning.root !== snapshot?.workspace_root
         ? 'PRISM is already planning an addition to another project. Open it first.'
         : null,
+    scopes: scopes.scopes.map((x) => ({ id: x.id, name: x.display_name, enabled: x.enabled !== false })),
+    shownScope: scopes.shown,
     a: actions,
   };
   const commands = buildCommands(commandContext);
@@ -1939,6 +1983,12 @@ export const App: React.FC = () => {
           onSwitchProject={(root) => void handleSwitchWorkspace(root)}
           onOpenProjects={openProjects}
           onNewProject={() => openWizard(false)}
+          scopeSwitcher={
+            snapshot && scopes.scopes.length > 0
+              ? { label: `Scope: ${scopes.shownScope ? scopes.shownScope.display_name : 'All scopes'}` }
+              : null
+          }
+          onOpenScopes={setScopeMenuAnchor}
         />
 
         {/* Middle Body: Side Panel (232-252px) + Main Content (+ Optional Drawer) + On-Demand Details */}
@@ -2160,6 +2210,9 @@ export const App: React.FC = () => {
                       onToggleSuperseded={() => setShowReplaced((prev) => !prev)}
                       onSelectTicket={selectTicket}
                       onPlanMore={openAddFeatures}
+                      scopes={scopes}
+                      onNewScope={() => setScopePicker({ mode: 'new' })}
+                      onEditScope={(id) => setScopePicker({ mode: 'edit', id })}
                       onAnswer={(id) => openNeedsYou(id)}
                       onShowInActivity={(id) => {
                         setActivitySubject({ subject: id, n: Date.now() });
@@ -2346,6 +2399,7 @@ export const App: React.FC = () => {
           {/* On-demand Right Inspector: strictly hidden when nothing is selected */}
           {!needsOpen && selectedTicket && selectedNow && detailsOpen && snapshot && !homeHubOpen && !settingsOpen && (
             <InspectorPanel
+              scope={selectedTicket.scope ? (scopes.scopes.find((x) => x.id === selectedTicket.scope) ?? null) : null}
               tokens={tokens}
               ticket={selectedTicket}
               availableModels={snapshot.config.available_models}
@@ -2414,6 +2468,14 @@ export const App: React.FC = () => {
           needsCount={snapshot ? needsCount : 0}
           onOpenNeeds={() => openNeedsYou()}
           doc={docStatus}
+          scopeText={
+            snapshot && scopes.scopes.length > 0
+              ? scopes.shownScope
+                ? scopes.shownScope.display_name
+                : `All scopes · ${scopes.scopes.length}`
+              : null
+          }
+          onOpenScopes={setScopeMenuAnchor}
         />
 
         <UsagePanel
@@ -2577,7 +2639,41 @@ export const App: React.FC = () => {
           </DialogActions>
         </Dialog>
         {snapshot && (
+          <ScopeMenu
+            anchor={scopeMenuAnchor}
+            scopes={scopes}
+            ticketCount={snapshot.dag.tickets.filter((t) => t.status !== 'superseded').length}
+            onClose={() => setScopeMenuAnchor(null)}
+            onNew={() => setScopePicker({ mode: 'new' })}
+            onEdit={(id) => setScopePicker({ mode: 'edit', id })}
+            onAddFeatures={openAddFeaturesInScope}
+          />
+        )}
+        {snapshot && (
+          <ScopePicker
+            open={scopePicker !== null}
+            workspaceRoot={snapshot.workspace_root}
+            projectName={snapshot.dag.project_name}
+            mode={scopePicker?.mode ?? 'new'}
+            scopeId={scopePicker?.id}
+            onChanged={() => void scopes.reload()}
+            onClose={() => setScopePicker(null)}
+            onUse={(saved, notes) => {
+              const forAdd = scopePicker?.forAdd === true;
+              setScopePicker(null);
+              void scopes.reload().then(() => {
+                if (forAdd) setAddScopeRequest({ id: saved.id, n: Date.now() });
+              });
+              setAddNotice(`Scope "${saved.display_name}" is saved.${notes.length > 0 ? ` ${notes[0]}` : ''}`);
+            }}
+          />
+        )}
+        {snapshot && (
           <AddWizard
+            scopes={scopes.scopes}
+            tooLarge={tooLarge}
+            scopeRequest={addScopeRequest}
+            onNewScope={() => setScopePicker({ mode: 'new', forAdd: true })}
             open={addOpen}
             onClose={() => setAddOpen(false)}
             root={snapshot.workspace_root}

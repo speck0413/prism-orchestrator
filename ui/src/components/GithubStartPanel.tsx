@@ -3,6 +3,8 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
+  FormControlLabel,
   LinearProgress,
   List,
   ListItemButton,
@@ -53,6 +55,9 @@ export function cloneErrorText(kind: CloneErrorKind, message: string, dest: stri
   }
 }
 
+/** `gh repo list` reports the size in kilobytes: 500 MB. */
+const BIG_REPOSITORY_KB = 500 * 1024;
+
 function joinPath(parent: string, name: string): string {
   return `${parent.replace(/[\\/]+$/, '')}/${name}`;
 }
@@ -79,6 +84,9 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
   const [progress, setProgress] = useState<CloneProgressEvent | null>(null);
   const [failure, setFailure] = useState<{ kind: CloneErrorKind; text: string } | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
+  // "It is very large: copy only what is needed" (the history and the file list now, the files later).
+  const [partial, setPartial] = useState(false);
+  const [partialTouched, setPartialTouched] = useState(false);
   const alive = useRef(true);
   const cloningRef = useRef(false);
   cloningRef.current = cloning;
@@ -132,6 +140,13 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
     if (repo && !nameTouched) setName(repo.folder_name);
   }, [repo, nameTouched]);
 
+  // A repository GitHub reports as over 500 MB starts with the box ticked; the person can untick it.
+  useEffect(() => {
+    if (!repo || partialTouched) return;
+    const size = (repos ?? []).find((r) => r.url === repo.url)?.diskUsage ?? 0;
+    setPartial(size > BIG_REPOSITORY_KB);
+  }, [repo, repos, partialTouched]);
+
   const openList = async () => {
     const next = !listOpen;
     setListOpen(next);
@@ -173,7 +188,7 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
     try {
       const done = await cloneRepository(repo.url, parent.trim(), name.trim(), (p) => {
         if (alive.current) setProgress(p);
-      });
+      }, partial);
       const found = await inspectFolder(done.path);
       if (!alive.current) return;
       if (found.format_problem) {
@@ -363,6 +378,27 @@ export const GithubStartPanel: React.FC<GithubStartPanelProps> = ({
         helperText={dest ? `It will be copied to ${dest}` : undefined}
         inputProps={{ 'data-testid': 'github-folder-name' }}
       />
+
+      <Box>
+        <FormControlLabel
+          control={
+            <Checkbox
+              size="small"
+              checked={partial}
+              disabled={cloning}
+              onChange={(e) => {
+                setPartial(e.target.checked);
+                setPartialTouched(true);
+              }}
+              inputProps={{ 'data-testid': 'github-partial' } as React.InputHTMLAttributes<HTMLInputElement>}
+            />
+          }
+          label="It is very large: copy only what is needed"
+        />
+        <Typography data-testid="github-partial-help" sx={{ fontSize: '12px', color: tokens.textMuted, ml: 4 }}>
+          PRISM copies the history and the list of files now, and the files themselves only for the part you choose.
+        </Typography>
+      </Box>
 
       {cloning && (
         <Box data-testid="github-progress" sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>

@@ -255,3 +255,42 @@ JSON
 
 #[path = "support/tempdir.rs"]
 mod tempdir;
+
+/// "Copy only what is needed": the history and the file list come now, the files only for what is
+/// asked for; history is never cut.
+#[cfg(unix)]
+#[test]
+fn a_partial_copy_has_the_history_and_no_files_until_asked() {
+    use prism_core::clone::{clone_repo_options, CloneOptions};
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = temp_dir("partial");
+    let bare = bare_repo(&root);
+    git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+    git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let dest = root.join("copy");
+    let url = format!("file://{}", bare.display());
+    clone_repo_options(
+        &url,
+        &dest,
+        true,
+        CloneOptions { partial: true },
+        &mut |_| {},
+        &CancelFlag::new(),
+    )
+    .unwrap();
+    let cfg = std::fs::read_to_string(dest.join(".git/config")).unwrap();
+    assert!(cfg.contains("partialclonefilter = blob:none"), "{cfg}");
+    let log = command("git")
+        .args(["log", "--oneline"])
+        .current_dir(&dest)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).contains("first"));
+    // The list of files is there although no blob was fetched.
+    let tree = command("git")
+        .args(["ls-tree", "-r", "--name-only", "HEAD"])
+        .current_dir(&dest)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&tree.stdout).contains("README.md"));
+}

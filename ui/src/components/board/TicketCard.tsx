@@ -10,6 +10,7 @@ import PauseCircleOutlineIcon from '@mui/icons-material/PauseCircleOutline';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import TrackChangesOutlinedIcon from '@mui/icons-material/TrackChangesOutlined';
 import { STATUS_VAR, type StatusName } from '../../theme/tokens';
 import type { ModelAssignment, Ticket } from '../../types/prism';
 import type { CardState, CardView } from './cardState';
@@ -108,6 +109,8 @@ interface TicketCardProps {
   modelName: string;
   modelVia: string;
   milestoneVersion?: string;
+  /** The scope chip: the scope's name, struck through while it is switched off. */
+  scope?: { name: string; off: boolean } | null;
   /** Step ids of the workflow, in order, for the dots. */
   stepOrder: string[];
   /** The card's inline error (a refused request), if any. */
@@ -142,6 +145,7 @@ export const TicketCard: React.FC<TicketCardProps> = ({
   modelName,
   modelVia,
   milestoneVersion,
+  scope,
   stepOrder,
   error,
   notice,
@@ -229,6 +233,13 @@ export const TicketCard: React.FC<TicketCardProps> = ({
           </Typography>
         )}
       </Box>
+      {scope && (
+        <Box sx={{ mt: 0.5 }}>
+          <Chip testId={`card-scope-${ticket.id}`} title={scope.off ? `${scope.name} is switched off` : scope.name} icon={<TrackChangesOutlinedIcon />}>
+            <span style={scope.off ? { textDecoration: 'line-through' } : undefined}>{scope.name}</span>
+          </Chip>
+        </Box>
+      )}
 
       <Box
         component="button"
@@ -333,7 +344,10 @@ export const TicketCard: React.FC<TicketCardProps> = ({
             </Chip>
           )}
           {view.idleChip && (
-            <Chip tone={view.idleChip.tone === 'ok' ? 'ok' : 'waiting'} testId={`card-idle-${ticket.id}`}>
+            <Chip
+              tone={view.idleChip.tone === 'ok' ? 'ok' : 'waiting'}
+              testId={view.idleChip.kind === 'scope' ? `card-scope-wait-${ticket.id}` : `card-idle-${ticket.id}`}
+            >
               {view.idleChip.text}
             </Chip>
           )}

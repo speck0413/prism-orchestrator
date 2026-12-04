@@ -235,6 +235,26 @@ pub fn scan_options_for(
     }
 }
 
+/// Tag the plan of an imported scope: its milestones and tickets carry the scope, and a ticket
+/// with no checks of its own gets the scope's.
+pub fn tag_plan_with_scope(
+    dag: &mut crate::dag::TicketDag,
+    root: &Path,
+    scope_id: &str,
+) -> Result<(), String> {
+    let scope = crate::scope::load(root, scope_id)?;
+    for milestone in &mut dag.milestones {
+        milestone.scope = Some(scope_id.to_string());
+    }
+    for ticket in &mut dag.tickets {
+        ticket.scope = Some(scope_id.to_string());
+        if ticket.gate_commands.is_empty() {
+            ticket.gate_commands = scope.checks.ticket.clone();
+        }
+    }
+    Ok(())
+}
+
 /// The number of tracked files at `HEAD` (0 when `root` is not a repository).
 pub fn tracked_file_count(root: &Path) -> usize {
     crate::gitread::head_paths(root).map_or(0, |p| p.len())

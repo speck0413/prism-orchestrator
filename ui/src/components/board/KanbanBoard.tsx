@@ -33,6 +33,9 @@ import { CardMenu, type CardMenuTarget } from './CardMenu';
 import { cardView, columnOf, type ColumnId } from './cardState';
 import { TicketCard } from './TicketCard';
 import { EmptyState } from '../common/EmptyState';
+import { ScopeStrip } from '../scope/ScopeStrip';
+import { scopeOfTicket, waitsForScope } from '../scope/scopeModel';
+import type { ScopesController } from '../scope/useScopes';
 import ViewKanbanOutlinedIcon from '@mui/icons-material/ViewKanbanOutlined';
 
 /** Value of the assignee picker that means "a person does this slice". */
@@ -81,6 +84,10 @@ interface KanbanBoardProps {
   onToggleSuperseded?: () => void;
   /** The suggested action when the plan has no tickets. */
   onPlanMore?: () => void;
+  /** The project's scopes: the strip above the columns, the filter and the cards' scope chips. */
+  scopes?: ScopesController;
+  onNewScope?: () => void;
+  onEditScope?: (id: string) => void;
 }
 
 export const KanbanBoard: React.FC<KanbanBoardProps> = ({
@@ -106,6 +113,9 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   onShowInActivity,
   showSuperseded: showSupersededProp,
   onToggleSuperseded,
+  scopes,
+  onNewScope,
+  onEditScope,
 }) => {
   const [showSupersededLocal, setShowSuperseded] = useState(false);
   const showSuperseded = showSupersededProp ?? showSupersededLocal;
@@ -192,6 +202,12 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
   const queuedNotes = feedbackQueue.filter((item) => item.status === 'queued').length;
   const readySet = new Set(readyTicketIds);
+  const scopeList = scopes?.scopes ?? [];
+  const hasScopes = scopeList.length > 0;
+  const shownScopeId = hasScopes ? (scopes?.shown ?? null) : null;
+  // The board shows one scope's tickets, or all of them; `tickets` below still holds every ticket
+  // so a card can say what it waits for.
+  const visibleTickets = shownScopeId ? tickets.filter((t) => t.scope === shownScopeId) : tickets;
   const milestoneById = new Map(milestones.map((m) => [m.id, m]));
   const ticketById = new Map(tickets.map((t) => [t.id, t]));
 
@@ -249,6 +265,10 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
         >
           <MarkdownView source={lastPlanningResponse.summary} variant="inline" />
         </Typography>
+      )}
+
+      {scopes && hasScopes && (
+        <ScopeStrip scopes={scopes} tickets={tickets} onNew={onNewScope ?? (() => undefined)} onEdit={onEditScope ?? (() => undefined)} />
       )}
 
       {supersededTickets.length > 0 && (
@@ -335,7 +355,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
         }}
       >
         {COLUMNS.map((col) => {
-          const colTickets = tickets.filter((t) => columnOf(t.status) === col.id);
+          const colTickets = visibleTickets.filter((t) => columnOf(t.status) === col.id);
           const empty = colTickets.length === 0;
           const accent = STATUS_VAR[col.tone];
           return (
@@ -410,7 +430,9 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                       phase,
                       ready: readySet.has(ticket.id),
                       nowSecs: now,
+                      scopeOff: waitsForScope(ticket, scopeList) !== undefined,
                     });
+                    const cardScope = scopeOfTicket(ticket, scopeList);
                     const rejection = rejectionOf.get(ticket.id);
                     const milestone = ticket.milestone_id ? milestoneById.get(ticket.milestone_id) : undefined;
                     return (
@@ -422,6 +444,11 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                         modelName={modelDisplayName(ticket.model_assignment.model, modelEntries)}
                         modelVia={modelVia(ticket.model_assignment.model, modelEntries)}
                         milestoneVersion={milestone?.version}
+                        scope={
+                          cardScope && shownScopeId === null
+                            ? { name: cardScope.display_name, off: cardScope.enabled === false }
+                            : null
+                        }
                         stepOrder={stepOrder}
                         notice={assignNotice[ticket.id]?.error ? null : assignNotice[ticket.id]}
                         error={

@@ -368,6 +368,70 @@ pub fn head_paths(dir: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// One child of a folder in `HEAD`'s tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeChild {
+    pub name: String,
+    pub is_dir: bool,
+    /// Files in it, all the way down (1 for a file).
+    pub files: usize,
+}
+
+/// The children of folder `rel` (`""` = the top) in `HEAD`'s tree, folders first, then by name,
+/// each with the number of files below it. Reads tree objects only.
+pub fn head_tree_children(dir: &Path, rel: &str) -> Result<Vec<TreeChild>, String> {
+    let repo = discover(dir)?;
+    let top = repo
+        .head()
+        .and_then(|h| h.peel_to_tree())
+        .map_err(|e| err("head", e))?;
+    let tree = if rel.is_empty() {
+        top
+    } else {
+        let entry = top
+            .get_path(Path::new(rel))
+            .map_err(|_| format!("`{rel}` is not in the repository."))?;
+        entry
+            .to_object(&repo)
+            .and_then(|o| o.peel_to_tree())
+            .map_err(|_| format!("`{rel}` is a file, not a folder."))?
+    };
+    let mut out = Vec::new();
+    for entry in tree.iter() {
+        let Ok(name) = entry.name() else { continue };
+        match entry.kind() {
+            Some(git2::ObjectType::Tree) => {
+                let mut files = 0usize;
+                if let Ok(sub) = entry.to_object(&repo).and_then(|o| o.peel_to_tree()) {
+                    let _ = sub.walk(git2::TreeWalkMode::PreOrder, |_, e| {
+                        if e.kind() == Some(git2::ObjectType::Blob) {
+                            files += 1;
+                        }
+                        git2::TreeWalkResult::Ok
+                    });
+                }
+                out.push(TreeChild {
+                    name: name.to_string(),
+                    is_dir: true,
+                    files,
+                });
+            }
+            Some(git2::ObjectType::Blob) => out.push(TreeChild {
+                name: name.to_string(),
+                is_dir: false,
+                files: 1,
+            }),
+            _ => {}
+        }
+    }
+    out.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(out)
+}
+
 /// `git tag --list <glob> --sort=-creatordate`: newest first (an annotated tag's own date, else
 /// its commit's), ties by name.
 pub fn tags_newest_first(dir: &Path, glob: &str) -> Result<Vec<String>, String> {

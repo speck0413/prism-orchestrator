@@ -4,6 +4,7 @@
 import type { ActiveStep, RunPhase, RunState, Ticket, TicketStatus } from '../../types/prism';
 import { formatCost, formatResumeTime } from '../../utils/format';
 import { formatElapsed, sentence, stepWords } from '../../utils/words';
+import { SCOPE_OFF_WORDS } from '../scope/scopeModel';
 
 export type CardState = 'idle' | 'active' | 'needs' | 'failed' | 'usage' | 'paused' | 'done' | 'replaced';
 
@@ -18,6 +19,8 @@ export interface CardInput {
   phase: RunPhase | null;
   ready: boolean;
   nowSecs: number;
+  /** Its scope is switched off: a queued ticket waits for it to be switched on again. */
+  scopeOff?: boolean;
 }
 
 export interface CardView {
@@ -27,7 +30,7 @@ export interface CardView {
   /** The word the card is known by when read aloud: "Needs you", "Writing code". */
   spoken: string;
   /** Chip text: "Ready", "After T07", "resumes 4:33 PM", the elapsed time. */
-  idleChip: { text: string; tone: 'ok' | 'wait' } | null;
+  idleChip: { text: string; tone: 'ok' | 'wait'; kind?: 'scope' } | null;
   usageChip: string | null;
   elapsed: string | null;
   /** The step id the dots point at. */
@@ -146,6 +149,16 @@ export function cardView(input: CardInput): CardView {
       line: sentence(words),
       spoken: sentence(words),
       stepId: ticket.implementation_state,
+    };
+  }
+
+  // A queued ticket of a switched-off scope waits for the scope, whatever else it waits for.
+  if (input.scopeOff && ticket.status === 'queued') {
+    return {
+      ...base,
+      state: 'idle',
+      idleChip: { text: SCOPE_OFF_WORDS, tone: 'wait', kind: 'scope' },
+      spoken: 'Not started, its scope is switched off',
     };
   }
 

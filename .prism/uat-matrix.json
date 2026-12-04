@@ -1,7 +1,7 @@
 {
   "$schema": "https://prism.local/schemas/uat-matrix.schema.json",
   "project_id": "prism-starter",
-  "project_name": "PRISM (IDE 2.0) — Real-Runtime Comprehensive UAT Matrix",
+  "project_name": "PRISM (IDE 2.0) \u2014 Real-Runtime Comprehensive UAT Matrix",
   "version": "1.0.0",
   "execution_rules": {
     "real_binaries_only": true,
@@ -197,6 +197,19 @@
         "A write outside the scope is put back before commit, reported by name, and sent back to the agent; nothing outside the scope reaches the integration branch",
         "The scopes' own milestone checks run, and release acceptance does not walk through an application: the evidence says so",
         "Scope B, created later and planned with `plan extend --scope`, builds the same way; both scopes' tickets end Done"
+      ]
+    },
+    {
+      "id": "UAT-S02",
+      "category": "desktop_ui_ipc",
+      "title": "UI/IPC: the scope picker in the real app on a 36,000-file repository: a scope made through the window, its checks tried, its tickets on the board, switched off with the waiting reason",
+      "target": "prism-desktop",
+      "assertions": [
+        "The picker reads the repository's tree one level at a time and shows its size; nothing below an unopened folder is read",
+        "\"Check this scope\" saves the scope and runs its checks in a temporary folder that holds only the scope: a failing check shows its output and what to do, a passing one says so",
+        "\"Use this scope\" writes .prism/scopes/<id>.toml with the folders and the checks, and the strip and the switcher show the scope",
+        "Tickets planned in the scope appear on the board under its chip; filtering by the scope shows only them",
+        "Switching the scope off in the window writes enabled = false, and its queued tickets read \"Waiting: its scope is switched off\"; switching on clears it"
       ]
     },
     {

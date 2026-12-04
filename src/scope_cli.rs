@@ -14,6 +14,8 @@ prism scope new <id> --name <text> --change <path>... [--read <path>...] [--buil
                 [--build-file <pattern>...] [--description <text>] [--setup <cmd>...]
                 [--check <cmd>...] [--milestone-check <cmd>...] [--sparse | --full]
 prism scope edit <id> [the same flags: a flag given replaces that part of the scope]
+prism scope tree [<dir>] [--json]       (the folders of the repository, one level at a time, with file counts)
+prism scope suggest \"<text>\" [--json]   (folders whose names match the words; no model is called)
 prism scope check <id>     (try the scope's checks in a temporary folder made the way a ticket folder is)
 prism scope on <id> | off <id> | remove <id>
 (every form accepts --workspace <path>)";
@@ -146,7 +148,7 @@ fn spec_path(root: &Path) -> String {
 }
 
 /// Commits the scope files (and PRISM's other files) with `message`.
-fn commit(root: &Path, message: &str) -> Result<(), CliError> {
+pub(crate) fn commit(root: &Path, message: &str) -> Result<(), CliError> {
     crate::import::commit_prism_files_as(root, &spec_path(root), message)
         .map(|_| ())
         .map_err(fail)
@@ -172,6 +174,8 @@ pub fn run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         "off" => set_enabled(&root, id.ok_or_else(|| usage("missing <id>"))?, false),
         "remove" => remove(&root, id.ok_or_else(|| usage("missing <id>"))?),
         "check" => check(&root, id.ok_or_else(|| usage("missing <id>"))?, &f),
+        "tree" => tree(&root, id.unwrap_or(""), &f),
+        "suggest" => suggest(&root, id.ok_or_else(|| usage("missing the words"))?, &f),
         other => Err(usage(&format!("unknown `scope` subcommand `{other}`"))),
     }
 }
@@ -348,7 +352,7 @@ fn edit(root: &Path, id: &str, f: &Flags) -> Result<String, CliError> {
     finish_save(root, s, &format!("scope: change {id}"))
 }
 
-fn set_enabled(root: &Path, id: &str, on: bool) -> Result<String, CliError> {
+pub fn set_enabled(root: &Path, id: &str, on: bool) -> Result<String, CliError> {
     let mut s = scope::load(root, id).map_err(fail)?;
     if s.enabled == on {
         return Ok(format!(
@@ -369,7 +373,7 @@ fn set_enabled(root: &Path, id: &str, on: bool) -> Result<String, CliError> {
     })
 }
 
-fn remove(root: &Path, id: &str) -> Result<String, CliError> {
+pub fn remove(root: &Path, id: &str) -> Result<String, CliError> {
     let s = scope::load(root, id).map_err(fail)?;
     if let Some(dag) = dag_of(root) {
         let open = scope::unfinished_tickets(&dag, id);
@@ -443,4 +447,45 @@ fn check(root: &Path, id: &str, f: &Flags) -> Result<String, CliError> {
         "\nThe check could not pass with only the scope on disk. Options: add the folder it needs to --build (or --read) with `prism scope edit {id} ...`, change the check, or use --full so ticket folders hold the whole repository."
     );
     Err(fail(out))
+}
+
+fn tree(root: &Path, dir: &str, f: &Flags) -> Result<String, CliError> {
+    let nodes = crate::scope_app::tree(root, dir).map_err(fail)?;
+    if f.json {
+        return Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&nodes).unwrap_or_default()
+        ));
+    }
+    let mut out = String::new();
+    for n in nodes {
+        let _ = writeln!(
+            out,
+            "{}{}  ({} file{})",
+            n.path,
+            if n.is_dir { "/" } else { "" },
+            n.files,
+            if n.files == 1 { "" } else { "s" }
+        );
+    }
+    Ok(out)
+}
+
+fn suggest(root: &Path, text: &str, f: &Flags) -> Result<String, CliError> {
+    let found = crate::scope_app::suggest(root, text).map_err(fail)?;
+    if f.json {
+        return Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&found).unwrap_or_default()
+        ));
+    }
+    if found.is_empty() {
+        return Ok("No folder name matches those words.\n".into());
+    }
+    let mut out = String::new();
+    for s in found {
+        let _ = writeln!(out, "{:<7} {}  ({})", s.tier, s.path, s.reason);
+    }
+    let _ = writeln!(out, "Found by matching folder names. No AI was used.");
+    Ok(out)
 }

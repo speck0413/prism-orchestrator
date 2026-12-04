@@ -234,6 +234,7 @@ export const GLOSSARY: { say: string; never: string[]; note?: string }[] = [
   { say: 'Add features', never: ['increment', 'extend', 'addendum'] },
   { say: 'copy (a repository)', never: ['clone', 'fetch', 'pull'] },
   { say: 'repository', never: ['repo', 'remote', 'origin'] },
+  { say: 'scope (the part of a very large repository PRISM works in)', never: ['sparse', 'partial', 'worktree', 'index', 'area'], note: '"each ticket\'s folder", never "worktree"; "copy only what is needed", never "partial clone"' },
   { say: 'GitHub sign-in', never: ['credentials', 'token', 'PAT'] },
 ];
 

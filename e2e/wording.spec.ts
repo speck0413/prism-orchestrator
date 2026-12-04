@@ -24,6 +24,7 @@ export const BANNED: [RegExp, string][] = [
   [/\bgantt\b/i, 'Gantt (say Timeline)'],
   [/\binspector\b/i, 'Inspector (say Details)'],
   [/\bclones?\b/i, 'clone (say copy)'],
+  [/\bsparse\b/i, 'sparse (say what is needed, or each ticket\'s folder)'],
   [/\brepos?\b/i, 'repo (say repository)'],
   [/\bcredentials?\b/i, 'credentials'],
   [/\bmark-?(?:down|up)\b/i, 'markdown or markup'],

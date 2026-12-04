@@ -3,6 +3,19 @@ import { invoke } from '@tauri-apps/api/core';
 import { modelDisplayName } from '../utils/words';
 import { listen } from '@tauri-apps/api/event';
 import {
+  bindPreviewTickets,
+  previewCheck,
+  previewNeed,
+  previewRemove,
+  previewSave,
+  previewScopeGet,
+  previewScopeList,
+  previewSetEnabled,
+  previewSuggest,
+  previewTree,
+  seedPreviewScopes,
+} from './previewScopes';
+import {
   STARTER_EXECUTION_MODEL,
   STARTER_HARNESS,
   STARTER_PLANNING_MODEL,
@@ -68,6 +81,14 @@ import type {
   RepoUrlInfo,
   CloneErrorKind,
   CloneProgressEvent,
+  Scope,
+  ScopeCheckEvent,
+  ScopeCheckReport,
+  ScopeList,
+  ScopeNeed,
+  ScopeSuggestion,
+  ScopeTreeNode,
+  ScopeView,
   GhStatus,
   ComputerCheck,
   WizardDraft,
@@ -1634,6 +1655,117 @@ export async function validateRepoUrl(url: string): Promise<RepoUrlInfo> {
 
 let previewCloneCancelled = false;
 
+// ---- Scopes ------------------------------------------------------------------------------
+
+/** The scopes of the open project (or of `workspaceRoot`), with why queued tickets wait. */
+export async function listScopes(workspaceRoot?: string): Promise<ScopeList> {
+  if (isTauriRuntime()) return invoke<ScopeList>('list_scopes', { workspaceRoot: workspaceRoot ?? null });
+  return previewScopeList(workspaceRoot ?? primaryWorkspaceRoot);
+}
+
+export async function getScope(id: string, workspaceRoot?: string): Promise<ScopeView> {
+  if (isTauriRuntime()) return invoke<ScopeView>('get_scope', { id, workspaceRoot: workspaceRoot ?? null });
+  return previewScopeGet(workspaceRoot ?? primaryWorkspaceRoot, id);
+}
+
+/** One level of the repository's last commit: the folders and files directly under `dir`. */
+export async function scopeTree(dir: string, workspaceRoot?: string): Promise<ScopeTreeNode[]> {
+  if (isTauriRuntime()) return invoke<ScopeTreeNode[]>('scope_tree', { dir, workspaceRoot: workspaceRoot ?? null });
+  await new Promise((r) => setTimeout(r, 10));
+  return previewTree(dir);
+}
+
+/** Folders whose names match the words. No model is called. */
+export async function suggestScope(text: string, workspaceRoot?: string): Promise<ScopeSuggestion[]> {
+  if (isTauriRuntime()) return invoke<ScopeSuggestion[]>('suggest_scope', { text, workspaceRoot: workspaceRoot ?? null });
+  return previewSuggest(text);
+}
+
+/** Write a scope file. A refused scope throws a plain sentence. */
+export async function saveScope(
+  scope: Scope,
+  isNew: boolean,
+  workspaceRoot?: string,
+): Promise<{ notes: string[] }> {
+  if (isTauriRuntime()) {
+    return invoke<{ notes: string[] }>('save_scope', { scope, isNew, workspaceRoot: workspaceRoot ?? null });
+  }
+  return previewSave(workspaceRoot ?? primaryWorkspaceRoot, scope, isNew);
+}
+
+export async function setScopeEnabled(id: string, on: boolean, workspaceRoot?: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('set_scope_enabled', { id, on, workspaceRoot: workspaceRoot ?? null });
+    return;
+  }
+  previewSetEnabled(workspaceRoot ?? primaryWorkspaceRoot, id, on);
+}
+
+export async function removeScope(id: string, workspaceRoot?: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('remove_scope', { id, workspaceRoot: workspaceRoot ?? null });
+    return;
+  }
+  previewRemove(workspaceRoot ?? primaryWorkspaceRoot, id);
+}
+
+/** Try the scope's checks in a temporary folder; `onStep` hears each command start and end. */
+export async function checkScope(
+  id: string,
+  onStep: (event: ScopeCheckEvent) => void,
+  workspaceRoot?: string,
+): Promise<ScopeCheckReport> {
+  if (isTauriRuntime()) {
+    const unlisten = await listen<ScopeCheckEvent>('scope-check-progress', (e) => {
+      if (e.payload.scope === id) onStep(e.payload);
+    });
+    try {
+      return await invoke<ScopeCheckReport>('check_scope', { id, workspaceRoot: workspaceRoot ?? null });
+    } finally {
+      unlisten();
+    }
+  }
+  return previewCheck(workspaceRoot ?? primaryWorkspaceRoot, id, onStep);
+}
+
+/** How many files a folder's repository holds and whether it is too large to plan as a whole. */
+export async function repoScopeNeed(path: string): Promise<ScopeNeed> {
+  if (isTauriRuntime()) return invoke<ScopeNeed>('repo_scope_need', { path });
+  return previewNeed(path);
+}
+
+if (!isTauriRuntime()) {
+  bindPreviewTickets((root) => browserWorkspaces.get(root)?.dag.tickets ?? []);
+  // `?preview=scopes`: the sample project already works in two scopes.
+  if (previewScenario() === 'scopes') {
+    const record = browserWorkspaces.get(primaryWorkspaceRoot);
+    if (record) {
+      const tag: Record<string, string> = { T01: 'ext4', T02: 'ext4', T05: 'ext4', T03: 'usb-serial', T04: 'usb-serial', T06: 'usb-serial', T07: 'usb-serial' };
+      for (const t of record.dag.tickets) t.scope = tag[t.id] ?? null;
+      for (const m of record.dag.milestones) m.scope = m.id === 'm1-core-viewer' ? 'ext4' : 'usb-serial';
+    }
+    seedPreviewScopes(primaryWorkspaceRoot, [
+      {
+        id: 'ext4',
+        name: 'ext4 fast commit',
+        description: 'The journal code that replays fast commits.',
+        change: ['fs/ext4'],
+        read: ['include/linux'],
+        checks: { ticket: ['make fs/ext4/ W=1'], milestone: ['make fs/ext4/ C=1'] },
+      },
+      {
+        id: 'usb-serial',
+        name: 'USB serial drivers',
+        description: 'Drivers that make USB adapters show up as serial ports.',
+        change: ['drivers/usb/serial'],
+        read: ['drivers/tty', 'drivers/usb/core', 'include/linux/usb'],
+        build: ['scripts'],
+        checks: { setup: ['make defconfig'], ticket: ['make M=drivers/usb/serial W=1', 'scripts/checkpatch.pl --strict -g {base}..HEAD'] },
+      },
+    ]);
+  }
+}
+
 /**
  * Copy a repository into `parentDir/folderName`. `onProgress` hears each step. Resolves to the
  * new folder; throws `CloneFailure` otherwise (kind `cancelled` after `cancelClone`).
@@ -1643,6 +1775,7 @@ export async function cloneRepository(
   parentDir: string,
   folderName: string | undefined,
   onProgress: (event: CloneProgressEvent) => void,
+  partial = false,
 ): Promise<{ path: string }> {
   if (isTauriRuntime()) {
     const unlisten = await listen<CloneProgressEvent>('clone-progress', (e) => onProgress(e.payload));
@@ -1651,6 +1784,7 @@ export async function cloneRepository(
         url,
         parentDir,
         folderName: folderName || null,
+        partial,
       });
     } catch (err) {
       throw asCloneFailure(err);
@@ -1660,6 +1794,7 @@ export async function cloneRepository(
   }
   const cfg = previewGithub().clone ?? {};
   previewCloneCancelled = false;
+  previewClones.push({ url, partial });
   onProgress({ phase: 'Starting', percent: null });
   onProgress({ phase: 'Receiving objects', percent: 40 });
   if (cfg.hold) {
@@ -1670,6 +1805,12 @@ export async function cloneRepository(
   if (cfg.error) throw new CloneFailure(cfg.error.kind, cfg.error.message);
   onProgress({ phase: 'Done', percent: 100 });
   return { path: cfg.path ?? `${parentDir.replace(/[\\/]+$/, '')}/${folderName || validateRepoUrlName(url)}` };
+}
+
+/** Browser preview: what the copy step was asked for (`window.__prismPreviewClones`). */
+const previewClones: { url: string; partial: boolean }[] = [];
+if (typeof window !== 'undefined') {
+  (window as unknown as { __prismPreviewClones?: unknown }).__prismPreviewClones = previewClones;
 }
 
 function validateRepoUrlName(url: string): string {
@@ -3088,9 +3229,11 @@ export async function dispatchPlanningChat(
   workspaceRoot?: string,
   importDir?: string,
   importPaths?: string[],
+  importScope?: string,
 ): Promise<PlanningChatResponse> {
   if (isTauriRuntime()) {
     return invoke<PlanningChatResponse>('dispatch_planning_chat', {
+      importScope: importScope ?? null,
       prompt,
       ticketIds: ticketIds ?? null,
       contextKind: contextKind ?? null,
@@ -3381,9 +3524,13 @@ export async function setWindowPrefs(prefs: WindowPrefs): Promise<WindowPrefs> {
  * Read a folder the person wants to import (nothing is written). Browser preview: a sample
  * dossier; a path containing `already-prism` is refused like a folder that has a `.prism`.
  */
-export async function scanImportFolder(path: string, paths: string[] = []): Promise<ProjectDossier> {
+export async function scanImportFolder(
+  path: string,
+  paths: string[] = [],
+  scope?: string,
+): Promise<ProjectDossier> {
   if (isTauriRuntime()) {
-    return invoke<ProjectDossier>('scan_import_folder', { path, paths });
+    return invoke<ProjectDossier>('scan_import_folder', { path, paths, scope: scope ?? null });
   }
   if (/already-prism/.test(path)) {
     throw new Error(

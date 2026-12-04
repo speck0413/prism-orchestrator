@@ -12,6 +12,7 @@ import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined';
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
 import SellOutlinedIcon from '@mui/icons-material/SellOutlined';
+import TrackChangesOutlinedIcon from '@mui/icons-material/TrackChangesOutlined';
 import { STATUS_VAR } from '../theme/tokens';
 import type { FacetTokens } from '../theme/facetTheme';
 import type { LaunchMode } from '../types/prism';
@@ -41,6 +42,9 @@ interface StatusBarProps {
   /** Requests that wait for a person: "n need you" opens the Needs-you panel. */
   needsCount?: number;
   onOpenNeeds?: () => void;
+  /** The scope the board shows ("USB serial drivers", "All scopes · 2"); opens the scope menu. */
+  scopeText?: string | null;
+  onOpenScopes?: (anchor: HTMLElement) => void;
   /** The document editor that is showing: its mode, word count and the caret's line. */
   doc?: { mode: DocMode; words: number; line: number | null } | null;
 }
@@ -64,6 +68,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   needsCount = 0,
   onOpenNeeds,
   doc = null,
+  scopeText = null,
+  onOpenScopes,
 }) => {
   const [modeAnchor, setModeAnchor] = React.useState<HTMLElement | null>(null);
   const [clock, setClock] = React.useState(() => Date.now());
@@ -157,6 +163,21 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <ChecklistOutlinedIcon sx={iconSx} />
           {label(countsText)}
         </Box>
+        {scopeText && onOpenScopes && (
+          <Box
+            component="button"
+            type="button"
+            data-testid="status-scope"
+            title="Scopes: choose what the board shows and what builds"
+            aria-haspopup="dialog"
+            aria-label={`Scope: ${scopeText}`}
+            onClick={(e: React.MouseEvent<HTMLElement>) => onOpenScopes(e.currentTarget)}
+            sx={buttonSx}
+          >
+            <TrackChangesOutlinedIcon sx={iconSx} />
+            {label(scopeText)}
+          </Box>
+        )}
         {waitingToJoin > 0 && (
           <Box component="span" data-testid="status-waiting-to-join" sx={plainSx}>
             {waitingToJoin} {waitingToJoin === 1 ? 'ticket' : 'tickets'} waiting to join the build
