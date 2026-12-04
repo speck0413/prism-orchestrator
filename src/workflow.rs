@@ -105,6 +105,10 @@ fn default_param_kind() -> String {
 #[serde(deny_unknown_fields)]
 pub struct Machines {
     pub implementation: crate::config::SingleStateMachineConfig,
+    /// Extra flows (`[state_machines.flows.<id>]`), keyed by id. Their commands take the same
+    /// `{{parameter}}` placeholders as the default flow's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flows: BTreeMap<String, crate::config::SingleStateMachineConfig>,
 }
 
 /// The parsed `workflow.toml`.
@@ -160,6 +164,8 @@ pub const STATE_KEYS: &[&str] = &[
     "description",
     "expert",
     "timeout_secs",
+    "digest",
+    "brief",
 ];
 
 /// Where a template was read from.
@@ -276,13 +282,29 @@ fn state_keys_problems(text: &str) -> Vec<String> {
     let Ok(value) = toml::from_str::<toml::Value>(text) else {
         return Vec::new();
     };
-    let states = value
-        .get("state_machines")
+    let machines = value.get("state_machines");
+    let mut all_states: Vec<&toml::Value> = machines
         .and_then(|m| m.get("implementation"))
         .and_then(|m| m.get("states"))
-        .and_then(|s| s.as_array());
+        .and_then(|s| s.as_array())
+        .into_iter()
+        .flatten()
+        .collect();
+    if let Some(flows) = machines
+        .and_then(|m| m.get("flows"))
+        .and_then(|f| f.as_table())
+    {
+        for flow in flows.values() {
+            all_states.extend(
+                flow.get("states")
+                    .and_then(|s| s.as_array())
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+    }
     let mut problems = Vec::new();
-    for (i, state) in states.into_iter().flatten().enumerate() {
+    for (i, state) in all_states.into_iter().enumerate() {
         let Some(table) = state.as_table() else {
             continue;
         };
@@ -441,7 +463,12 @@ pub fn validate(folder: &str, spec: &WorkflowSpec, agents: &[(String, String)]) 
         }
     }
     let states = spec.states();
-    for state in states {
+    let flow_states = spec
+        .state_machines
+        .flows
+        .values()
+        .flat_map(|f| f.states.iter());
+    for state in states.iter().chain(flow_states) {
         for command in state
             .required_commands
             .iter()
@@ -466,6 +493,17 @@ pub fn validate(folder: &str, spec: &WorkflowSpec, agents: &[(String, String)]) 
         .collect();
     let expanded = expand_states(states, &stand_in);
     problems.extend(crate::config::flow_problems(&expanded));
+    for (id, flow) in &spec.state_machines.flows {
+        let expanded = expand_states(&flow.states, &stand_in);
+        for problem in crate::config::flow_problems(&expanded) {
+            problems.push(format!("flow `{id}`: {problem}"));
+        }
+        if expanded.iter().any(|s| s.is_milestone_scope()) {
+            problems.push(format!(
+                "flow `{id}` has a milestone-scope state; only the default flow may"
+            ));
+        }
+    }
     let mut file_names = BTreeSet::new();
     for (name, text) in agents {
         if !valid_agent_file(name) {
@@ -972,7 +1010,21 @@ pub fn apply_to_config(
     config.state_machines.implementation = crate::config::SingleStateMachineConfig {
         policy: spec.state_machines.implementation.policy,
         states: expand_states(spec.states(), values),
+        evidence: spec.state_machines.implementation.evidence.clone(),
+        app_gates: spec.state_machines.implementation.app_gates,
     };
+    // Extra flows are expanded with the same values and replace flows of the same id.
+    for (id, flow) in &spec.state_machines.flows {
+        config.state_machines.flows.insert(
+            id.clone(),
+            crate::config::SingleStateMachineConfig {
+                policy: flow.policy,
+                states: expand_states(&flow.states, values),
+                evidence: flow.evidence.clone(),
+                app_gates: flow.app_gates,
+            },
+        );
+    }
     if let Some(strategy) = spec.test_strategy {
         config.planning.test_strategy = strategy;
     }
@@ -981,6 +1033,12 @@ pub fn apply_to_config(
             .map_err(|e| WorkflowError::Io(format!("[runner] of `{}`: {e}", spec.id)))?;
         config.runner = Some(merged);
     }
+    apply_role_defaults(config, spec);
+    Ok(())
+}
+
+/// The template's `[roles]` (`planning` or `fast`): the user's own planning and fast models.
+fn apply_role_defaults(config: &mut PrismConfig, spec: &WorkflowSpec) {
     let planning = {
         let resolved = config.resolve_model_alias("planning");
         if resolved == "planning" {
@@ -1013,7 +1071,27 @@ pub fn apply_to_config(
         }
         entry.model = Some(model.clone());
     }
-    Ok(())
+}
+
+/// Install a template as an extra flow, `[state_machines.flows.<id>]`, with its parameters
+/// expanded and its role defaults applied. The default flow is not touched.
+pub fn apply_as_flow(
+    config: &mut PrismConfig,
+    workflow: &Workflow,
+    values: &BTreeMap<String, Vec<String>>,
+) {
+    let spec = &workflow.spec;
+    let machine = &spec.state_machines.implementation;
+    config.state_machines.flows.insert(
+        spec.id.clone(),
+        crate::config::SingleStateMachineConfig {
+            policy: machine.policy,
+            states: expand_states(spec.states(), values),
+            evidence: machine.evidence.clone(),
+            app_gates: machine.app_gates,
+        },
+    );
+    apply_role_defaults(config, spec);
 }
 
 /// What `apply` records in `.prism/state/workflow.json`.
@@ -1427,7 +1505,9 @@ pub fn save(
             implementation: crate::config::SingleStateMachineConfig {
                 policy: config.state_machines.implementation.policy,
                 states,
+                ..Default::default()
             },
+            flows: BTreeMap::new(),
         },
     };
     let toml_text = toml::to_string_pretty(&spec)

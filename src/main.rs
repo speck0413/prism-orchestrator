@@ -107,6 +107,16 @@ fn main() -> ExitCode {
             );
         }
     }
+    if let [pack, run, rest @ ..] = args.as_slice() {
+        if pack == "pack" && run == "run" {
+            // `prism pack run <pack> <tool> [args...]`: the tool's own stdout, stderr and exit code.
+            let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+            let outcome = prism_core::pack_cli::run_tool(&rest, &cwd);
+            print!("{}", outcome.stdout);
+            eprint!("{}", outcome.stderr);
+            return ExitCode::from(outcome.code.clamp(0, 255) as u8);
+        }
+    }
     if matches!(args.first().map(String::as_str), Some("nav" | "context")) {
         // `prism nav` and `prism context` have their own exit codes: 0 found, 1 nothing found,
         // 2 usage or refused, 3 needs a provider.

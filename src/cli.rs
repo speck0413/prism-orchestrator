@@ -346,6 +346,11 @@ fn cmd_init(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         }
     }
     let _ = writeln!(out, "  Config: {}", config_path.display());
+    if let Ok(cfg) = PrismConfig::load_from_file(&config_path) {
+        if !cfg.state_machines.flows.is_empty() {
+            let _ = writeln!(out, "  Flows: {}", flows_line(&cfg));
+        }
+    }
     let _ = writeln!(out, "  Active harness: {}", report.active_harness);
     let _ = writeln!(
         out,
@@ -605,6 +610,15 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             .tickets
             .iter()
             .find(|t| matches!(t.status, TicketStatus::InProgress | TicketStatus::InQa))?;
+        // The active ticket's own flow (its machine), not always the default one.
+        let machine = config.state_machines.flow(active.flow.as_deref());
+        if let Ok(sm) = StateMachine::new(
+            MachineKind::Implementation,
+            machine.policy,
+            machine.states.clone(),
+        ) {
+            implementation_sm = sm;
+        }
         if let Ok(idx) = implementation_sm.index_of(&active.implementation_state) {
             implementation_sm.current_index = idx;
         }
@@ -664,6 +678,9 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         }
     }
 
+    if !config.state_machines.flows.is_empty() {
+        let _ = writeln!(out, "  Flows: {}", flows_line(&config));
+    }
     match &loaded_dag {
         Some(dag) => {
             let scopes_off = crate::scope::disabled_ids(workspace_root);
@@ -675,11 +692,16 @@ fn cmd_status(args: &[&str], cwd: &Path) -> Result<String, CliError> {
                 for ticket in ready {
                     let _ = writeln!(
                         out,
-                        "  - {}: {} [model: {}, state: {}]",
+                        "  - {}: {} [model: {}, state: {}{}]",
                         ticket.id,
                         ticket.title,
                         ticket.model_assignment.model,
-                        ticket.implementation_state
+                        ticket.implementation_state,
+                        ticket
+                            .flow
+                            .as_deref()
+                            .map(|f| format!(", flow: {f}"))
+                            .unwrap_or_default()
                     );
                 }
             }
@@ -1513,6 +1535,18 @@ fn cmd_run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
 }
 
 /// The run's state for `prism status`: phase, process, who is working, what waits.
+/// `implementation (4 states, default), sv-block (7 states)`: every flow of a config.
+fn flows_line(config: &PrismConfig) -> String {
+    let mut parts = vec![format!(
+        "implementation ({} states, default)",
+        config.state_machines.implementation.states.len()
+    )];
+    for (id, flow) in &config.state_machines.flows {
+        parts.push(format!("{id} ({} states)", flow.states.len()));
+    }
+    parts.join(", ")
+}
+
 fn write_run_control_lines(out: &mut String, workspace_root: &Path) {
     let Ok(status) = crate::run_control::run_control_status(workspace_root) else {
         return;
@@ -4447,16 +4481,15 @@ where
     }
 
     if parsed.dry_run {
-        let first_state = config
-            .state_machines
-            .implementation
-            .states
-            .first()
-            .map(|s| s.id.clone())
-            .unwrap_or_default();
         let mut dag = plan.dag.clone();
         for ticket in &mut dag.tickets {
-            ticket.implementation_state = first_state.clone();
+            ticket.implementation_state = config
+                .state_machines
+                .flow(ticket.flow.as_deref())
+                .states
+                .first()
+                .map(|s| s.id.clone())
+                .unwrap_or_default();
         }
         let _ = writeln!(out, "\nDry run: nothing was written.");
         if let Some(text) = &dossier_text {

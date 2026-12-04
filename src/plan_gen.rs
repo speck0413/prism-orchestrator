@@ -472,6 +472,10 @@ struct SliceSpec {
     /// `skeleton` | `component` | `integration` | `vertical` (the default).
     #[serde(default)]
     kind: String,
+    /// The flow (state machine) this slice runs; omitted for the default flow. The file globs of
+    /// the domain rules decide in the end.
+    #[serde(default)]
+    flow: Option<String>,
     /// For an integration slice: keys of the component slices of this area it wires in, or
     /// `epic:<id>` for all components of another area.
     #[serde(default)]
@@ -586,11 +590,31 @@ impl PromptSource {
     pub fn load(root: &Path, config: &PrismConfig) -> Self {
         Self {
             root: root.to_path_buf(),
-            guidance: crate::runner::planner_guidance(root, config),
-            slice_guidance: crate::runner::slice_planner_guidance(root, config),
+            guidance: with_domain_extra(
+                crate::runner::planner_guidance(root, config),
+                root,
+                config,
+            ),
+            slice_guidance: with_domain_extra(
+                crate::runner::slice_planner_guidance(root, config),
+                root,
+                config,
+            ),
             import: None,
             design: crate::design::context_for_planning(&config.design_config(), root),
         }
+    }
+}
+
+/// Planner guidance followed by the active domain packs' planner fragments, when there are any.
+fn with_domain_extra(base: String, root: &Path, config: &PrismConfig) -> String {
+    let extra = crate::domains::planner_extra(root, config);
+    if extra.is_empty() {
+        base
+    } else if base.is_empty() {
+        extra
+    } else {
+        format!("{base}\n\n{extra}")
     }
 }
 
@@ -2018,6 +2042,7 @@ fn lint_epic(
     outline: &Outline,
     epic: &OutlineEpic,
     slices: &[SliceSpec],
+    domains: &crate::domains::DomainMap,
 ) -> Vec<LintFinding> {
     let mut out = Vec::new();
     if slices.is_empty() {
@@ -2135,6 +2160,39 @@ fn lint_epic(
                     ),
                 ));
             }
+        }
+        if let crate::domains::Classified::Spans(names) =
+            domains.classify(&clean(&slice.owned_paths))
+        {
+            out.push(LintFinding::new(
+                "spans_domains",
+                label(slice),
+                lint_text("spans_domains", &[("domains", names.join(" and "))]),
+            ));
+        }
+        if let Some(flow) = slice
+            .flow
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+        {
+            if !domains.knows_flow(flow) {
+                out.push(LintFinding::new(
+                    "unknown_flow",
+                    label(slice),
+                    lint_text("unknown_flow", &[("flow", flow.to_string())]),
+                ));
+            }
+        }
+        if clean(&slice.owned_paths)
+            .iter()
+            .any(|p| crate::pack_run::is_waiver_path(p) || crate::pack_run::waiver_dir_inside(p))
+        {
+            out.push(LintFinding::new(
+                "owns_waivers",
+                label(slice),
+                lint_text("owns_waivers", &[]),
+            ));
         }
         lint_criteria_and_paths(
             &label(slice),
@@ -2996,7 +3054,12 @@ fn merge_plan(
             }
             tickets.push(Ticket {
                 scope: None,
-                flow: None,
+                flow: slice
+                    .flow
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|f| !f.is_empty())
+                    .map(str::to_string),
                 domain: None,
                 id: id.clone(),
                 title: slice.title.clone(),
@@ -3404,6 +3467,7 @@ where
         outline
     };
 
+    let domain_map = crate::domains::DomainMap::build(&source.root, config);
     let cancelled = || options.cancel.is_some_and(|c| c.is_cancelled());
     if cancelled() {
         return Err(PlanGenError::Cancelled);
@@ -3507,7 +3571,7 @@ where
                         .call_parsed(&label, &prompt, parse_epic_slices)
                         .map(|mut slices| {
                             let (soft, findings): (Vec<LintFinding>, Vec<LintFinding>) =
-                                lint_epic(&source.root, &outline, epic, &slices)
+                                lint_epic(&source.root, &outline, epic, &slices, &domain_map)
                                     .into_iter()
                                     .partition(|f| f.code == "not_vertical");
                             // Preferences are reported but never cause a repair round.
@@ -3538,21 +3602,22 @@ where
                                 }
                                 // Structural leftovers are fixed deterministically below; they
                                 // are still reported.
-                                remaining = lint_epic(&source.root, &outline, epic, &slices)
-                                    .into_iter()
-                                    .filter(|f| {
-                                        matches!(
-                                            f.code.as_str(),
-                                            "unknown_layer"
-                                                | "single_layer"
-                                                | "not_vertical"
-                                                | "unknown_dependency"
-                                                | "dependency_cycle"
-                                                | "no_slices"
-                                                | "scaffold_test_conflict"
-                                        )
-                                    })
-                                    .collect();
+                                remaining =
+                                    lint_epic(&source.root, &outline, epic, &slices, &domain_map)
+                                        .into_iter()
+                                        .filter(|f| {
+                                            matches!(
+                                                f.code.as_str(),
+                                                "unknown_layer"
+                                                    | "single_layer"
+                                                    | "not_vertical"
+                                                    | "unknown_dependency"
+                                                    | "dependency_cycle"
+                                                    | "no_slices"
+                                                    | "scaffold_test_conflict"
+                                            )
+                                        })
+                                        .collect();
                             }
                             normalize_slices(&outline, epic, &mut slices);
                             (slices, remaining)
@@ -3618,6 +3683,11 @@ where
         paths_not_applicable,
     } = merge_plan(req, &outline, &per_epic, &execution_model);
     dag.validate()?;
+    // The file globs decide each ticket's domain and flow; a ticket that spans domains, or names
+    // a flow that is not configured, is rejected.
+    domain_map
+        .assign(&mut dag)
+        .map_err(|problems| PlanGenError::Other(problems.join("; ")))?;
     let findings = lint_plan_with(
         &dag,
         &outline.gate_commands,
@@ -4486,6 +4556,7 @@ pub fn apply_project_setup(
     config.state_machines.implementation = SingleStateMachineConfig {
         policy: machine.policy,
         states,
+        ..Default::default()
     };
     // Roles name a harness plus a model: the planner, QA and the milestone check run on the
     // planning model, the implementer (and the test author) on the execution model. A fallback a
@@ -4576,19 +4647,32 @@ pub fn write_project_workspace(
     if let Some(pid) = active_run_pid(workspace_root) {
         return Err(PlanGenError::RunActive(pid));
     }
-    let first_state = config
-        .state_machines
-        .implementation
-        .states
-        .first()
-        .map(|s| s.id.clone())
-        .ok_or_else(|| {
-            PlanGenError::Other("the implementation state machine has no states".into())
-        })?;
+    if config.state_machines.implementation.states.is_empty() {
+        return Err(PlanGenError::Other(
+            "the implementation state machine has no states".into(),
+        ));
+    }
     let mut dag = files.dag.clone();
+    let flow_problems = config.state_machines.unknown_flow_problems(
+        dag.tickets
+            .iter()
+            .map(|t| (t.id.as_str(), t.flow.as_deref())),
+    );
+    if !flow_problems.is_empty() {
+        return Err(PlanGenError::Other(flow_problems.join("; ")));
+    }
     for ticket in &mut dag.tickets {
         ticket.status = TicketStatus::Queued;
-        ticket.implementation_state = first_state.clone();
+        // A ticket starts at the first state of its own flow.
+        ticket.implementation_state = config
+            .state_machines
+            .flow(ticket.flow.as_deref())
+            .states
+            .first()
+            .map(|s| s.id.clone())
+            .ok_or_else(|| {
+                PlanGenError::Other(format!("the flow of ticket {} has no states", ticket.id))
+            })?;
         if ticket.model_assignment.model.trim().is_empty() {
             ticket.model_assignment.model = config.planning.default_execution_model.clone();
         }
@@ -4870,14 +4954,18 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         preflight: None,
         nav: None,
         scopes: None,
+        packs: None,
+        domains: Default::default(),
         state_machines: crate::config::DualStateMachineConfig {
             planning: SingleStateMachineConfig {
                 policy: planning_sm.policy,
                 states: planning_sm.states,
+                ..Default::default()
             },
             implementation: SingleStateMachineConfig {
                 policy: impl_sm.policy,
                 states: impl_sm.states,
+                ..Default::default()
             },
             flows: Default::default(),
         },
@@ -5004,7 +5092,13 @@ mod tests {
             slice("full", "vertical", &["Core", "UI"]),
             slice("skel", "skeleton", &["Core"]),
         ];
-        let findings = lint_epic(Path::new("/nonexistent"), &outline, &epic, &slices);
+        let findings = lint_epic(
+            Path::new("/nonexistent"),
+            &outline,
+            &epic,
+            &slices,
+            &crate::domains::DomainMap::default(),
+        );
         let codes = |code: &str| -> Vec<&str> {
             findings
                 .iter()

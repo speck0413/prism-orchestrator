@@ -1218,7 +1218,8 @@ pub fn list_workspace_models_for_harness(
 
 pub fn load_or_init_workspace_run_state(workspace_root: &Path) -> Result<RunState, String> {
     prism_core::check_project_format(workspace_root)?;
-    if let Some(existing) = load_run_state(workspace_root).map_err(|e| e.to_string())? {
+    if let Some(mut existing) = load_run_state(workspace_root).map_err(|e| e.to_string())? {
+        prism_core::pack_ui::prune_approved_alerts(&mut existing.pack_alerts, workspace_root);
         return Ok(existing);
     }
     let cfg = load_full_prism_config(workspace_root)?;
@@ -1296,7 +1297,11 @@ pub fn dispatch_workspace_planning_chat(
                         })
                         .collect(),
                 )
-                .set("agent_spec", spec_content.trim()),
+                .set("agent_spec", spec_content.trim())
+                .set(
+                    "domain_interview",
+                    prism_core::domains::interview_extra(workspace_root, &cfg),
+                ),
         ),
     };
 
@@ -4700,6 +4705,62 @@ pub fn import_workspace_workflow(
 }
 
 #[tauri::command]
+async fn list_addons(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<Vec<prism_core::pack_ui::Addon>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let root = state.resolve_root(workspace_root).ok();
+        Ok(prism_core::pack_ui::list_addons(root.as_deref()))
+    })
+    .await
+}
+
+/// The Approve button of the Add-ons list: pins the pack as it is now.
+#[tauri::command]
+async fn approve_addon(
+    state: State<'_, AppState>,
+    id: String,
+    workspace_root: Option<String>,
+) -> Result<prism_core::pack_ui::Addon, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let root = state.resolve_root(workspace_root).ok();
+        prism_core::pack_ui::approve_addon(root.as_deref(), &id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_gate_brief(
+    state: State<'_, AppState>,
+    ticket_id: String,
+    workspace_root: Option<String>,
+) -> Result<Option<prism_core::pack_ui::GateBrief>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let root = state.resolve_root(workspace_root)?;
+        Ok(prism_core::pack_ui::gate_brief(&root, &ticket_id))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_ticket_evidence(
+    state: State<'_, AppState>,
+    ticket_id: String,
+    workspace_root: Option<String>,
+) -> Result<Vec<prism_core::pack_ui::EvidenceRow>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let root = state.resolve_root(workspace_root)?;
+        Ok(prism_core::pack_ui::ticket_evidence(&root, &ticket_id))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn list_workflows(
     state: State<'_, AppState>,
     workspace_root: Option<String>,
@@ -5597,6 +5658,10 @@ pub fn run() {
         .manage(AppState::new(root))
         .invoke_handler(tauri::generate_handler![
             attention_alert,
+            list_addons,
+            approve_addon,
+            get_gate_brief,
+            get_ticket_evidence,
             load_dag_workspace,
             inspect_folder,
             default_projects_folder,

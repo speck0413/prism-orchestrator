@@ -21,7 +21,11 @@ fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock after unix epoch")
         .as_nanos();
-    let dir = tempdir::registered(format!("prism-s6-{prefix}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!(
+        "prism-s6-{prefix}-{}-{nanos}-{}",
+        std::process::id(),
+        tempdir::seq()
+    ));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }

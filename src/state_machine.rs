@@ -153,6 +153,28 @@ pub struct StateDefinition {
     /// carries its own limit keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// A commands step: the add-on pack digest that reads the commands' output. Its findings and
+    /// a summary of at most 40 lines replace the raw log in the agent's next prompt. It can only
+    /// make the step stricter: a non-zero exit always fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<DigestRef>,
+    /// A human gate: a file (workspace-relative; `{ticket}` is the ticket id) shown above the
+    /// gate's buttons. With a `digest` of kind `brief` the pack adds its estimates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+}
+
+/// Names a pack's digest: `digest = { pack = "sv", kind = "log" }`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigestRef {
+    pub pack: String,
+    /// `log` (default), `evidence` or `brief`.
+    #[serde(default = "default_digest_kind")]
+    pub kind: String,
+}
+
+fn default_digest_kind() -> String {
+    "log".to_string()
 }
 
 /// Role a state plays in the implementation state machine: any string. The four legacy names

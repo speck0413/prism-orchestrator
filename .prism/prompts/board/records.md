@@ -108,6 +108,7 @@ app_smoke_passed: The real app was launched at {{head_sha}} and its screenshot i
 app_smoke_failed: The real-app smoke check failed at {{head_sha}}: {{problem}}\nCommand: `{{command}}` ({{exit_code}}). Screenshot expected at {{screenshot}}.\n{{output}}
 app_smoke_regress: The agent reported success but the real-app smoke check did not pass: {{problem}} (command `{{command}}`, screenshot {{screenshot}}). A product whose real window nobody has seen is not verified: make the real app start and render, do not change the check.
 write_boundary_rejected: This slice changed files outside the paths it owns ({{owned}}): {{files}}. Revert those changes. If the slice cannot be done without them, say so in your summary instead of editing them.
+pack_gate_lint_failed: The files this slice owns silence the checks of the {{pack}} add-on with inline suppressions: {{findings}}. Remove them and fix what they hid. A real exception goes in the reviewer's waiver file, which you do not edit.
 e2e_lint_failed: The end-to-end tests drive a fake of the app instead of the real app: {{findings}}
 human_request_title_base: `{{command}}` fails the same way in this project's setup and on a clean checkout of the integration branch
 human_request_title_host: `{{command}}` fails with `{{marker}}`, which is a limit or fault of this machine

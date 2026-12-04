@@ -30,8 +30,9 @@ fn temp_dir(tag: &str) -> PathBuf {
         .unwrap()
         .as_nanos();
     let dir = tempdir::registered(format!(
-        "prism-incplan-{tag}-{}-{nanos}",
-        std::process::id()
+        "prism-incplan-{tag}-{}-{nanos}-{}",
+        std::process::id(),
+        tempdir::seq()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir

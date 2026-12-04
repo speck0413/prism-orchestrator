@@ -5,6 +5,7 @@ import type { FacetTokens } from '../theme/facetTheme';
 import { STATUS_VAR } from '../theme/tokens';
 import type {
   BoardEntry,
+  EvidenceRow,
   ControlResult,
   Ticket,
   TicketRunState,
@@ -54,6 +55,31 @@ interface DoneWhenProps {
   tokens: FacetTokens;
   ticket: Ticket;
 }
+
+/** The evidence the ticket's flow requires, with the pack digest's line for each. Nothing without any. */
+export const EvidenceSection: React.FC<{ tokens: FacetTokens; rows: EvidenceRow[] }> = ({ tokens, rows }) => {
+  if (rows.length === 0) return null;
+  return (
+    <DetailsSection tokens={tokens} title="Required evidence" testId="inspector-evidence-section">
+      <Box component="ul" sx={{ m: 0, pl: 2.5, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+        {rows.map((r) => (
+          <Typography component="li" variant="body2" key={r.name} data-testid={`evidence-${r.name}`}>
+            <strong>{r.name}</strong>{' '}
+            <span data-testid={`evidence-status-${r.name}`} style={{ color: r.status === 'present' ? 'var(--prism-status-ok-fg)' : 'var(--prism-status-error-fg)' }}>
+              {r.status === 'present' ? 'present' : 'missing'}
+            </span>
+            {r.summary && (
+              <span data-testid={`evidence-summary-${r.name}`} style={{ color: tokens.textMuted }}>
+                {' '}
+                — {r.summary}
+              </span>
+            )}
+          </Typography>
+        ))}
+      </Box>
+    </DetailsSection>
+  );
+};
 
 /** The acceptance criteria, each one formatted text. */
 export const DoneWhenSection: React.FC<DoneWhenProps> = ({ tokens, ticket }) => {

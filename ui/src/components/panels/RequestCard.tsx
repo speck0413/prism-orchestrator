@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Box, Button, TextField, Typography } from '@mui/material';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
@@ -6,12 +6,15 @@ import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import TaskAltIcon from '@mui/icons-material/TaskAlt';
 import RuleFolderOutlinedIcon from '@mui/icons-material/RuleFolderOutlined';
 import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
+import ExtensionOutlinedIcon from '@mui/icons-material/ExtensionOutlined';
 import type { FacetTokens } from '../../theme/facetTheme';
 import { STATUS_VAR } from '../../theme/tokens';
-import type { BudgetView, ControlResult } from '../../types/prism';
+import type { BudgetView, ControlResult, GateBrief } from '../../types/prism';
 import {
   allowAgentCommand,
+  approveAddon,
   decideBudgetRequest,
+  getGateBrief,
   raiseRunCap,
   setAgentPermissionMode,
 } from '../../api/prismClient';
@@ -32,6 +35,9 @@ const KIND_ICON: Record<RequestKind, React.ElementType> = {
   'your-turn': PersonOutlineIcon,
   'spend-cap': PaidOutlinedIcon,
   budget: PaidOutlinedIcon,
+  pack_needs_approval: ExtensionOutlinedIcon,
+  pack_changed: ExtensionOutlinedIcon,
+  pack_failing: ExtensionOutlinedIcon,
   other: PersonOutlineIcon,
 };
 
@@ -94,6 +100,18 @@ export const RequestCard: React.FC<RequestCardProps> = ({
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [raised, setRaised] = useState<number | null>(null);
+  const [brief, setBrief] = useState<GateBrief | null>(null);
+  const gateTicket = req0.kind === 'approval' ? req0.subject : undefined;
+  useEffect(() => {
+    if (!gateTicket) return;
+    let live = true;
+    getGateBrief(gateTicket)
+      .then((b) => live && setBrief(b))
+      .catch(() => live && setBrief(null));
+    return () => {
+      live = false;
+    };
+  }, [gateTicket, req0.gateStep]);
 
   const run = async (key: string, work: () => Promise<unknown>, after?: () => void) => {
     setBusy(key);
@@ -244,9 +262,45 @@ export const RequestCard: React.FC<RequestCardProps> = ({
             </Box>
           </>
         );
+      case 'pack_needs_approval':
+      case 'pack_changed':
+        return (
+          <Box sx={{ display: 'flex', gap: 1 }}>
+            <BusyButton
+              size="small"
+              variant="contained"
+              busy={isBusy}
+              busyLabel="Approving…"
+              data-testid={`pack-approve-${sub}`}
+              onClick={() =>
+                void run(r.key, async () => {
+                  await approveAddon(sub);
+                  onChanged();
+                })
+              }
+            >
+              Approve {sub}
+            </BusyButton>
+          </Box>
+        );
+      case 'pack_failing':
+        return null;
       case 'approval':
         return (
           <>
+            {brief && (
+              <Box data-testid={`gate-brief-${sub}`} sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                <Typography variant="subtitle2" component="h4">
+                  Brief
+                </Typography>
+                {brief.summary && (
+                  <Typography variant="body2" data-testid={`gate-brief-summary-${sub}`} sx={{ color: tokens.textMuted }}>
+                    {brief.summary}
+                  </Typography>
+                )}
+                <MarkdownView source={brief.text} variant="message" compact testId={`gate-brief-text-${sub}`} />
+              </Box>
+            )}
             {noteField(r.key, 'Note (needed when you send it back)', ids.note ?? `needs-gate-note-${sub}`, () =>
               void run(r.key, async () => {
                 const result = await onDecideGate(sub, true, noteOf(r.key));

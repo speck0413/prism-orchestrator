@@ -800,7 +800,8 @@ fn run_deterministic<C: CommandRunner + Sync>(
         .runner_config()
         .app_smoke
         .filter(|c| !c.trim().is_empty())
-        .or_else(|| Some(conventions.app_smoke.clone()).filter(|c| !c.trim().is_empty()));
+        .or_else(|| Some(conventions.app_smoke.clone()).filter(|c| !c.trim().is_empty()))
+        .filter(|_| config.state_machines.has_app_gates(None));
     if let Some(command) = smoke {
         let (e_state, e_model) = ("acceptance", "");
         let milestone_key = format!("acceptance-round-{round}");

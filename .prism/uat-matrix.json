@@ -1,7 +1,7 @@
 {
   "$schema": "https://prism.local/schemas/uat-matrix.schema.json",
   "project_id": "prism-starter",
-  "project_name": "PRISM (IDE 2.0) \u2014 Real-Runtime Comprehensive UAT Matrix",
+  "project_name": "PRISM (IDE 2.0) — Real-Runtime Comprehensive UAT Matrix",
   "version": "1.0.0",
   "execution_rules": {
     "real_binaries_only": true,
@@ -319,6 +319,19 @@
         "The review shows the ticket and milestone numbers, the specification and the suggested spending limit",
         "'Just create it, I'll start later' creates the project folder with the plan, the specification and the config, committed, and the project reads Not started",
         "The wizard's draft and kept plan are gone afterwards"
+      ]
+    },
+    {
+      "id": "UAT-P01",
+      "category": "execution_and_recovery",
+      "title": "Domain add-on pack in the real app: approval card, digest in a flow step, gate brief, required evidence",
+      "target": "prism",
+      "assertions": [
+        "Starting a run with a new add-on shows its approval card in Needs you, and nothing of the add-on runs before a person approves it",
+        "Approve in the real window pins the add-on (Settings lists it as on) and the run continues",
+        "The checks step's raw log is replaced by the pack's digest summary in the ticket thread",
+        "The launch gate shows its brief and the pack's digest line above the Approve and Send back buttons",
+        "Details lists the flow's required evidence with the digest's one-line summary; approving the gate completes the run"
       ]
     }
   ]

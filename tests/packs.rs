@@ -335,10 +335,7 @@ fn a_sidecar_pack_answers_the_four_messages_and_unknown_ones_are_unsupported() {
         s.call("run", &json!({"tool": "t", "args": ["a"]})).unwrap(),
         json!({"tool": "t", "args": ["a"]})
     );
-    assert_eq!(
-        s.call("digest", &json!({"kind": "log"})),
-        Err(UseDefault::Unsupported)
-    );
+    assert_eq!(s.call("nonsense", &json!({})), Err(UseDefault::Unsupported));
     assert_eq!(s.failures(), 0, "unsupported is not a failure");
 }
 

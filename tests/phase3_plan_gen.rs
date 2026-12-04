@@ -171,7 +171,11 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = tempdir::registered(format!("prism-p3-{tag}-{}-{nanos}", std::process::id()));
+    let dir = tempdir::registered(format!(
+        "prism-p3-{tag}-{}-{nanos}-{}",
+        std::process::id(),
+        tempdir::seq()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

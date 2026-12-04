@@ -103,6 +103,9 @@ import type {
   Prerequisite,
   PrerequisiteStatus,
   WindowPrefs,
+  Addon,
+  EvidenceRow,
+  GateBrief,
   WorkflowApplyReport,
   WorkflowListing,
   WorkflowStep,
@@ -1243,10 +1246,12 @@ if (!isTauriRuntime() && previewScenario() === 'noplan') {
     record.dag.milestones = [];
     record.run_state.events = [];
     record.run_state.tickets = {};
+    // A project with no plan yet has no changes either, so the drawer's Changes tab shows its empty state.
+    record.git_report = { ...record.git_report, status_entries: [], diff_files: [] };
   }
 }
 
-if (!isTauriRuntime() && previewScenario() === 'needs') {
+if (!isTauriRuntime() && (previewScenario() === 'needs' || previewScenario() === 'packs')) {
   const record = browserWorkspaces.get(primaryWorkspaceRoot);
   if (record) {
     const now = Math.floor(Date.now() / 1000);
@@ -1291,6 +1296,17 @@ if (!isTauriRuntime() && previewScenario() === 'needs') {
     // Approval gate on T03; T08 waits for you to build it.
     park('T03');
     record.run_state.tickets['T03'].awaiting_approval = 'review';
+    if (previewScenario() === 'packs') {
+      record.run_state.pack_alerts = {
+        sv: {
+          pack: 'sv',
+          kind: 'pack_needs_approval',
+          version: '0.1.0',
+          detail: '~/.local/share/prism/packs/sv',
+          since_epoch_secs: now - 60,
+        },
+      };
+    }
     park('T08');
     // A decision (T05), a missing prerequisite (T06) and a refused command (T09).
     park('T05', 'decision:db');
@@ -5076,6 +5092,76 @@ function previewWorkflowRunActive(workspaceRoot?: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Browser preview: the add-ons of the `packs` scenario (sv is new until approved). */
+const previewAddons: Addon[] = [
+  {
+    id: 'sv',
+    version: '0.1.0',
+    dir: '~/.local/share/prism/packs/sv',
+    source: 'user',
+    signed: true,
+    trust: 'new',
+    on: false,
+  },
+  {
+    id: 'lint-kit',
+    version: '1.2.0',
+    dir: '.prism/packs/lint-kit',
+    source: 'project',
+    signed: false,
+    trust: 'approved',
+    on: true,
+  },
+];
+
+/** Add-on packs installed for the project (none: the list is empty and the UI says nothing). */
+export async function listAddons(workspaceRoot?: string): Promise<Addon[]> {
+  if (isTauriRuntime()) {
+    return invoke<Addon[]>('list_addons', { workspaceRoot: workspaceRoot ?? null });
+  }
+  return previewScenario() === 'packs' ? previewAddons.map((a) => ({ ...a })) : [];
+}
+
+/** The Approve button: pins the add-on as it is now. */
+export async function approveAddon(id: string, workspaceRoot?: string): Promise<Addon> {
+  if (isTauriRuntime()) {
+    return invoke<Addon>('approve_addon', { id, workspaceRoot: workspaceRoot ?? null });
+  }
+  const addon = previewAddons.find((a) => a.id === id);
+  if (!addon) throw new Error(`No add-on ${id} is installed.`);
+  addon.trust = 'approved';
+  addon.on = true;
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record?.run_state.pack_alerts) delete record.run_state.pack_alerts[id];
+  return { ...addon };
+}
+
+/** The brief of the gate a ticket waits at (null: an ordinary gate). */
+export async function getGateBrief(ticketId: string, workspaceRoot?: string): Promise<GateBrief | null> {
+  if (isTauriRuntime()) {
+    return invoke<GateBrief | null>('get_gate_brief', { ticketId, workspaceRoot: workspaceRoot ?? null });
+  }
+  return previewScenario() === 'packs' && ticketId === 'T03'
+    ? {
+        text: '## Brief for T03\n\n- The block passes its simulation.\n- Coverage is 96%.\n',
+        summary: 'Brief: 2 points, nothing blocking.',
+      }
+    : null;
+}
+
+/** The evidence a ticket's flow requires (empty: the flow declares none). */
+export async function getTicketEvidence(ticketId: string, workspaceRoot?: string): Promise<EvidenceRow[]> {
+  if (isTauriRuntime()) {
+    return invoke<EvidenceRow[]>('get_ticket_evidence', { ticketId, workspaceRoot: workspaceRoot ?? null });
+  }
+  return previewScenario() === 'packs' && ticketId === 'T03'
+    ? [
+        { name: 'Coverage', path: '.prism/evidence/T03/coverage.txt', status: 'present', summary: 'Coverage 96% (goal 95%).' },
+        { name: 'Waveform', path: '.prism/evidence/T03/wave.txt', status: 'missing', summary: '' },
+      ]
+    : [];
 }
 
 /** Every workflow template, which one the project uses, and whether a run blocks changes. */

@@ -103,6 +103,12 @@ pub fn registered(name: impl AsRef<Path>) -> PathBuf {
     dir
 }
 
+/// The next number of a process-wide counter. Tests run as parallel threads of one process, so a
+/// name built from the pid and the clock alone can repeat; adding this keeps it unique.
+pub fn seq() -> u64 {
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A fresh, unique directory `prism-<prefix>-<pid>-<nanos>-<n>` removed at process exit.
 pub fn make(prefix: &str) -> PathBuf {
     let dir = unique(prefix);

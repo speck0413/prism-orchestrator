@@ -1,4 +1,4 @@
-//! `prism pack list | approve <id> | call <id> <message>`.
+//! `prism pack list | approve <id> | call <id> <message> | run <id> <tool> <args> | check <folder>`.
 //!
 //! Approval is a person's act: `approve` shows what will be trusted and asks on a terminal, and it
 //! refuses when there is none (an agent's shell has none), so an AI cannot approve a pack it
@@ -9,7 +9,7 @@ use crate::packs::{self, PackSession, Trust, TrustStore};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
-const USAGE: &str = "expected `prism pack list`, `prism pack approve <id>` or `prism pack call <id> <describe|detect|digest|run> [json]` (add `--workspace <path>` for another project)";
+const USAGE: &str = "expected `prism pack list`, `prism pack approve <id>`, `prism pack run <id> <tool> [args...]`, `prism pack install <id> [--param name=value]...`, `prism pack check <folder>` or `prism pack call <id> <describe|detect|digest|run> [json]` (add `--workspace <path>` for another project)";
 
 fn fail(message: impl Into<String>) -> CliError {
     CliError::RunControl(message.into())
@@ -87,6 +87,35 @@ pub fn run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             let entry = store()?.approve(pack).map_err(|e| fail(e.to_string()))?;
             Ok(format!("Approved `{}` ({}).\n", entry.id, entry.sha256))
         }
+        ["install", id, params @ ..] => {
+            let mut pairs: Vec<String> = Vec::new();
+            let mut it = params.iter();
+            while let Some(a) = it.next() {
+                match (*a, it.next()) {
+                    ("--param", Some(pair)) => pairs.push((*pair).to_string()),
+                    _ => return Err(CliError::Usage(USAGE.into())),
+                }
+            }
+            let values = crate::workflow::params_from_pairs(&pairs).map_err(fail)?;
+            let done = crate::pack_install::install(&root, id, &values).map_err(fail)?;
+            Ok(done.text(id))
+        }
+        ["check", folder] => {
+            let report = crate::pack_check::check(&cwd.join(folder));
+            if report.passed() {
+                Ok(report.text())
+            } else {
+                Err(fail(report.text()))
+            }
+        }
+        ["run", rest @ ..] => {
+            let out = run_tool(rest, cwd);
+            if out.code == 0 {
+                Ok(out.stdout)
+            } else {
+                Err(fail(out.stderr))
+            }
+        }
         ["call", id, message, input @ ..] => {
             let pack = found
                 .get(id)
@@ -113,5 +142,79 @@ pub fn run(args: &[&str], cwd: &Path) -> Result<String, CliError> {
             }
         }
         _ => Err(CliError::Usage(USAGE.into())),
+    }
+}
+
+/// What `prism pack run <pack> <tool> [args...]` prints and exits with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutcome {
+    pub stdout: String,
+    pub stderr: String,
+    pub code: i32,
+}
+
+/// Run one tool of a pack: `args` is `<pack> <tool> [args...]`, passed on as they are (a tool's own
+/// `--flags` are never read as PRISM's). The request carries `cwd` (the folder the tool works in:
+/// the project or a ticket's folder) and the caller's `PRISM_*` variables; the pack itself runs in
+/// its own folder. A reply with `exit_code`, `stdout` and `stderr` is printed as such and the
+/// process exits with `exit_code`, so a tool can sit in a gate command or in
+/// `eval "$(prism pack run <pack> <tool>)"`. Any other reply is printed as JSON. A pack that is not
+/// approved, or does not have the tool, exits 2 with a plain sentence.
+pub fn run_tool(args: &[&str], cwd: &Path) -> ToolOutcome {
+    let refuse = |message: String| ToolOutcome {
+        stdout: String::new(),
+        stderr: format!("{message}\n"),
+        code: 2,
+    };
+    let [id, tool, tool_args @ ..] = args else {
+        return refuse("expected `prism pack run <pack> <tool> [args...]`".into());
+    };
+    let found = packs::discover_standard(Some(cwd));
+    let Some(pack) = found.get(id).cloned() else {
+        return refuse(format!(
+            "no pack `{id}` found; `prism pack list` shows them"
+        ));
+    };
+    let Some(store) = TrustStore::standard() else {
+        return refuse("cannot find your user folder to keep approvals in".into());
+    };
+    let request = prism_pack_sdk::RunRequest {
+        tool: (*tool).to_string(),
+        args: tool_args.iter().map(|a| a.to_string()).collect(),
+        cwd: cwd.display().to_string(),
+        env: std::env::vars()
+            .filter(|(k, _)| k.starts_with("PRISM_"))
+            .collect(),
+    };
+    let mut session = PackSession::new(pack, store);
+    let reply = session.call("run", &serde_json::to_value(&request).unwrap_or_default());
+    for card in session.take_cards() {
+        let _ = packs::post_card(cwd, &card);
+    }
+    match reply {
+        Ok(v) => {
+            let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+            match v.get("exit_code").and_then(|c| c.as_i64()) {
+                Some(code) if v.get("stdout").is_some() || v.get("stderr").is_some() => {
+                    ToolOutcome {
+                        stdout: text("stdout").unwrap_or_default(),
+                        stderr: text("stderr").unwrap_or_default(),
+                        code: code as i32,
+                    }
+                }
+                _ => ToolOutcome {
+                    stdout: format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()),
+                    stderr: String::new(),
+                    code: 0,
+                },
+            }
+        }
+        Err(packs::UseDefault::Unsupported) => {
+            refuse(format!("the add-on `{id}` has no tool `{tool}`"))
+        }
+        Err(packs::UseDefault::NotApproved) => refuse(format!(
+            "the add-on `{id}` is not approved (or changed since): a person approves it in Settings or with `prism pack approve {id}`"
+        )),
+        Err(why) => refuse(format!("the add-on `{id}` gave no answer: {why:?}")),
     }
 }

@@ -15,6 +15,9 @@ export type RequestKind =
   | 'your-turn'
   | 'spend-cap'
   | 'budget'
+  | 'pack_needs_approval'
+  | 'pack_changed'
+  | 'pack_failing'
   | 'other';
 
 export interface NeedsRequest {
@@ -56,6 +59,9 @@ export const KIND_LABEL: Record<RequestKind, string> = {
   'your-turn': 'Your turn to build',
   'spend-cap': 'Spending',
   budget: 'Spending',
+  pack_needs_approval: 'New add-on',
+  pack_changed: 'Add-on changed',
+  pack_failing: 'Add-on failing',
   other: 'Needs you',
 };
 
@@ -67,6 +73,27 @@ export interface NeedsInput {
   spentText: string;
   budgetRequests: BudgetRequest[];
   tickets: Ticket[];
+}
+
+/** Add-on packs that need a person: one card each, none without a pack. */
+export function packRequests(runState: RunState | null): NeedsRequest[] {
+  return Object.values(runState?.pack_alerts ?? {}).map((a) => ({
+    key: `pack:${a.pack}`,
+    kind: a.kind,
+    label: KIND_LABEL[a.kind],
+    question:
+      a.kind === 'pack_needs_approval'
+        ? `The add-on ${a.pack} ${a.version} needs your approval before it can help`
+        : a.kind === 'pack_changed'
+          ? `The add-on ${a.pack} changed since you approved it`
+          : `The add-on ${a.pack} keeps failing`,
+    detail:
+      a.kind === 'pack_failing'
+        ? `${a.detail || 'It gave no usable answer three times.'} The build carries on with PRISM's own defaults.`
+        : `Until you approve it, the build carries on as if it were not installed. It lives in ${a.detail}.`,
+    tickets: [],
+    subject: a.pack,
+  }));
 }
 
 function ticketName(tickets: Ticket[], id: string): string {
@@ -190,6 +217,7 @@ export function buildNeedsRequests(input: NeedsInput): NeedsRequest[] {
       budgetRequest: request,
     });
   }
+  out.push(...packRequests(runState));
   // Whatever the run itself reports as waiting for a person and nothing above explains
   // (for example an acceptance decision): the header counts it, so the panel lists it.
   for (const id of [

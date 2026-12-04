@@ -1,0 +1,1 @@
+This project uses the add-on pack **{{project_slug}}**. Work under `src/` belongs to its domain and runs the flow `{{project_slug}}-block`; set `"flow": "{{project_slug}}-block"` on those slices. A slice stays inside one domain.

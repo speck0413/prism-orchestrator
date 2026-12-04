@@ -1040,6 +1040,40 @@ export interface TicketRunState {
   cost_micro_usd?: number;
 }
 
+/** An add-on pack that needs a person (`pack_needs_approval`, `pack_changed`, `pack_failing`). */
+export interface PackAlert {
+  pack: string;
+  kind: 'pack_needs_approval' | 'pack_changed' | 'pack_failing';
+  version: string;
+  detail: string;
+  since_epoch_secs: number;
+}
+
+/** One add-on pack in Settings > AI tools > Add-ons. */
+export interface Addon {
+  id: string;
+  version: string;
+  dir: string;
+  source: string;
+  signed: boolean;
+  trust: 'approved' | 'new' | 'changed';
+  on: boolean;
+}
+
+/** The brief a human gate shows above its buttons. */
+export interface GateBrief {
+  text: string;
+  summary: string;
+}
+
+/** One required evidence file of a ticket's flow. */
+export interface EvidenceRow {
+  name: string;
+  path: string;
+  status: 'present' | 'missing';
+  summary: string;
+}
+
 export interface RunState {
   run_id: string;
   status: RunStatus;
@@ -1054,6 +1088,8 @@ export interface RunState {
   milestones_completed: string[];
   events: RunEvent[];
   pending_milestone_replans?: { milestone_id: string; reason: string }[];
+  /** Add-on packs that are new, changed or failing, by pack id. */
+  pack_alerts?: Record<string, PackAlert>;
   replan_attempts?: Record<string, number>;
   usage_by_model?: Record<string, TokenUsage>;
   usage_by_role?: Record<string, TokenUsage>;

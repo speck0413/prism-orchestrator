@@ -1,0 +1,46 @@
+id = "prism-pack-sidecar"
+name = "PRISM add-on pack (sidecar script)"
+description = "A domain add-on pack for PRISM written as a shell script: it describes its flows, digests tool logs into findings and ships fixtures, one with a seeded bug, that `prism pack check` runs."
+languages = ["shell"]
+project_types = ["prism_pack"]
+size = "small"
+
+gate_commands = ["prism pack check .prism/packs/{{project_slug}}"]
+setup_commands = []
+ignore_patterns = []
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the pack; its slug is the pack id and the folder name"
+
+[[prerequisites]]
+name = "prism"
+check = "prism --version"
+install_hint = "Install PRISM and make sure the `prism` program is on your PATH."
+
+[[prerequisites]]
+name = "sh"
+check = "sh -c true"
+install_hint = "The sidecar is a POSIX shell script: on Windows install Git for Windows (it includes sh) or write the pack as a native one with the prism-pack-native scaffold."
+
+[launch.stable]
+command = "prism"
+args = ["pack", "check", ".prism/packs/{{project_slug}}"]
+cwd = "."
+description = "Run the pack's conformance check (a pack has no program to start)"
+
+[launch.experimental]
+command = "prism"
+args = ["pack", "check", ".prism/packs/{{project_slug}}"]
+cwd = "."
+description = "Run the pack's conformance check on the current work"
+
+[conventions]
+source_roots = [".prism/packs/{{project_slug}}"]
+module_naming = "The pack is one folder, .prism/packs/{{project_slug}}/: pack.toml, pack.sh (the four messages), fragments/ (planner and interview markdown), flows/<flow-id>/workflow.toml, fixtures/."
+test_location = ".prism/packs/{{project_slug}}/fixtures/"
+test_naming = "A fixture is a log or evidence file listed in a [[fixture]] table of pack.toml; one must have expect = \"findings\" (a seeded bug the digest must catch)."
+entry_points = [".prism/packs/{{project_slug}}/pack.sh"]
+shared_files = [".prism/packs/{{project_slug}}/pack.toml"]
+registration_points = [".prism/packs/{{project_slug}}/pack.toml"]

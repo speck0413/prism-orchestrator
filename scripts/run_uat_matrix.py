@@ -26,6 +26,7 @@ from scripts.uat.common import RESULTS_ROOT, ensure_binaries_exist, kill_all_sta
 from scripts.uat.suite_desktop_ui import SCENARIOS as DESKTOP_SCENARIOS
 from scripts.uat.suite_harnesses import SCENARIOS as HARNESS_SCENARIOS
 from scripts.uat.suite_modalities import SCENARIOS as MODALITY_SCENARIOS
+from scripts.uat.suite_packs import SCENARIOS as PACK_SCENARIOS
 from scripts.uat.suite_recovery_git import SCENARIOS as RECOVERY_SCENARIOS
 from scripts.uat.suite_scopes import SCENARIOS as SCOPE_SCENARIOS
 
@@ -34,6 +35,7 @@ ALL_HANDLERS: dict[str, Callable[[], dict[str, Any]]] = {
     **MODALITY_SCENARIOS,
     **RECOVERY_SCENARIOS,
     **SCOPE_SCENARIOS,
+    **PACK_SCENARIOS,
     **DESKTOP_SCENARIOS,
 }
 

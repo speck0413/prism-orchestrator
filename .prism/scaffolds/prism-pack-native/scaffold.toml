@@ -1,0 +1,55 @@
+id = "prism-pack-native"
+name = "PRISM add-on pack (native Rust library)"
+description = "A domain add-on pack for PRISM written in Rust as a dynamic library built on prism-pack-sdk: the same four messages as a sidecar, loaded by `prism pack-host` one call at a time."
+languages = ["rust"]
+project_types = ["prism_pack"]
+size = "small"
+
+gate_commands = [
+  "cargo fmt --all --manifest-path packs/{{project_slug}}/Cargo.toml -- --check",
+  "cargo clippy --manifest-path packs/{{project_slug}}/Cargo.toml --all-targets -- -D warnings",
+  "cargo test --manifest-path packs/{{project_slug}}/Cargo.toml",
+]
+setup_commands = []
+ignore_patterns = ["/packs/{{project_slug}}/target", "/packs/{{project_slug}}/Cargo.lock"]
+
+[[parameters]]
+name = "project_name"
+type = "string"
+description = "Human name of the pack; its slug is the pack id and the folder name"
+
+[[prerequisites]]
+name = "cargo"
+check = "cargo --version"
+install_hint = "Install Rust from https://rustup.rs (run the installer, then open a new terminal)."
+
+[[prerequisites]]
+name = "rustfmt-clippy"
+check = "cargo fmt --version && cargo clippy --version"
+install_hint = "Run `rustup component add rustfmt clippy` in a terminal."
+
+[[prerequisites]]
+name = "prism"
+check = "prism --version"
+install_hint = "Install PRISM and make sure the `prism` program is on your PATH."
+
+[launch.stable]
+command = "cargo"
+args = ["test", "--quiet", "--manifest-path", "packs/{{project_slug}}/Cargo.toml"]
+cwd = "."
+description = "Run the pack's tests (a pack has no program to start)"
+
+[launch.experimental]
+command = "cargo"
+args = ["test", "--quiet", "--manifest-path", "packs/{{project_slug}}/Cargo.toml"]
+cwd = "."
+description = "Run the pack's tests on the current work"
+
+[conventions]
+source_roots = ["packs/{{project_slug}}/src"]
+module_naming = "The pack is the folder packs/{{project_slug}}/: Cargo.toml (a cdylib on prism-pack-sdk), src/lib.rs (the four messages), pack.toml, fragments/, fixtures/. Build it, copy the library next to pack.toml, and install the folder in your user packs folder: native code is never loaded from a project folder."
+test_location = "packs/{{project_slug}}/src/lib.rs"
+test_naming = "Unit tests sit in a `#[cfg(test)] mod tests` of src/lib.rs and call `handle` with a message and JSON; fixtures are listed in pack.toml."
+entry_points = ["packs/{{project_slug}}/src/lib.rs"]
+shared_files = ["packs/{{project_slug}}/Cargo.toml", "packs/{{project_slug}}/pack.toml", "packs/{{project_slug}}/src/lib.rs"]
+registration_points = ["packs/{{project_slug}}/src/lib.rs"]

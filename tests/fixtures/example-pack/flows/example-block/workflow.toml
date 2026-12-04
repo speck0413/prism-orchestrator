@@ -1,0 +1,43 @@
+id = "example-block"
+name = "Example block"
+description = "Implement a block, run the example checks (read by the pack's digest), then a human launch gate with a brief."
+best_for = "PRISM's own tests of domain packs; the starting point of a new pack's flow."
+attribution_note = "Written for PRISM's tests. Nothing is taken from an outside source."
+
+[source]
+title = "PRISM example pack"
+
+[roles]
+implement = "fast"
+
+[state_machines.implementation]
+policy = "back_any_forward_one"
+app_gates = false
+
+[[state_machines.implementation.states]]
+id = "implement"
+role = "implement"
+label = "Implement the block"
+agent_spec = ".prism/agents/implementer.md"
+expert = "example.author"
+
+[[state_machines.implementation.states]]
+id = "checks"
+role = "check"
+kind = "commands"
+label = "Example checks"
+required_commands = ["sh checks.sh"]
+digest = { pack = "example", kind = "log" }
+
+[[state_machines.implementation.states]]
+id = "launch"
+role = "launch"
+kind = "human_gate"
+label = "Launch"
+description = "Read the brief, then approve the launch or send the block back."
+brief = ".prism/briefs/{ticket}.md"
+
+[[state_machines.implementation.evidence]]
+name = "Waveform coverage"
+path = ".prism/evidence/{ticket}/coverage.txt"
+digest = { pack = "example", kind = "evidence" }

@@ -32,7 +32,14 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = tempdir::registered(format!("prism-import-{tag}-{}-{nanos}", std::process::id()));
+    // Tests run in parallel threads of one process; the counter keeps two same-tag folders
+    // made in the same instant apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = tempdir::registered(format!(
+        "prism-import-{tag}-{}-{nanos}-{n}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

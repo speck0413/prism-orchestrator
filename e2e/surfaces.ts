@@ -130,6 +130,31 @@ export const SURFACES: Surface[] = [
     },
   },
   {
+    name: 'Needs you panel with an add-on card and a brief',
+    query: 'preview=packs',
+    open: async (p) => {
+      await p.getByTestId('run-primary').getByRole('button').click();
+      await expect(p.getByTestId('pack-approve-sv')).toBeVisible();
+      await expect(p.getByTestId('gate-brief-T03')).toBeVisible();
+    },
+  },
+  {
+    name: 'Details panel with required evidence',
+    query: 'preview=packs',
+    open: async (p) => {
+      await p.getByTestId('kanban-card-T03').click();
+      await expect(p.getByTestId('inspector-evidence-section')).toBeVisible();
+    },
+  },
+  {
+    name: 'Settings, Add-ons list',
+    query: 'preview=packs',
+    open: async (p) => {
+      await openSettingsSection(p, 'ai');
+      await expect(p.getByTestId('addons-list')).toBeVisible();
+    },
+  },
+  {
     name: 'Spending cap reached',
     query: 'preview=spendcap',
     open: async (p) => expect(p.getByTestId('run-header')).toBeVisible(),

@@ -357,10 +357,15 @@ impl Stage<'_> {
     ) -> Result<Area, String> {
         let epic = &self.outline.epics[idx];
         let mut split = split_deps(self.context.dag, &epic.id, &slices);
-        let (soft, mut findings): (Vec<LintFinding>, Vec<LintFinding>) =
-            lint_epic(&self.source.root, self.outline, epic, &split.inner)
-                .into_iter()
-                .partition(|f| f.code == "not_vertical");
+        let (soft, mut findings): (Vec<LintFinding>, Vec<LintFinding>) = lint_epic(
+            &self.source.root,
+            self.outline,
+            epic,
+            &split.inner,
+            &crate::domains::DomainMap::default(),
+        )
+        .into_iter()
+        .partition(|f| f.code == "not_vertical");
         findings.extend(split.unknown.clone());
         findings.extend(extra.iter().cloned());
         let mut remaining = soft;
@@ -389,15 +394,21 @@ impl Stage<'_> {
                 }
             }
             split = split_deps(self.context.dag, &epic.id, &slices);
-            remaining = lint_epic(&self.source.root, self.outline, epic, &split.inner)
-                .into_iter()
-                .filter(|f| {
-                    matches!(
-                        f.code.as_str(),
-                        "unknown_layer" | "single_layer" | "not_vertical" | "unknown_dependency"
-                    )
-                })
-                .collect();
+            remaining = lint_epic(
+                &self.source.root,
+                self.outline,
+                epic,
+                &split.inner,
+                &crate::domains::DomainMap::default(),
+            )
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.code.as_str(),
+                    "unknown_layer" | "single_layer" | "not_vertical" | "unknown_dependency"
+                )
+            })
+            .collect();
         }
         // A dependency on a ticket that does not exist is never guessed away.
         if let Some(bad) = split.unknown.first() {

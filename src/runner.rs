@@ -537,6 +537,10 @@ pub struct RunState {
     /// ticket with the same cause waits on the same one (see [`HumanRequest`]).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub human_requests: std::collections::BTreeMap<String, HumanRequest>,
+    /// Cards about add-on packs (new or changed and not approved, or failing); the app lists them
+    /// in Needs you. Keyed by pack id, rebuilt at every run start.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pack_alerts: std::collections::BTreeMap<String, crate::pack_run::PackAlert>,
     /// What was tried and which options the planner offered, by subject, for the request.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub human_hints: std::collections::BTreeMap<String, HumanHint>,
@@ -892,6 +896,9 @@ impl CommandRunner for ShellCommandRunner {
             c
         };
 
+        for (key, value) in crate::process_util::ticket_env() {
+            cmd.env(key, value);
+        }
         let timeout = match timeout_secs.filter(|s| *s > 0) {
             Some(secs) => std::time::Duration::from_secs(secs),
             None => crate::process_util::command_timeout(),
@@ -1228,6 +1235,120 @@ fn deferred_to_merge_gate(config: &PrismConfig, state: &StateDefinition, entry: 
 
 /// Name of PRISM's own end-to-end lint in gate logs (it is not a shell command).
 pub const E2E_LINT_COMMAND: &str = "prism e2e-lint";
+/// The variables gate and step commands get for a ticket: `PRISM_TICKET_ID`, `PRISM_FLOW` (empty
+/// for the default flow), `PRISM_DOMAIN` (empty without one) and `PRISM_OWNED_PATHS` (one path per
+/// line). Environment variables sidestep every shell's quoting.
+pub fn ticket_env_vars(ticket: &Ticket) -> Vec<(String, String)> {
+    let mut vars = vec![
+        ("PRISM_TICKET_ID".into(), ticket.id.clone()),
+        ("PRISM_FLOW".into(), ticket.flow.clone().unwrap_or_default()),
+        (
+            "PRISM_DOMAIN".into(),
+            ticket.domain.clone().unwrap_or_default(),
+        ),
+        ("PRISM_OWNED_PATHS".into(), ticket.owned_paths.join("\n")),
+    ];
+    // `prism pack run ...` in a gate command must find the `prism` program: its folder goes first
+    // on PATH (nothing changes when `prism` already is where this process runs from).
+    let bin = crate::nav::prism_binary();
+    if bin.is_file() {
+        if let Some(dir) = bin.parent() {
+            let mut paths = vec![dir.to_path_buf()];
+            if let Some(existing) = std::env::var_os("PATH") {
+                paths.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(paths) {
+                vars.push(("PATH".into(), joined.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    vars
+}
+
+/// What the digest of a commands step says about `log`: `None` when the step names none, the pack
+/// is not in this run, it is not approved, it failed or does not know `digest` (the exit code then
+/// decides alone, as it always did).
+fn command_digest(
+    workspace_root: &Path,
+    ticket: &Ticket,
+    state: &StateDefinition,
+    log: &CommandExecutionLog,
+) -> Option<crate::pack_run::Verdict> {
+    let wanted = state.digest.as_ref()?;
+    if !crate::pack_run::in_run(&wanted.pack) {
+        return None;
+    }
+    let dir = workspace_root.join(".prism/state/digest");
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = dir.join(format!("{}-{}.log", ticket.id, state.id));
+    std::fs::write(&file, format!("{}\n{}", log.stdout, log.stderr)).ok()?;
+    let request = prism_pack_sdk::DigestRequest {
+        kind: wanted.kind.clone(),
+        exit_code: log.exit_code,
+        paths: vec![file.display().to_string()],
+    };
+    let reply = crate::pack_run::digest(&wanted.pack, &request).ok()?;
+    let waivers = crate::pack_run::load_waivers(workspace_root, &wanted.pack);
+    Some(crate::pack_run::judge(log.success, &reply, &waivers))
+}
+
+/// Name of a pack's inline-suppression lint in gate logs (PRISM's own check, not a command).
+pub const PACK_GATE_LINT_COMMAND: &str = "prism pack-gate-lint";
+
+/// The pack's gate lint: a failing log when a file the ticket owns and changed carries one of the
+/// texts the pack of its domain forbids. `None` for a ticket without a domain or pack.
+fn pack_gate_lint_log(
+    workspace_root: &Path,
+    root: &Path,
+    ticket: &Ticket,
+    touched: Option<&[String]>,
+) -> Option<CommandExecutionLog> {
+    let pack = ticket
+        .domain
+        .as_deref()
+        .filter(|d| crate::pack_run::in_run(d))?;
+    let (patterns, globs) = crate::pack_run::gate_lint(pack);
+    let found =
+        crate::pack_run::gate_lint_findings(root, &ticket.owned_paths, touched, &patterns, &globs);
+    if found.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = found
+        .iter()
+        .take(20)
+        .map(|(file, line, pattern)| format!("{file}:{line} has `{pattern}`"))
+        .collect();
+    let mut text = rec(
+        workspace_root,
+        "pack_gate_lint_failed",
+        &[("pack", pack.to_string()), ("findings", shown.join("; "))],
+    );
+    if found.len() > shown.len() {
+        text.push_str(&format!(" (and {} more)", found.len() - shown.len()));
+    }
+    Some(CommandExecutionLog {
+        command: PACK_GATE_LINT_COMMAND.to_string(),
+        exit_code: Some(1),
+        success: false,
+        stdout: String::new(),
+        stderr: text,
+        timed_out_after_secs: None,
+    })
+}
+
+/// Cards a pack raised during a call (new approval, three failures) go into the run state, where
+/// the app shows them.
+fn adopt_pack_alerts(state_lock: &Mutex<(RunState, TicketDag)>) {
+    let alerts = crate::pack_run::take_alerts();
+    if alerts.is_empty() {
+        return;
+    }
+    let mut guard = lock_state(state_lock);
+    for alert in alerts {
+        guard.0.pack_alerts.insert(alert.pack.clone(), alert);
+    }
+}
+
 /// Command name of the write-boundary check in a gate log (it is PRISM's own check, not a command).
 pub const WRITE_BOUNDARY_COMMAND: &str = "prism write-boundary";
 
@@ -1428,10 +1549,19 @@ fn write_boundary_log(
     ticket: &Ticket,
     touched: Option<&[String]>,
 ) -> Option<CommandExecutionLog> {
-    if !config.runner_config().enforce_owned_paths {
-        return None;
+    let touched = touched?;
+    let mut stray = if config.runner_config().enforce_owned_paths {
+        crate::dag::outside_owned_paths(&ticket.owned_paths, touched)
+    } else {
+        Vec::new()
+    };
+    // The reviewer's waiver files are never the author's to change, whatever the ticket owns.
+    for file in touched {
+        let rel = file.trim().trim_start_matches("./");
+        if crate::pack_run::is_waiver_path(rel) && !stray.iter().any(|s| s == rel) {
+            stray.push(rel.to_string());
+        }
     }
-    let stray = crate::dag::outside_owned_paths(&ticket.owned_paths, touched?);
     if stray.is_empty() {
         return None;
     }
@@ -1842,6 +1972,7 @@ pub fn init_run_state_from_workspace(
         base_broken: std::collections::BTreeMap::new(),
         setup_generation: 0,
         human_requests: std::collections::BTreeMap::new(),
+        pack_alerts: std::collections::BTreeMap::new(),
         human_hints: std::collections::BTreeMap::new(),
         auto_decisions: Vec::new(),
         reviews: std::collections::BTreeMap::new(),
@@ -4168,6 +4299,9 @@ where
         config.runner_config().command_timeout_secs.unwrap_or(0),
     );
     configure_heavy(&config);
+    // The add-on packs this project uses: trust is checked now, so a pack that is new or changed
+    // raises its card at the start of the run (and nothing changes for a project without packs).
+    let pack_alerts = crate::pack_run::open_run(workspace_root, &config);
 
     let dag_path = options
         .dag_path
@@ -4206,6 +4340,14 @@ where
     let models_cfg = config.models_config();
     let catalog = resolve_model_catalog_cached_or_configured(workspace_root, &config);
     dag.validate_with_policy(&models_cfg, &catalog.effective_models)?;
+    let flow_problems = config.state_machines.unknown_flow_problems(
+        dag.tickets
+            .iter()
+            .map(|t| (t.id.as_str(), t.flow.as_deref())),
+    );
+    if !flow_problems.is_empty() {
+        return Err(RunnerError::TicketAction(flow_problems.join("; ")));
+    }
 
     // Crash recovery: resume from .prism/state/run-state.json if present, else initialize fresh
     let mut fresh_start = false;
@@ -4254,6 +4396,10 @@ where
     };
 
     let mut run_state = run_state;
+    run_state.pack_alerts.clear();
+    for alert in pack_alerts {
+        run_state.pack_alerts.insert(alert.pack.clone(), alert);
+    }
     if options.max_run_usd.is_some() {
         run_state.max_run_usd_override = options.max_run_usd;
     }
@@ -7345,6 +7491,8 @@ fn execute_ticket_in_worktree<C>(
 where
     C: CommandRunner + Sync,
 {
+    // Every command this ticket's steps and gates run sees the ticket's variables.
+    let _ticket_env = crate::process_util::TicketEnvGuard::set(ticket_env_vars(&ticket));
     // 1. Prepare (or reuse on crash recovery) isolated git worktree
     let (wt_path, wt_branch) = {
         let _git_guard = lock_state(merge_lock);
@@ -7771,11 +7919,23 @@ where
                         return Ok(());
                     }
                     // A must-fail command passes only with a real non-zero exit.
-                    let ok = if must_fail {
+                    let mut ok = if must_fail {
                         !log.success && log.exit_code.is_some()
                     } else {
                         log.success
                     };
+                    // The step's digest (an add-on pack) reads the output. It can only make the
+                    // step stricter: the exit code decides first, and a waiver never turns a
+                    // non-zero exit into a pass.
+                    let digest = if must_fail {
+                        None
+                    } else {
+                        command_digest(workspace_root, &ticket, &current_state, &log)
+                    };
+                    if let Some(verdict) = &digest {
+                        ok = ok && verdict.ok;
+                    }
+                    adopt_pack_alerts(state_lock);
                     let (gate, verdict) = match (must_fail, ok) {
                         (false, true) => ("required command", "passed"),
                         (false, false) => ("required command", "failed"),
@@ -7795,7 +7955,13 @@ where
                             } else {
                                 format!(
                                     ": {}",
-                                    tail_output(&format!("{}\n{}", log.stdout, log.stderr), 1500)
+                                    match &digest {
+                                        Some(v) => truncate_output(&v.text, 1500),
+                                        None => tail_output(
+                                            &format!("{}\n{}", log.stdout, log.stderr),
+                                            1500
+                                        ),
+                                    }
                                 )
                             }
                         ),
@@ -7805,13 +7971,23 @@ where
                     event.command = Some(log.command.clone());
                     event.exit_code = log.exit_code;
                     event.tokens = Some(ts.context_tokens);
-                    ts.last_command_logs.push(log.clone());
+                    // With a digest the thread and the planner read its summary, not the raw log.
+                    let shown = match &digest {
+                        Some(v) => CommandExecutionLog {
+                            stdout: v.text.clone(),
+                            stderr: String::new(),
+                            success: ok,
+                            ..log.clone()
+                        },
+                        None => log.clone(),
+                    };
+                    ts.last_command_logs.push(shown.clone());
                     post_gate(
                         workspace_root,
                         &ticket.id,
                         &current_state.id,
                         gate,
-                        &log,
+                        &shown,
                         ok,
                         verdict,
                     );
@@ -7837,12 +8013,35 @@ where
                             &PromptData::new()
                                 .flag("must_fail", must_fail)
                                 .flag("timed_out", log.timed_out_after_secs.is_some())
+                                .flag("digested", digest.is_some())
+                                .flag("digest_only", digest.is_some() && log.success)
+                                .set(
+                                    "digest_pack",
+                                    current_state
+                                        .digest
+                                        .as_ref()
+                                        .map(|d| d.pack.clone())
+                                        .unwrap_or_default(),
+                                )
+                                .set(
+                                    "blocking",
+                                    digest
+                                        .as_ref()
+                                        .map(|v| v.blocking.to_string())
+                                        .unwrap_or_default(),
+                                )
                                 .set("command", log.command.clone())
                                 .set("exit_code", log_exit_text(workspace_root, &log))
                                 .set("step.label", current_state.display_label())
                                 .set(
                                     "output",
-                                    tail_output(&format!("{}\n{}", log.stdout, log.stderr), 6000),
+                                    match &digest {
+                                        Some(v) => v.text.clone(),
+                                        None => tail_output(
+                                            &format!("{}\n{}", log.stdout, log.stderr),
+                                            6000,
+                                        ),
+                                    },
                                 ),
                         ));
                         break;
@@ -10525,15 +10724,23 @@ where
             }
         }
 
-        // 1c. Gate lint: the end-to-end tests must drive the real app, not a fake of it.
+        // 1c. Gate lint: the end-to-end tests must drive the real app, not a fake of it. That is
+        //     an app-only gate: a flow that does not declare app gates skips it. A pack's own
+        //     lint forbids inline suppressions in the files the ticket owns.
         let touched = files_touched_since(wt_path, &integration_branch);
-        if let Some(log) = e2e_lint_log(
-            workspace_root,
-            config,
-            &conventions,
-            wt_path,
-            touched.as_deref(),
-        ) {
+        if config.state_machines.has_app_gates(ticket.flow.as_deref()) {
+            if let Some(log) = e2e_lint_log(
+                workspace_root,
+                config,
+                &conventions,
+                wt_path,
+                touched.as_deref(),
+            ) {
+                gate_logs.push(log);
+                break 'merge MergeAttemptResult::GateFailed { integration_branch };
+            }
+        }
+        if let Some(log) = pack_gate_lint_log(workspace_root, wt_path, ticket, touched.as_deref()) {
             gate_logs.push(log);
             break 'merge MergeAttemptResult::GateFailed { integration_branch };
         }
@@ -12181,13 +12388,16 @@ where
         if matches!(signal, AgentSignal::Advance { .. }) {
             let smoke = {
                 let guard = lock_state(state_lock);
+                // An app-only gate: the default flow must declare it (a pure-RTL project does not).
                 config
                     .runner_config()
                     .app_smoke
                     .filter(|c| !c.trim().is_empty())
+                    .filter(|_| config.state_machines.has_app_gates(None))
                     .or_else(|| {
                         Some(guard.1.conventions.app_smoke.clone()).filter(|c| !c.trim().is_empty())
                     })
+                    .filter(|_| config.state_machines.has_app_gates(None))
             };
             if let Some(smoke) = smoke {
                 match run_app_smoke(

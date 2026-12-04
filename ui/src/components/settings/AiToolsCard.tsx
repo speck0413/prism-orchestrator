@@ -11,7 +11,8 @@ import { BusyButton } from '../BusyButton';
 import { STATUS_VAR } from '../../theme/tokens';
 import { harnessWords, toolVersionWords } from '../../utils/words';
 import { useModelCatalog } from '../models/useModelCatalog';
-import type { HarnessInfo, PrismConfig } from '../../types/prism';
+import type { Addon, HarnessInfo, PrismConfig } from '../../types/prism';
+import { approveAddon, listAddons } from '../../api/prismClient';
 import { InlineError } from '../common/InlineError';
 import { LoadingState } from '../common/LoadingState';
 
@@ -56,6 +57,74 @@ export function withToolPath(config: PrismConfig, tool: string, path: string): P
   if (next.harness.active === tool) next.harness = { ...next.harness, binary_path: value };
   return next;
 }
+
+/** Add-on packs: name, version, signed, on or off, and Approve. Nothing is drawn without a pack. */
+const AddonsList: React.FC<{ workspaceRoot?: string }> = ({ workspaceRoot }) => {
+  const [addons, setAddons] = React.useState<Addon[]>([]);
+  const [busy, setBusy] = React.useState<string | null>(null);
+  const [error, setError] = React.useState('');
+  React.useEffect(() => {
+    let live = true;
+    listAddons(workspaceRoot)
+      .then((a) => live && setAddons(a))
+      .catch(() => live && setAddons([]));
+    return () => {
+      live = false;
+    };
+  }, [workspaceRoot]);
+  if (addons.length === 0) return null;
+  const approve = async (id: string) => {
+    setBusy(id);
+    setError('');
+    try {
+      const next = await approveAddon(id, workspaceRoot);
+      setAddons((prev) => prev.map((a) => (a.id === id ? next : a)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <Box data-testid="addons-list" component="section" aria-labelledby="addons-title" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, pt: 1 }}>
+      <Typography id="addons-title" variant="subtitle1" component="h3">
+        Add-ons
+      </Typography>
+      <Typography sx={{ fontSize: '13px', color: 'text.secondary' }}>
+        An add-on teaches PRISM a field. It runs only after you approve it, and again after any change to it.
+      </Typography>
+      {addons.map((a) => (
+        <Box key={a.id} data-testid={`addon-${a.id}`} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+          <Typography sx={{ fontWeight: 600 }}>{a.id}</Typography>
+          <Typography sx={{ fontSize: '13px', color: 'text.secondary' }}>{a.version}</Typography>
+          <Box component="span" sx={chip(a.signed ? 'ok' : 'neutral')}>
+            {a.signed ? 'Signed' : 'Not signed'}
+          </Box>
+          <Box component="span" data-testid={`addon-state-${a.id}`} sx={chip(a.on ? 'ok' : 'neutral')}>
+            {a.on ? 'On' : a.trust === 'approved' ? 'Off (not used here)' : a.trust === 'changed' ? 'Off (changed)' : 'Off (not approved)'}
+          </Box>
+          {a.trust !== 'approved' && (
+            <BusyButton
+              size="small"
+              variant="contained"
+              busy={busy === a.id}
+              busyLabel="Approving…"
+              data-testid={`addon-approve-${a.id}`}
+              onClick={() => void approve(a.id)}
+            >
+              Approve
+            </BusyButton>
+          )}
+        </Box>
+      ))}
+      {error && (
+        <Typography role="alert" sx={{ fontSize: '13px', color: 'var(--prism-status-error-fg)' }}>
+          {error}
+        </Typography>
+      )}
+    </Box>
+  );
+};
 
 export const AiToolsCard: React.FC<AiToolsCardProps> = ({ workspaceRoot, draft, setDraft }) => {
   const catalog = useModelCatalog(workspaceRoot);
@@ -284,6 +353,7 @@ export const AiToolsCard: React.FC<AiToolsCardProps> = ({ workspaceRoot, draft, 
           <LoadingState testId="ai-tools-loading" size="compact" text="Looking for AI coding tools…" />
         )}
       </Box>
+      <AddonsList workspaceRoot={workspaceRoot} />
     </Box>
   );
 };

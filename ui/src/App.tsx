@@ -1676,10 +1676,11 @@ export const App: React.FC = () => {
           ...attention.waiting.map((t) => t.id),
           ...(spendCapReached ? ['spend-cap'] : []),
           ...pendingBudgetRequests.map((r) => `budget:${r.id}`),
+          ...Object.keys(runState?.pack_alerts ?? {}).map((p) => `pack:${p}`),
         ],
         controlStatus,
       ),
-    [attention, spendCapReached, pendingBudgetRequests, controlStatus],
+    [attention, spendCapReached, pendingBudgetRequests, controlStatus, runState],
   );
 
   // The Needs-you panel lists the same requests the header counts.

@@ -32,6 +32,32 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+thread_local! {
+    static TICKET_ENV: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// While alive, every gate and step command the runner starts on this thread gets these
+/// environment variables (the ticket's id, flow, domain and owned paths).
+pub struct TicketEnvGuard(());
+
+impl TicketEnvGuard {
+    pub fn set(vars: Vec<(String, String)>) -> Self {
+        TICKET_ENV.with(|e| *e.borrow_mut() = vars);
+        TicketEnvGuard(())
+    }
+}
+
+impl Drop for TicketEnvGuard {
+    fn drop(&mut self) {
+        TICKET_ENV.with(|e| e.borrow_mut().clear());
+    }
+}
+
+/// The variables of the ticket this thread is working on (empty outside a ticket).
+pub fn ticket_env() -> Vec<(String, String)> {
+    TICKET_ENV.with(|e| e.borrow().clone())
+}
+
 /// Sets [`command`]'s no-console-window flag on a `Command` built elsewhere (no-op off Windows).
 pub fn hide_console(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]

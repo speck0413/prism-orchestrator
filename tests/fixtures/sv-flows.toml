@@ -1,0 +1,935 @@
+# sv-flows.toml: the SystemVerilog (ASIC, Linux) flows of the `sv` pack.
+#
+# FORMAT. This is PRISM's config format: every flow is a `[state_machines.flows.<id>]` machine,
+# exactly as it sits in prism.config.toml. The pack's setup step renders the `{{name}}`
+# placeholders from the answers in `.prism/sv/setup.toml` (same rule as workflow templates,
+# `workflow::expand_states`) and writes the result into the project's prism.config.toml.
+# The `[[parameters]]` and `[roles]` tables are the pack's inputs to that step; `[[parameters]]`
+# is not a prism.config.toml table and is dropped when rendering.
+#
+# Flow ids use hyphens (`sv-block`, not `sv/block`): a workflow id must match [a-z0-9-], and a
+# bare TOML key cannot hold a slash.
+#
+# RULES every flow keeps:
+#   - Cheapest check first. Every commands step names its own `on_fail`.
+#   - No step is silently skipped. A check with no tool renders to
+#     `prism pack run sv skip <check> --reason "..."`, which exits 0 and records the evidence
+#     status "skipped"; the launch brief and the sign-off checklist list every skip.
+#   - A check that is blocking and has no tool renders to `prism pack run sv need <check>`,
+#     which exits non-zero with the setup hint (the ticket also carries the prerequisite, so it
+#     normally waits before it gets here).
+#   - `{{sv_env}}` runs first in every command. It exports SV_BLOCK, SV_TOP, SV_RTL_F, SV_STUB_F, SV_TB_F,
+#     SV_BUILD, SV_PACK and puts the pack's bundled tools on PATH. User commands may use these.
+#   - `prism pack run sv <tool>` only reads and writes files. It never starts a simulator or a
+#     lint tool; PRISM runs those as the commands below.
+
+# ---------------------------------------------------------------------------------------------
+# Parameters: the user's tool commands. Asked once in setup, stored in .prism/sv/setup.toml.
+# `default` is what is rendered when the user configures nothing.
+# ---------------------------------------------------------------------------------------------
+
+[[parameters]]
+name = "sv_env"
+type = "command"
+description = "Sets the per-ticket variables and tool paths. Add your site setup here (module load, license variables)."
+default = 'eval "$(prism pack run sv ticket-env)"'
+
+[[parameters]]
+name = "sv_lint"
+type = "commands"
+description = "Lint the block's RTL. Your site flow (SpyGlass, Ascent, Questa Lint, Jasper Superlint, a Makefile target), or leave empty for the bundled Verible lint."
+default = ['sh "$SV_PACK/defaults/lint-verible.sh"']
+
+[[parameters]]
+name = "sv_elab"
+type = "commands"
+description = "Elaborate the block (or the top named in SV_TOP) with full semantic checks. Leave empty for the bundled slang."
+default = ['sh "$SV_PACK/defaults/elab-slang.sh"']
+
+[[parameters]]
+name = "sv_tb_compile"
+type = "commands"
+description = "Compile and elaborate the testbench against the DUT in SV_RTL_F with your simulator, without running it."
+default = ['sh "$SV_PACK/defaults/tb-compile-slang.sh"']
+
+[[parameters]]
+name = "sv_synth_check"
+type = "commands"
+description = "Quick synthesis sanity (generic library, no timing): your synthesis tool in a fast mode, or yosys. No default tool is bundled."
+default = ['prism pack run sv skip synth_check --reason "no quick-synthesis command configured"']
+
+[[parameters]]
+name = "sv_cdc_single"
+type = "commands"
+description = "Single-clock blocks: proves the block has one clock and one reset domain, so CDC and RDC do not apply."
+default = ['prism pack run sv single-domain-check']
+
+[[parameters]]
+name = "sv_cdc"
+type = "commands"
+description = "CDC and RDC for blocks or tops with two or more clocks. Your site flow (SpyGlass CDC, Questa CDC, Meridian, Conformal). No default tool is bundled: the fallback lists every crossing for a person to approve."
+default = ['prism pack run sv crossings --require-approved']
+
+[[parameters]]
+name = "sv_sim_stub"
+type = "command"
+description = "Run the block's quick tests against the generated empty stub of the DUT. Must exit non-zero when a test fails."
+default = 'prism pack run sv need simulator'
+
+[[parameters]]
+name = "sv_sim_quick"
+type = "command"
+description = "Compile and run the block's quick tests (directed tests plus one short random seed) with assertions on. Minutes, not hours. Honours SV_RTL_F, so the same command can run a seeded-bug copy of the RTL."
+default = 'prism pack run sv need simulator'
+
+[[parameters]]
+name = "sv_sim_ticket_tests"
+type = "command"
+description = "Run only the tests listed in $SV_BUILD/ticket-tests.list (one test name per line), with coverage on."
+default = 'prism pack run sv need simulator'
+
+[[parameters]]
+name = "sv_formal"
+type = "commands"
+description = "Time-boxed formal on the block's control properties (bounded proof plus cover). JasperGold, VC Formal, Questa Formal or SymbiYosys."
+default = ['prism pack run sv skip formal --reason "no formal command configured"']
+
+[[parameters]]
+name = "sv_sim_top_smoke"
+type = "command"
+description = "Top-level smoke test: reset release and one transaction through every connected block."
+default = 'prism pack run sv need simulator'
+
+[[parameters]]
+name = "sv_sim_smoke"
+type = "command"
+description = "The regression smoke run: the SAME simulator, build and options as the long run, one seed, capped cycles."
+default = 'prism pack run sv need simulator'
+
+[[parameters]]
+name = "sv_sim_long"
+type = "command"
+description = "The long regression. Used only when PRISM runs it (setup answer: long run = on this machine)."
+default = 'prism pack run sv need long-simulation'
+
+[[parameters]]
+name = "sv_cov_merge"
+type = "commands"
+description = "Merge the coverage databases of the run and write the text report the pack reads."
+default = ['prism pack run sv skip coverage_merge --reason "no coverage merge command configured"']
+
+[[parameters]]
+name = "sv_synth_sta"
+type = "command"
+description = "Synthesis with the real constraints (.sdc) and library, followed by static timing analysis, writing timing and area reports."
+default = 'prism pack run sv need synthesis-and-sta'
+
+# ---------------------------------------------------------------------------------------------
+# Experts -> tiers. A pack names tiers, never models: `fast`, `planning` and `high_stakes` are
+# aliases the project's "Who does what" table maps to models (Haiku, Sonnet, Opus by default).
+# ---------------------------------------------------------------------------------------------
+
+[roles."sv.architect"]
+model = "high_stakes"
+[roles."sv.spec_reviewer"]
+model = "high_stakes"
+[roles."sv.verif_author"]
+model = "planning"
+[roles."sv.rtl_author"]
+model = "fast"
+[roles."sv.rtl_author_mc"]
+model = "planning"
+[roles."sv.debugger"]
+model = "planning"
+[roles."sv.design_reviewer"]
+model = "planning"
+[roles."sv.design_reviewer_mc"]
+model = "high_stakes"
+[roles."sv.integrator"]
+model = "planning"
+[roles."sv.triage"]
+model = "planning"
+[roles."sv.timing"]
+model = "planning"
+
+# =============================================================================================
+# sv-spec: one ticket per block (ticket kind: skeleton). Writes the three files every later
+# gate checks against, and a person approves them before any RTL or testbench exists.
+# =============================================================================================
+
+[state_machines.flows.sv-spec]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-spec.states]]
+id = "draft"
+label = "Write spec, contract and verification plan"
+role = "implement"
+expert = "sv.architect"
+agent_spec = ".prism/agents/sv-architect.md"
+
+[[state_machines.flows.sv-spec.states]]
+id = "spec_checks"
+kind = "commands"
+label = "Check contract and plan"
+on_fail = "draft"
+timeout_secs = 300
+required_commands = [
+  "prism pack run sv contract-lint",
+  "prism pack run sv vplan-lint",
+  "prism pack run sv gen-stub --check",
+  "{{sv_env}} && {{sv_elab}}",
+]
+
+[[state_machines.flows.sv-spec.states]]
+id = "spec_review"
+label = "Review the spec"
+role = "spec_review"
+expert = "sv.spec_reviewer"
+agent_spec = ".prism/agents/sv-spec-reviewer.md"
+on_fail = "draft"
+max_rounds = 3
+on_exhausted = "human"
+
+[[state_machines.flows.sv-spec.states]]
+id = "approve_spec"
+kind = "human_gate"
+label = "Approve the block spec"
+on_fail = "draft"
+description = "Read spec/<block>/brief.md (one page: ports, clocks, resets, handshakes, what will be verified and how). Is this the block you want, and is every requirement in the verification plan? Reject with what to change. Everything after this step is checked against these files."
+
+# =============================================================================================
+# sv-block: a new single-clock block, one ticket. No test-first loop. The testbench is written
+# from the contract BEFORE the RTL exists (so it cannot copy the RTL's mistakes), by a different
+# expert from the RTL author. "Must fail" is used twice, both to prove the bench can fail: on
+# the empty stub and on seeded bugs.
+# =============================================================================================
+
+[state_machines.flows.sv-block]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-block.states]]
+id = "bench"
+label = "Testbench from the contract"
+role = "test_author"
+expert = "sv.verif_author"
+agent_spec = ".prism/agents/sv-verif-author.md"
+timeout_secs = 900
+required_commands = [
+  "prism pack run sv vplan-check --stage bench",
+  "{{sv_env}} && {{sv_tb_compile}}",
+]
+# The bench must reject the empty stub: a bench that passes with no design checks nothing.
+required_failing_commands = ["{{sv_env}} && export SV_RTL_F=$SV_STUB_F && {{sv_sim_stub}}"]
+
+[[state_machines.flows.sv-block.states]]
+id = "rtl"
+label = "Write the RTL"
+role = "implement"
+expert = "sv.rtl_author"
+agent_spec = ".prism/agents/sv-rtl-author.md"
+
+[[state_machines.flows.sv-block.states]]
+id = "lint"
+kind = "commands"
+label = "Lint"
+on_fail = "rtl"
+timeout_secs = 600
+required_commands = [
+  "prism pack run sv no-inline-waivers",
+  "{{sv_env}} && {{sv_lint}}",
+]
+
+[[state_machines.flows.sv-block.states]]
+id = "elaborate"
+kind = "commands"
+label = "Elaborate and compare with the contract"
+on_fail = "rtl"
+timeout_secs = 600
+required_commands = [
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv contract-check",
+]
+
+[[state_machines.flows.sv-block.states]]
+id = "synth_check"
+kind = "commands"
+label = "Quick synthesis"
+on_fail = "rtl"
+timeout_secs = 1800
+required_commands = ["{{sv_env}} && {{sv_synth_check}}"]
+
+[[state_machines.flows.sv-block.states]]
+id = "cdc"
+kind = "commands"
+label = "One clock, one reset (CDC not applicable)"
+on_fail = "rtl"
+timeout_secs = 3600
+required_commands = ["{{sv_env}} && {{sv_cdc_single}}"]
+
+[[state_machines.flows.sv-block.states]]
+id = "bringup"
+kind = "commands"
+label = "Quick simulation"
+on_fail = "debug"
+max_rounds = 4
+on_exhausted = "planner"
+timeout_secs = 1800
+required_commands = [{ command = "{{sv_env}} && {{sv_sim_quick}}", heavy = true }]
+
+[[state_machines.flows.sv-block.states]]
+id = "formal"
+kind = "commands"
+label = "Formal on control logic"
+on_fail = "debug"
+max_rounds = 3
+on_exhausted = "planner"
+timeout_secs = 2700
+required_commands = [{ command = "{{sv_env}} && {{sv_formal}}", heavy = true }]
+
+[[state_machines.flows.sv-block.states]]
+id = "seed_bugs"
+kind = "commands"
+label = "Seed bugs"
+on_fail = "rtl"
+timeout_secs = 600
+required_commands = [
+  "{{sv_env}} && prism pack run sv mutants --count 3 --out $SV_BUILD/mutants",
+  "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/1/rtl.f && {{sv_elab}}",
+  "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/2/rtl.f && {{sv_elab}}",
+  "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/3/rtl.f && {{sv_elab}}",
+]
+
+[[state_machines.flows.sv-block.states]]
+id = "qualify_bench"
+kind = "commands"
+label = "Bench must catch the seeded bugs"
+on_fail = "strengthen_bench"
+max_rounds = 3
+on_exhausted = "human"
+timeout_secs = 1800
+required_failing_commands = [
+  { command = "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/1/rtl.f && {{sv_sim_quick}}", heavy = true },
+  { command = "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/2/rtl.f && {{sv_sim_quick}}", heavy = true },
+  { command = "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/3/rtl.f && {{sv_sim_quick}}", heavy = true },
+]
+
+[[state_machines.flows.sv-block.states]]
+id = "review"
+label = "Design review"
+role = "qa"
+expert = "sv.design_reviewer"
+agent_spec = ".prism/agents/sv-design-reviewer.md"
+on_fail = "rtl"
+max_rounds = 3
+on_exhausted = "human"
+timeout_secs = 1800
+# The merge gate: re-run after the rebase, so a debug or bench fix cannot skip the cheap checks.
+required_commands = [
+  "prism pack run sv no-inline-waivers",
+  "{{sv_env}} && {{sv_lint}}",
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv contract-check",
+  "prism pack run sv vplan-check --stage block",
+  { command = "{{sv_env}} && {{sv_sim_quick}}", heavy = true },
+]
+
+# Repair steps: skipped on the way forward, entered only from a failed step, and return to it.
+
+[[state_machines.flows.sv-block.states]]
+id = "debug"
+label = "Debug a failing check"
+role = "debug"
+expert = "sv.debugger"
+agent_spec = ".prism/agents/sv-debugger.md"
+resumable = true
+
+[[state_machines.flows.sv-block.states]]
+id = "strengthen_bench"
+label = "Strengthen the bench"
+role = "test_author"
+expert = "sv.verif_author"
+agent_spec = ".prism/agents/sv-verif-strengthen.md"
+
+# =============================================================================================
+# sv-block-mc: a new multi-clock block, one ticket. No test-first loop. The testbench is written
+# from the contract BEFORE the RTL exists (so it cannot copy the RTL's mistakes), by a different
+# expert from the RTL author. "Must fail" is used twice, both to prove the bench can fail: on
+# the empty stub and on seeded bugs.
+# =============================================================================================
+
+[state_machines.flows.sv-block-mc]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "bench"
+label = "Testbench from the contract"
+role = "test_author"
+expert = "sv.verif_author"
+agent_spec = ".prism/agents/sv-verif-author.md"
+timeout_secs = 900
+required_commands = [
+  "prism pack run sv vplan-check --stage bench",
+  "{{sv_env}} && {{sv_tb_compile}}",
+]
+# The bench must reject the empty stub: a bench that passes with no design checks nothing.
+required_failing_commands = ["{{sv_env}} && export SV_RTL_F=$SV_STUB_F && {{sv_sim_stub}}"]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "rtl"
+label = "Write the RTL"
+role = "implement"
+expert = "sv.rtl_author_mc"
+agent_spec = ".prism/agents/sv-rtl-author-mc.md"
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "lint"
+kind = "commands"
+label = "Lint"
+on_fail = "rtl"
+timeout_secs = 600
+required_commands = [
+  "prism pack run sv no-inline-waivers",
+  "{{sv_env}} && {{sv_lint}}",
+]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "elaborate"
+kind = "commands"
+label = "Elaborate and compare with the contract"
+on_fail = "rtl"
+timeout_secs = 600
+required_commands = [
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv contract-check",
+]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "synth_check"
+kind = "commands"
+label = "Quick synthesis"
+on_fail = "rtl"
+timeout_secs = 1800
+required_commands = ["{{sv_env}} && {{sv_synth_check}}"]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "cdc"
+kind = "commands"
+label = "CDC and RDC"
+on_fail = "rtl"
+timeout_secs = 3600
+required_commands = ["{{sv_env}} && {{sv_cdc}}"]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "bringup"
+kind = "commands"
+label = "Quick simulation"
+on_fail = "debug"
+max_rounds = 4
+on_exhausted = "planner"
+timeout_secs = 1800
+required_commands = [{ command = "{{sv_env}} && {{sv_sim_quick}}", heavy = true }]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "formal"
+kind = "commands"
+label = "Formal on control logic"
+on_fail = "debug"
+max_rounds = 3
+on_exhausted = "planner"
+timeout_secs = 2700
+required_commands = [{ command = "{{sv_env}} && {{sv_formal}}", heavy = true }]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "seed_bugs"
+kind = "commands"
+label = "Seed bugs"
+on_fail = "rtl"
+timeout_secs = 600
+required_commands = [
+  "{{sv_env}} && prism pack run sv mutants --count 3 --out $SV_BUILD/mutants",
+  "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/1/rtl.f && {{sv_elab}}",
+  "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/2/rtl.f && {{sv_elab}}",
+  "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/3/rtl.f && {{sv_elab}}",
+]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "qualify_bench"
+kind = "commands"
+label = "Bench must catch the seeded bugs"
+on_fail = "strengthen_bench"
+max_rounds = 3
+on_exhausted = "human"
+timeout_secs = 1800
+required_failing_commands = [
+  { command = "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/1/rtl.f && {{sv_sim_quick}}", heavy = true },
+  { command = "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/2/rtl.f && {{sv_sim_quick}}", heavy = true },
+  { command = "{{sv_env}} && export SV_RTL_F=$SV_BUILD/mutants/3/rtl.f && {{sv_sim_quick}}", heavy = true },
+]
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "review"
+label = "Design review"
+role = "qa"
+expert = "sv.design_reviewer_mc"
+agent_spec = ".prism/agents/sv-design-reviewer.md"
+on_fail = "rtl"
+max_rounds = 3
+on_exhausted = "human"
+timeout_secs = 1800
+# The merge gate: re-run after the rebase, so a debug or bench fix cannot skip the cheap checks.
+required_commands = [
+  "prism pack run sv no-inline-waivers",
+  "{{sv_env}} && {{sv_lint}}",
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv contract-check",
+  "prism pack run sv vplan-check --stage block",
+  { command = "{{sv_env}} && {{sv_sim_quick}}", heavy = true },
+]
+
+# Repair steps: skipped on the way forward, entered only from a failed step, and return to it.
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "debug"
+label = "Debug a failing check"
+role = "debug"
+expert = "sv.debugger"
+agent_spec = ".prism/agents/sv-debugger.md"
+resumable = true
+
+[[state_machines.flows.sv-block-mc.states]]
+id = "strengthen_bench"
+label = "Strengthen the bench"
+role = "test_author"
+expert = "sv.verif_author"
+agent_spec = ".prism/agents/sv-verif-strengthen.md"
+
+# =============================================================================================
+# sv-bugfix: the one flow where "a failing test first" earns its place. A bug that got past the
+# cheap checks is pinned by a reproducer that fails before the fix and passes after it, and the
+# reproducer stays in the regression.
+# =============================================================================================
+
+[state_machines.flows.sv-bugfix]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-bugfix.states]]
+id = "reproduce"
+label = "Reproduce the bug"
+role = "test_author"
+expert = "sv.verif_author"
+agent_spec = ".prism/agents/sv-bug-reproducer.md"
+timeout_secs = 1800
+required_commands = ["{{sv_env}} && {{sv_tb_compile}}"]
+# The tests named in $SV_BUILD/ticket-tests.list must fail on the unfixed design.
+required_failing_commands = [{ command = "{{sv_env}} && {{sv_sim_ticket_tests}}", heavy = true }]
+
+[[state_machines.flows.sv-bugfix.states]]
+id = "fix"
+label = "Fix the root cause"
+role = "implement"
+expert = "sv.debugger"
+agent_spec = ".prism/agents/sv-bug-fixer.md"
+
+[[state_machines.flows.sv-bugfix.states]]
+id = "static"
+kind = "commands"
+label = "Lint, elaborate, quick synthesis, CDC"
+on_fail = "fix"
+timeout_secs = 3600
+required_commands = [
+  "prism pack run sv no-inline-waivers",
+  "{{sv_env}} && {{sv_lint}}",
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv contract-check",
+  "{{sv_env}} && {{sv_synth_check}}",
+  "{{sv_env}} && {{sv_cdc}}",
+]
+
+[[state_machines.flows.sv-bugfix.states]]
+id = "prove_fix"
+kind = "commands"
+label = "Reproducer passes, block tests still pass"
+on_fail = "fix"
+max_rounds = 4
+on_exhausted = "planner"
+timeout_secs = 1800
+required_commands = [
+  { command = "{{sv_env}} && {{sv_sim_ticket_tests}}", heavy = true },
+  { command = "{{sv_env}} && {{sv_sim_quick}}", heavy = true },
+  { command = "{{sv_env}} && {{sv_formal}}", heavy = true },
+]
+
+[[state_machines.flows.sv-bugfix.states]]
+id = "review"
+label = "Review the fix and the escape"
+role = "qa"
+expert = "sv.design_reviewer_mc"
+agent_spec = ".prism/agents/sv-bugfix-reviewer.md"
+on_fail = "fix"
+max_rounds = 3
+on_exhausted = "human"
+timeout_secs = 1800
+required_commands = [
+  "{{sv_env}} && {{sv_lint}}",
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv escape-note --check",
+  { command = "{{sv_env}} && {{sv_sim_ticket_tests}}", heavy = true },
+  { command = "{{sv_env}} && {{sv_sim_quick}}", heavy = true },
+]
+
+# =============================================================================================
+# sv-coverage: close named coverage holes from a regression. Testbench files only.
+# =============================================================================================
+
+[state_machines.flows.sv-coverage]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-coverage.states]]
+id = "target"
+label = "Write tests for the named holes"
+role = "implement"
+expert = "sv.verif_author"
+agent_spec = ".prism/agents/sv-coverage-author.md"
+timeout_secs = 900
+required_commands = ["{{sv_env}} && {{sv_tb_compile}}"]
+
+[[state_machines.flows.sv-coverage.states]]
+id = "prove_hit"
+kind = "commands"
+label = "The holes are hit"
+on_fail = "target"
+max_rounds = 4
+on_exhausted = "human"
+timeout_secs = 3600
+required_commands = [
+  { command = "{{sv_env}} && {{sv_sim_ticket_tests}}", heavy = true },
+  "{{sv_env}} && {{sv_cov_merge}}",
+  "prism pack run sv cover-hit --ticket",
+]
+
+[[state_machines.flows.sv-coverage.states]]
+id = "review"
+label = "Review the new tests"
+role = "qa"
+expert = "sv.design_reviewer"
+agent_spec = ".prism/agents/sv-coverage-reviewer.md"
+on_fail = "target"
+max_rounds = 3
+on_exhausted = "human"
+timeout_secs = 1800
+required_commands = [
+  "{{sv_env}} && {{sv_tb_compile}}",
+  { command = "{{sv_env}} && {{sv_sim_ticket_tests}}", heavy = true },
+]
+
+# =============================================================================================
+# sv-integration: wire finished blocks into a subsystem or the top (ticket kind: integration).
+# CDC is always run here: crossings between blocks exist only at this level.
+# =============================================================================================
+
+[state_machines.flows.sv-integration]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-integration.states]]
+id = "connect"
+label = "Connect the blocks"
+role = "implement"
+expert = "sv.integrator"
+agent_spec = ".prism/agents/sv-integrator.md"
+
+[[state_machines.flows.sv-integration.states]]
+id = "lint"
+kind = "commands"
+label = "Lint"
+on_fail = "connect"
+timeout_secs = 900
+required_commands = [
+  "prism pack run sv no-inline-waivers",
+  "{{sv_env}} && {{sv_lint}}",
+]
+
+[[state_machines.flows.sv-integration.states]]
+id = "connectivity"
+kind = "commands"
+label = "Elaborate the top and check every connection"
+on_fail = "connect"
+timeout_secs = 900
+required_commands = [
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv connect-check",
+]
+
+[[state_machines.flows.sv-integration.states]]
+id = "cdc"
+kind = "commands"
+label = "CDC and RDC at this level"
+on_fail = "connect"
+timeout_secs = 7200
+required_commands = [{ command = "{{sv_env}} && {{sv_cdc}}", heavy = true }]
+
+[[state_machines.flows.sv-integration.states]]
+id = "synth_check"
+kind = "commands"
+label = "Quick synthesis"
+on_fail = "connect"
+timeout_secs = 3600
+required_commands = [{ command = "{{sv_env}} && {{sv_synth_check}}", heavy = true }]
+
+[[state_machines.flows.sv-integration.states]]
+id = "top_smoke"
+kind = "commands"
+label = "Top-level smoke test"
+on_fail = "debug"
+max_rounds = 4
+on_exhausted = "planner"
+timeout_secs = 3600
+required_commands = [{ command = "{{sv_env}} && {{sv_sim_top_smoke}}", heavy = true }]
+
+[[state_machines.flows.sv-integration.states]]
+id = "review"
+label = "Integration review"
+role = "qa"
+expert = "sv.design_reviewer_mc"
+agent_spec = ".prism/agents/sv-integration-reviewer.md"
+on_fail = "connect"
+max_rounds = 3
+on_exhausted = "human"
+timeout_secs = 3600
+required_commands = [
+  "{{sv_env}} && {{sv_lint}}",
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv connect-check",
+  { command = "{{sv_env}} && {{sv_sim_top_smoke}}", heavy = true },
+]
+
+[[state_machines.flows.sv-integration.states]]
+id = "debug"
+label = "Debug the smoke test"
+role = "debug"
+expert = "sv.debugger"
+agent_spec = ".prism/agents/sv-debugger.md"
+resumable = true
+
+# =============================================================================================
+# sv-regression: one ticket per milestone, after its block and integration tickets.
+# Setup installs ONE of the two variants below under the id `sv-regression`:
+#   long run = "on this machine"  -> sv-regression        (PRISM runs it, long timeout, heavy)
+#   long run = "I run it myself"  -> sv-regression-manual (human gate "Results are in")
+# The two differ only in the `long_run` / `results_in` state.
+# =============================================================================================
+
+[state_machines.flows.sv-regression]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-regression.states]]
+id = "preflight"
+kind = "commands"
+label = "Every cheap check on the whole design"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "planner"
+timeout_secs = 7200
+required_commands = [
+  "prism pack run sv no-inline-waivers",
+  "prism pack run sv waiver-audit",
+  "{{sv_env}} && {{sv_lint}}",
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv connect-check",
+  "prism pack run sv vplan-check --stage regression",
+  { command = "{{sv_env}} && {{sv_cdc}}", heavy = true },
+]
+
+[[state_machines.flows.sv-regression.states]]
+id = "smoke"
+kind = "commands"
+label = "Smoke run on the long run's simulator"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "planner"
+timeout_secs = 7200
+required_commands = [
+  { command = "{{sv_env}} && {{sv_sim_smoke}}", heavy = true },
+  "prism pack run sv smoke-check",
+  "prism pack run sv launch-brief",
+]
+
+[[state_machines.flows.sv-regression.states]]
+id = "launch"
+kind = "human_gate"
+label = "Launch the long run"
+on_fail = "triage"
+description = "Read .prism/sv/launch-brief.md: every check with its status (passed, skipped, not applicable), the waivers added since the last run, the estimated run time and disk space from the smoke run, and the exact command. Approve to start the long run."
+
+[[state_machines.flows.sv-regression.states]]
+id = "long_run"
+kind = "commands"
+label = "Long regression"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "planner"
+# 7 days. Runs alone under the heavy gate.
+timeout_secs = 604800
+required_commands = [{ command = "{{sv_env}} && {{sv_sim_long}}", heavy = true }]
+
+[[state_machines.flows.sv-regression.states]]
+id = "readback"
+kind = "commands"
+label = "Read the results"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "planner"
+timeout_secs = 3600
+required_commands = [
+  "{{sv_env}} && {{sv_cov_merge}}",
+  "prism pack run sv readback --require-pass --require-coverage",
+]
+
+[[state_machines.flows.sv-regression.states]]
+id = "report"
+label = "Regression report"
+role = "qa"
+expert = "sv.triage"
+agent_spec = ".prism/agents/sv-regression-report.md"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "human"
+required_commands = ["prism pack run sv readback --require-pass --require-coverage"]
+
+[[state_machines.flows.sv-regression.states]]
+id = "triage"
+label = "Triage failures"
+role = "triage"
+expert = "sv.triage"
+agent_spec = ".prism/agents/sv-triage.md"
+rework_target = true
+resumable = true
+
+[state_machines.flows.sv-regression-manual]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-regression-manual.states]]
+id = "preflight"
+kind = "commands"
+label = "Every cheap check on the whole design"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "planner"
+timeout_secs = 7200
+required_commands = [
+  "prism pack run sv no-inline-waivers",
+  "prism pack run sv waiver-audit",
+  "{{sv_env}} && {{sv_lint}}",
+  "{{sv_env}} && {{sv_elab}}",
+  "prism pack run sv connect-check",
+  "prism pack run sv vplan-check --stage regression",
+  { command = "{{sv_env}} && {{sv_cdc}}", heavy = true },
+]
+
+[[state_machines.flows.sv-regression-manual.states]]
+id = "smoke"
+kind = "commands"
+label = "Smoke run on the long run's simulator"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "planner"
+timeout_secs = 7200
+required_commands = [
+  { command = "{{sv_env}} && {{sv_sim_smoke}}", heavy = true },
+  "prism pack run sv smoke-check",
+  "prism pack run sv launch-brief",
+]
+
+[[state_machines.flows.sv-regression-manual.states]]
+id = "launch"
+kind = "human_gate"
+label = "Launch the long run"
+on_fail = "triage"
+description = "Read .prism/sv/launch-brief.md: every check with its status (passed, skipped, not applicable), the waivers added since the last run, the estimated run time and disk space from the smoke run, and the exact command. Approve to start the long run."
+
+[[state_machines.flows.sv-regression-manual.states]]
+id = "results_in"
+kind = "human_gate"
+label = "Results are in"
+on_fail = "triage"
+description = "Run the command shown in .prism/sv/launch-brief.md yourself (farm, cluster or another machine). When it has finished, put the logs and the coverage report where the brief says, then approve. Reject if the run could not be started or was aborted, with what happened."
+
+[[state_machines.flows.sv-regression-manual.states]]
+id = "readback"
+kind = "commands"
+label = "Read the results"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "planner"
+timeout_secs = 3600
+required_commands = [
+  "{{sv_env}} && {{sv_cov_merge}}",
+  "prism pack run sv readback --require-pass --require-coverage",
+]
+
+[[state_machines.flows.sv-regression-manual.states]]
+id = "report"
+label = "Regression report"
+role = "qa"
+expert = "sv.triage"
+agent_spec = ".prism/agents/sv-regression-report.md"
+on_fail = "triage"
+max_rounds = 2
+on_exhausted = "human"
+required_commands = ["prism pack run sv readback --require-pass --require-coverage"]
+
+[[state_machines.flows.sv-regression-manual.states]]
+id = "triage"
+label = "Triage failures"
+role = "triage"
+expert = "sv.triage"
+agent_spec = ".prism/agents/sv-triage.md"
+rework_target = true
+resumable = true
+
+# =============================================================================================
+# sv-signoff: the last ticket of a milestone. Real synthesis and timing, then a checklist a
+# person signs. Timing problems become new tickets; nothing is fixed inside this flow.
+# =============================================================================================
+
+[state_machines.flows.sv-signoff]
+policy = "back_any_forward_one"
+
+[[state_machines.flows.sv-signoff.states]]
+id = "synth_sta"
+kind = "commands"
+label = "Synthesis and timing"
+on_fail = "timing_triage"
+max_rounds = 2
+on_exhausted = "planner"
+# 24 hours.
+timeout_secs = 86400
+required_commands = [
+  { command = "{{sv_env}} && {{sv_synth_sta}}", heavy = true },
+  "prism pack run sv sta-check",
+]
+
+[[state_machines.flows.sv-signoff.states]]
+id = "checklist"
+kind = "commands"
+label = "Build the sign-off checklist"
+on_fail = "timing_triage"
+max_rounds = 2
+on_exhausted = "human"
+timeout_secs = 600
+required_commands = ["prism pack run sv signoff-checklist --require-complete"]
+
+[[state_machines.flows.sv-signoff.states]]
+id = "sign_off"
+kind = "human_gate"
+label = "Sign off"
+on_fail = "timing_triage"
+description = "Read .prism/sv/signoff.md: one line per check (lint, CDC and RDC, formal, regression pass rate, coverage against the plan, timing slack, area), every waiver with who approved it, every skipped check, and the open bug tickets. Approve only if you would hand this design on."
+
+[[state_machines.flows.sv-signoff.states]]
+id = "timing_triage"
+label = "Triage timing and checklist gaps"
+role = "triage"
+expert = "sv.timing"
+agent_spec = ".prism/agents/sv-timing-triage.md"
+rework_target = true
+resumable = true

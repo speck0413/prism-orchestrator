@@ -730,28 +730,42 @@ impl PackSession {
         std::mem::take(&mut self.cards)
     }
 
+    /// Whether a person approved the pack as it is now. When not, the approval card is queued
+    /// once (see [`PackSession::take_cards`]). Called at the start of a run and before every call.
+    pub fn check_trust(&mut self) -> bool {
+        let (hash, changed) = match self.store.check(&self.pack) {
+            Trust::Trusted => {
+                self.approval_card_raised = false;
+                return true;
+            }
+            Trust::New { hash } => (hash, false),
+            Trust::Changed { hash, .. } => (hash, true),
+        };
+        if !self.approval_card_raised {
+            self.approval_card_raised = true;
+            self.cards.push(Card::Approval {
+                pack: self.pack.id.clone(),
+                version: self.pack.version.clone(),
+                dir: self.pack.dir.display().to_string(),
+                hash,
+                changed,
+            });
+        }
+        false
+    }
+
+    /// The last failure's text (empty when none).
+    pub fn last_failure(&self) -> &str {
+        &self.last_failure
+    }
+
     /// Call the pack, or say why the default applies. Never blocks past the timeout, never
     /// panics, and never lets a misbehaving pack stop the run.
     pub fn call(&mut self, message: &str, input: &Value) -> Result<Value, UseDefault> {
         if self.disabled() {
             return Err(UseDefault::Disabled);
         }
-        let hash = match self.store.check(&self.pack) {
-            Trust::Trusted => None,
-            Trust::New { hash } => Some((hash, false)),
-            Trust::Changed { hash, .. } => Some((hash, true)),
-        };
-        if let Some((hash, changed)) = hash {
-            if !self.approval_card_raised {
-                self.approval_card_raised = true;
-                self.cards.push(Card::Approval {
-                    pack: self.pack.id.clone(),
-                    version: self.pack.version.clone(),
-                    dir: self.pack.dir.display().to_string(),
-                    hash,
-                    changed,
-                });
-            }
+        if !self.check_trust() {
             return Err(UseDefault::NotApproved);
         }
         match call_once(&self.pack, &self.host, message, input, self.timeout) {

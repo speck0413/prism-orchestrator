@@ -15,12 +15,14 @@ import {
   CostSection,
   DetailsSection,
   DoneWhenSection,
+  EvidenceSection,
   InternalsDisclosure,
   YourWorkSection,
 } from './TicketDetailSections';
 import { MarkdownView } from '../markdown/MarkdownView';
 import { MarkdownField } from '../markdown/MarkdownField';
 import { RequestCard } from './panels/RequestCard';
+import { getTicketEvidence } from '../api/prismClient';
 import type { NeedsRequest } from './panels/needsYouModel';
 import { detailsRequest } from './detailsModel';
 import type { CardView } from './board/cardState';
@@ -29,6 +31,7 @@ import { ModelPicker } from './models/ModelPicker';
 import { useModelCatalog } from './models/useModelCatalog';
 import { harnessWords, modelDisplayName, modelVia } from '../utils/words';
 import type {
+  EvidenceRow,
   BoardEntry,
   BudgetView,
   ControlResult,
@@ -146,6 +149,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [resolveNotice, setResolveNotice] = useState<string | null>(null);
   const [gateNotice, setGateNotice] = useState<string | null>(null);
   const [internalsOpen, setInternalsOpen] = useState(false);
+  const [evidence, setEvidence] = useState<EvidenceRow[]>([]);
+  useEffect(() => {
+    let live = true;
+    getTicketEvidence(ticket.id, workspaceRoot || undefined)
+      .then((rows) => live && setEvidence(rows))
+      .catch(() => live && setEvidence([]));
+    return () => {
+      live = false;
+    };
+  }, [ticket.id, ticket.status, workspaceRoot]);
   useEffect(() => {
     setResolveNotice(null);
     setGateNotice(null);
@@ -406,6 +419,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </DetailsSection>
 
         <DoneWhenSection tokens={tokens} ticket={ticket} />
+        <EvidenceSection tokens={tokens} rows={evidence} />
 
         <DetailsSection tokens={tokens} title="Who builds it" testId="inspector-model-section">
           <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, flexWrap: 'wrap' }}>

@@ -1,0 +1,12 @@
+[package]
+name = "{{project_slug}}"
+version = "0.1.0"
+edition = "2021"
+description = "{{project_name}}: a PRISM add-on pack"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+prism-pack-sdk = { git = "https://github.com/speck0413/prism-orchestrator" }
+serde_json = "1.0"

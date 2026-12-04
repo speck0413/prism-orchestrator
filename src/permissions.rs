@@ -661,6 +661,16 @@ pub fn project_entries(
             "code navigation (prism nav)",
         );
     }
+    // Tools of add-on packs that a person approved: `prism pack run <pack> ...` only (never
+    // `pack approve`, and never a pack that is new or changed).
+    for p in crate::pack_run::approved_allow_prefixes(workspace, config) {
+        add(
+            &mut out,
+            p,
+            AllowSource::Project,
+            "add-on pack tools (prism pack run)",
+        );
+    }
     for g in GIT_LOCAL_WRITE {
         add(
             &mut out,

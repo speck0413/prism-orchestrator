@@ -195,6 +195,12 @@ pub struct PrismConfig {
     /// Optional `[scopes]`: scoped work on very large repositories (see [`crate::scope`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<crate::scope::ScopesConfig>,
+    /// Optional `[packs]`: the add-on packs this project uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packs: Option<PacksConfig>,
+    /// Optional `[domains."<glob>"]`: file globs a person assigns to a domain and flow.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub domains: std::collections::BTreeMap<String, DomainRule>,
 }
 
 /// `[budget]`: cost tracking and limits as a whole.
@@ -1241,12 +1247,75 @@ pub struct DualStateMachineConfig {
     pub flows: std::collections::BTreeMap<String, SingleStateMachineConfig>,
 }
 
+/// One file a flow requires as evidence (`[[state_machines.flows.<id>.evidence]]`): shown in the
+/// ticket's Details with the pack digest's one-line summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceSpec {
+    /// What it is called in Details.
+    pub name: String,
+    /// Where it is: workspace-relative or inside the ticket's folder; `{ticket}` is the ticket id.
+    pub path: String,
+    /// The pack digest (kind `evidence`) that summarises it; without one only presence is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<crate::state_machine::DigestRef>,
+}
+
+/// `[packs]`: which add-on packs this project uses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacksConfig {
+    #[serde(default)]
+    pub active: Vec<String>,
+}
+
+/// `[domains."<glob>"]`: a person's own file-glob rule for the domain and flow of a ticket's
+/// files. It beats the globs a pack declares.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainRule {
+    pub domain: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+}
+
 impl DualStateMachineConfig {
     /// The machine a ticket on `flow` runs; the default flow for none or an unknown id.
     pub fn flow(&self, flow: Option<&str>) -> &SingleStateMachineConfig {
         flow.map(str::trim)
             .and_then(|id| self.flows.get(id))
             .unwrap_or(&self.implementation)
+    }
+
+    /// Whether the app-only gates (the fake-backend lint, the milestone screenshot) apply to a
+    /// ticket on `flow`: the default flow always, any other flow only when it says so.
+    pub fn has_app_gates(&self, flow: Option<&str>) -> bool {
+        match flow.map(str::trim).and_then(|id| self.flows.get(id)) {
+            Some(machine) => machine.app_gates.unwrap_or(false),
+            None => self.implementation.app_gates.unwrap_or(true),
+        }
+    }
+
+    /// The ticket ids and flow ids of tickets that name a flow that is not configured, as plain
+    /// sentences. A mistyped flow must never quietly run the default one.
+    pub fn unknown_flow_problems<'a>(
+        &self,
+        tickets: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) -> Vec<String> {
+        tickets
+            .into_iter()
+            .filter_map(|(id, flow)| {
+                let flow = flow.map(str::trim).filter(|f| !f.is_empty())?;
+                (!self.flows.contains_key(flow)).then(|| {
+                    let known: Vec<&str> = self.flows.keys().map(String::as_str).collect();
+                    format!(
+                        "ticket {id} names the flow `{flow}`, which is not configured (flows: {})",
+                        if known.is_empty() {
+                            "none".to_string()
+                        } else {
+                            known.join(", ")
+                        }
+                    )
+                })
+            })
+            .collect()
     }
 
     /// Every implementation machine: the default flow, then the extra flows by id.
@@ -1261,6 +1330,13 @@ pub struct SingleStateMachineConfig {
     pub policy: TransitionPolicy,
     #[serde(default)]
     pub states: Vec<StateDefinition>,
+    /// Files this flow requires as evidence (shown in Details). Empty for ordinary flows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<EvidenceSpec>,
+    /// Whether the app-only gates (the fake-backend lint, the milestone screenshot) apply to
+    /// tickets of this flow. Absent: yes for the default flow, no for any other flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_gates: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -1299,6 +1375,7 @@ impl PrismConfig {
             self.state_machines.implementation = SingleStateMachineConfig {
                 policy: machine.policy,
                 states: machine.states,
+                ..Default::default()
             };
         }
     }

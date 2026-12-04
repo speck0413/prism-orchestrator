@@ -37,8 +37,153 @@ pub struct Describe {
     pub protocol_max: u32,
     #[serde(default)]
     pub summary: String,
+    /// The flows this pack brings (each is a workflow folder inside the pack).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<FlowDecl>,
+    /// Case-insensitive texts that must not appear in the files a ticket owns (inline lint
+    /// suppressions such as `verilator lint_off`). Checked at the merge gate. Either a list of
+    /// texts, or a table `{ patterns = [...], globs = [...], message = "..." }`.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub gate_lint: serde_json::Value,
+    /// The layer vocabulary of the domain, offered to the planner for `layers_impacted`. Either a
+    /// list of names, or a table of groups (`{ Design = ["Datapath", ...], ... }`).
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub layers: serde_json::Value,
+    /// Markdown file in the pack folder added to the planner's prompt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub planner_fragment: String,
+    /// Markdown file in the pack folder added to the interview prompt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub interview_fragment: String,
+    /// `[planner] fragments = [...] interview = [...]`: markdown files inside the pack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<PlannerDecl>,
+    /// Which files belong to the pack's domain, and which flow each kind of file runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains: Option<DomainsDecl>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// `[planner]` of a manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannerDecl {
+    #[serde(default)]
+    pub fragments: Vec<String>,
+    #[serde(default)]
+    pub interview: Vec<String>,
+}
+
+/// `[domains]` of a manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainsDecl {
+    /// Files of the domain whatever the flow (`rtl/**`).
+    #[serde(default)]
+    pub globs: Vec<String>,
+    /// Flow id to the globs that run it; `<name>` stands for any one folder name.
+    #[serde(default)]
+    pub owned_paths: std::collections::BTreeMap<String, Vec<String>>,
+    /// Files only a reviewer changes (waivers).
+    #[serde(default)]
+    pub reviewer_owned: Vec<String>,
+}
+
+fn strings(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+impl Describe {
+    /// The inline-suppression texts of `gate_lint`.
+    pub fn gate_lint_patterns(&self) -> Vec<String> {
+        match &self.gate_lint {
+            serde_json::Value::Array(_) => strings(&self.gate_lint),
+            serde_json::Value::Object(t) => t.get("patterns").map(strings).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The files `gate_lint` applies to (empty: every file a ticket owns).
+    pub fn gate_lint_globs(&self) -> Vec<String> {
+        self.gate_lint.get("globs").map(strings).unwrap_or_default()
+    }
+
+    /// The layer names, flattened.
+    pub fn layer_names(&self) -> Vec<String> {
+        match &self.layers {
+            serde_json::Value::Array(_) => strings(&self.layers),
+            serde_json::Value::Object(t) => t
+                .iter()
+                .filter(|(k, _)| k.as_str() != "required_groups")
+                .flat_map(|(_, v)| strings(v))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Planner prompt fragments (markdown files inside the pack).
+    pub fn planner_fragments(&self) -> Vec<String> {
+        let mut out: Vec<String> = Some(self.planner_fragment.clone())
+            .filter(|f| !f.trim().is_empty())
+            .into_iter()
+            .collect();
+        out.extend(self.planner.iter().flat_map(|p| p.fragments.clone()));
+        out
+    }
+
+    /// Interview prompt fragments (markdown files inside the pack).
+    pub fn interview_fragments(&self) -> Vec<String> {
+        let mut out: Vec<String> = Some(self.interview_fragment.clone())
+            .filter(|f| !f.trim().is_empty())
+            .into_iter()
+            .collect();
+        out.extend(self.planner.iter().flat_map(|p| p.interview.clone()));
+        out
+    }
+
+    /// `(id, tier, base_role)` of every expert the manifest lists.
+    pub fn experts(&self) -> Vec<(String, String, String)> {
+        self.extra
+            .get("experts")
+            .and_then(|e| e.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let get = |k: &str| e.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let id = get("id");
+                (!id.is_empty()).then(|| (id, get("tier"), get("base_role").to_string()))
+            })
+            .collect()
+    }
+}
+
+/// One flow a pack brings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowDecl {
+    /// The key of `[state_machines.flows.<id>]`.
+    pub id: String,
+    /// The domain tickets of this flow belong to (default: the pack id).
+    #[serde(default)]
+    pub domain: String,
+    /// Files that belong to this flow; the most specific glob wins.
+    #[serde(default)]
+    pub globs: Vec<String>,
+    /// Folder inside the pack with this flow's `workflow.toml` (`folder` in a pack.toml).
+    #[serde(default, alias = "folder")]
+    pub workflow: String,
+    /// The flow tickets get when no glob says otherwise (one per pack).
+    #[serde(default)]
+    pub default: bool,
+    /// One line for people.
+    #[serde(default)]
+    pub summary: String,
+    /// Install this flow only when these setup answers have these values.
+    #[serde(default)]
+    pub installed_when: std::collections::BTreeMap<String, String>,
 }
 
 /// Request of `detect`.
@@ -95,6 +240,13 @@ pub struct RunRequest {
     pub tool: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// The folder the tool works in (the project, or a ticket's folder). The pack itself runs in
+    /// its own folder.
+    #[serde(default)]
+    pub cwd: String,
+    /// The `PRISM_*` variables of the caller (the ticket's id, flow, domain and owned paths).
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// The reply that means "I do not know this message": PRISM applies the file default.

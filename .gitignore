@@ -36,3 +36,5 @@ demo/*.mp4
 
 # Bundled ripgrep and universal-ctags fetched by scripts/fetch-tools.sh for a release build
 /build-tools/
+!tests/fixtures/**/*.log
+!.prism/scaffolds/**/fixtures/*.log
