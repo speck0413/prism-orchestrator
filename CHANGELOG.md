@@ -9,6 +9,8 @@ Changes since rc.4.
 ### Scopes and code navigation
 - Scopes in the app: a scope picker, a "scope too narrow" card when an agent needs a path outside its scope,
   a navigation map, and `prism context` for a ready context pack.
+- Linux AppImage: the bundled `prism`, ripgrep and universal-ctags run again (since rc.4 the packaging
+  step broke them and they crashed at start).
 
 ### Domain packs
 - Packs teach PRISM a domain with flows, experts and tools: `prism pack install`, `check` and `run`, an

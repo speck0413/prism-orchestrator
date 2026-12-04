@@ -210,6 +210,13 @@ jobs:
           tauriScript: tauri
           args: --bundles ${{ matrix.bundles }} --config src-tauri/tauri.release.conf.json
 
+      # linuxdeploy (run by Tauri for the AppImage) patches an rpath into every program in usr/bin,
+      # which breaks the static-pie sidecars: prism, prism-rg and prism-ctags crashed with SIGSEGV
+      # inside the AppImage. Put the staged copies back and package the AppDir again.
+      - name: Repair static sidecars in the AppImage
+        if: matrix.os == 'linux'
+        run: .github/scripts/appimage-restore-static.sh
+
       - name: Collect desktop bundles
         run: |
           mkdir -p out
