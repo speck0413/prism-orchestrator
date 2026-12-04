@@ -5,7 +5,7 @@ import { stepWords } from '../utils/words';
 import { KIND_LABEL, type NeedsRequest } from './panels/needsYouModel';
 
 /** Kinds that have a card of their own in Details; the rest are shown by other sections. */
-const CARD_KINDS: NeedsRequest['kind'][] = ['permission', 'environment', 'decision', 'stuck', 'milestone', 'approval'];
+const CARD_KINDS: NeedsRequest['kind'][] = ['permission', 'environment', 'decision', 'scope', 'stuck', 'milestone', 'approval'];
 
 export function detailsRequest(
   ticket: Ticket,

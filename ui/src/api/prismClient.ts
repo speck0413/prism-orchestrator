@@ -1324,6 +1324,34 @@ if (!isTauriRuntime() && previewScenario() === 'needs') {
   }
 }
 
+/** `?preview=scopenarrow`: one ticket waits on a "scope too narrow" request. */
+if (!isTauriRuntime() && previewScenario() === 'scopenarrow') {
+  const record = browserWorkspaces.get(primaryWorkspaceRoot);
+  if (record) {
+    const key = 'scope:T05';
+    const ticket = record.dag.tickets.find((t) => t.id === 'T05');
+    const ts = record.run_state.tickets['T05'];
+    if (ticket && ts) {
+      ticket.status = 'awaiting_human';
+      ts.status = 'awaiting_human';
+      ts.awaiting_request = key;
+    }
+    record.run_state.human_requests = {
+      [key]: {
+        key,
+        kind: 'scope',
+        title: 'T05 needs files outside its scope "usb"',
+        command: 'fs/ext4',
+        tickets: ['T05'],
+        scope: 'usb',
+        paths: ['fs/ext4', 'include/net/tcp.h'],
+        tier: 'change',
+      },
+    };
+    record.run_state.status = 'running';
+  }
+}
+
 /** `?preview=spendcap`: the run paused at its spending cap, with a proposal and an open request. */
 if (!isTauriRuntime() && previewScenario() === 'spendcap') {
   const record = browserWorkspaces.get(primaryWorkspaceRoot);
@@ -3162,6 +3190,9 @@ export async function resolveEscalation(
     });
   }
   previewFail('resolve_escalation');
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __PRISM_LAST_RESOLVE?: unknown }).__PRISM_LAST_RESOLVE = { ticketId, note: resolutionNote };
+  }
   const record = getBrowserWorkspace(workspaceRoot);
   const now = Math.floor(Date.now() / 1000);
   const note = resolutionNote.trim() || 'Approved by user in Inspector.';

@@ -994,7 +994,17 @@ export interface RunState {
   /** Open requests for a person (environment problem or decision), by subject. */
   human_requests?: Record<
     string,
-    { key: string; kind: 'environment' | 'decision' | 'permission'; title: string; command?: string; tickets: string[] }
+    {
+      key: string;
+      kind: 'environment' | 'decision' | 'permission' | 'scope';
+      title: string;
+      command?: string;
+      tickets: string[];
+      /** A scope request: the scope, the paths asked for and the tier they would join (`change` or `read`). */
+      scope?: string;
+      paths?: string[];
+      tier?: string;
+    }
   >;
   usage_by_harness?: Record<string, TokenUsage>;
   usage_on_fallback?: TokenUsage;

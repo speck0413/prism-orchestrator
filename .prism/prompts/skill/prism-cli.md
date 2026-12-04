@@ -28,7 +28,10 @@ description: Invoke PRISM's deterministic Rust orchestrator CLI and emit structu
 "{{bin}}" board comment <subject> <text>
 
 # Code navigation: capped, sorted answers that name their source (exit 1 = nothing found)
-"{{bin}}" nav def|symbol|refs|callers|callees|outline|includes|files|symbols <name-or-path> [--path <dir>] [--json]
+"{{bin}}" nav def|symbol|refs|callers|callees|outline|includes|files|symbols|map <name-or-path> [--path <dir>] [--json]
+
+# Part of a file in your scope (a path outside it is refused: see the reason it prints)
+"{{bin}}" context show <path>[:<from>-<to>]
 ```
 
 PRISM itself owns orchestration (starting runs, worktrees, merges, tags). Do not start runs or

@@ -100,6 +100,7 @@ export function cardView(input: CardInput): CardView {
     let line: string;
     let answerable = true;
     if (request?.kind === 'permission') line = 'Needs you: wants to run a command';
+    else if (request?.kind === 'scope') line = 'Needs you: needs files outside its scope';
     else if (request) line = `Needs you: ${shortReason(request.title).replace(/^./, (c) => c.toLowerCase())}`;
     else if (ts?.awaiting_approval) line = 'Needs you: wants your approval';
     else {

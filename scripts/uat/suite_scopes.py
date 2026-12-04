@@ -9,7 +9,9 @@ work the way a careless agent would (it also writes outside its scope on the fir
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -101,7 +103,7 @@ told = "OUTSIDE YOUR SCOPE" in prompt
 say("ticket=%s first=%s files=%d fs_ext4_on_disk=%s told=%s" % (ticket, first, files, os.path.exists("fs/ext4"), told))
 Path(target).mkdir(parents=True, exist_ok=True)
 Path(target, "DONE").write_text("ok\\n")
-if first and target == "drivers/usb/serial":
+if (first or (LOG.parent / "always-stray").exists()) and target == "drivers/usb/serial":
     # A careless agent: a new file in a part of the tree outside the scope, and an edit of a
     # read-only header.
     Path("fs/jbd2").mkdir(parents=True, exist_ok=True)
@@ -458,6 +460,58 @@ def run_uat_s02() -> dict[str, Any]:
             assert not _present(app, f"card-scope-wait-{mine[0]}"), "the waiting reason stayed after switching on"
             assert "enabled = false" not in (ws / ".prism/scopes/usb-serial.toml").read_text(encoding="utf-8")
 
+            # h) An agent that keeps writing outside the scope: after the second put-back the app
+            #    shows one "scope too narrow" card; Widen the scope writes the scope file.
+            (aux / "always-stray").write_text("x", encoding="utf-8")
+            (aux / f"seen-{mine[0]}").unlink(missing_ok=True)
+            # The run waits for a person while a request is open, so it runs beside the window.
+            run_env = {**os.environ, **env}
+            narrow_run = subprocess.Popen(
+                [str(PRISM_BIN), "run"], cwd=str(ws), env=run_env, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            key = f"scope:{mine[0]}"
+            rs: dict[str, Any] = {}
+            deadline = time.time() + 300.0
+            while time.time() < deadline and key not in rs.get("human_requests", {}):
+                time.sleep(1.0)
+                try:
+                    rs = json.loads((ws / ".prism/state/run-state.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    rs = {}
+            assert key in rs.get("human_requests", {}), rs.get("human_requests")
+            asked = rs["human_requests"][key]
+            assert asked["kind"] == "scope" and asked["tier"] == "change", asked
+            assert "fs/jbd2/stray.c" in asked["paths"], asked
+            guard = [e for e in rs.get("events", []) if e.get("event_type") == "scope_guard" and e.get("ticket_id") == mine[0]]
+            assert len(guard) == 2, guard
+            _css_click(app, '[data-testid="ribbon-bell"]')
+            app.wait_for_testid(f"run-status-needs-{mine[0]}", timeout=60.0)
+            said = _wait_text(app, f"run-status-needs-{mine[0]}", "Scope too narrow", timeout=30.0)
+            assert "fs/jbd2/stray.c" in said and "Widen the scope" in said and "Keep it narrow" in said, said
+            before = (ws / ".prism/scopes/usb-serial.toml").read_text(encoding="utf-8")
+            app.click_testid(f"scope-widen-{mine[0]}")
+            deadline = time.time() + 60.0
+            widened = before
+            while time.time() < deadline and widened == before:
+                time.sleep(0.3)
+                widened = (ws / ".prism/scopes/usb-serial.toml").read_text(encoding="utf-8")
+            assert "fs/jbd2" in widened and "fs/jbd2" not in before, widened
+            deadline = time.time() + 30.0
+            while time.time() < deadline and _present(app, f"run-status-needs-{mine[0]}"):
+                time.sleep(0.3)
+            assert not _present(app, f"run-status-needs-{mine[0]}"), "the card stayed after the answer"
+            rs = json.loads((ws / ".prism/state/run-state.json").read_text(encoding="utf-8"))
+            assert key not in rs.get("human_requests", {}), rs.get("human_requests")
+            try:
+                tail, _ = narrow_run.communicate(timeout=600)
+            except subprocess.TimeoutExpired:
+                narrow_run.kill()
+                tail, _ = narrow_run.communicate()
+                raise AssertionError("the run did not finish after the scope was widened: " + (tail or "")[-1500:])
+            assert narrow_run.returncode == 0, (narrow_run.returncode, (tail or "")[-1500:])
+            assert (ws / "include/linux/usb/serial.h").read_text(encoding="utf-8") == "/* edited by the agent */\n", "the widened change merged"
+
         evidence = write_evidence(
             "UAT-S02",
             "evidence.json",
@@ -468,6 +522,8 @@ def run_uat_s02() -> dict[str, Any]:
                 "second_check": ok,
                 "tickets": {"usb-serial": mine, "fs-ext4": theirs},
                 "waiting_reason": reason,
+                "scope_too_narrow_card": said,
+                "scope_file_after_widening": widened,
             },
         )
         return {
@@ -476,7 +532,8 @@ def run_uat_s02() -> dict[str, Any]:
             "summary": (
                 f"scope A made in the real picker on a {TOTAL_FILES}-file repository: tree read one level at a time, "
                 "its checks tried (a failing one with its output, then a passing one), the file written, "
-                f"ticket {mine[0]} on the board, switched off with the waiting reason and on again"
+                f"ticket {mine[0]} on the board, switched off with the waiting reason and on again, "
+                "then a scope-too-narrow card after two put-backs and Widen the scope writing the scope file"
             ),
         }
     finally:

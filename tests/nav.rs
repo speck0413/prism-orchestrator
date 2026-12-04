@@ -643,9 +643,108 @@ fn agents_may_run_prism_nav_unless_navigation_is_off() {
     };
     let on = entries(&load(""));
     assert!(on.iter().any(|c| c == "prism nav"), "{on:?}");
+    assert!(on.iter().any(|c| c == "prism context"), "{on:?}");
     let off = entries(&load("[nav]\nenabled = false\nanswer_tokens = 900"));
     assert!(!off.iter().any(|c| c.ends_with("nav")), "{off:?}");
+    assert!(!off.iter().any(|c| c.ends_with("context")), "{off:?}");
 }
 
 #[path = "support/tempdir.rs"]
 mod tempdir;
+
+fn scope_file(ws: &Path, text: &str) {
+    write(ws, ".prism/scopes/net.toml", text);
+}
+
+#[test]
+fn map_lists_folders_from_the_tree_with_counts_and_depth() {
+    let (root, ws) = (fixture(), temp_dir("ws-map"));
+    let top = nav(&root, &ws, &["map"], bare());
+    assert_eq!(top.code, 0, "{}", top.text);
+    assert_eq!(first_line(&top), "source: git tree (HEAD)");
+    assert!(top.text.contains("c/  dir  "), "{}", top.text);
+    assert!(top.text.contains("ts/  dir  2 files"), "{}", top.text);
+    assert!(!top.text.contains("c/net.c"), "folders only: {}", top.text);
+    let deep = nav(&root, &ws, &["map", "--depth", "2"], bare());
+    assert!(deep.text.lines().count() >= top.text.lines().count());
+    // Sparse or not, the map reads the tree, not the folder: remove a folder from disk.
+    std::fs::remove_dir_all(root.join("py")).unwrap();
+    let again = nav(&root, &ws, &["map"], bare());
+    assert!(again.text.contains("py/  dir  1 files"), "{}", again.text);
+    // A folder with no folders below says so (exit 1).
+    let leaf = nav(&root, &ws, &["map", "ts"], bare());
+    assert_eq!(leaf.code, 1, "{}", leaf.text);
+}
+
+#[test]
+fn a_ticket_scope_counts_what_it_leaves_out_instead_of_showing_it() {
+    let (root, ws) = (fixture(), temp_dir("ws-scope"));
+    scope_file(
+        &ws,
+        "id = \"net\"\nname = \"Net\"\nchange = [\"c\"]\nread = [\"rs\"]\n",
+    );
+    let map = nav(&root, &ws, &["map", "--scope", "net"], bare());
+    assert!(map.text.contains("c/  dir"), "{}", map.text);
+    assert!(map.text.contains("rs/  dir"), "{}", map.text);
+    assert!(!map.text.contains("py/"), "{}", map.text);
+    assert!(
+        map.text.contains("more outside this ticket's scope"),
+        "{}",
+        map.text
+    );
+    let defs = nav(&root, &ws, &["def", "helper", "--scope", "net"], bare());
+    assert!(defs.text.contains("rs/lib.rs"), "{}", defs.text);
+    let refs = nav(&root, &ws, &["refs", "start", "--scope", "net"], bare());
+    assert!(!refs.text.contains("py/app.py"), "{}", refs.text);
+}
+
+#[test]
+fn context_show_prints_a_capped_range_and_refuses_outside_the_scope() {
+    let (root, ws) = (fixture(), temp_dir("ws-context"));
+    scope_file(&ws, "id = \"net\"\nname = \"Net\"\nchange = [\"c\"]\n");
+    let ws_text = ws.to_string_lossy().into_owned();
+    let ctx = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend(["--scope", "net"]);
+        std::env::set_var("PRISM_WORKSPACE_ROOT", &ws_text);
+        prism_core::nav::context::run(&all, &root)
+    };
+    let part = ctx(&["show", "c/net.h:3-4"]);
+    assert_eq!(part.code, 0, "{}", part.text);
+    assert!(part.text.starts_with("source: file in this folder; c/net.h has 8 lines\n3\t#define MAX_CONN 8\n4\tstruct conn {"), "{}", part.text);
+    assert_eq!(part.text.lines().count(), 3);
+    // Capped, with the way to ask for the rest.
+    let big = ctx(&["show", "c/many.c", "--tokens", "100"]);
+    assert!(
+        big.text.contains("more lines. Ask for them with c/many.c:"),
+        "{}",
+        big.text
+    );
+    assert!(
+        prism_core::nav::est_tokens(&big.text) <= 140,
+        "{}",
+        big.text.len()
+    );
+    // Not on disk, but in Git's tree: read through Git and say so.
+    std::fs::remove_file(root.join("c/net.c")).unwrap();
+    let from_git = ctx(&["show", "c/net.c:1-2"]);
+    assert!(
+        from_git.text.contains("git object HEAD"),
+        "{}",
+        from_git.text
+    );
+    // Outside the scope: refused, exit 2, with the way to ask for it.
+    let refused = ctx(&["show", "py/app.py"]);
+    assert_eq!(refused.code, 2);
+    assert!(
+        refused.text.contains("scope_too_narrow: py/app.py"),
+        "{}",
+        refused.text
+    );
+    assert!(!refused.text.contains("import os"));
+    let missing = ctx(&["show", "c/none.c"]);
+    assert_eq!(missing.code, 1);
+    let log = std::fs::read_to_string(ws.join(".prism/state/nav-log.jsonl")).unwrap();
+    assert!(log.contains("\"command\":\"show\"") && log.contains("\"backend\":\"refused\""));
+    std::env::remove_var("PRISM_WORKSPACE_ROOT");
+}

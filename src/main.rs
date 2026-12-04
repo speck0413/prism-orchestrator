@@ -99,10 +99,15 @@ fn main() -> ExitCode {
     };
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("nav") {
-        // `prism nav` has its own exit codes: 0 found, 1 nothing found, 2 usage, 3 needs a provider.
+    if matches!(args.first().map(String::as_str), Some("nav" | "context")) {
+        // `prism nav` and `prism context` have their own exit codes: 0 found, 1 nothing found,
+        // 2 usage or refused, 3 needs a provider.
         let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-        let outcome = prism_core::nav::cli(&rest, &cwd);
+        let outcome = if args[0] == "nav" {
+            prism_core::nav::cli(&rest, &cwd)
+        } else {
+            prism_core::nav::context::run(&rest, &cwd)
+        };
         print!("{}", outcome.text);
         return ExitCode::from(outcome.code as u8);
     }

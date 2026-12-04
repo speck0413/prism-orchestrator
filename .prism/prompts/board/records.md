@@ -165,3 +165,19 @@ decision_follow_up_title: Change behaviour: {{question}}
 decision_follow_up_description: Decision {{question}} was taken automatically for {{ticket}} as `{{old}}`. A person overrode it: the behaviour must now be `{{new}}`. Change the code and its tests to match; the specification already records the new choice.
 decision_follow_up_criterion: {{question}} now behaves as: {{new}} (an end-to-end test shows it).
 scope_off: Its scope is switched off: {{ticket}} waits until scope {{scope}} is switched on again (`prism scope on`).
+nav_outside_scope: {{count}} more outside this ticket's scope.
+context_refused: `{{path}}` is outside this ticket's scope. If the ticket cannot be done without it, end with `escalate_to_planning` and the reason `scope_too_narrow: {{path}}`.
+attempt_scope_too_narrow: scope_too_narrow: the agent needs {{paths}}, outside the scope "{{scope}}"; a person decides whether to widen it
+scope_too_narrow_reason: The ticket needs {{paths}}, which lie outside the scope "{{scope}}" ({{why}}).
+scope_why_strays: the agent changed them twice and PRISM put the changes back both times
+scope_why_asked: the agent asked for them
+human_request_title_scope: {{ticket}} needs files outside its scope "{{scope}}"
+human_request_what_scope: {{reason}} PRISM does not widen what an agent may touch without being asked. Widening adds the paths to the scope's `{{tier}}` list; the scope file is saved and committed.
+human_request_tried_scope: Nothing: the changes outside the scope were put back, and the scope was left as it is.
+human_option_scope_1: Widen the scope: add {{paths}} to its `{{tier}}` list, then the ticket continues.
+human_option_scope_2: Keep it narrow: leave the scope as it is; the agent is told to work within it (add what it should do instead in the note).
+scope_widened_note: The owner widened the scope "{{scope}}": you may now {{verb}} {{paths}}. Continue the ticket.
+scope_kept_narrow_note: The owner kept the scope "{{scope}}" as it is: do not touch {{paths}}. Work within the scope or say what is missing.{{#if extra}} The owner adds: {{extra}}{{/if}}
+scope_widen_failed: Could not widen the scope "{{scope}}": {{problem}}. The ticket continues with the scope as it was.
+scope_widen_done: Widened the scope "{{scope}}": {{paths}} added to its `{{tier}}` list ({{sparse}}).
+

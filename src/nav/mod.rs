@@ -6,6 +6,7 @@
 //! grep`) and universal-ctags (or the built-in scanner); `[nav] provider` can put an exact
 //! backend (a language-server bridge) in front of them with one process call and one JSON shape.
 
+pub mod context;
 pub mod index;
 pub mod scan;
 pub mod tools;
@@ -86,9 +87,12 @@ pub fn allow_prefixes(cfg: &NavConfig) -> Vec<String> {
     if !cfg.is_enabled() {
         return Vec::new();
     }
+    let bin = prism_binary().display().to_string();
     vec![
         "prism nav".to_string(),
-        format!("{} nav", prism_binary().display()),
+        format!("{bin} nav"),
+        "prism context".to_string(),
+        format!("{bin} context"),
     ]
 }
 
@@ -263,6 +267,10 @@ struct Ctx {
     tokens: usize,
     lines: HashMap<String, Vec<String>>,
     backend: String,
+    /// The PRISM scope of the ticket asking (`PRISM_SCOPE`): results outside it are counted, not shown.
+    pscope: Option<crate::scope::Scope>,
+    /// How many results the scope policy left out of this answer.
+    outside: std::cell::Cell<usize>,
 }
 
 impl Ctx {
@@ -287,9 +295,19 @@ impl Ctx {
     }
 
     fn in_scope(&self, path: &str) -> bool {
-        match &self.scope {
+        let in_dir = match &self.scope {
             None => true,
             Some(s) => path == s || path.starts_with(&format!("{}/", s.trim_end_matches('/'))),
+        };
+        if !in_dir {
+            return false;
+        }
+        match &self.pscope {
+            Some(scope) if scope.tier_of(path).is_none() => {
+                self.outside.set(self.outside.get() + 1);
+                false
+            }
+            _ => true,
         }
     }
 
@@ -1001,6 +1019,69 @@ fn verb_files(ctx: &mut Ctx, pattern: &str) -> Answer {
     }
 }
 
+/// `nav map [dir] [--depth n]`: the folders of the repository from Git's tree (so it works in a
+/// sparse folder, where only part is on disk), with file counts, `depth` levels down (default 1).
+fn verb_map(ctx: &mut Ctx, dir: &str, depth: usize) -> Result<Answer, String> {
+    let dir = crate::scope::normalize_path(dir);
+    let mut items = Vec::new();
+    let mut files_here = 0usize;
+    let mut stack = vec![(dir.clone(), 1usize)];
+    while let Some((cur, level)) = stack.pop() {
+        let children = crate::gitread::head_tree_children(&ctx.root, &cur)?;
+        let mut subdirs = Vec::new();
+        for c in children {
+            let path = if cur.is_empty() {
+                c.name.clone()
+            } else {
+                format!("{cur}/{}", c.name)
+            };
+            if !c.is_dir {
+                if cur == dir && ctx.in_scope(&path) {
+                    files_here += 1;
+                }
+                continue;
+            }
+            // A folder is shown when the scope holds it or anything below it.
+            let inside = ctx.pscope.as_ref().is_none_or(|s| {
+                s.change.iter().chain(&s.read).chain(&s.build).any(|e| {
+                    e == &path
+                        || e.starts_with(&format!("{path}/"))
+                        || path.starts_with(&format!("{e}/"))
+                })
+            });
+            if !inside {
+                ctx.outside.set(ctx.outside.get() + 1);
+                continue;
+            }
+            items.push(Item::new(
+                &format!("{path}/"),
+                0,
+                "dir",
+                format!("{} files", c.files),
+            ));
+            if level < depth {
+                subdirs.push(path);
+            }
+        }
+        for sub in subdirs.into_iter().rev() {
+            stack.push((sub, level + 1));
+        }
+    }
+    items.sort_by(|a, b| a.path.cmp(&b.path));
+    let here = if dir.is_empty() { "." } else { dir.as_str() };
+    let mut notes = Vec::new();
+    if files_here > 0 {
+        notes.push(format!("{files_here} file(s) directly in {here}."));
+    }
+    Ok(Answer {
+        source: "git tree (HEAD)".into(),
+        items,
+        notes,
+        empty_hint: format!("No folders below `{here}`. `nav files '<glob>'` lists files."),
+        ..Answer::default()
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // The provider hook
 // ---------------------------------------------------------------------------------------------
@@ -1200,6 +1281,8 @@ pub fn run_with(args: &[&str], cwd: &Path, tools: Tools) -> Outcome {
     let mut kind = None;
     let mut reverse = false;
     let mut tokens = None;
+    let mut depth = None;
+    let mut scope_arg: Option<String> = None;
     let mut root_arg: Option<PathBuf> = None;
     let mut workspace_arg: Option<PathBuf> = None;
     let mut positional: Vec<&str> = Vec::new();
@@ -1222,6 +1305,8 @@ pub fn run_with(args: &[&str], cwd: &Path, tools: Tools) -> Outcome {
             }
             "--limit" => limit = value(&mut i).and_then(|s| s.parse::<usize>().ok()),
             "--kind" => kind = value(&mut i).map(str::to_string),
+            "--scope" => scope_arg = value(&mut i).map(str::to_string),
+            "--depth" => depth = value(&mut i).and_then(|s| s.parse::<usize>().ok()),
             "--tokens" => tokens = value(&mut i).and_then(|s| s.parse::<usize>().ok()),
             "--root" => root_arg = value(&mut i).map(|p| cwd.join(p)),
             "--workspace" => workspace_arg = value(&mut i).map(|p| cwd.join(p)),
@@ -1244,12 +1329,13 @@ pub fn run_with(args: &[&str], cwd: &Path, tools: Tools) -> Outcome {
         "outline",
         "includes",
         "files",
+        "map",
         "hierarchy",
     ];
     if !known.contains(verb) {
         return usage(&format!("unknown verb `{verb}`"));
     }
-    if arg.trim().is_empty() {
+    if arg.trim().is_empty() && *verb != "map" {
         return usage(&format!("`nav {verb}` needs an argument"));
     }
 
@@ -1276,6 +1362,10 @@ pub fn run_with(args: &[&str], cwd: &Path, tools: Tools) -> Outcome {
         .or(cfg.answer_tokens)
         .unwrap_or(DEFAULT_ANSWER_TOKENS)
         .max(100);
+    let pscope = scope_arg
+        .or_else(|| std::env::var("PRISM_SCOPE").ok())
+        .filter(|id| !id.trim().is_empty())
+        .and_then(|id| crate::scope::load(&workspace, &id).ok());
     let mut ctx = Ctx {
         root: toplevel,
         workspace,
@@ -1288,11 +1378,13 @@ pub fn run_with(args: &[&str], cwd: &Path, tools: Tools) -> Outcome {
         tokens: budget,
         lines: HashMap::new(),
         backend: String::new(),
+        pscope,
+        outside: std::cell::Cell::new(0),
     };
 
     let mut fallback_note = None;
     let mut answer: Option<Answer> = None;
-    if *verb != "files" {
+    if *verb != "files" && *verb != "map" {
         match ask_provider(&ctx, verb, &arg) {
             Ok(a) => answer = a,
             Err(reason) => fallback_note = Some(reason),
@@ -1309,6 +1401,7 @@ pub fn run_with(args: &[&str], cwd: &Path, tools: Tools) -> Outcome {
             "outline" => verb_outline(&mut ctx, &arg),
             "includes" => verb_includes(&mut ctx, &arg),
             "files" => Ok(verb_files(&mut ctx, &arg)),
+            "map" => verb_map(&mut ctx, &arg, depth.unwrap_or(1).clamp(1, 6)),
             _ => {
                 let reason = fallback_note.take().unwrap_or_else(|| {
                     "no navigation provider is configured ([nav] provider)".into()
@@ -1328,6 +1421,14 @@ pub fn run_with(args: &[&str], cwd: &Path, tools: Tools) -> Outcome {
         }
     }
     let mut answer = answer.unwrap_or_default();
+    if ctx.outside.get() > 0 {
+        answer.notes.push(crate::prompts::phrase(
+            &ctx.workspace,
+            "board/records",
+            "nav_outside_scope",
+            &[("count", ctx.outside.get().to_string())],
+        ));
+    }
     if let Some(reason) = fallback_note {
         answer.source = format!(
             "{} (provider unavailable: {reason}; using the built-in answer)",
@@ -1405,6 +1506,30 @@ fn log_call(
     started: Instant,
     exit: i32,
 ) {
+    log_event(
+        &ctx.workspace,
+        verb,
+        arg,
+        backend,
+        results,
+        tokens,
+        started,
+        exit,
+    );
+}
+
+/// [`log_call`] without a context (`prism context`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn log_event(
+    workspace: &Path,
+    verb: &str,
+    arg: &str,
+    backend: &str,
+    results: usize,
+    tokens: usize,
+    started: Instant,
+    exit: i32,
+) {
     use std::io::Write;
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1422,7 +1547,7 @@ fn log_call(
         "ms": started.elapsed().as_millis() as u64,
         "exit": exit,
     });
-    let dir = ctx.workspace.join(".prism").join("state");
+    let dir = workspace.join(".prism").join("state");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }

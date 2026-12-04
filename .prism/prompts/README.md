@@ -57,7 +57,17 @@ provider = "my-nav --stdio"     # optional: exact answers from your own tool; em
 ```
 
 `prism nav` uses ripgrep (else `git grep`) and universal-ctags (else a built-in scanner); both are
-optional and Settings › AI tools offers to install them. Every call is logged in
+optional and Settings › AI tools offers to install them. `nav map [dir] [--depth n]` lists the folders of
+Git's tree with file counts (it works in a sparse ticket folder); `prism context show <path>[:a-b]` prints part
+of a file, capped, and reads it through Git when a sparse folder does not hold it. In a scoped ticket
+(`PRISM_SCOPE`, or `--scope <id>`) results outside the scope are counted, not shown ("N more outside this
+ticket's scope", the `nav_outside_scope` entry of `board/records.md`), and `context show` refuses a path
+outside it (`context_refused`) with the way to ask for it: end with `escalate_to_planning` and the reason
+`scope_too_narrow: <paths>`. PRISM turns that reason, or a second put-back of the same ticket by the
+changed-paths guard, into one Needs-you card (`board/human-request.md`, `is_scope`): "Widen the scope" adds the
+paths to the scope file (`change` after the guard, `read` after a request) and commits it; "Keep it narrow"
+tells the agent. Their wording is the `scope_*`, `human_*_scope*` and `attempt_scope_too_narrow` entries of
+`board/records.md` (placeholders `count`, `path`, `paths`, `scope`, `tier`, `why`, `verb`, `extra` (the person's own words), `sparse`, `problem`, `reason`, `ticket`). Every call is logged in
 `.prism/state/nav-log.jsonl` (ticket, step, command, backend, results, tokens, milliseconds).
 
 **The provider.** `provider` is a command template. PRISM replaces `{verb}`, `{name}`, `{root}`,
@@ -171,7 +181,7 @@ rules in it. `{{project.summary}}` is the planner's `project_summary` stored in
 | `board/missing-prerequisite.md` | board text for a ticket held for a missing tool | `ticket.id`, `prerequisites` (list: `name`, `install_hint`) |
 | `probe/usage-probe.md`, `probe/cross-check.md` | one-line prompts that test whether usage is back | `harness`, `model` |
 | `board/human-assigned.md` | board text for a ticket a person builds | `findings`, `worktree`, `branch`, `ticket.id`, `description` |
-| `board/human-request.md` | the one card a person gets for an environment problem, a decision or a refused command (the options and the recommended one are marked) | `is_decision`, `is_permission`, `title`, `what`, `command`, `evidence`, `base_evidence`, `tried` (list), `options` (list: `label`, `detail`, `recommended`), `tickets`, `ticket` |
+| `board/human-request.md` | the one card a person gets for an environment problem, a decision or a refused command (the options and the recommended one are marked) | `is_decision`, `is_permission`, `is_scope`, `title`, `what`, `command`, `evidence`, `base_evidence`, `tried` (list), `options` (list: `label`, `detail`, `recommended`), `tickets`, `ticket` |
 | `board/human-joined.md` | board text of a ticket that joins an open request instead of getting a second card | `ticket`, `subject` |
 | `board/human-gate.md` | board text for a ticket waiting for approval | `gate.label`, `ticket.id`, `ticket.title`, `description`, `worktree`, `work`, `reject_route` |
 | `bridge/tool-protocol.md`, `bridge/tool-call-repair.md` | what PRISM's endpoint bridge tells a local model that has no native tool calling | none |

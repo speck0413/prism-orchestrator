@@ -4,6 +4,7 @@ import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import TaskAltIcon from '@mui/icons-material/TaskAlt';
+import RuleFolderOutlinedIcon from '@mui/icons-material/RuleFolderOutlined';
 import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
 import type { FacetTokens } from '../../theme/facetTheme';
 import { STATUS_VAR } from '../../theme/tokens';
@@ -24,6 +25,7 @@ const KIND_ICON: Record<RequestKind, React.ElementType> = {
   permission: LockOutlinedIcon,
   environment: ErrorOutlineIcon,
   decision: PersonOutlineIcon,
+  scope: RuleFolderOutlinedIcon,
   stuck: ErrorOutlineIcon,
   milestone: ErrorOutlineIcon,
   approval: TaskAltIcon,
@@ -197,6 +199,47 @@ export const RequestCard: React.FC<RequestCardProps> = ({
               >
                 Unblock and retry
               </BusyButton>
+              {open}
+            </Box>
+          </>
+        );
+      case 'scope':
+        return (
+          <>
+            {noteField(
+              r.key,
+              'What should the agent do instead? (only for Keep it narrow)',
+              ids.note ?? `scope-note-${sub}`,
+            )}
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+              <BusyButton
+                size="small"
+                variant="contained"
+                busy={isBusy}
+                busyLabel="Widening…"
+                data-testid={`scope-widen-${sub}`}
+                onClick={() =>
+                  void run(r.key, async () => {
+                    const result = await onResolveTicket(sub, '1');
+                    onAnswered?.('resolve', result);
+                  })
+                }
+              >
+                Widen the scope
+              </BusyButton>
+              <Button
+                size="small"
+                disabled={isBusy}
+                data-testid={`scope-narrow-${sub}`}
+                onClick={() =>
+                  void run(r.key, async () => {
+                    const result = await onResolveTicket(sub, `2 ${noteOf(r.key)}`.trim());
+                    onAnswered?.('resolve', result);
+                  })
+                }
+              >
+                Keep it narrow
+              </Button>
               {open}
             </Box>
           </>

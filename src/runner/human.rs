@@ -40,6 +40,15 @@ pub struct HumanHint {
     /// Parts of the refused commands that are not offered for the allowlist, and why.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub skipped: String,
+    /// The paths a `scope_too_narrow` request is about, and the tier they would be added to
+    /// (`change` or `read`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tier: String,
+    /// Why the paths are asked for (`guard` or `asked`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 /// An open request for a person.
@@ -56,6 +65,13 @@ pub struct HumanRequest {
     pub tickets: Vec<String>,
     #[serde(default)]
     pub since_epoch_secs: u64,
+    /// A `scope` request: the scope, the paths to add to it and the tier they go to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tier: String,
 }
 
 pub const KIND_ENVIRONMENT: &str = "environment";
@@ -64,6 +80,14 @@ pub const KIND_PERMISSION_DENIED: &str = "permission_denied";
 pub const KIND_DECISION: &str = "decision";
 /// A command an agent was refused for lack of permission.
 pub const KIND_PERMISSION: &str = "permission";
+/// Escalation kind of a ticket that needs paths outside its scope (never planner-resolvable).
+pub const KIND_SCOPE_TOO_NARROW: &str = "scope_too_narrow";
+/// A ticket that needs files its scope does not give it.
+pub const KIND_SCOPE: &str = "scope";
+/// Key prefix of a scope request (`scope:<ticket>`).
+pub const SCOPE_KEY_PREFIX: &str = "scope:";
+/// The signal reason prefix an agent uses to ask for paths outside its scope.
+pub const SCOPE_REASON_PREFIX: &str = "scope_too_narrow:";
 /// Key prefix of a permission request (`permission:<command>`): one card per command.
 pub const PERMISSION_KEY_PREFIX: &str = "permission:";
 
@@ -230,6 +254,7 @@ pub(super) fn raise(
         &PromptData::new()
             .flag("is_decision", spec.kind == KIND_DECISION)
             .flag("is_permission", spec.kind == KIND_PERMISSION)
+            .flag("is_scope", spec.kind == KIND_SCOPE)
             .set("title", spec.title.clone())
             .set("what", spec.what.trim().to_string())
             .set("command", spec.command.clone())
@@ -267,6 +292,7 @@ pub(super) fn raise(
             command: spec.command.clone(),
             tickets: spec.tickets.clone(),
             since_epoch_secs: now_epoch_secs(),
+            ..HumanRequest::default()
         },
     );
     let event = info_event(
@@ -299,6 +325,7 @@ pub(crate) fn close(rs: &mut RunState, dag: &mut TicketDag, key: &str, note: &st
     for id in &tickets {
         if let Some(ts) = rs.tickets.get_mut(id) {
             ts.awaiting_request = None;
+            ts.scope_guard_hits = 0;
         }
         let _ = resolve_escalation_in_memory(rs, dag, id, note, None);
         rs.replan_attempts.remove(id);
@@ -364,6 +391,185 @@ pub(super) fn apply_permission_answer(workspace_root: &Path, key: &str, note: &s
     }
 }
 
+/// A scope request answered with option 1 widens the scope: the paths are added to the request's
+/// tier of the scope file (saved and committed), and the waiting ticket folders get the new
+/// sparse set. Returns the note the ticket is released with: the person's own words for any other
+/// answer, with what was decided in front of them for a scope request.
+pub(super) fn apply_scope_answer(
+    workspace_root: &Path,
+    rs: &RunState,
+    dag: &mut TicketDag,
+    key: &str,
+    note: &str,
+) -> String {
+    let Some(request) = rs
+        .human_requests
+        .get(key)
+        .filter(|r| r.kind == KIND_SCOPE && !r.scope.is_empty())
+    else {
+        return note.trim().to_string();
+    };
+    let paths = request.paths.join(", ");
+    let base = |extra: &str| -> Vec<(&'static str, String)> {
+        vec![
+            ("scope", request.scope.clone()),
+            ("paths", paths.clone()),
+            ("tier", request.tier.clone()),
+            ("extra", extra.to_string()),
+            (
+                "verb",
+                if request.tier == "change" {
+                    "change"
+                } else {
+                    "read"
+                }
+                .to_string(),
+            ),
+        ]
+    };
+    let trimmed = note.trim();
+    let extra = trimmed
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start_matches(['.', ')', ':', ' '])
+        .to_string();
+    if !trimmed.starts_with('1') {
+        return rec(workspace_root, "scope_kept_narrow_note", &base(&extra));
+    }
+    match widen_scope(workspace_root, rs, request) {
+        Ok((sparse, entries)) => {
+            // The slice's own write boundary (`owned_paths`) must follow the scope, or the merge
+            // gate would put the same files back.
+            if request.tier == "change" {
+                for ticket in dag
+                    .tickets
+                    .iter_mut()
+                    .filter(|t| request.tickets.contains(&t.id) && !t.owned_paths.is_empty())
+                {
+                    for entry in &entries {
+                        if !ticket.owned_paths.contains(entry) {
+                            ticket.owned_paths.push(entry.clone());
+                        }
+                    }
+                }
+            }
+            let mut pairs = base("");
+            pairs.push(("sparse", sparse));
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    key.to_string(),
+                    BoardKind::Decision,
+                    ORCHESTRATOR_ROLE,
+                    rec(workspace_root, "scope_widen_done", &pairs),
+                ),
+            );
+            let mut text = rec(workspace_root, "scope_widened_note", &base(""));
+            if !extra.is_empty() {
+                text.push(' ');
+                text.push_str(&extra);
+            }
+            text
+        }
+        Err(problem) => {
+            let mut pairs = base("");
+            pairs.push(("problem", problem));
+            let text = rec(workspace_root, "scope_widen_failed", &pairs);
+            post_board(
+                workspace_root,
+                BoardEntry::new(
+                    key.to_string(),
+                    BoardKind::Decision,
+                    ORCHESTRATOR_ROLE,
+                    text.clone(),
+                ),
+            );
+            text
+        }
+    }
+}
+
+/// Add the request's paths to the scope's tier and save it (the same steps as `prism scope
+/// edit`), then give the waiting ticket folders the wider sparse set. Returns a short account of
+/// the folders.
+fn widen_scope(
+    workspace_root: &Path,
+    rs: &RunState,
+    request: &HumanRequest,
+) -> Result<(String, Vec<String>), String> {
+    let mut scope = crate::scope::load(workspace_root, &request.scope)?;
+    let change = request.tier == "change";
+    let mut entries: Vec<String> = Vec::new();
+    for path in &request.paths {
+        // A scope names what exists: a file the agent wanted to create (change tier) is asked for through the
+        // nearest folder that does.
+        let mut entry = path.clone();
+        while change
+            && !entry.is_empty()
+            && crate::gitread::head_entry_kind(workspace_root, &entry).is_none()
+        {
+            entry = entry
+                .rsplit_once('/')
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default();
+        }
+        if entry.is_empty() || crate::gitread::head_entry_kind(workspace_root, &entry).is_none() {
+            return Err(format!("`{path}` is not in the repository"));
+        }
+        let covered = if change {
+            scope.may_change(&entry)
+        } else {
+            scope.tier_of(&entry).is_some()
+        };
+        if !entries.contains(&entry) {
+            entries.push(entry.clone());
+        }
+        let list = if change {
+            &mut scope.change
+        } else {
+            &mut scope.read
+        };
+        if !covered && !list.contains(&entry) {
+            list.push(entry);
+        }
+    }
+    let scope = scope.normalized();
+    crate::scope::validate_in(workspace_root, &scope)?;
+    crate::scope::save(workspace_root, &scope)?;
+    let committed = crate::scope_cli::commit(
+        workspace_root,
+        &format!(
+            "scope: widen {} for {}",
+            scope.id,
+            request.tickets.join(", ")
+        ),
+    );
+    let config =
+        crate::config::PrismConfig::load_from_file(workspace_root.join("prism.config.toml"))
+            .map(|c| crate::scope::config_of(&c))
+            .unwrap_or_default();
+    let set = crate::scope::sparse_set_with(workspace_root, &config, Some(&scope.id))?;
+    let mut updated = 0usize;
+    if let Some(set) = set {
+        for id in &request.tickets {
+            let folder = rs
+                .tickets
+                .get(id)
+                .and_then(|t| t.worktree_path.as_deref())
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir());
+            if let Some(folder) = folder {
+                crate::worktree::apply_sparse(&folder, &set).map_err(|e| e.to_string())?;
+                updated += 1;
+            }
+        }
+    }
+    let mut out = format!("{updated} ticket folder(s) updated");
+    if committed.is_err() {
+        out.push_str("; the scope file is saved but could not be committed");
+    }
+    Ok((out, entries))
+}
+
 /// A person answered through one of the tickets that waits on a request: release them all.
 pub(super) fn answer(
     workspace_root: &Path,
@@ -381,6 +587,8 @@ pub(super) fn answer(
     };
     // A permission card answered with option 1 allows the command; option 2 allows everything.
     apply_permission_answer(workspace_root, &key, note);
+    let note_owned = apply_scope_answer(workspace_root, rs, dag, &key, note);
+    let note = note_owned.as_str();
     let tickets = close(rs, dag, &key, note.trim());
     post_board(
         workspace_root,
@@ -680,6 +888,69 @@ pub(super) fn raise_pending(
                     },
                 )?;
                 changed = true;
+            }
+            KIND_SCOPE_TOO_NARROW => {
+                let hint = hint.unwrap_or_default();
+                let paths = hint.paths.join(", ");
+                let scope_id = rs
+                    .tickets
+                    .get(&id)
+                    .and_then(|_| dag.tickets.iter().find(|t| t.id == id))
+                    .and_then(|t| t.scope.clone())
+                    .unwrap_or_default();
+                let tier = if hint.tier.is_empty() {
+                    "read".to_string()
+                } else {
+                    hint.tier.clone()
+                };
+                let pairs = |extra: &[(&'static str, String)]| -> Vec<(&'static str, String)> {
+                    let mut v = vec![
+                        ("ticket", id.clone()),
+                        ("scope", scope_id.clone()),
+                        ("paths", paths.clone()),
+                        ("tier", tier.clone()),
+                    ];
+                    v.extend(extra.iter().cloned());
+                    v
+                };
+                let key = format!("{SCOPE_KEY_PREFIX}{id}");
+                let raised = raise(
+                    workspace_root,
+                    rs,
+                    dag,
+                    Spec {
+                        title: rec(workspace_root, "human_request_title_scope", &pairs(&[])),
+                        what: rec(
+                            workspace_root,
+                            "human_request_what_scope",
+                            &pairs(&[("reason", reason.trim().to_string())]),
+                        ),
+                        key: key.clone(),
+                        kind: KIND_SCOPE,
+                        command: paths.clone(),
+                        evidence: String::new(),
+                        base_evidence: String::new(),
+                        tried: vec![rec(workspace_root, "human_request_tried_scope", &[])],
+                        options: (1..=2)
+                            .map(|n| HumanOption {
+                                label: rec(
+                                    workspace_root,
+                                    &format!("human_option_scope_{n}"),
+                                    &pairs(&[]),
+                                ),
+                                detail: String::new(),
+                            })
+                            .collect(),
+                        recommended: 1,
+                        tickets: vec![id.clone()],
+                    },
+                )?;
+                if let Some(request) = rs.human_requests.get_mut(&key) {
+                    request.scope = scope_id;
+                    request.paths = hint.paths.clone();
+                    request.tier = tier;
+                }
+                changed = changed || raised;
             }
             crate::screening::KIND_DECISION => {
                 // A decision with a recommended option is applied by PRISM itself.

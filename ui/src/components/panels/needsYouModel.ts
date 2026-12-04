@@ -8,6 +8,7 @@ export type RequestKind =
   | 'permission'
   | 'environment'
   | 'decision'
+  | 'scope'
   | 'stuck'
   | 'milestone'
   | 'approval'
@@ -28,6 +29,10 @@ export interface NeedsRequest {
   detail?: string;
   /** The command of a permission request. */
   command?: string;
+  /** A scope request: the paths the agent needs, as one line, and the tier they would join. */
+  scopePaths?: string[];
+  scopeTier?: string;
+  scopeId?: string;
   /** The ticket to open and to highlight (the first one of a group). */
   ticketId?: string;
   /** Every ticket the answer releases. */
@@ -44,6 +49,7 @@ export const KIND_LABEL: Record<RequestKind, string> = {
   permission: 'Permission',
   environment: 'Needs your help',
   decision: 'Your decision',
+  scope: 'Scope too narrow',
   stuck: 'Stuck',
   milestone: 'Milestone check',
   approval: 'Your approval',
@@ -90,6 +96,22 @@ export function buildNeedsRequests(input: NeedsInput): NeedsRequest[] {
         question: `${ticketName(tickets, first)} wants to run a command`,
         command: item.permissionCommand,
         detail: item.reason,
+      });
+    } else if (item.kind === 'scope') {
+      const paths = (item.scopePaths ?? []).join(', ');
+      const verb = item.scopeTier === 'change' ? 'change' : 'read';
+      out.push({
+        ...base,
+        kind: 'scope',
+        label: KIND_LABEL.scope,
+        question: `${ticketName(tickets, first)} needs files outside its scope`,
+        detail: `It asks to ${verb} ${paths || 'files outside the scope'}${
+          item.scopeId ? ` (scope ${item.scopeId})` : ''
+        }. Widening the scope adds them to it; keeping it narrow tells the agent to work within it.`,
+        command: paths,
+        scopePaths: item.scopePaths,
+        scopeTier: item.scopeTier,
+        scopeId: item.scopeId,
       });
     } else if (item.kind === 'milestone') {
       out.push({

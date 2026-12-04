@@ -344,6 +344,10 @@ pub struct TicketRunState {
     /// with this key (see `human_requests` in the run state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiting_request: Option<String>,
+    /// Dispatches of this ticket whose changes outside the scope the guard put back; the second
+    /// raises a `scope_too_narrow` request (reset when a person answers it).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub scope_guard_hits: u32,
     /// The host-fault signature this ticket already got one plain retry for: only a repeat of
     /// the same fault counts (see `base::park_if_base_broken`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,6 +436,7 @@ pub fn new_ticket_run_state(
         last_denied: Vec::new(),
         waiting_for_base: None,
         awaiting_request: None,
+        scope_guard_hits: 0,
         host_retry: None,
         quiet_retry: None,
         setup_generation: 0,
@@ -6563,6 +6568,7 @@ fn plan_one_subject(
                 tried,
                 command: String::new(),
                 skipped: String::new(),
+                ..HumanHint::default()
             },
         );
     }
@@ -6832,6 +6838,116 @@ fn raise_permission_card(
             HumanHint {
                 command,
                 skipped,
+                ..HumanHint::default()
+            },
+        );
+    }
+    let mut event = info_event(Some(&ticket.id), "escalation", reason);
+    event.milestone_id = ticket.milestone_id.clone();
+    event.state = Some(state_id.to_string());
+    event.model = Some(state_model.to_string());
+    event.tokens = Some(ts.context_tokens);
+    persist_ticket_update(workspace_root, dag_path, state_lock, ts, Some(event))
+}
+
+/// The paths an agent asks for in a `scope_too_narrow: <paths>` reason (separated by spaces or
+/// commas, backticks and quotes dropped); empty when the reason is not that request.
+fn scope_request_paths(reason: &str) -> Vec<String> {
+    let reason = reason.trim();
+    let Some(rest) = reason
+        .get(..human::SCOPE_REASON_PREFIX.len())
+        .filter(|p| p.eq_ignore_ascii_case(human::SCOPE_REASON_PREFIX))
+        .map(|_| &reason[human::SCOPE_REASON_PREFIX.len()..])
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for word in rest.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let word = crate::scope::normalize_path(word.trim_matches(|c| "`'\"".contains(c)));
+        let looks_like_path = !word.is_empty()
+            && !word.starts_with('/')
+            && !word.split('/').any(|p| p == "..")
+            && !word.contains(':')
+            && (word.contains('/') || word.contains('.'));
+        if looks_like_path && !out.contains(&word) && out.len() < 20 {
+            out.push(word);
+        }
+    }
+    out
+}
+
+/// A ticket needs paths outside its scope (the guard put changes back twice, or the agent asked):
+/// the ticket blocks and a person gets one card to widen the scope or keep it narrow.
+#[allow(clippy::too_many_arguments)]
+fn raise_scope_card(
+    workspace_root: &Path,
+    dag_path: &Path,
+    state_lock: &Mutex<(RunState, TicketDag)>,
+    ticket: &Ticket,
+    state_id: &str,
+    state_model: &str,
+    role_key: &str,
+    wt_path: &Path,
+    ts: &mut TicketRunState,
+    scope: &crate::scope::Scope,
+    paths: &[String],
+    tier: &str,
+    why_key: &str,
+) -> Result<(), RunnerError> {
+    let listed = paths.join(", ");
+    let reason = rec(
+        workspace_root,
+        "scope_too_narrow_reason",
+        &[
+            ("paths", listed.clone()),
+            ("scope", scope.display_name().to_string()),
+            ("why", rec(workspace_root, why_key, &[])),
+        ],
+    );
+    post_board(
+        workspace_root,
+        BoardEntry::new(
+            ticket.id.clone(),
+            BoardKind::Attempt,
+            role_key,
+            rec(
+                workspace_root,
+                "attempt_scope_too_narrow",
+                &[
+                    ("paths", listed.clone()),
+                    ("scope", scope.display_name().to_string()),
+                ],
+            ),
+        )
+        .model(state_model.to_string())
+        .state(state_id.to_string())
+        .meta("signal", "scope_too_narrow")
+        .meta(
+            "changed_files",
+            changed_files_in_worktree(wt_path, workspace_root),
+        ),
+    );
+    ts.status = TicketStatus::Blocked;
+    ts.escalation = Some(EscalationRecord {
+        ticket_id: ticket.id.clone(),
+        kind: human::KIND_SCOPE_TOO_NARROW.into(),
+        target_planning_state: None,
+        reason: reason.clone(),
+        resolved: false,
+        resolution_note: None,
+    });
+    {
+        let mut guard = lock_state(state_lock);
+        guard
+            .0
+            .needs_human
+            .insert(ticket.id.clone(), reason.clone());
+        guard.0.human_hints.insert(
+            ticket.id.clone(),
+            HumanHint {
+                paths: paths.to_vec(),
+                tier: tier.to_string(),
+                why: why_key.to_string(),
                 ..HumanHint::default()
             },
         );
@@ -7972,6 +8088,10 @@ where
                         scratch_dir_for(workspace_root, &ticket.id),
                     ),
                     ("PRISM_STATE_ID".into(), current_state.id.clone()),
+                    (
+                        "PRISM_SCOPE".into(),
+                        ticket.scope.clone().unwrap_or_default(),
+                    ),
                     ("PRISM_DOMAIN_PROFILE".into(), domain_profile.to_string()),
                     ("PRISM_MODEL".into(), state_model.clone()),
                     ("PRISM_HARNESS".into(), pair.harness.clone()),
@@ -8807,10 +8927,31 @@ where
                     output_signal
                 } else {
                     let note = outside_scope_note(workspace_root, &scope, &stray);
+                    ts.scope_guard_hits += 1;
                     let mut event = info_event(Some(&ticket.id), "scope_guard", note.clone());
                     event.milestone_id = ticket.milestone_id.clone();
                     event.state = Some(current_state.id.clone());
                     persist_ticket_update(workspace_root, dag_path, state_lock, &ts, Some(event))?;
+                    // The second time the same ticket is put back, it is not a slip: a person
+                    // decides whether the scope is too narrow.
+                    if ts.scope_guard_hits >= 2 {
+                        raise_scope_card(
+                            workspace_root,
+                            dag_path,
+                            state_lock,
+                            &ticket,
+                            &current_state.id,
+                            &state_model,
+                            role_key,
+                            &wt_path,
+                            &mut ts,
+                            &scope,
+                            &stray,
+                            "change",
+                            "scope_why_strays",
+                        )?;
+                        return Ok(());
+                    }
                     if matches!(output_signal, AgentSignal::Advance { .. }) {
                         AgentSignal::Regress {
                             target_state: String::new(),
@@ -8825,6 +8966,32 @@ where
             }
             _ => output_signal,
         };
+
+        // An agent that says the scope is too narrow (`escalate_to_planning`, reason
+        // `scope_too_narrow: <paths>`) gets a request for a person, not a planner pass.
+        if let (StepKind::Agent, Some(scope), AgentSignal::EscalateToPlanning { reason, .. }) =
+            (step_kind, scope_now.as_ref(), &output_signal)
+        {
+            let paths = scope_request_paths(reason);
+            if !paths.is_empty() {
+                raise_scope_card(
+                    workspace_root,
+                    dag_path,
+                    state_lock,
+                    &ticket,
+                    &current_state.id,
+                    &state_model,
+                    role_key,
+                    &wt_path,
+                    &mut ts,
+                    scope,
+                    &paths,
+                    "read",
+                    "scope_why_asked",
+                )?;
+                return Ok(());
+            }
+        }
 
         // The step ended blocked or escalated after the agent was refused commands. An agent that
         // states its own reason keeps its own route (the refusals stay a note on the ticket); the

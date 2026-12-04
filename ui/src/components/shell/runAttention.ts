@@ -16,7 +16,11 @@ export interface AttentionItem {
   /** The refused command of a permission card (one click allows it). */
   permissionCommand?: string;
   /** What kind of request this is, so the Needs-you panel can build the right card. */
-  kind: 'permission' | 'environment' | 'decision' | 'stuck' | 'milestone';
+  kind: 'permission' | 'environment' | 'decision' | 'stuck' | 'milestone' | 'scope';
+  /** A scope request: the paths asked for, the tier they would join and the scope's id. */
+  scopePaths?: string[];
+  scopeTier?: string;
+  scopeId?: string;
   /** Every ticket the answer releases (the first one is `subject`). */
   tickets: string[];
 }
@@ -76,6 +80,9 @@ export function computeAttention(
       permissionCommand:
         request.kind === 'permission' ? (request.command ?? request.title) : undefined,
       kind: request.kind,
+      scopePaths: request.kind === 'scope' ? request.paths : undefined,
+      scopeTier: request.kind === 'scope' ? request.tier : undefined,
+      scopeId: request.kind === 'scope' ? request.scope : undefined,
       tickets: request.tickets,
     });
   }

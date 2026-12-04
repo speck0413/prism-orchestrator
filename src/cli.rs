@@ -108,7 +108,8 @@ Commands:
   ticket resolve <ticket_id>     Unblock a blocked ticket with a note (optionally at a given state)
   doctor                         Check that the tools this project's plan needs are installed
   nav <verb> <name>              Code navigation: def, symbol, symbols, refs, callers, callees, outline, includes,
-                                 files (capped, labelled answers; --json for tools)
+                                 files, map [dir] [--depth n] (capped, labelled answers; --json for tools)
+  context show <path>[:a-b]      Print part of a file the ticket's scope may read (capped; refused outside the scope)
   clone <link> [<folder>]        Copy a repository (add --partial to copy the history and the list of
                                  files now and the files themselves only for the part you choose later)
   scope                          Scopes for very large repositories: what PRISM may change, what it may only
@@ -214,6 +215,7 @@ where
         ["usage", rest @ ..] => cmd_usage(rest, cwd),
         ["doctor", rest @ ..] => cmd_doctor(rest, cwd),
         ["nav", rest @ ..] => Ok(crate::nav::cli(rest, cwd).text),
+        ["context", rest @ ..] => Ok(crate::nav::context::run(rest, cwd).text),
         ["scope", rest @ ..] => crate::scope_cli::run(rest, cwd),
         ["clone", rest @ ..] => cmd_clone(rest, cwd),
         ["permissions", rest @ ..] => cmd_permissions(rest, cwd),

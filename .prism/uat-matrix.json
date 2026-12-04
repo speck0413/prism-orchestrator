@@ -209,7 +209,8 @@
         "\"Check this scope\" saves the scope and runs its checks in a temporary folder that holds only the scope: a failing check shows its output and what to do, a passing one says so",
         "\"Use this scope\" writes .prism/scopes/<id>.toml with the folders and the checks, and the strip and the switcher show the scope",
         "Tickets planned in the scope appear on the board under its chip; filtering by the scope shows only them",
-        "Switching the scope off in the window writes enabled = false, and its queued tickets read \"Waiting: its scope is switched off\"; switching on clears it"
+        "Switching the scope off in the window writes enabled = false, and its queued tickets read \"Waiting: its scope is switched off\"; switching on clears it",
+        "An agent that writes outside its scope twice raises one \"Scope too narrow\" card in the Needs-you panel; \"Widen the scope\" adds the paths to the scope file and the ticket then merges"
       ]
     },
     {

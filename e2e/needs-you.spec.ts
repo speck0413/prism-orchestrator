@@ -281,3 +281,36 @@ test.describe('Attention while the window is in the background', () => {
     expect(await alerts(page)).toHaveLength(0);
   });
 });
+
+test.describe('A ticket that needs files outside its scope', () => {
+  test('shows what it asks for, and Widen the scope answers 1', async ({ page }) => {
+    await open(page, 'scopenarrow');
+    await page.getByTestId('ribbon-bell').click();
+    const card = page.getByTestId('run-status-needs-T05');
+    await expect(card).toHaveAttribute('data-request-kind', 'scope');
+    await expect(card).toContainText('Scope too narrow');
+    await expect(card).toContainText('needs files outside its scope');
+    await expect(card).toContainText('fs/ext4, include/net/tcp.h');
+    await expect(card).toContainText('It asks to change');
+    await expect(page.getByTestId('scope-widen-T05')).toHaveText('Widen the scope');
+    await expect(page.getByTestId('scope-narrow-T05')).toHaveText('Keep it narrow');
+    await page.getByTestId('scope-widen-T05').click();
+    await expect(card).toHaveCount(0);
+    const answer = await page.evaluate(
+      () => (window as unknown as { __PRISM_LAST_RESOLVE?: { ticketId: string; note: string } }).__PRISM_LAST_RESOLVE,
+    );
+    expect(answer).toEqual({ ticketId: 'T05', note: '1' });
+  });
+
+  test('Keep it narrow sends 2 and the note for the agent', async ({ page }) => {
+    await open(page, 'scopenarrow');
+    await page.getByTestId('ribbon-bell').click();
+    await page.getByTestId('scope-note-T05').fill('Use the usb helper.');
+    await page.getByTestId('scope-narrow-T05').click();
+    await expect(page.getByTestId('run-status-needs-T05')).toHaveCount(0);
+    const answer = await page.evaluate(
+      () => (window as unknown as { __PRISM_LAST_RESOLVE?: { ticketId: string; note: string } }).__PRISM_LAST_RESOLVE,
+    );
+    expect(answer).toEqual({ ticketId: 'T05', note: '2 Use the usb helper.' });
+  });
+});

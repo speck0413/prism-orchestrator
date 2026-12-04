@@ -5,7 +5,7 @@
 mod phase4_support;
 
 use phase4_support::*;
-use prism_core::{run_orchestrator, RunStatus};
+use prism_core::{read_board, run_orchestrator, RunStatus};
 use std::fs;
 use std::path::Path;
 
@@ -211,5 +211,130 @@ fn a_scope_without_an_app_uses_its_milestone_checks_instead_of_the_walkthrough()
         events.contains("no application was run") && events.contains("full-check"),
         "honest evidence: {events}"
     );
+    let _ = fs::remove_dir_all(repo);
+}
+
+/// Both dispatches write outside the scope: the second put-back raises one request instead of a
+/// third try.
+fn run_to_the_card(tag: &str) -> (std::path::PathBuf, prism_core::RunState) {
+    let repo = workspace(tag, SCOPE, false);
+    let h = harness(
+        &[("fs/ext4/stray.c", "int s;\n")],
+        &[("fs/ext4/stray.c", "int s;\n")],
+    );
+    let state = run_orchestrator(&repo, &opts(1), &h, &FakeCommands::all_pass()).unwrap();
+    assert_eq!(
+        h.states_for("T01"),
+        vec!["implement", "implement"],
+        "no third dispatch"
+    );
+    (repo, state)
+}
+
+#[test]
+fn the_second_put_back_raises_a_scope_too_narrow_request() {
+    let (repo, state) = run_to_the_card("sr-narrow");
+    assert_eq!(state.status, RunStatus::Blocked, "{:?}", state.status);
+    let request = &state.human_requests["scope:T01"];
+    assert_eq!(request.kind, "scope");
+    assert_eq!(request.scope, "usb");
+    assert_eq!(request.paths, vec!["fs/ext4/stray.c".to_string()]);
+    assert_eq!(request.tier, "change");
+    assert_eq!(request.tickets, vec!["T01".to_string()]);
+    let card = read_board(&repo)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.subject == "scope:T01" && e.body.contains("Needs you"))
+        .expect("the card is on the board");
+    assert!(card.body.contains("fs/ext4/stray.c"), "{}", card.body);
+    assert!(card.body.contains("Widen the scope"), "{}", card.body);
+    let _ = fs::remove_dir_all(repo);
+}
+
+#[test]
+fn widening_writes_the_scope_and_releases_the_ticket() {
+    let (repo, _) = run_to_the_card("sr-widen");
+    prism_core::resolve_ticket_escalation(&repo, "T01", "1", None, None).unwrap();
+    let state = prism_core::load_run_state(&repo).unwrap().unwrap();
+    assert!(state.human_requests.is_empty());
+    assert_eq!(state.tickets["T01"].scope_guard_hits, 0);
+    let scope = fs::read_to_string(repo.join(".prism/scopes/usb.toml")).unwrap();
+    assert!(
+        scope.contains("\"fs/ext4\""),
+        "the folder the new file goes in: {scope}"
+    );
+    let note = state.tickets["T01"]
+        .pending_resolution_note
+        .clone()
+        .unwrap();
+    assert!(
+        note.contains("widened") && note.contains("fs/ext4/stray.c"),
+        "{note}"
+    );
+    // The scope file is committed, so the next ticket folder sees it.
+    let log = std::process::Command::new("git")
+        .args(["log", "--oneline", "-3"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).contains("widen usb"));
+    // Resumed, the same change is now inside the scope and merges.
+    let h = harness(&[("fs/ext4/stray.c", "int s;\n")], &[]);
+    let state = run_orchestrator(&repo, &opts(1), &h, &FakeCommands::all_pass()).unwrap();
+    assert_eq!(state.status, RunStatus::Completed, "{:?}", state.status);
+    assert!(repo.join("fs/ext4/stray.c").is_file());
+    let _ = fs::remove_dir_all(repo);
+}
+
+#[test]
+fn keeping_it_narrow_leaves_the_scope_and_tells_the_agent() {
+    let (repo, _) = run_to_the_card("sr-keep");
+    let before = fs::read_to_string(repo.join(".prism/scopes/usb.toml")).unwrap();
+    prism_core::resolve_ticket_escalation(&repo, "T01", "2 use the drivers/usb helper", None, None)
+        .unwrap();
+    let state = prism_core::load_run_state(&repo).unwrap().unwrap();
+    assert_eq!(
+        fs::read_to_string(repo.join(".prism/scopes/usb.toml")).unwrap(),
+        before
+    );
+    let note = state.tickets["T01"]
+        .pending_resolution_note
+        .clone()
+        .unwrap();
+    assert!(
+        note.contains("kept") && note.contains("use the drivers/usb helper"),
+        "{note}"
+    );
+    let _ = fs::remove_dir_all(repo);
+}
+
+#[test]
+fn an_agent_that_says_the_scope_is_too_narrow_gets_the_same_request() {
+    let repo = workspace("sr-signal", SCOPE, false);
+    let h = FakeHarness::new(
+        "opencode",
+        Box::new(|inv, _| {
+            if env_val(inv, "PRISM_STATE_ID") == "implement" {
+                Ok(prism_core::AgentSignal::EscalateToPlanning {
+                    target_planning_state: "plan".into(),
+                    reason: "scope_too_narrow: `include/net/tcp.h`, fs/ext4/inode.c".into(),
+                    notes: None,
+                })
+            } else {
+                advance("done")
+            }
+        }),
+    );
+    let state = run_orchestrator(&repo, &opts(1), &h, &FakeCommands::all_pass()).unwrap();
+    let request = &state.human_requests["scope:T01"];
+    assert_eq!(request.tier, "read");
+    assert_eq!(
+        request.paths,
+        vec![
+            "include/net/tcp.h".to_string(),
+            "fs/ext4/inode.c".to_string()
+        ]
+    );
+    assert_eq!(h.states_for("T01"), vec!["implement"], "no planner pass");
     let _ = fs::remove_dir_all(repo);
 }
