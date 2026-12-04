@@ -267,6 +267,7 @@ fn cmd_init(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     // its factory default. Files that exist are never touched.
     let mut populated = crate::prompts::ensure_files(workspace_root);
     populated.extend(crate::scaffold::ensure_files(workspace_root));
+    populated.extend(crate::design::ensure_files(workspace_root));
     populated.extend(crate::workflow::ensure_files(workspace_root));
     let upgraded = crate::factory_files::take_upgraded(workspace_root);
     let pruned = crate::factory_files::take_pruned(workspace_root);
@@ -1829,6 +1830,7 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     if statuses.is_empty() {
         let _ = writeln!(out, "This project's plan names no prerequisites.");
         write_permission_doctor_lines(&mut out, &root);
+        write_design_doctor_line(&mut out, &root);
         return Ok(out);
     }
     let missing = statuses.iter().filter(|s| !s.present).count();
@@ -1859,7 +1861,28 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         );
     }
     write_permission_doctor_lines(&mut out, &root);
+    write_design_doctor_line(&mut out, &root);
     Ok(out)
+}
+
+/// The UI guide agents follow for a graphical app (`prism doctor`; `[design]` in the config).
+fn write_design_doctor_line(out: &mut String, root: &Path) {
+    let Ok(config) = PrismConfig::load_from_file(root.join("prism.config.toml")) else {
+        return;
+    };
+    let design = config.design_config();
+    let context = crate::design::context_for_planning(&design, root);
+    let guide = if context.guide.is_empty() {
+        "no guide in prompts".to_string()
+    } else {
+        format!("guide {}", context.guide)
+    };
+    let _ = writeln!(
+        out,
+        "\nUI design system: {} ({guide}); phone-width pass {}",
+        design.system.trim(),
+        if context.phone { "on" } else { "off" }
+    );
 }
 
 /// What the permission mode does for each harness (`prism doctor`).

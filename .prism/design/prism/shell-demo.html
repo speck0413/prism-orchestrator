@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Folio: PRISM UI shell demo</title>
+    <!-- Reference for the scaffold's starter shell (ui-guide.md UI-22, UI-24, UI-30 to UI-32).
+         Open it in a browser and narrow the window below 600 px to see the phone composition. -->
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="base.css" />
+    <style>
+      .demo-grid { display: grid; gap: var(--prism-space-4); max-width: var(--prism-reading-w); margin: 0 auto; }
+      .demo-row { display: flex; flex-wrap: wrap; gap: var(--prism-space-2); align-items: center; }
+      .demo-mark { width: 24px; height: 24px; border-radius: var(--prism-radius-card); background: var(--prism-primary); flex: none; }
+      .demo-search { max-width: 220px; }
+    </style>
+  </head>
+  <body>
+    <svg width="0" height="0" class="p-sr-only" aria-hidden="true">
+      <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z" /></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6" /><path d="m20 20-4.5-4.5" /></symbol>
+      <symbol id="i-pages" viewBox="0 0 24 24"><rect x="5" y="3" width="11" height="15" rx="1" /><path d="M9 21h10V7" /></symbol>
+      <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V4m0 0-4 4m4-4 4 4M5 14v6h14v-6" /></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></symbol>
+      <symbol id="i-theme" viewBox="0 0 24 24"><path d="M20 14A8 8 0 1 1 10 4a6 6 0 0 0 10 10z" /></symbol>
+      <symbol id="i-ok" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10" /></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18zM12 10v5m0 2.5v.5" /></symbol>
+      <symbol id="i-run" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5m2-3v4h-4M20 12a8 8 0 0 1-14 5m-2 3v-4h4" /></symbol>
+    </svg>
+
+    <div class="p-app" data-shell="workspace">
+      <header class="p-appbar">
+        <span class="demo-mark" aria-hidden="true"></span>
+        <h1 class="p-appbar-title">Quarterly report.pdf</h1>
+        <div class="p-tabs" role="tablist" aria-label="Command groups">
+          <button class="p-tab" role="tab" aria-selected="true">Home</button>
+          <button class="p-tab" role="tab" aria-selected="false">Pages</button>
+          <button class="p-tab" role="tab" aria-selected="false">View</button>
+        </div>
+        <input class="p-input demo-search p-wide-only" type="search" placeholder="Search commands (Ctrl+K)" aria-label="Search commands" />
+        <button class="p-btn p-btn-quiet p-btn-icon p-phone-only" aria-label="Search in the document"><svg><use href="#i-search" /></svg></button>
+        <button class="p-btn p-btn-quiet p-btn-icon" id="theme" aria-label="Switch theme" title="Switch theme"><svg><use href="#i-theme" /></svg></button>
+      </header>
+
+      <div class="p-ribbon" role="toolbar" aria-label="Home commands">
+        <div class="p-ribbon-group" role="group" aria-label="File">
+          <button class="p-btn p-btn-quiet p-btn-compact" data-cmd="file.open"><svg><use href="#i-open" /></svg><span>Open…</span></button>
+          <button class="p-btn p-btn-quiet p-btn-compact" data-cmd="file.export"><svg><use href="#i-export" /></svg><span>Export…</span></button>
+        </div>
+        <div class="p-ribbon-group" role="group" aria-label="Pages">
+          <button class="p-btn p-btn-quiet p-btn-compact" data-cmd="pages.show" aria-pressed="true"><svg><use href="#i-pages" /></svg><span>Pages</span></button>
+          <button class="p-btn p-btn-quiet p-btn-compact p-low" data-cmd="find.open"><svg><use href="#i-search" /></svg><span>Find</span></button>
+        </div>
+        <button class="p-btn p-btn-quiet p-btn-compact p-btn-icon" aria-label="More commands" title="More commands" data-open="more"><svg><use href="#i-more" /></svg></button>
+      </div>
+
+      <section class="p-status-header" aria-live="polite" data-status="running">
+        <span class="p-status"><svg class="p-icon"><use href="#i-run" /></svg>Exporting</span>
+        <span class="p-secondary p-num">7 of 12 pages</span>
+        <div class="p-progress" role="progressbar" aria-label="Export" aria-valuemin="0" aria-valuemax="12" aria-valuenow="7"><span style="width: 58%"></span></div>
+        <button class="p-btn">Cancel</button>
+      </section>
+
+      <div class="p-body">
+        <aside class="p-side" aria-label="Pages"><ul class="p-list"><li>Page 1</li><li>Page 2</li><li>Page 3</li></ul></aside>
+        <main class="p-main">
+          <div class="demo-grid">
+            <div class="demo-row">
+              <button class="p-btn p-btn-primary">Export</button>
+              <button class="p-btn">Add a page</button>
+              <button class="p-btn p-btn-primary" aria-busy="true" disabled>Saving…</button>
+              <button class="p-btn p-btn-danger">Delete page</button>
+              <span class="p-chip" data-status="ok"><svg class="p-icon"><use href="#i-ok" /></svg>Saved</span>
+              <span class="p-chip" data-status="needsYou"><svg class="p-icon"><use href="#i-alert" /></svg>Needs a password</span>
+            </div>
+            <article class="p-card" data-status="needsYou">
+              <span class="p-status"><svg class="p-icon"><use href="#i-alert" /></svg>Needs you</span>
+              <h3 class="p-card-title">This file is locked with a password</h3>
+              <div class="p-field"><label for="pw">Password</label><input class="p-input" id="pw" type="password" autocomplete="off" /><span class="p-help">The person who sent the file has it.</span></div>
+              <div class="p-actions"><button class="p-btn">Close the file</button><button class="p-btn p-btn-primary">Unlock</button></div>
+            </article>
+            <div class="p-inline-error" role="alert">
+              <strong>The export did not finish.</strong>
+              <span>The folder is read-only. Choose another folder and export again.</span>
+              <div class="demo-row"><button class="p-btn">Choose a folder…</button></div>
+              <details><summary>Details</summary>EACCES: permission denied, open '/media/usb/report.pdf'</details>
+            </div>
+            <table class="p-table">
+              <thead><tr><th>File</th><th class="p-num">Pages</th><th>Changed</th><th>Status</th></tr></thead>
+              <tbody>
+                <tr><td data-label="File">Quarterly report.pdf</td><td class="p-num" data-label="Pages">12</td><td data-label="Changed">Today, 4:33 PM</td><td data-label="Status"><span class="p-chip" data-status="ok">Saved</span></td></tr>
+                <tr><td data-label="File">Lease agreement.pdf</td><td class="p-num" data-label="Pages">48</td><td data-label="Changed">Yesterday</td><td data-label="Status"><span class="p-chip" data-status="waiting">Not opened</span></td></tr>
+              </tbody>
+            </table>
+            <div class="p-state">
+              <span class="p-state-icon"><svg class="p-icon"><use href="#i-open" /></svg></span>
+              <h3>No file is open</h3>
+              <p>Open a PDF to read it, move its pages or export a copy.</p>
+              <button class="p-btn p-btn-primary">Open a file…</button>
+            </div>
+          </div>
+        </main>
+      </div>
+
+      <footer class="p-statusbar"><span>Page 3 of 12</span><span>100%</span><span>Saved 4:33 PM</span></footer>
+
+      <nav class="p-bottombar" aria-label="Main commands">
+        <button class="p-bottombar-item" data-cmd="file.open"><svg><use href="#i-open" /></svg>Open</button>
+        <button class="p-bottombar-item" data-cmd="pages.show" aria-pressed="true"><svg><use href="#i-pages" /></svg>Pages</button>
+        <button class="p-bottombar-item" data-cmd="find.open"><svg><use href="#i-search" /></svg>Find</button>
+        <button class="p-bottombar-item" data-cmd="file.export"><svg><use href="#i-export" /></svg>Export</button>
+        <button class="p-bottombar-item" data-open="more"><svg><use href="#i-more" /></svg>More</button>
+      </nav>
+    </div>
+
+    <dialog class="p-sheet" id="more" aria-labelledby="more-title">
+      <div class="p-dialog-head"><h2 id="more-title">All commands</h2><button class="p-btn p-btn-quiet" data-close>Close</button></div>
+      <div class="p-dialog-body">
+        <div class="p-field"><label class="p-sr-only" for="q">Search commands</label><input class="p-input" id="q" type="search" placeholder="Search commands" enterkeyhint="search" /></div>
+        <div class="p-menu" role="menu">
+          <div class="p-menu-heading">Home</div>
+          <button class="p-menu-item" role="menuitem"><svg class="p-icon"><use href="#i-open" /></svg>Open…<span class="p-kbd p-wide-only">Ctrl+O</span></button>
+          <button class="p-menu-item" role="menuitem"><svg class="p-icon"><use href="#i-export" /></svg>Export…</button>
+          <div class="p-menu-heading">Pages</div>
+          <button class="p-menu-item" role="menuitem"><svg class="p-icon"><use href="#i-pages" /></svg>Show pages</button>
+          <button class="p-menu-item" role="menuitem">Rotate page</button>
+          <button class="p-menu-item" role="menuitem">Delete page…</button>
+          <div class="p-menu-heading">View</div>
+          <button class="p-menu-item" role="menuitem">Fit width</button>
+          <button class="p-menu-item" role="menuitem">Theme: system</button>
+        </div>
+      </div>
+      <div></div>
+    </dialog>
+
+    <script>
+      const root = document.documentElement;
+      document.getElementById('theme').addEventListener('click', () => {
+        const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+        root.dataset.theme = dark ? 'light' : 'dark';
+      });
+      for (const b of document.querySelectorAll('[data-open]')) b.addEventListener('click', () => document.getElementById(b.dataset.open).showModal());
+      for (const b of document.querySelectorAll('[data-close]')) b.addEventListener('click', () => b.closest('dialog').close());
+    </script>
+  </body>
+</html>

@@ -466,6 +466,60 @@ fn the_last_milestone_starts_acceptance_instead_of_completing_and_a_clean_round_
     let _ = std::fs::remove_dir_all(&repo);
 }
 
+/// The test projects are command-line tools; make this one a graphical app.
+fn make_graphical(repo: &Path) {
+    let mut dag = dag_of(repo);
+    dag.domain_profile = Some("ui_ux_app".into());
+    dag.save_to_file(repo.join(".prism/tickets-dag.json"))
+        .unwrap();
+}
+
+#[test]
+fn the_walkthrough_of_a_graphical_app_carries_the_ui_guide_and_the_phone_pass() {
+    let repo = workspace("acc-ui-guide", "", "max_replans_per_subject = 3");
+    make_graphical(&repo);
+    let run = run_with(&repo, vec![clean_report()], &Commands::new(|_, _| false), 1);
+    no_unknown_placeholders(&run.state);
+    let prompt = &run.walkthroughs[0];
+    assert!(prompt.contains("ui-guide.md"), "{prompt}");
+    assert!(prompt.contains("Phone pass"), "{prompt}");
+    assert!(prompt.contains("03-export-phone.png"), "{prompt}");
+    assert!(prompt.contains("UI-33"), "{prompt}");
+    let _ = std::fs::remove_dir_all(&repo);
+
+    // `[design] system = "none"` takes all of it away; `phone = false` only the phone pass.
+    let repo = workspace(
+        "acc-ui-none",
+        "\n[design]\nsystem = \"none\"",
+        "max_replans_per_subject = 3",
+    );
+    make_graphical(&repo);
+    let run = run_with(&repo, vec![clean_report()], &Commands::new(|_, _| false), 1);
+    let prompt = &run.walkthroughs[0];
+    for needle in ["ui-guide", "Phone pass", "-phone.png", "UI-33", "390 x 844"] {
+        assert!(!prompt.contains(needle), "{needle}: {prompt}");
+    }
+    let _ = std::fs::remove_dir_all(&repo);
+
+    let repo = workspace(
+        "acc-ui-nophone",
+        "\n[design]\nphone = false",
+        "max_replans_per_subject = 3",
+    );
+    make_graphical(&repo);
+    let run = run_with(&repo, vec![clean_report()], &Commands::new(|_, _| false), 1);
+    let prompt = &run.walkthroughs[0];
+    assert!(
+        prompt.contains("ui-guide.md") && prompt.contains("UI-33"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("390 x 844") && !prompt.contains("-phone.png"),
+        "{prompt}"
+    );
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
 #[test]
 fn disabled_acceptance_keeps_the_run_completing_at_the_last_milestone() {
     let repo = workspace("acc-off", "enabled = false", "max_replans_per_subject = 3");

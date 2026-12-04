@@ -208,7 +208,8 @@ export interface PlanningConfig {
   default_model: string;
   default_execution_model: string;
   generic_prompt_due_diligence: boolean;
-  ui_default_profile: string;
+  /** Legacy and ignored (the UI guide is chosen in `[design]`); old configs still carry it. */
+  ui_default_profile?: string;
   test_strategy?: TestStrategy;
   spec_path?: string;
   /** Plans of 20+ slices whose longest chain exceeds this share of the slices are restructured. */
@@ -287,6 +288,12 @@ export interface StandupReviewConfig {
   require_all_milestone_slices: boolean;
 }
 
+export interface DesignConfig {
+  /** "prism", "none" or a project-relative markdown path. */
+  system: string;
+  phone: boolean;
+}
+
 export interface PrismConfig {
   harness: HarnessConfig;
   planning: PlanningConfig;
@@ -296,6 +303,8 @@ export interface PrismConfig {
   models: ModelsConfig | null;
   standup_review: StandupReviewConfig | null;
   runner?: RunnerConfig | null;
+  /** `[design]`: the UI guide agents follow when they build or review an app (absent = PRISM's own, phone pass on). */
+  design?: DesignConfig | null;
   /** `[budget]`: the switch for cost tracking and limits (absent = on). */
   budget?: BudgetConfig | null;
   /** `[pricing]`: where model prices come from (absent = models.dev, refreshed daily). */

@@ -1,0 +1,282 @@
+/* PRISM UI tokens for generated apps. The same values as PRISM's own theme, so the apps and PRISM
+   look like one family. Lives at ui/src/theme/tokens.css; import it first, before any other style.
+
+   Components use these variables and nothing else: no colour literal and no font size outside
+   ui/src/theme/ (scripts/check-ui-style.mjs fails the gate on one).
+
+   - Theme: light by default, dark when the system asks for it, and <html data-theme="light|dark">
+     overrides the system (tokens.ts initTheme / setThemeMode set it).
+   - The app's own accent colour is set in ONE place: ACCENT in tokens.ts. Do not edit colours here
+     for that; the accent values below are the defaults.
+   - The values here and in tokens.ts must stay equal; e2e/theme.spec.ts checks it. */
+
+:root {
+  color-scheme: light;
+  /* Surfaces */
+  --prism-surface-app: #F3F4F7;
+  --prism-surface-paper: #FFFFFF;
+  --prism-surface-raised: #FFFFFF;
+  --prism-surface-sunken: #ECEEF2;
+  --prism-action-hover: #E9ECF2;
+  /* Text and borders */
+  --prism-text-primary: #1B1F27;
+  --prism-text-secondary: #586172;
+  --prism-text-disabled: #8D95A3;
+  --prism-border-hairline: #E1E4EA;
+  --prism-border-strong: #C5CAD3;
+  /* App accent (defaults; an app sets its own in tokens.ts ACCENT, never here) */
+  --prism-primary: #2458D3;
+  --prism-primary-hover: #1D49B3;
+  --prism-primary-contrast: #FFFFFF;
+  --prism-accent-fg: #1D49B3;
+  --prism-accent-soft: #E4ECFC;
+  --prism-action-selected: #DCE6FB;
+  /* Status: fg text and icon, bg tinted fill, border, solid bar or strong button, on-solid text on solid */
+  --prism-status-needs-you-fg: #8A4B00;
+  --prism-status-needs-you-bg: #FFF1D6;
+  --prism-status-needs-you-border: #E9B44C;
+  --prism-status-needs-you-solid: #B45309;
+  --prism-status-needs-you-on-solid: #FFFFFF;
+  --prism-status-waiting-fg: #4A5362;
+  --prism-status-waiting-bg: #ECEEF2;
+  --prism-status-waiting-border: #C5CAD3;
+  --prism-status-waiting-solid: #586172;
+  --prism-status-waiting-on-solid: #FFFFFF;
+  --prism-status-usage-fg: #6B35C2;
+  --prism-status-usage-bg: #F1E9FD;
+  --prism-status-usage-border: #C9B1F2;
+  --prism-status-usage-solid: #6B35C2;
+  --prism-status-usage-on-solid: #FFFFFF;
+  --prism-status-ok-fg: #17693F;
+  --prism-status-ok-bg: #E1F4E9;
+  --prism-status-ok-border: #9AD3B3;
+  --prism-status-ok-solid: #1A7F4B;
+  --prism-status-ok-on-solid: #FFFFFF;
+  --prism-status-error-fg: #B3261E;
+  --prism-status-error-bg: #FDE7E4;
+  --prism-status-error-border: #F0A8A0;
+  --prism-status-error-solid: #B3261E;
+  --prism-status-error-on-solid: #FFFFFF;
+  --prism-status-running-fg: #1D49B3;
+  --prism-status-running-bg: #E4ECFC;
+  --prism-status-running-border: #A9C0F3;
+  --prism-status-running-solid: #2458D3;
+  --prism-status-running-on-solid: #FFFFFF;
+  /* Scrim and elevation */
+  --prism-scrim: rgba(20, 24, 33, 0.42);
+  --prism-elevation-1: 0 1px 2px rgba(20, 24, 33, 0.08);
+  --prism-elevation-2: 0 4px 14px rgba(20, 24, 33, 0.14);
+  --prism-elevation-3: 0 16px 48px rgba(20, 24, 33, 0.24);
+
+  /* Type. Use the shorthand: font: var(--prism-type-body). 12 px is the floor. */
+  --prism-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
+  --prism-font-mono: "Cascadia Mono", Consolas, ui-monospace, Menlo, monospace;
+  --prism-type-h1: 600 24px/32px var(--prism-font);
+  --prism-type-h2: 600 20px/28px var(--prism-font);
+  --prism-type-h3: 600 16px/22px var(--prism-font);
+  --prism-type-title: 600 14px/20px var(--prism-font);
+  --prism-type-body: 400 14px/20px var(--prism-font);
+  --prism-type-dense: 400 13px/18px var(--prism-font);
+  --prism-type-label: 600 13px/18px var(--prism-font);
+  --prism-type-caption: 400 12px/16px var(--prism-font);
+  --prism-type-button: 600 13px/18px var(--prism-font);
+  --prism-type-mono: 400 12px/16px var(--prism-font-mono);
+  /* Text a person types into. 16 px with touch, so a phone does not zoom the page on focus. */
+  --prism-type-input: 400 14px/20px var(--prism-font);
+
+  /* Spacing: only these steps. */
+  --prism-space-1: 4px;
+  --prism-space-2: 8px;
+  --prism-space-3: 12px;
+  --prism-space-4: 16px;
+  --prism-space-6: 24px;
+  --prism-space-8: 32px;
+
+  /* Control heights. With touch every control is at least --prism-touch high (see below). */
+  --prism-control-compact: 28px;
+  --prism-control-default: 32px;
+  --prism-control-primary: 36px;
+  --prism-touch: 44px;
+  /* Smallest target on screen right now: 24 px with a mouse, 44 px with touch. */
+  --prism-target: 24px;
+
+  /* Radius */
+  --prism-radius-control: 4px;
+  --prism-radius-card: 6px;
+  --prism-radius-panel: 10px;
+  --prism-radius-dialog: 12px;
+  --prism-radius-pill: 999px;
+
+  /* Motion */
+  --prism-motion-fast: 120ms;
+  --prism-motion-standard: 200ms;
+  --prism-motion-slow: 320ms;
+  --prism-easing: cubic-bezier(.2, 0, 0, 1);
+
+  /* Shell sizes */
+  --prism-appbar-h: 40px;
+  --prism-bottombar-h: 56px;
+  --prism-ribbon-tabs-h: 40px;
+  --prism-ribbon-commands-h: 44px;
+  --prism-status-header-h: 56px;
+  --prism-statusbar-h: 24px;
+  --prism-side-panel-w: 240px;
+  --prism-detail-panel-w: 340px;
+  --prism-reading-w: 720px;
+
+  /* Safe areas: the notch, the rounded corners and the home indicator of a phone. Needs
+     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">. */
+  --prism-safe-top: env(safe-area-inset-top, 0px);
+  --prism-safe-right: env(safe-area-inset-right, 0px);
+  --prism-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --prism-safe-left: env(safe-area-inset-left, 0px);
+
+  /* Layers */
+  --prism-z-bar: 100;
+  --prism-z-panel: 200;
+  --prism-z-sheet: 300;
+  --prism-z-dialog: 400;
+  --prism-z-toast: 500;
+}
+
+/* Dark, when the system asks for it and the person did not choose light. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    /* Surfaces */
+    --prism-surface-app: #14161A;
+    --prism-surface-paper: #1C1F25;
+    --prism-surface-raised: #23272F;
+    --prism-surface-sunken: #171A1F;
+    --prism-action-hover: #2A2F39;
+    /* Text and borders */
+    --prism-text-primary: #E6E9EF;
+    --prism-text-secondary: #A3ACBA;
+    --prism-text-disabled: #6B7482;
+    --prism-border-hairline: #2E333D;
+    --prism-border-strong: #434A57;
+    /* App accent (defaults; an app sets its own in tokens.ts ACCENT, never here) */
+    --prism-primary: #3564DB;
+    --prism-primary-hover: #3F6DE3;
+    --prism-primary-contrast: #FFFFFF;
+    --prism-accent-fg: #8FB0FF;
+    --prism-accent-soft: #1B2747;
+    --prism-action-selected: #26365C;
+    /* Status: fg text and icon, bg tinted fill, border, solid bar or strong button, on-solid text on solid */
+    --prism-status-needs-you-fg: #FFC66B;
+    --prism-status-needs-you-bg: #3A2A0C;
+    --prism-status-needs-you-border: #7A5718;
+    --prism-status-needs-you-solid: #F2A93B;
+    --prism-status-needs-you-on-solid: #1B1300;
+    --prism-status-waiting-fg: #B4BCC9;
+    --prism-status-waiting-bg: #262A32;
+    --prism-status-waiting-border: #434A57;
+    --prism-status-waiting-solid: #8791A1;
+    --prism-status-waiting-on-solid: #14161A;
+    --prism-status-usage-fg: #C9AEFF;
+    --prism-status-usage-bg: #2B2142;
+    --prism-status-usage-border: #5B4691;
+    --prism-status-usage-solid: #A583F5;
+    --prism-status-usage-on-solid: #160B33;
+    --prism-status-ok-fg: #6FD9A4;
+    --prism-status-ok-bg: #12301F;
+    --prism-status-ok-border: #256B45;
+    --prism-status-ok-solid: #3BB67A;
+    --prism-status-ok-on-solid: #05210F;
+    --prism-status-error-fg: #FF9A8D;
+    --prism-status-error-bg: #3B1714;
+    --prism-status-error-border: #8A3129;
+    --prism-status-error-solid: #E5594B;
+    --prism-status-error-on-solid: #1F0503;
+    --prism-status-running-fg: #8FB0FF;
+    --prism-status-running-bg: #1B2747;
+    --prism-status-running-border: #34509A;
+    --prism-status-running-solid: #3564DB;
+    --prism-status-running-on-solid: #FFFFFF;
+    /* Scrim and elevation */
+    --prism-scrim: rgba(0, 0, 0, 0.6);
+    --prism-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --prism-elevation-2: 0 6px 18px rgba(0, 0, 0, 0.5);
+    --prism-elevation-3: 0 18px 56px rgba(0, 0, 0, 0.65);
+  }
+}
+
+/* Dark, chosen by the person. Keep equal to the block above. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  /* Surfaces */
+  --prism-surface-app: #14161A;
+  --prism-surface-paper: #1C1F25;
+  --prism-surface-raised: #23272F;
+  --prism-surface-sunken: #171A1F;
+  --prism-action-hover: #2A2F39;
+  /* Text and borders */
+  --prism-text-primary: #E6E9EF;
+  --prism-text-secondary: #A3ACBA;
+  --prism-text-disabled: #6B7482;
+  --prism-border-hairline: #2E333D;
+  --prism-border-strong: #434A57;
+  /* App accent (defaults; an app sets its own in tokens.ts ACCENT, never here) */
+  --prism-primary: #3564DB;
+  --prism-primary-hover: #3F6DE3;
+  --prism-primary-contrast: #FFFFFF;
+  --prism-accent-fg: #8FB0FF;
+  --prism-accent-soft: #1B2747;
+  --prism-action-selected: #26365C;
+  /* Status: fg text and icon, bg tinted fill, border, solid bar or strong button, on-solid text on solid */
+  --prism-status-needs-you-fg: #FFC66B;
+  --prism-status-needs-you-bg: #3A2A0C;
+  --prism-status-needs-you-border: #7A5718;
+  --prism-status-needs-you-solid: #F2A93B;
+  --prism-status-needs-you-on-solid: #1B1300;
+  --prism-status-waiting-fg: #B4BCC9;
+  --prism-status-waiting-bg: #262A32;
+  --prism-status-waiting-border: #434A57;
+  --prism-status-waiting-solid: #8791A1;
+  --prism-status-waiting-on-solid: #14161A;
+  --prism-status-usage-fg: #C9AEFF;
+  --prism-status-usage-bg: #2B2142;
+  --prism-status-usage-border: #5B4691;
+  --prism-status-usage-solid: #A583F5;
+  --prism-status-usage-on-solid: #160B33;
+  --prism-status-ok-fg: #6FD9A4;
+  --prism-status-ok-bg: #12301F;
+  --prism-status-ok-border: #256B45;
+  --prism-status-ok-solid: #3BB67A;
+  --prism-status-ok-on-solid: #05210F;
+  --prism-status-error-fg: #FF9A8D;
+  --prism-status-error-bg: #3B1714;
+  --prism-status-error-border: #8A3129;
+  --prism-status-error-solid: #E5594B;
+  --prism-status-error-on-solid: #1F0503;
+  --prism-status-running-fg: #8FB0FF;
+  --prism-status-running-bg: #1B2747;
+  --prism-status-running-border: #34509A;
+  --prism-status-running-solid: #3564DB;
+  --prism-status-running-on-solid: #FFFFFF;
+  /* Scrim and elevation */
+  --prism-scrim: rgba(0, 0, 0, 0.6);
+  --prism-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --prism-elevation-2: 0 6px 18px rgba(0, 0, 0, 0.5);
+  --prism-elevation-3: 0 18px 56px rgba(0, 0, 0, 0.65);
+}
+
+/* Phone width (below 600px) or a touch screen: larger targets and larger text. */
+@media (max-width: 599px), (pointer: coarse) {
+  :root {
+    --prism-control-compact: 44px;
+    --prism-control-default: 44px;
+    --prism-control-primary: 48px;
+    --prism-target: 44px;
+    --prism-appbar-h: 48px;
+    --prism-type-h1: 600 22px/32px var(--prism-font);
+    --prism-type-h3: 600 17px/25px var(--prism-font);
+    --prism-type-title: 600 16px/23px var(--prism-font);
+    --prism-type-body: 400 16px/23px var(--prism-font);
+    --prism-type-dense: 400 14px/20px var(--prism-font);
+    --prism-type-label: 600 14px/20px var(--prism-font);
+    --prism-type-button: 600 15px/22px var(--prism-font);
+    --prism-type-mono: 400 13px/19px var(--prism-font-mono);
+    --prism-type-input: 400 16px/24px var(--prism-font);
+  }
+}

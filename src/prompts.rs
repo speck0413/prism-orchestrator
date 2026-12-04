@@ -99,6 +99,18 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "shared",
+        "shared/ui",
+        "The UI guide rule for agents that build or review UI",
+        false
+    ),
+    prompt!(
+        "shared",
+        "shared/ui-review",
+        "How milestone checks and release acceptance review the UI",
+        false
+    ),
+    prompt!(
+        "shared",
         "shared/board-labels",
         "Headings and labels of the board sections in prompts",
         false
@@ -269,6 +281,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
         "plan",
         "plan/spec-conventions",
         "Conventions section added to a specification that lacks one",
+        false
+    ),
+    prompt!(
+        "plan",
+        "plan/spec-design",
+        "Design section added to the specification of a graphical app",
         false
     ),
     prompt!(
@@ -921,7 +939,9 @@ fn push_notice(root: &Path, kind: &str, file: &str, detail: String) {
     {
         let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
         // Unknown placeholders are reported once per run, not once per dispatch.
-        if kind == "unknown_placeholder" && !reported.get_or_insert_with(HashSet::new).insert(key) {
+        if matches!(kind, "unknown_placeholder" | "design_problem")
+            && !reported.get_or_insert_with(HashSet::new).insert(key)
+        {
             return;
         }
     }
@@ -934,6 +954,12 @@ fn push_notice(root: &Path, kind: &str, file: &str, detail: String) {
             file: file.to_string(),
             detail,
         });
+}
+
+/// Report a problem with a file the prompts depend on (once per run); the runner records it as a
+/// `prompt_problem` event.
+pub fn report_problem(workspace_root: &Path, file: &str, detail: &str) {
+    push_notice(workspace_root, "design_problem", file, detail.to_string());
 }
 
 /// Take the notices raised for `workspace_root` since the last call.

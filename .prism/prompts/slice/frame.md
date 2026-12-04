@@ -35,7 +35,7 @@ task:
 - Must-fail gate PRISM runs itself (must exit non-zero, proving your new tests fail before the implementation): `{{must_fail_commands}}`
 {{/if}}
 {{#if visual_check}}
-- If this slice changes UI, do one quick visual self-check; the full check runs at the milestone.
+- If this slice changes UI, do one quick visual self-check{{#if design_phone}} at 1280 x 800 and at 390 x 844{{/if}}; the full check runs at the milestone.
 {{/if}}
 {{#if note}}
 - Guidance for this dispatch:
@@ -45,6 +45,9 @@ task:
 guardrails:
 {{#if owned_paths}}
 - Create or modify only the owned paths — parallel tickets own the rest and edits there conflict at merge.
+{{/if}}
+{{#if design_guide}}
+{{> shared/ui}}
 {{/if}}
 {{> shared/rules}}{{> shared/efficiency}}
 output_format:

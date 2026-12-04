@@ -582,6 +582,7 @@ where
     A: HarnessAdapter + Sync,
 {
     crate::prompts::ensure_files(options.prompt_root);
+    crate::design::ensure_files(options.prompt_root);
     crate::prompts::with_root(options.prompt_root, || {
         crate::plan_gen::plan_increment_scoped(
             config,

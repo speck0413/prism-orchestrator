@@ -568,6 +568,8 @@ pub struct PromptSource {
     pub guidance: String,
     /// The dossier of the folder being imported (`None` for a new project).
     pub import: Option<crate::import::Dossier>,
+    /// The UI guide the plan prompts cite (see [`crate::design`]).
+    pub design: crate::design::DesignContext,
 }
 
 impl PromptSource {
@@ -576,6 +578,7 @@ impl PromptSource {
             root: root.to_path_buf(),
             guidance: crate::runner::planner_guidance(root, config),
             import: None,
+            design: crate::design::context_for_planning(&config.design_config(), root),
         }
     }
 }
@@ -650,6 +653,7 @@ pub fn render_outline_prompt(
         .flag("has_scaffolds", !registry.scaffolds.is_empty())
         .rows("findings", finding_rows(findings))
         .set("previous_json", previous);
+    let data = source.design.apply_reporting(&source.root, data);
     crate::prompts::render(&source.root, "plan/outline", &data)
 }
 
@@ -751,6 +755,11 @@ fn render_epic_prompt(
     .set("planner_guidance", source.guidance.clone())
     .rows("findings", finding_rows(findings))
     .set("previous_json", previous);
+    let design = source
+        .design
+        .for_profile(&outline.domain_profile)
+        .with_planned_guide(&outline.conventions.ui_guide);
+    let data = design.apply(data);
     crate::prompts::render(&source.root, "plan/area", &data)
 }
 
@@ -1639,6 +1648,10 @@ fn apply_scaffold_defaults(outline: &mut Outline, defaults: &crate::scaffold::Pl
     // The smoke command is the scaffold's own (it knows how its app starts).
     if !scaffold_conv.app_smoke.trim().is_empty() {
         conv.app_smoke = scaffold_conv.app_smoke.clone();
+    }
+    // So is the UI guide: the scaffold copies it into the project.
+    if !scaffold_conv.ui_guide.trim().is_empty() {
+        conv.ui_guide = scaffold_conv.ui_guide.clone();
     }
     let pick = |planner: &str, scaffold: &str, key: &str| -> String {
         if planner.trim().is_empty() || !keep_planner(key) {
@@ -3280,6 +3293,7 @@ where
         return Err(PlanGenError::EmptyBrief);
     }
     crate::prompts::ensure_files(options.prompt_root);
+    crate::design::ensure_files(options.prompt_root);
     // Lint findings are worded by the workspace's `plan/lint-messages.md` (this thread and the
     // area workers below).
     crate::prompts::with_root(options.prompt_root, || {
@@ -3691,6 +3705,29 @@ where
                 .trim_end(),
             );
         }
+    }
+    // ... and the UI guide a graphical app follows.
+    let has_design_section = spec.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with('#')
+            && line
+                .trim_start_matches('#')
+                .trim()
+                .eq_ignore_ascii_case("design")
+    });
+    let design = source
+        .design
+        .for_profile(dag.resolved_domain_profile())
+        .with_planned_guide(&dag.conventions.ui_guide);
+    if !has_design_section && !design.guide.is_empty() {
+        spec.push_str(
+            crate::prompts::render(
+                &source.root,
+                "plan/spec-design",
+                &design.apply(PromptData::new()),
+            )
+            .trim_end(),
+        );
     }
     spec.push('\n');
 
@@ -4620,6 +4657,7 @@ pub fn write_project_workspace(
     }
     crate::prompts::ensure_files(workspace_root);
     crate::scaffold::ensure_files(workspace_root);
+    crate::design::ensure_files(workspace_root);
     crate::decisions::ensure_vague_words_file(workspace_root);
     if let Some(record) = files.spec_record.filter(|r| !r.is_empty()) {
         record
@@ -4767,7 +4805,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
             default_model: planning_model.to_string(),
             default_execution_model: execution_model.to_string(),
             generic_prompt_due_diligence: true,
-            ui_default_profile: "facet-mui-vscode-dense".into(),
+            ui_default_profile: String::new(),
             test_strategy: strategy,
             spec_path: crate::config::DEFAULT_SPEC_PATH.into(),
             max_critical_path_ratio: crate::config::DEFAULT_MAX_CRITICAL_PATH_RATIO,
@@ -4789,6 +4827,7 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         standup_review: None,
         runner: Some(RunnerConfig::default()),
         acceptance: None,
+        design: None,
         budget: None,
         pricing: None,
         roles: HashMap::new(),

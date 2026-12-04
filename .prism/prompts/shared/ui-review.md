@@ -1,0 +1,5 @@
+- UI guide: `{{design_guide}}`. Follow its "Review" section for every screen you exercise: look at it at 1280 x 800 in light and dark{{#if design_phone}} and at 390 x 844 with touch{{/if}}. The lint and the layout and theme tests already ran in the gate; judge what a machine cannot (states, wording, one primary action, status shown as icon and word).
+{{#if design_phone}}
+- Phone pass: open the app at 390 x 844 with touch (the scaffold section of the specification says how) and finish each capability's main task with taps only. A task that cannot be finished there is a defect of that capability, unless the specification lists it as wide-only.
+{{/if}}
+- Report each broken rule as its own defect, starting with the rule{{#if design_prism}} id (`UI-33: ...`){{/if}}, then where, what you saw, the screenshot and the one fix.

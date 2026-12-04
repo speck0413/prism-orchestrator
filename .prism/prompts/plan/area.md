@@ -78,6 +78,12 @@ task:
 - The number of slices comes from the scope of this capability area and nothing else: one slice if the area is one capability, more only when it holds more.
 - `gate_commands` (optional, per slice): only the checks this slice owns, such as the one test file it adds. PRISM runs them at this slice's review; the full gate still runs before the merge. Give them for every slice or none.
 - `kind` (every slice): `skeleton`, `component`, `integration` or `vertical`; see your role's "Slice kinds". A component owns only its own files and never a shared hot-spot file; an integration slice lists in `integrates` the keys of the component slices it wires (or `"epic:<id>"` for all components of another area), depends on each of them, and owns the shell files. Batch integration: one per few components or per milestone, not one per component. Small areas may use `vertical` throughout.
+{{#if design_guide}}
+- UI slices follow `{{design_guide}}`: a slice that adds or changes a screen says in its `description` where it sits in the shell and cites the rules that shape it{{#if design_prism}} by id ("empty state per UI-48, table per UI-52"){{/if}}; never restate the guide in a criterion. The skeleton builds the shell the specification's "Design" section names; a component slice uses the shared components unchanged.
+{{#if design_phone}}
+- Each capability with a screen has, in the slice that wires it into the app, one criterion that its main task completes at phone width (390 x 844, touch), proved by an end-to-end test at that size.
+{{/if}}
+{{/if}}
 - `requires` (optional): prerequisites from the outline this slice cannot be built without.
 
 guardrails:

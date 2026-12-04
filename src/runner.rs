@@ -3968,6 +3968,7 @@ where
     let populated_prompt_files = crate::prompts::ensure_files(workspace_root);
     // Factory scaffolds are filled in the same way (a missing file is written, none is replaced).
     let _ = crate::scaffold::ensure_files(workspace_root);
+    let _ = crate::design::ensure_files(workspace_root);
     let _ = crate::workflow::ensure_files(workspace_root);
     // Untouched older factory files were upgraded in place; the run says which.
     let upgraded_factory_files = crate::factory_files::take_upgraded(workspace_root);
@@ -5911,6 +5912,13 @@ fn plan_one_subject(
         .planner_rejected_plan
         .get(&key)
         .cloned();
+    let design = crate::design::context(
+        &config.design_config(),
+        &dag_snapshot.conventions.ui_guide,
+        dag_snapshot.resolved_domain_profile(),
+        workspace_root,
+        workspace_root,
+    );
     let prompt = build_planner_prompt(&PlannerPromptInput {
         workspace_root,
         planner_guidance: planner_guidance(workspace_root, config),
@@ -5943,6 +5951,7 @@ fn plan_one_subject(
                 .and_then(|b| b.signature.clone()),
             _ => None,
         },
+        design,
     });
 
     let prepared = crate::gitread::head_sha(workspace_root, false)
@@ -7655,6 +7664,14 @@ where
                     );
                     let spec_path = Some(config.planning.spec_path.trim())
                         .filter(|p| !p.is_empty() && wt_path.join(p).is_file());
+                    let ui_guide = lock_state(state_lock).1.conventions.ui_guide.clone();
+                    let design = crate::design::context(
+                        &config.design_config(),
+                        &ui_guide,
+                        domain_profile,
+                        &wt_path,
+                        workspace_root,
+                    );
                     build_slice_prompt(&SlicePrompt {
                         root: workspace_root,
                         ticket: &ticket,
@@ -7667,6 +7684,7 @@ where
                         can_regress: failure_route.is_some(),
                         spec_path,
                         thread: &thread_block,
+                        design: &design,
                     })
                 }
             };
@@ -10805,7 +10823,7 @@ where
         if stop.requested() {
             break;
         }
-        let (milestone, domain_profile, project_summary) = {
+        let (milestone, domain_profile, project_summary, ui_guide) = {
             let guard = lock_state(state_lock);
             let m = guard
                 .1
@@ -10817,6 +10835,7 @@ where
                 m,
                 guard.0.domain_profile.clone(),
                 guard.1.summary_for_prompts().to_string(),
+                guard.1.conventions.ui_guide.clone(),
             )
         };
         let Some(milestone) = milestone else {
@@ -10963,6 +10982,13 @@ where
             // Role instructions are read from disk for every dispatch.
             let vision_state_spec =
                 e2e_state.and_then(|s| load_agent_spec_for(workspace_root, s, e2e_role));
+            let design = crate::design::context(
+                &config.design_config(),
+                &ui_guide,
+                &domain_profile,
+                &checkout,
+                workspace_root,
+            );
             let prompt = build_milestone_vision_prompt(
                 workspace_root,
                 &milestone,
@@ -10973,6 +10999,7 @@ where
                 &required_commands,
                 spec_path,
                 &thread_block,
+                &design,
             );
 
             let invocation = HarnessInvocation {
@@ -12245,6 +12272,8 @@ struct SlicePrompt<'a> {
     spec_path: Option<&'a str>,
     /// Pre-rendered board sections (see [`ticket_thread_block`]).
     thread: &'a str,
+    /// The UI guide the step cites (`[design]`; empty for a project without UI).
+    design: &'a crate::design::DesignContext,
 }
 
 /// Everything the short prompt of a RESUMED session is built from.
@@ -12470,6 +12499,7 @@ fn build_slice_prompt(p: &SlicePrompt<'_>) -> String {
         .flag("can_regress", p.can_regress)
         .set("regress_target", p.implement_state_id)
         .set("scratch", scratch_path_text(p.root, &p.ticket.id));
+    let data = p.design.apply_reporting(p.root, data);
     render_prompt(p.root, "slice/frame", &data)
 }
 
@@ -12485,6 +12515,7 @@ fn build_milestone_vision_prompt(
     required_commands: &[String],
     spec_path: Option<&str>,
     thread: &str,
+    design: &crate::design::DesignContext,
 ) -> String {
     let data = PromptData::new()
         .set("milestone.id", milestone.id.clone())
@@ -12502,6 +12533,7 @@ fn build_milestone_vision_prompt(
             scratch_path_text(root, &format!("milestone-{}", milestone.id)),
         )
         .opt("agent_spec", agent_spec.map(str::trim));
+    let data = design.apply_reporting(root, data);
     render_prompt(root, "milestone/verify", &data)
 }
 
@@ -12631,6 +12663,7 @@ mod tests {
                 can_regress: false,
                 spec_path: None,
                 thread: "",
+                design: &crate::design::DesignContext::none(),
             })
         };
         let prompt = render(&ticket);
@@ -12701,6 +12734,7 @@ mod tests {
                 can_regress,
                 spec_path: Some("docs/spec.md"),
                 thread: "",
+                design: &crate::design::DesignContext::none(),
             });
             assert!(prompt.starts_with("role:\nYou are "), "{prompt}");
             let positions: Vec<usize> = [

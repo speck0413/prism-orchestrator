@@ -1650,3 +1650,71 @@ fn project_setup_writes_roles_for_planner_implement_qa_and_milestone() {
     assert!(old_loaded.runner_config().limit_cross_check.is_none());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Prompts of every dispatch of a one-ticket run of a project with `profile`.
+fn prompts_of_a_run(tag: &str, profile: &str, extra: &str) -> Vec<(String, String)> {
+    let repo = init_workspace(
+        tag,
+        &Cfg {
+            extra,
+            ..Cfg::default()
+        },
+        "implement",
+        &[("T01", &[])],
+        None,
+    );
+    let mut dag = TicketDag::load_from_file(repo.join(".prism/tickets-dag.json")).unwrap();
+    dag.domain_profile = Some(profile.into());
+    dag.save_to_file(repo.join(".prism/tickets-dag.json"))
+        .unwrap();
+    run_git(&repo, &["commit", "-q", "-am", "profile"]);
+    let registry = FakeRegistry::default().with(FakeHarness::always_advance("opencode"));
+    let state =
+        run_orchestrator_with_registry(&repo, &opts(1), &registry, &FakeCommands::all_pass())
+            .unwrap();
+    assert_eq!(state.status, RunStatus::Completed);
+    let prompts = registry
+        .get("opencode")
+        .dispatches()
+        .into_iter()
+        .map(|c| (c.state, c.prompt))
+        .collect();
+    let _ = fs::remove_dir_all(&repo);
+    prompts
+}
+
+#[test]
+fn the_dispatched_implement_and_qa_prompts_carry_the_ui_guide_only_for_a_graphical_app() {
+    let ui = prompts_of_a_run("ui-guide-on", "ui_ux_app", "");
+    assert!(
+        ui.len() >= 2,
+        "{:?}",
+        ui.iter().map(|(s, _)| s).collect::<Vec<_>>()
+    );
+    for (state, prompt) in &ui {
+        assert!(prompt.contains("ui-guide.md"), "{state}: {prompt}");
+        assert!(
+            prompt.contains("Quick card") && prompt.contains("UI-33"),
+            "{state}"
+        );
+        assert!(prompt.contains("390 x 844"), "{state}");
+    }
+    let none = prompts_of_a_run(
+        "ui-guide-none",
+        "ui_ux_app",
+        "\n[design]\nsystem = \"none\"\n",
+    );
+    for (state, prompt) in &none {
+        assert!(
+            !prompt.contains("ui-guide.md") && !prompt.contains("UI-33"),
+            "{state}"
+        );
+    }
+    let cli = prompts_of_a_run("ui-guide-cli", "cli_script", "");
+    for (state, prompt) in &cli {
+        assert!(
+            !prompt.contains("ui-guide.md") && !prompt.contains("390 x 844"),
+            "{state}"
+        );
+    }
+}

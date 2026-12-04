@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 
-DIRS = [".prism/prompts", ".prism/agents", ".prism/scaffolds", ".prism/workflows"]
+DIRS = [".prism/prompts", ".prism/agents", ".prism/scaffolds", ".prism/workflows", ".prism/design"]
 OFFSET = 0xCBF29CE484222325
 PRIME = 0x100000001B3
 MASK = 0xFFFFFFFFFFFFFFFF

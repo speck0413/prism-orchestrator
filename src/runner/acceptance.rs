@@ -2100,13 +2100,21 @@ impl Walkthrough<'_> {
                 )
             })
             .collect();
-        let (domain_profile, project_summary) = {
+        let (domain_profile, project_summary, ui_guide) = {
             let guard = lock_state(self.state_lock);
             (
                 guard.0.domain_profile.clone(),
                 guard.1.summary_for_prompts().to_string(),
+                guard.1.conventions.ui_guide.clone(),
             )
         };
+        let design = crate::design::context(
+            &self.config.design_config(),
+            &ui_guide,
+            &domain_profile,
+            self.checkout,
+            root,
+        );
         let is_gui = domain_profile == "ui_ux_app";
         let spec_path = Some(self.config.planning.spec_path.trim())
             .filter(|p| !p.is_empty() && self.checkout.join(p).is_file());
@@ -2193,6 +2201,7 @@ impl Walkthrough<'_> {
             )
             .opt("previous_error", previous_error)
             .opt("agent_spec", agent_spec.as_deref().map(str::trim));
+        let data = design.apply_reporting(root, data);
         render_prompt(root, "acceptance/walkthrough", &data)
     }
 

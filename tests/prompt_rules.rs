@@ -106,3 +106,224 @@ fn the_planner_is_told_an_environment_subject_allows_two_actions_and_no_test_edi
         assert!(t.contains(needle), "intervention.md lacks {needle:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The UI guide in the prompts: present with PRISM's guide, absent without one, custom when set
+// ---------------------------------------------------------------------------------------------
+
+use prism_core::design::DesignContext;
+use prism_core::prompts::{self, Data};
+
+fn workspace(tag: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "prism-ui-prompts-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    prompts::ensure_files(&root);
+    root
+}
+
+fn design(guide: &str, prism: bool, phone: bool) -> DesignContext {
+    DesignContext {
+        guide: guide.to_string(),
+        prism,
+        phone,
+        warning: None,
+    }
+}
+
+/// The prompts that build, review or plan UI, with the data they need to render sensibly.
+fn ui_prompts(root: &std::path::Path, design: &DesignContext) -> Vec<(&'static str, String)> {
+    let data = |d: Data| design.apply(d);
+    let frame = data(
+        Data::new()
+            .set("project.summary", "A PDF viewer")
+            .set("domain_profile", "ui_ux_app")
+            .flag("visual_check", true)
+            .flag("can_regress", true)
+            .set("scratch", "/tmp/s"),
+    );
+    let verify = data(
+        Data::new()
+            .set("project.summary", "A PDF viewer")
+            .set("domain_profile", "ui_ux_app")
+            .set("scratch", "/tmp/s"),
+    );
+    let walk = data(
+        Data::new()
+            .set("project.summary", "A PDF viewer")
+            .set("domain_profile", "ui_ux_app")
+            .flag("is_gui", true)
+            .set("scratch", "/tmp/s"),
+    );
+    let outline = data(Data::new().set("project_name", "Folio"));
+    let area = data(
+        Data::new()
+            .set("project_name", "Folio")
+            .set("area.id", "a1"),
+    );
+    let planner = data(
+        Data::new()
+            .flag("is_acceptance", true)
+            .set("subject.id", "acceptance:round-1"),
+    );
+    let spec = data(Data::new());
+    [
+        ("slice/frame", frame),
+        ("milestone/verify", verify),
+        ("acceptance/walkthrough", walk),
+        ("plan/outline", outline),
+        ("plan/area", area),
+        ("planner/intervention", planner),
+        ("plan/spec-design", spec),
+    ]
+    .into_iter()
+    .map(|(name, d)| (name, prompts::render(root, name, &d)))
+    .collect()
+}
+
+fn find<'a>(all: &'a [(&'static str, String)], name: &str) -> &'a str {
+    &all.iter().find(|(n, _)| *n == name).unwrap().1
+}
+
+#[test]
+fn ui_prompts_cite_the_guide_and_its_rule_ids_when_the_project_has_prisms_guide() {
+    let root = workspace("prism");
+    let all = ui_prompts(&root, &design("docs/ui-guide.md", true, true));
+    for (name, text) in &all {
+        assert!(
+            text.contains("docs/ui-guide.md"),
+            "{name} lacks the guide path"
+        );
+        assert!(
+            !text.contains("{{design"),
+            "{name} leaves a design placeholder"
+        );
+    }
+    let frame = find(&all, "slice/frame");
+    assert!(
+        frame.contains("Quick card") && frame.contains("UI-33"),
+        "{frame}"
+    );
+    assert!(frame.contains("390 x 844"));
+    assert!(frame.contains("do one quick visual self-check at 1280 x 800 and at 390 x 844"));
+    for name in ["milestone/verify", "acceptance/walkthrough"] {
+        let t = find(&all, name);
+        assert!(
+            t.contains("\"Review\" section") && t.contains("UI-33"),
+            "{name}"
+        );
+        assert!(
+            t.contains("Phone pass") && t.contains("390 x 844"),
+            "{name}"
+        );
+    }
+    let walk = find(&all, "acceptance/walkthrough");
+    assert!(walk.contains("03-export-phone.png"));
+    assert!(walk.contains("Severity of a broken UI rule"));
+    let area = find(&all, "plan/area");
+    assert!(area.contains("UI-48") && area.contains("phone width (390 x 844, touch)"));
+    let outline = find(&all, "plan/outline");
+    assert!(outline.contains("\"Design\" section") && outline.contains("glossary"));
+    assert!(outline.contains("every capability also works at phone width"));
+    assert!(find(&all, "planner/intervention").contains("UI-33"));
+    assert!(find(&all, "plan/spec-design").contains("`UI-01` to `UI-99`"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ui_prompts_carry_nothing_of_the_guide_when_the_design_system_is_none() {
+    let root = workspace("none");
+    let baseline_root = workspace("none-b");
+    let all = ui_prompts(&root, &DesignContext::none());
+    for (name, text) in &all {
+        if *name == "plan/spec-design" {
+            // Never rendered without a guide (PRISM appends it only when there is one).
+            continue;
+        }
+        for needle in [
+            "UI guide",
+            "Phone pass",
+            "390",
+            "UI-",
+            "Quick card",
+            "phone width",
+        ] {
+            assert!(
+                !text.contains(needle),
+                "{name} still says {needle:?}:\n{text}"
+            );
+        }
+        assert!(!text.contains("{{design"), "{name}");
+    }
+    // The visual self-check line stays, without the sizes.
+    assert!(find(&all, "slice/frame").contains("do one quick visual self-check; the full check"));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&baseline_root);
+}
+
+#[test]
+fn a_custom_guide_is_cited_by_path_without_prism_rule_ids_and_phone_can_be_off() {
+    let root = workspace("custom");
+    let custom = ui_prompts(&root, &design("docs/design-system.md", false, true));
+    for (name, text) in &custom {
+        assert!(text.contains("docs/design-system.md"), "{name}");
+        assert!(!text.contains("UI-"), "{name} cites a PRISM rule id");
+    }
+    assert!(find(&custom, "slice/frame").contains("or heading it breaks"));
+    let no_phone = ui_prompts(&root, &design("docs/ui-guide.md", true, false));
+    for (name, text) in &no_phone {
+        assert!(text.contains("docs/ui-guide.md"), "{name}");
+        assert!(!text.contains("390"), "{name} still has the phone pass");
+        assert!(
+            !text.contains("phone width"),
+            "{name} still has the phone pass"
+        );
+    }
+    assert!(find(&no_phone, "slice/frame").contains("UI-33"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn no_ui_wording_lives_in_rust() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    walk(&src, &mut files);
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let code = text.split("#[cfg(test)]").next().unwrap();
+        for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            for needle in ["Quick card", "phone width", "Phone pass", "390 x 844"] {
+                assert!(
+                    !line.contains(needle),
+                    "{} says {needle:?}: agent wording belongs in .prism/prompts",
+                    file.display()
+                );
+            }
+            // A rule id like UI-33 (a letter after `UI-` is not one).
+            if let Some(at) = line.find("UI-") {
+                let rest = &line[at + 3..];
+                assert!(
+                    !rest.chars().next().is_some_and(|c| c.is_ascii_digit()),
+                    "{} names a UI rule id: {line}",
+                    file.display()
+                );
+            }
+        }
+    }
+}

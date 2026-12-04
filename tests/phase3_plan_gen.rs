@@ -2425,3 +2425,101 @@ fn a_failed_area_keeps_the_outline_and_finished_areas_and_resume_redoes_only_the
         .any(|e| matches!(e, PlanProgress::Resumed { .. })));
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The UI guide
+// ---------------------------------------------------------------------------------------------
+
+fn ui_plan(
+    tag: &str,
+    config: &PrismConfig,
+    profile: &str,
+    spec: Option<&str>,
+) -> (prism_core::plan_gen::GeneratedPlan, Vec<String>, PathBuf) {
+    let mut extra = serde_json::json!({"domain_profile": profile});
+    if let Some(spec) = spec {
+        extra["spec_markdown"] = serde_json::json!(spec);
+    }
+    let planner = FakePlanner::new(move |step, _prompt, _nth| {
+        Ok(match step {
+            "outline" => outline_with(extra.clone()),
+            _ => skeleton_slices(),
+        })
+    });
+    let scratch = temp_dir(tag);
+    let plan = generate_plan(
+        config,
+        &planner,
+        &request("Folio", "View and annotate a PDF"),
+        &scratch,
+        4,
+        &no_progress,
+    )
+    .expect("plan");
+    let prompts = planner.calls().into_iter().map(|c| c.prompt).collect();
+    (plan, prompts, scratch)
+}
+
+#[test]
+fn a_graphical_apps_plan_prompts_and_specification_carry_the_ui_guide() {
+    let (plan, prompts, scratch) = ui_plan("ui-guide", &config(), "ui_ux_app", None);
+    let guide = ".prism/design/prism/ui-guide.md";
+    // The kit was written into the workspace before planning.
+    assert!(scratch.join(guide).is_file());
+    // The outline and the area prompt cite it; the area prompt cites rules by id.
+    assert!(prompts[0].contains(guide), "{}", prompts[0]);
+    assert!(prompts[0].contains("glossary"));
+    let area = prompts
+        .iter()
+        .find(|p| p.contains("Decompose capability area"))
+        .unwrap();
+    assert!(area.contains(guide) && area.contains("UI-48") && area.contains("390 x 844"));
+    // The specification ends with a Design section that names the guide.
+    let design = plan
+        .prd_markdown
+        .split("## Design")
+        .nth(1)
+        .expect("## Design section");
+    assert!(design.contains(guide) && design.contains("`UI-01` to `UI-99`"));
+    assert!(design.contains("phone width"));
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn a_specification_with_its_own_design_section_is_left_alone() {
+    let own = "# Spec\n\n## Design\nOur own words.\n\n## Stack\nS\n";
+    let (plan, _prompts, scratch) = ui_plan("ui-own-design", &config(), "ui_ux_app", Some(own));
+    assert_eq!(plan.prd_markdown.matches("## Design").count(), 1);
+    assert!(!plan.prd_markdown.contains("`UI-01` to `UI-99`"));
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn a_project_that_is_not_a_graphical_app_or_has_no_design_system_gets_no_design_section() {
+    let (cli, _, scratch) = ui_plan("ui-cli", &config(), "cli_script", None);
+    assert!(!cli.prd_markdown.contains("## Design"));
+    let _ = std::fs::remove_dir_all(&scratch);
+
+    let mut none = config();
+    none.design = Some(prism_core::config::DesignConfig {
+        system: "none".into(),
+        phone: true,
+    });
+    let (plan, prompts, scratch) = ui_plan("ui-none", &none, "ui_ux_app", None);
+    assert!(!plan.prd_markdown.contains("## Design"));
+    for prompt in &prompts {
+        assert!(!prompt.contains("ui-guide.md"), "{prompt}");
+        assert!(!prompt.contains("UI-48"), "{prompt}");
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+
+    let mut custom = config();
+    custom.design = Some(prism_core::config::DesignConfig {
+        system: "docs/design-system.md".into(),
+        phone: false,
+    });
+    // The file does not exist in the workspace yet: no guidance, no section.
+    let (plan, _prompts, scratch) = ui_plan("ui-custom-missing", &custom, "ui_ux_app", None);
+    assert!(!plan.prd_markdown.contains("## Design"));
+    let _ = std::fs::remove_dir_all(&scratch);
+}

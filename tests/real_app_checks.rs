@@ -583,7 +583,6 @@ fn every_implementer_role_says_to_escalate_instead_of_substituting() {
         ".prism/agents/implementer.md",
         ".prism/agents/e2e-implementer.md",
         ".prism/agents/tdd-author.md",
-        ".prism/agents/frontend-ui.md",
         ".prism/workflows/anthropic-feature-list/agents/feature-coder.md",
         ".prism/workflows/anthropic-generator-evaluator/agents/ge-generator.md",
         ".prism/workflows/classic-code-review/agents/classic-implement.md",

@@ -1143,6 +1143,7 @@ pub fn plan_defaults(
         e2e_test_globs: many(&c.e2e_test_globs, "conventions.e2e_test_globs", &mut one),
         e2e_forbidden_patterns: c.e2e_forbidden_patterns.clone(),
         app_smoke: one(&c.app_smoke, "conventions.app_smoke"),
+        ui_guide: one(&c.ui_guide, "conventions.ui_guide"),
     };
     let gate_commands = many(&spec.gate_commands, "gate_commands", &mut one);
     let setup_commands = many(&spec.setup_commands, "setup_commands", &mut one);

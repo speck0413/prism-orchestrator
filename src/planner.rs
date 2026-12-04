@@ -1556,6 +1556,8 @@ pub struct PlannerPromptInput<'a> {
     pub rejected_plan: Option<String>,
     /// The host-fault signature found in a broken base command's output, if any.
     pub signature: Option<String>,
+    /// The UI guide a fix ticket for a UI finding follows (`[design]`).
+    pub design: crate::design::DesignContext,
 }
 
 /// The wording of a plan rejection or planner effect: `planner/messages.md`, by key.
@@ -1726,5 +1728,6 @@ pub fn build_planner_prompt(input: &PlannerPromptInput<'_>) -> String {
                 n => n.to_string(),
             },
         );
+    let data = input.design.apply_reporting(input.workspace_root, data);
     crate::prompts::render(input.workspace_root, "planner/intervention", &data)
 }

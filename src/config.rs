@@ -101,6 +101,8 @@ pub enum ConfigValidationError {
     UnknownHarness { origin: String, harness: String },
     #[error("{origin} has an empty harness or model")]
     IncompleteAgentPair { origin: String },
+    #[error("{message}")]
+    InvalidDesign { message: String },
     #[error("fallbacks form a cycle: {chain}")]
     FallbackCycle { chain: String },
     #[error("[[fallbacks]] lists {harness}/{model} more than once")]
@@ -142,6 +144,10 @@ pub struct PrismConfig {
     /// passed (see [`AcceptanceConfig`]). Absent = the defaults (enabled, unattended).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acceptance: Option<AcceptanceConfig>,
+    /// Optional `[design]`: the UI guide agents follow when they build or review a graphical app
+    /// (see [`DesignConfig`]). Absent = PRISM's own guide, phone pass on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<DesignConfig>,
     /// Optional `[budget]`: the switch for cost tracking and limits (see [`BudgetConfig`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<BudgetConfig>,
@@ -354,6 +360,69 @@ impl Default for AcceptanceConfig {
             model: None,
             release_tag_prefix: default_release_tag_prefix(),
         }
+    }
+}
+
+/// `[design].system` value for PRISM's own UI guide (the default).
+pub const DESIGN_SYSTEM_PRISM: &str = "prism";
+/// `[design].system` value for no UI guidance at all.
+pub const DESIGN_SYSTEM_NONE: &str = "none";
+
+/// `[design]`: which UI guide the agents that build or review a graphical app follow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignConfig {
+    /// `"prism"` (default): PRISM's guide, tokens and style check (`.prism/design/prism/`).
+    /// `"none"`: no UI guidance in any prompt. Anything else is a project-relative path to the
+    /// project's own guide, a markdown file (for example `docs/design-system.md`).
+    #[serde(default = "default_design_system")]
+    pub system: String,
+    /// Reviews, milestone checks and release acceptance also try every screen at phone width
+    /// (390 x 844, touch). Default true.
+    #[serde(default = "default_true")]
+    pub phone: bool,
+}
+
+fn default_design_system() -> String {
+    DESIGN_SYSTEM_PRISM.to_string()
+}
+
+impl Default for DesignConfig {
+    fn default() -> Self {
+        Self {
+            system: default_design_system(),
+            phone: true,
+        }
+    }
+}
+
+impl DesignConfig {
+    /// The problem with `system`, if any: a path must be relative, stay inside the project and
+    /// name a markdown file.
+    pub fn problem(&self) -> Option<String> {
+        let system = self.system.trim();
+        if system.is_empty() {
+            return Some("[design] system is empty (use \"prism\", \"none\" or a path)".into());
+        }
+        if system == DESIGN_SYSTEM_PRISM || system == DESIGN_SYSTEM_NONE {
+            return None;
+        }
+        let path = Path::new(system);
+        if path.is_absolute() || system.starts_with('/') || system.starts_with('\\') {
+            return Some(format!(
+                "[design] system '{system}' must be a relative path"
+            ));
+        }
+        if system.split(['/', '\\']).any(|part| part == "..") {
+            return Some(format!(
+                "[design] system '{system}' must stay inside the project"
+            ));
+        }
+        if !system.to_ascii_lowercase().ends_with(".md") {
+            return Some(format!(
+                "[design] system '{system}' must be \"prism\", \"none\" or a markdown file (.md)"
+            ));
+        }
+        None
     }
 }
 
@@ -1083,7 +1152,9 @@ pub struct PlanningConfig {
     /// Enforce deeper scope deconstruction for broad prompts (e.g., "clone Microsoft Office").
     #[serde(default = "default_true")]
     pub generic_prompt_due_diligence: bool,
-    /// Default UI preference automatically injected when unspecified.
+    /// Legacy and ignored: it was parsed and never used. Old configs keep parsing; the UI guide
+    /// agents follow is chosen in `[design]`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ui_default_profile: String,
     /// `"e2e_only"` (default: implement -> qa -> milestone E2E, end-to-end/integration tests only)
     /// or `"tdd"` (failing tests first). Selects the implementation machine PRISM generates when
@@ -1522,6 +1593,11 @@ impl PrismConfig {
         }
     }
 
+    /// The configured `[design]` section or its defaults (PRISM's guide, phone pass on).
+    pub fn design_config(&self) -> DesignConfig {
+        self.design.clone().unwrap_or_default()
+    }
+
     /// The configured `[acceptance]` section or its defaults (at least one round).
     pub fn acceptance_config(&self) -> AcceptanceConfig {
         let mut cfg = self.acceptance.clone().unwrap_or_default();
@@ -1589,6 +1665,9 @@ impl PrismConfig {
         self.validate_agents(&mut errors);
         if let Err(message) = self.run_cap() {
             errors.push(ConfigValidationError::InvalidRunCap { message });
+        }
+        if let Some(message) = self.design.as_ref().and_then(DesignConfig::problem) {
+            errors.push(ConfigValidationError::InvalidDesign { message });
         }
 
         let agents_dir = root.join(".prism").join("agents");
@@ -1862,6 +1941,75 @@ agent_spec = ".prism/agents/implementer.md"
 "#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn design_defaults_to_prism_with_the_phone_pass_and_parses_every_form() {
+        let cfg = sample_config();
+        assert!(cfg.design.is_none());
+        let design = cfg.design_config();
+        assert_eq!(design.system, "prism");
+        assert!(design.phone);
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!raw.contains("[design]"), "an absent section stays absent");
+        for (text, system, phone) in [
+            ("[design]\nsystem = \"none\"\n", "none", true),
+            (
+                "[design]\nsystem = \"docs/design-system.md\"\nphone = false\n",
+                "docs/design-system.md",
+                false,
+            ),
+            ("[design]\nphone = false\n", "prism", false),
+        ] {
+            let with: PrismConfig = toml::from_str(&format!("{raw}\n{text}")).unwrap();
+            let design = with.design_config();
+            assert_eq!((design.system.as_str(), design.phone), (system, phone));
+            assert_eq!(design.problem(), None);
+        }
+    }
+
+    #[test]
+    fn a_design_path_must_be_a_relative_markdown_file_inside_the_project() {
+        let bad = |system: &str| {
+            DesignConfig {
+                system: system.into(),
+                phone: true,
+            }
+            .problem()
+        };
+        assert!(bad("../x.md").is_some());
+        assert!(bad("docs/../../x.md").is_some());
+        assert!(bad("/etc/guide.md").is_some());
+        assert!(bad("docs/design.txt").is_some());
+        assert!(bad("").is_some());
+        assert!(bad("docs/design.md").is_none());
+        let dir = temp_dir("design-bad");
+        let agents = dir.join(".prism/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("discovery.md"), "# D\n").unwrap();
+        std::fs::write(agents.join("implementer.md"), "# I\n").unwrap();
+        let mut cfg = sample_config();
+        cfg.design = Some(DesignConfig {
+            system: "../x.md".into(),
+            phone: true,
+        });
+        let errs = cfg.validate(&dir).unwrap_err();
+        assert!(errs
+            .iter()
+            .any(|e| matches!(e, ConfigValidationError::InvalidDesign { .. })));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_config_with_the_legacy_profile_key_still_parses_and_a_new_one_omits_it() {
+        let cfg = sample_config();
+        assert_eq!(cfg.planning.ui_default_profile, "facet-mui-vscode-dense");
+        let mut without = cfg.clone();
+        without.planning.ui_default_profile = String::new();
+        let raw = toml::to_string_pretty(&without).unwrap();
+        assert!(!raw.contains("ui_default_profile"));
+        let back: PrismConfig = toml::from_str(&raw).unwrap();
+        assert!(back.planning.ui_default_profile.is_empty());
     }
 
     #[test]

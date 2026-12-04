@@ -336,6 +336,7 @@ pub fn write_dossier(root: &Path, dossier: &Dossier) -> Result<(), String> {
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
     crate::prompts::ensure_files(root);
+    crate::design::ensure_files(root);
     let json = serde_json::to_string_pretty(dossier).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("dossier.json"), format!("{json}\n")).map_err(|e| e.to_string())?;
     std::fs::write(
@@ -1511,6 +1512,7 @@ pub fn scan(root: &Path) -> Result<Dossier, String> {
         e2e_test_globs: tests.e2e_globs.clone(),
         e2e_forbidden_patterns: Vec::new(),
         app_smoke: String::new(),
+        ui_guide: String::new(),
     };
 
     let name = root

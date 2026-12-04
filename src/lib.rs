@@ -8,6 +8,7 @@ pub mod computer_check;
 pub mod config;
 pub mod dag;
 pub mod decisions;
+pub mod design;
 pub mod endpoint_bridge;
 pub mod factory_files;
 pub mod fingerprint;

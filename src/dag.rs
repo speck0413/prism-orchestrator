@@ -239,6 +239,11 @@ pub struct Conventions {
     /// `{screenshot}`. Empty: no smoke check unless `[runner].app_smoke` is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub app_smoke: String,
+    /// The UI guide of this project, as a path inside the checkout (the scaffold's copy, for
+    /// example `docs/ui-guide.md`). Empty: no guide of its own; see `[design]` in
+    /// `prism.config.toml` and [`crate::design`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ui_guide: String,
 }
 
 impl Conventions {

@@ -37,6 +37,15 @@ task:
 {{/if}}
 - Check what the application saved or produced (an exported file, a written document, a stored record) with an independent tool that does not use the application's own code (a viewer, `file`, `unzip`, `jq`, `pdfinfo`, a parser), and put the tool and its result in the area's `check`.
 - Status per area: `works` (the user completes the task and the output is right), `partly` (completes with a wrong or missing part), `broken` (starts but gives a wrong result or an error), `unreachable` (no way to reach it from the user-facing surface).
+{{#if design_guide}}
+{{> shared/ui-review}}
+{{/if}}
+{{#if design_phone}}
+- For a capability with a screen, save a second evidence file at phone width (`03-export-phone.png`). A capability that works on a wide window and cannot be finished on a phone is `partly`.
+{{/if}}
+{{#if design_guide}}
+- Severity of a broken UI rule: `major` when a person cannot finish a promised task on a phone or with the keyboard, cannot read something, can lose work without a confirmation, or is shown internal text in place of a message; `minor` otherwise.
+{{/if}}
 - Severity per issue: `critical` (the application does not build or start, loses or corrupts the user's data, or a core capability does not work at all), `major` (a promised capability is partly broken, unreachable or gives wrong output), `minor` (cosmetic, polish or a rare edge case).
 - Every area that is not `works` has at least one issue naming that area. One issue per defect: title, `repro_steps` a user can follow, `expected` and `actual`, `evidence` (a screenshot path relative to `{{shots_dir}}` or a log path), and `suspected_files` when you know them.
 - `works_for_user_percent`: the whole-number share of the capabilities a user completes today (`partly` counts half).

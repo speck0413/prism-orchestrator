@@ -40,6 +40,11 @@ This subject is NOT a blocked ticket: the high-stakes reviewer found a problem t
 {{#if is_acceptance}}
 This subject is NOT a blocked ticket: every milestone passed, and release acceptance then used the finished product and found the issues above. Add fix tickets with `add_tickets` (one per defect cluster; PRISM adds them to the last milestone, which is checked again, then acceptance checks every issue again). Each fix ticket names the issue ids it fixes in its title or description, derives its acceptance criteria from the issue's steps and expected result, and reaches the user-facing layer where the issue is visible, with a test that drives the real application and fails on the wrong result. List in `owned_paths` every file the fix touches, not only the issue's suspected files: the registration and shell files that wire the change in (command registration, module lists, the app shell, routing); PRISM adds the issue's suspected files itself, but a ticket that needs a file outside its owned paths escalates for scope and costs a planner pass. `amend` a ticket only when its criteria cannot be met as written; `escalate_human` only when a person must decide.
 {{/if}}
+{{#if design_guide}}
+{{#if is_restricted}}{{else}}
+- A finding that starts with a UI rule{{#if design_prism}} id (`UI-33: ...`){{/if}} keeps that rule in the fix ticket's description; the fix follows `{{design_guide}}`.
+{{/if}}
+{{/if}}
 {{#if is_restricted}}
 This subject is an environment problem or a decision, NOT a ticket to rework. {{#if is_base}}The command above fails on the integration branch itself, so every ticket that runs it fails whatever it changes; those tickets are waiting and are released when the command passes there.{{else}}The agent could not go on without a choice or a fix outside the ticket's reach.{{/if}} You have ONE pass; after it a person is asked. You may only:
 - `setup_commands_add`: add commands to the project's setup (each runs a script already committed to the repository and provisions what is missing: a runtime, a model, a fixture). Only when the output shows exactly what is missing and a committed script provides it; PRISM checks again afterwards and asks a person if it still fails.

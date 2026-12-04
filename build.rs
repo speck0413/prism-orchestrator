@@ -1,5 +1,5 @@
-//! Lists every file under `.prism/scaffolds/` and `.prism/workflows/` so the factory scaffolds and
-//! workflow templates are compiled into the binary without a hand-kept list (they are data; Rust
+//! Lists every file under `.prism/scaffolds/`, `.prism/workflows/` and `.prism/design/` so the
+//! factory scaffolds, workflow templates and design kit are compiled into the binary without a hand-kept list (they are data; Rust
 //! only embeds them).
 
 use std::path::{Path, PathBuf};
@@ -70,5 +70,13 @@ fn main() {
         "FACTORY_WORKFLOW_FILES",
         "factory_workflows.rs",
         true,
+    );
+    emit(
+        &manifest,
+        &out_dir,
+        "design",
+        "FACTORY_DESIGN_FILES",
+        "factory_design.rs",
+        false,
     );
 }

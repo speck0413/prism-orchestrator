@@ -1,0 +1,263 @@
+/* PRISM UI base styles for generated apps: element defaults, the shell and the shared components
+   of ui-guide.md. Lives at ui/src/theme/base.css; import it right after tokens.css.
+   Every value is a token. A feature adds its own stylesheet for its own layout and reuses these
+   classes for buttons, fields, cards, states, menus, dialogs and tables (UI-59). */
+
+/* ---------------------------------------------------------------- elements */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--prism-surface-app);
+  color: var(--prism-text-primary);
+  font: var(--prism-type-body);
+  -webkit-tap-highlight-color: transparent;
+}
+h1, h2, h3, p { margin: 0; }
+h1 { font: var(--prism-type-h1); }
+h2 { font: var(--prism-type-h2); }
+h3 { font: var(--prism-type-h3); }
+a { color: var(--prism-accent-fg); }
+code, kbd, pre { font: var(--prism-type-mono); }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--prism-accent-fg); outline-offset: 1px; }
+summary { line-height: var(--prism-target); cursor: pointer; }
+[hidden] { display: none !important; }
+.p-num { font-variant-numeric: tabular-nums; }
+.p-secondary { color: var(--prism-text-secondary); }
+.p-caption { font: var(--prism-type-caption); color: var(--prism-text-secondary); }
+.p-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---------------------------------------------------------------- buttons (UI-40 to UI-42) */
+.p-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--prism-space-2);
+  min-height: var(--prism-control-default); min-width: var(--prism-target);
+  padding: 0 var(--prism-space-3);
+  border: 1px solid var(--prism-border-strong); border-radius: var(--prism-radius-control);
+  background: var(--prism-surface-paper); color: var(--prism-text-primary);
+  font: var(--prism-type-button); white-space: nowrap; cursor: pointer; text-decoration: none;
+  transition: background var(--prism-motion-fast) var(--prism-easing);
+}
+.p-btn[aria-pressed='true'] { background: var(--prism-action-selected); border-color: var(--prism-status-running-border); }
+.p-btn:disabled, .p-btn[aria-disabled='true'] { color: var(--prism-text-disabled); cursor: default; background: var(--prism-surface-paper); }
+.p-btn-primary { min-height: var(--prism-control-primary); border-color: var(--prism-primary); background: var(--prism-primary); color: var(--prism-primary-contrast); }
+.p-btn-primary:disabled { background: var(--prism-surface-sunken); border-color: var(--prism-border-hairline); }
+.p-btn-quiet { border-color: transparent; background: transparent; }
+.p-btn-danger { border-color: var(--prism-status-error-solid); background: var(--prism-status-error-solid); color: var(--prism-status-error-on-solid); }
+.p-btn-compact { min-height: var(--prism-control-compact); padding: 0 var(--prism-space-2); }
+.p-btn-icon { width: var(--prism-control-default); min-width: var(--prism-control-default); padding: 0; }
+.p-btn svg, .p-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+/* Busy: set aria-busy="true" and disabled, change the label to the "-ing" form, keep the width. */
+.p-btn[aria-busy='true']::before, .p-spinner {
+  content: ''; display: inline-block; flex: none; width: 14px; height: 14px; border-radius: var(--prism-radius-pill);
+  border: 2px solid currentColor; border-right-color: transparent; animation: p-spin 0.7s linear infinite;
+}
+.p-btn[aria-busy='true'] { color: var(--prism-text-secondary); cursor: progress; }
+.p-btn-primary[aria-busy='true'] { color: var(--prism-primary-contrast); background: var(--prism-primary); border-color: var(--prism-primary); }
+@keyframes p-spin { to { transform: rotate(360deg); } }
+
+/* ---------------------------------------------------------------- fields (UI-43) */
+.p-field { display: grid; gap: var(--prism-space-1); }
+.p-field > label, .p-label { font: var(--prism-type-label); }
+.p-field > .p-help { font: var(--prism-type-caption); color: var(--prism-text-secondary); }
+.p-input, .p-select, .p-textarea {
+  width: 100%; min-height: var(--prism-control-default); padding: 0 var(--prism-space-2);
+  border: 1px solid var(--prism-border-strong); border-radius: var(--prism-radius-control);
+  background: var(--prism-surface-paper); color: var(--prism-text-primary); font: var(--prism-type-input);
+}
+.p-textarea { padding: var(--prism-space-2); min-height: 88px; resize: vertical; }
+.p-input::placeholder, .p-textarea::placeholder { color: var(--prism-text-secondary); }
+.p-input[aria-invalid='true'], .p-select[aria-invalid='true'], .p-textarea[aria-invalid='true'] { border-color: var(--prism-status-error-solid); }
+.p-input:disabled, .p-select:disabled, .p-textarea:disabled { background: var(--prism-surface-sunken); color: var(--prism-text-disabled); }
+.p-check { display: flex; align-items: center; gap: var(--prism-space-2); min-height: var(--prism-target); }
+.p-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--prism-primary); }
+.p-form { display: grid; gap: var(--prism-space-4); max-width: var(--prism-reading-w); }
+.p-actions { display: flex; flex-wrap: wrap; gap: var(--prism-space-2); justify-content: flex-end; }
+
+/* ---------------------------------------------------------------- cards, chips, status (UI-46, UI-60 to UI-63) */
+.p-card {
+  display: grid; gap: var(--prism-space-2); padding: var(--prism-space-4);
+  background: var(--prism-surface-raised); border: 1px solid var(--prism-border-hairline);
+  border-radius: var(--prism-radius-card); box-shadow: var(--prism-elevation-1);
+}
+.p-card-title { font: var(--prism-type-label); overflow-wrap: anywhere; }
+.p-card[data-status] { border-left: 3px solid var(--p-status-solid); }
+.p-chip {
+  display: inline-flex; align-items: center; gap: var(--prism-space-1); min-height: 22px; padding: 0 var(--prism-space-2);
+  border: 1px solid var(--p-status-border, var(--prism-border-hairline)); border-radius: var(--prism-radius-pill);
+  background: var(--p-status-bg, var(--prism-surface-sunken)); color: var(--p-status-fg, var(--prism-text-primary));
+  font: var(--prism-type-caption); white-space: nowrap;
+}
+.p-status { display: inline-flex; align-items: center; gap: var(--prism-space-1); color: var(--p-status-fg); font: var(--prism-type-label); }
+[data-status='needsYou'] { --p-status-fg: var(--prism-status-needs-you-fg); --p-status-bg: var(--prism-status-needs-you-bg); --p-status-border: var(--prism-status-needs-you-border); --p-status-solid: var(--prism-status-needs-you-solid); --p-status-on-solid: var(--prism-status-needs-you-on-solid); }
+[data-status='waiting'] { --p-status-fg: var(--prism-status-waiting-fg); --p-status-bg: var(--prism-status-waiting-bg); --p-status-border: var(--prism-status-waiting-border); --p-status-solid: var(--prism-status-waiting-solid); --p-status-on-solid: var(--prism-status-waiting-on-solid); }
+[data-status='usage'] { --p-status-fg: var(--prism-status-usage-fg); --p-status-bg: var(--prism-status-usage-bg); --p-status-border: var(--prism-status-usage-border); --p-status-solid: var(--prism-status-usage-solid); --p-status-on-solid: var(--prism-status-usage-on-solid); }
+[data-status='ok'] { --p-status-fg: var(--prism-status-ok-fg); --p-status-bg: var(--prism-status-ok-bg); --p-status-border: var(--prism-status-ok-border); --p-status-solid: var(--prism-status-ok-solid); --p-status-on-solid: var(--prism-status-ok-on-solid); }
+[data-status='error'] { --p-status-fg: var(--prism-status-error-fg); --p-status-bg: var(--prism-status-error-bg); --p-status-border: var(--prism-status-error-border); --p-status-solid: var(--prism-status-error-solid); --p-status-on-solid: var(--prism-status-error-on-solid); }
+[data-status='running'] { --p-status-fg: var(--prism-status-running-fg); --p-status-bg: var(--prism-status-running-bg); --p-status-border: var(--prism-status-running-border); --p-status-solid: var(--prism-status-running-solid); --p-status-on-solid: var(--prism-status-running-on-solid); }
+
+.p-progress { height: 6px; border-radius: 3px; background: var(--prism-surface-sunken); overflow: hidden; }
+.p-progress > span { display: block; height: 100%; border-radius: 3px; background: var(--p-status-solid, var(--prism-primary)); transition: width var(--prism-motion-slow) var(--prism-easing); }
+
+/* ---------------------------------------------------------------- empty, loading, error, toasts (UI-48 to UI-51) */
+.p-state { display: grid; justify-items: center; gap: var(--prism-space-3); padding: var(--prism-space-8) var(--prism-space-4); text-align: center; }
+.p-state-icon { display: grid; place-items: center; width: 56px; height: 56px; border-radius: var(--prism-radius-pill); background: var(--prism-surface-sunken); color: var(--prism-text-secondary); }
+.p-state > p { max-width: 44ch; color: var(--prism-text-secondary); }
+.p-inline-error {
+  display: grid; gap: var(--prism-space-2); padding: var(--prism-space-3);
+  border: 1px solid var(--prism-status-error-border); border-radius: var(--prism-radius-card);
+  background: var(--prism-status-error-bg); color: var(--prism-status-error-fg);
+}
+.p-inline-error details { color: var(--prism-text-primary); font: var(--prism-type-mono); overflow-wrap: anywhere; }
+.p-skeleton { min-height: 56px; border-radius: var(--prism-radius-card); background: var(--prism-surface-sunken); animation: p-pulse 1.2s ease-in-out infinite; }
+@keyframes p-pulse { 50% { opacity: 0.55; } }
+.p-toasts { position: fixed; z-index: var(--prism-z-toast); left: var(--prism-space-4); bottom: calc(var(--prism-space-4) + var(--prism-safe-bottom)); display: grid; gap: var(--prism-space-2); pointer-events: none; }
+.p-toast { padding: var(--prism-space-2) var(--prism-space-3); border-radius: var(--prism-radius-card); background: var(--prism-text-primary); color: var(--prism-surface-paper); box-shadow: var(--prism-elevation-2); font: var(--prism-type-dense); }
+
+/* ---------------------------------------------------------------- menus, dialogs, sheets (UI-44, UI-45, UI-38) */
+.p-menu {
+  display: grid; padding: 6px; min-width: 200px;
+  background: var(--prism-surface-raised); border: 1px solid var(--prism-border-hairline);
+  border-radius: var(--prism-radius-panel); box-shadow: var(--prism-elevation-2);
+}
+.p-menu-item {
+  display: flex; align-items: center; gap: var(--prism-space-2); min-height: var(--prism-control-default);
+  padding: 0 var(--prism-space-2); border: 0; border-radius: var(--prism-radius-control);
+  background: transparent; text-align: left; font: var(--prism-type-dense); cursor: pointer;
+}
+.p-menu-item[aria-selected='true'] { background: var(--prism-action-hover); }
+.p-menu-item .p-kbd { margin-left: auto; color: var(--prism-text-secondary); font: var(--prism-type-caption); }
+.p-menu-heading { padding: var(--prism-space-2) var(--prism-space-2) var(--prism-space-1); font: var(--prism-type-caption); color: var(--prism-text-secondary); }
+dialog.p-dialog, dialog.p-sheet {
+  padding: 0; border: 1px solid var(--prism-border-hairline); color: var(--prism-text-primary);
+  background: var(--prism-surface-paper); box-shadow: var(--prism-elevation-3);
+}
+dialog.p-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 64px); border-radius: var(--prism-radius-dialog); }
+dialog.p-dialog::backdrop, dialog.p-sheet::backdrop { background: var(--prism-scrim); }
+dialog.p-dialog[open], dialog.p-sheet[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.p-dialog-head { display: flex; align-items: center; gap: var(--prism-space-2); padding: var(--prism-space-6) var(--prism-space-6) var(--prism-space-3); }
+.p-dialog-head h2 { flex: 1; }
+.p-dialog-body { padding: 0 var(--prism-space-6) var(--prism-space-4); overflow: auto; }
+.p-dialog-foot { display: flex; justify-content: flex-end; gap: var(--prism-space-2); padding: var(--prism-space-3) var(--prism-space-6) var(--prism-space-6); }
+/* A sheet is a popover-sized panel on a wide window and a bottom sheet on a phone. */
+dialog.p-sheet { width: min(420px, calc(100vw - 32px)); max-height: min(640px, calc(100dvh - 64px)); border-radius: var(--prism-radius-panel); }
+
+/* ---------------------------------------------------------------- tables and lists (UI-52, UI-53) */
+.p-table { width: 100%; border-collapse: collapse; font: var(--prism-type-dense); }
+.p-table th { padding: var(--prism-space-2) 10px; text-align: left; font: var(--prism-type-caption); font-weight: 600; color: var(--prism-text-secondary); border-bottom: 1px solid var(--prism-border-strong); }
+.p-table td { padding: var(--prism-space-2) 10px; border-bottom: 1px solid var(--prism-border-hairline); vertical-align: top; overflow-wrap: anywhere; }
+.p-table td.p-num, .p-table th.p-num { text-align: right; }
+.p-table-wrap { overflow-x: auto; }
+.p-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.p-list > li { display: flex; align-items: center; gap: var(--prism-space-3); min-height: var(--prism-target); padding: var(--prism-space-2) var(--prism-space-4); border-bottom: 1px solid var(--prism-border-hairline); }
+
+/* ---------------------------------------------------------------- shell (UI-20 to UI-29) */
+.p-app { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; height: 100dvh; padding-left: var(--prism-safe-left); padding-right: var(--prism-safe-right); }
+.p-appbar {
+  grid-row: 1; display: flex; align-items: center; gap: var(--prism-space-2);
+  min-height: calc(var(--prism-appbar-h) + var(--prism-safe-top)); padding: var(--prism-safe-top) var(--prism-space-3) 0;
+  background: var(--prism-surface-paper); border-bottom: 1px solid var(--prism-border-hairline); z-index: var(--prism-z-bar);
+}
+.p-appbar-title { flex: 0 1 auto; min-width: 0; margin-right: var(--prism-space-3); font: var(--prism-type-h3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-tabs { flex: 1; display: flex; align-self: stretch; gap: var(--prism-space-1); }
+.p-tab { display: inline-flex; align-items: center; min-height: var(--prism-target); padding: 0 var(--prism-space-3); border: 0; border-bottom: 2px solid transparent; background: transparent; font: var(--prism-type-button); color: var(--prism-text-secondary); cursor: pointer; }
+.p-tab[aria-selected='true'], .p-tab[aria-pressed='true'], .p-tab[aria-current='page'] { color: var(--prism-text-primary); border-bottom-color: var(--prism-accent-fg); }
+.p-ribbon { grid-row: 2; display: flex; align-items: center; gap: var(--prism-space-1); min-height: var(--prism-ribbon-commands-h); padding: 0 var(--prism-space-3); background: var(--prism-surface-app); border-bottom: 1px solid var(--prism-border-hairline); overflow: hidden; }
+.p-ribbon-group { display: flex; align-items: center; gap: var(--prism-space-1); padding-right: var(--prism-space-2); margin-right: var(--prism-space-1); border-right: 1px solid var(--prism-border-hairline); }
+.p-ribbon-group:last-child { border-right: 0; }
+.p-status-header { grid-row: 3; display: flex; align-items: center; gap: var(--prism-space-4); min-height: var(--prism-status-header-h); padding: var(--prism-space-2) var(--prism-space-4); background: var(--prism-surface-paper); border-bottom: 1px solid var(--prism-border-hairline); }
+.p-status-header .p-status { font: var(--prism-type-h3); }
+.p-status-header .p-progress { flex: 1; min-width: 80px; }
+.p-body { grid-row: 4; display: flex; min-height: 0; }
+.p-main { flex: 1; min-width: 0; overflow: auto; padding: var(--prism-space-4); }
+.p-side, .p-detail { flex: none; overflow: auto; background: var(--prism-surface-paper); }
+.p-side { width: var(--prism-side-panel-w); border-right: 1px solid var(--prism-border-hairline); }
+.p-detail { width: var(--prism-detail-panel-w); border-left: 1px solid var(--prism-border-hairline); }
+.p-bottombar { display: none; }
+.p-statusbar { grid-row: 5; display: flex; align-items: center; gap: var(--prism-space-4); min-height: var(--prism-statusbar-h); padding: 0 var(--prism-space-3); background: var(--prism-surface-paper); border-top: 1px solid var(--prism-border-hairline); font: var(--prism-type-caption); color: var(--prism-text-secondary); }
+.p-phone-only { display: none; }
+
+/* Board (UI-27) */
+.p-board { display: flex; gap: var(--prism-space-3); align-items: flex-start; min-height: 100%; overflow-x: auto; }
+.p-board-column { flex: 1 0 240px; display: grid; gap: var(--prism-space-2); align-content: start; padding: var(--prism-space-2); border-radius: var(--prism-radius-panel); background: var(--prism-surface-sunken); }
+.p-board-column > h3 { padding: var(--prism-space-1) var(--prism-space-2); font: var(--prism-type-label); }
+
+/* ---------------------------------------------------------------- medium: 600 to 1023 px (UI-21, UI-28) */
+@media (max-width: 1023px) {
+  .p-side { display: none; }
+  .p-detail { position: fixed; z-index: var(--prism-z-panel); top: 0; right: 0; bottom: 0; width: min(var(--prism-detail-panel-w), 100vw); box-shadow: var(--prism-elevation-3); }
+  .p-ribbon .p-low > span { display: none; }
+}
+
+/* ---------------------------------------------------------------- phone: below 600 px (UI-30 to UI-39) */
+@media (max-width: 599px) {
+  .p-wide-only { display: none !important; }
+  .p-phone-only { display: revert; }
+  .p-ribbon, .p-statusbar, .p-appbar .p-tabs { display: none; }
+  .p-main { padding: var(--prism-space-3); }
+  .p-appbar-title { flex: 1; }
+  /* Bottom bar: the current context's key commands, or the sections of a simple tool. */
+  .p-bottombar {
+    grid-row: 5; display: flex; align-items: stretch; justify-content: space-around;
+    min-height: calc(var(--prism-bottombar-h) + var(--prism-safe-bottom)); padding-bottom: var(--prism-safe-bottom);
+    background: var(--prism-surface-paper); border-top: 1px solid var(--prism-border-hairline); z-index: var(--prism-z-bar);
+  }
+  .p-bottombar-item {
+    flex: 1; display: grid; justify-items: center; align-content: center; gap: 2px; min-width: var(--prism-touch); min-height: var(--prism-bottombar-h);
+    border: 0; background: transparent; color: var(--prism-text-secondary); font: var(--prism-type-caption); cursor: pointer;
+  }
+  .p-bottombar-item svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .p-bottombar-item[aria-pressed='true'], .p-bottombar-item[aria-current='page'] { color: var(--prism-accent-fg); }
+  .p-bottombar-item:disabled { color: var(--prism-text-disabled); }
+  /* The status header keeps the state word, the progress and the primary button; the rest moves to Details. */
+  .p-status-header { flex-wrap: wrap; gap: var(--prism-space-2); padding: var(--prism-space-2) var(--prism-space-3); }
+  .p-status-header .p-progress { order: 3; flex-basis: 100%; }
+  .p-status-header > .p-btn { margin-left: auto; }
+  /* Side and detail panels become full pages. */
+  .p-detail, .p-side.p-open { display: block; position: fixed; inset: 0; z-index: var(--prism-z-panel); width: auto; padding-top: var(--prism-safe-top); padding-bottom: var(--prism-safe-bottom); border: 0; }
+  /* Dialogs fill the screen; sheets rise from the bottom edge. */
+  dialog.p-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; padding-top: var(--prism-safe-top); }
+  .p-dialog-head { padding: var(--prism-space-2) var(--prism-space-3); border-bottom: 1px solid var(--prism-border-hairline); }
+  .p-dialog-body { padding: var(--prism-space-4) var(--prism-space-3); }
+  .p-dialog-foot { padding: var(--prism-space-3); padding-bottom: calc(var(--prism-space-3) + var(--prism-safe-bottom)); border-top: 1px solid var(--prism-border-hairline); }
+  .p-dialog-foot .p-btn { flex: 1; }
+  dialog.p-sheet { width: 100vw; max-width: 100vw; max-height: 85dvh; margin: auto 0 0; border-width: 1px 0 0; border-radius: var(--prism-radius-dialog) var(--prism-radius-dialog) 0 0; padding-bottom: var(--prism-safe-bottom); }
+  .p-menu { min-width: 0; border: 0; box-shadow: none; background: transparent; }
+  .p-actions .p-btn { flex: 1; }
+  .p-toasts { left: var(--prism-space-3); right: var(--prism-space-3); bottom: calc(var(--prism-bottombar-h) + var(--prism-space-3) + var(--prism-safe-bottom)); }
+  /* Tables become one card per row: each cell shows its column name from data-label. */
+  .p-table thead { display: none; }
+  .p-table, .p-table tbody, .p-table tr, .p-table td { display: block; }
+  .p-table tr { margin-bottom: var(--prism-space-2); padding: var(--prism-space-2) var(--prism-space-3); border: 1px solid var(--prism-border-hairline); border-radius: var(--prism-radius-card); background: var(--prism-surface-raised); }
+  .p-table td { display: flex; justify-content: space-between; gap: var(--prism-space-3); padding: var(--prism-space-1) 0; border: 0; text-align: right; }
+  .p-table td::before { content: attr(data-label); flex: none; color: var(--prism-text-secondary); font: var(--prism-type-caption); text-align: left; }
+  .p-table td:first-child { font: var(--prism-type-label); text-align: left; }
+  .p-table td:first-child::before { content: none; }
+  /* Board: one column per screen, swiped sideways. */
+  .p-board { scroll-snap-type: x mandatory; gap: var(--prism-space-2); }
+  .p-board-column { flex: 0 0 88%; scroll-snap-align: center; }
+}
+
+/* ---------------------------------------------------------------- touch, hover, motion, print */
+/* Hover only where the device can hover; with touch the pressed state gives the feedback (UI-34). */
+@media (hover: hover) {
+  .p-btn:hover, .p-menu-item:hover, .p-table tbody tr:hover { background: var(--prism-action-hover); }
+  .p-btn[aria-pressed='true']:hover { background: var(--prism-action-selected); }
+  .p-btn-primary:hover { background: var(--prism-primary-hover); border-color: var(--prism-primary-hover); }
+  .p-btn-danger:hover { background: var(--prism-status-error-solid); filter: brightness(0.92); }
+  .p-btn:disabled:hover, .p-btn[aria-disabled='true']:hover { background: var(--prism-surface-paper); filter: none; }
+  .p-btn-primary:disabled:not([aria-busy='true']):hover { background: var(--prism-surface-sunken); }
+  .p-btn-primary[aria-busy='true']:hover { background: var(--prism-primary); }
+}
+.p-btn:active, .p-menu-item:active { background: var(--prism-action-hover); }
+.p-btn-primary:active { background: var(--prism-primary-hover); }
+.p-btn-danger:active { background: var(--prism-status-error-solid); filter: brightness(0.88); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  /* The spinner stops turning; its open ring and the "-ing" label still say "working". */
+  .p-btn[aria-busy='true']::before, .p-spinner { animation: none; }
+}
+@media (forced-colors: active) {
+  .p-btn, .p-input, .p-select, .p-textarea, .p-card, .p-chip { border-color: CanvasText; }
+}

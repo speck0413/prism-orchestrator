@@ -20,8 +20,14 @@ pub fn temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("prism-p4-{prefix}-{}-{nanos}", std::process::id()));
+    // Two calls in the same test with the same prefix can read the same clock value, so a
+    // per-process counter keeps every directory unique.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "prism-p4-{prefix}-{}-{nanos}-{n}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }

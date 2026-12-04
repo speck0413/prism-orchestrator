@@ -75,9 +75,6 @@ generic_prompt_due_diligence = true
 # sent back to the planner to restructure (components in parallel, integration in batches).
 max_critical_path_ratio = 0.4
 
-# Automatically injected when a UI project does not specify a visual style.
-ui_default_profile = "facet-mui-vscode-dense"
-
 # How slices are tested:
 #   "e2e_only" (default)  implement -> qa -> milestone E2E. The implementer adds end-to-end/integration
 #                         tests with the slice; no test-first state, no unit tests.
@@ -324,6 +321,21 @@ tts_voice = "af_heart"
 output_dir = ".prism/reviews"
 # Enforce programmatic coverage of every ticket in a milestone's required_tickets
 require_all_milestone_slices = true
+
+[design]
+# The UI guide that agents who build or review a graphical app follow, cited by rule id.
+#   "prism" (default): PRISM's own guide, tokens and style check (.prism/design/prism/; edit those
+#       files to change the house style for this workspace). A scaffold copies the guide into the
+#       project, to docs/ui-guide.md.
+#   "none": no UI guidance in any prompt.
+#   "<path>": your own design system, a markdown file inside the project (for example
+#       "docs/design-system.md"). Agents follow and cite that file instead. The scaffold's PRISM
+#       tokens, starter shell and style check are still generated; change or remove them there.
+# Only projects whose domain profile is a graphical app (ui_ux_app) get UI guidance.
+system = "prism"
+# Reviews, milestone checks and release acceptance also try every screen at phone width
+# (390 x 844, touch). Set to false for an app that will never be opened on a phone.
+phone = true
 
 [acceptance]
 # Release acceptance: the stage that runs once the final milestone passed, before the run
