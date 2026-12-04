@@ -71,11 +71,14 @@ check_appimage() {
   cp "$(artifact "prism-desktop-${VERSION}-${OS}-${ARCH}.AppImage")" "$img"
   chmod +x "$img"
   # The bundled tools sit next to the app inside the image: unpack it and run them from there.
-  (cd "$WORK" && "$img" --appimage-extract >/dev/null)
+  (cd "$WORK" && "$img" --appimage-extract >"$WORK/extract.log" 2>&1) || { echo "--appimage-extract failed"; tail -n 20 "$WORK/extract.log"; return 1; }
   local root="$WORK/squashfs-root" ai_prism ai_rg ai_ctags
-  ai_prism="$(find "$root" -type f -name prism | head -n1)"
-  ai_rg="$(find "$root" -type f -name prism-rg | head -n1)"
-  ai_ctags="$(find "$root" -type f -name prism-ctags | head -n1)"
+  # -print -quit, not `| head -n1`: with pipefail, find dies of SIGPIPE when a name matches twice.
+  ai_prism="$(find "$root" -type f -name prism -print -quit)"
+  ai_rg="$(find "$root" -type f -name prism-rg -print -quit)"
+  ai_ctags="$(find "$root" -type f -name prism-ctags -print -quit)"
+  echo "in the image: ${ai_prism:-no prism} ${ai_rg:-no prism-rg} ${ai_ctags:-no prism-ctags}"
+  [ -n "$ai_prism" ] && [ -n "$ai_rg" ] && [ -n "$ai_ctags" ] || { echo "a bundled binary is missing from the AppImage"; return 1; }
   smoke_tools_checks "$ai_prism" "$ai_rg" "$ai_ctags"
   # No FUSE on the runner: --appimage-extract-and-run is what users without FUSE do.
   launch_smoke "$img" --appimage-extract-and-run
