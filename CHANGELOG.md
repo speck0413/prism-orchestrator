@@ -14,6 +14,12 @@ Changes since rc.5.
   A `claude_tools` list you changed still wins. `prism doctor --claude-call` makes one cheap call
   with the exact flags and prints the context tokens (warns above 7k owned, 12k default).
 
+### Fixed
+- Claude Code rejected PRISM's short model names (`claude-haiku`, `claude-sonnet`, `claude-opus`) with
+  "issue with the selected model", so a promotion to `claude-sonnet` failed on the first call. PRISM now
+  passes `haiku`, `sonnet` and `opus` to the Claude CLI (`--model`, `--advisor`, the doctor probe).
+  Full ids and other harnesses are unchanged.
+
 ### Agents and code navigation
 - Code navigation is deleted: `prism nav`, `prism context`, the `[nav]` settings, Settings > Code
   navigation, the planner's `nav` prompt flag and `shared/nav.md` are gone, and releases no longer

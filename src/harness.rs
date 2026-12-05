@@ -958,6 +958,17 @@ pub fn resolve_antigravity_binary() -> PathBuf {
     resolve_antigravity_binary_in_path(std::env::var_os("PATH").as_deref())
 }
 
+/// PRISM's logical Claude names (`claude-haiku`, `claude-sonnet`, `claude-opus`) are not model
+/// ids the Claude CLI accepts; its aliases are `haiku`, `sonnet`, `opus`. Full ids pass unchanged.
+pub fn claude_cli_model(model: &str) -> String {
+    match model.trim().to_ascii_lowercase().as_str() {
+        "claude-haiku" => "haiku".to_string(),
+        "claude-sonnet" => "sonnet".to_string(),
+        "claude-opus" => "opus".to_string(),
+        _ => model.to_string(),
+    }
+}
+
 impl CliHarnessAdapter {
     pub fn new(
         kind: HarnessKind,
@@ -1250,12 +1261,13 @@ impl CliHarnessAdapter {
             }
         }
         if let Some(ref advisor) = self.advisor_model {
+            let advisor = claude_cli_model(advisor);
             let same_model = effective_model
-                .map(|m| m.trim().eq_ignore_ascii_case(advisor.trim()))
+                .map(|m| claude_cli_model(m).eq_ignore_ascii_case(&advisor))
                 .unwrap_or(false);
             if !same_model {
                 spec.args.push("--advisor".to_string());
-                spec.args.push(advisor.clone());
+                spec.args.push(advisor);
             }
         }
         if owned {
@@ -1537,7 +1549,7 @@ impl HarnessAdapter for CliHarnessAdapter {
                 args.push(invocation.prompt.clone());
                 if let Some(ref model) = invocation.model {
                     args.push("--model".to_string());
-                    args.push(model.clone());
+                    args.push(claude_cli_model(model));
                 }
                 if let Some(session) = session {
                     args.push("--resume".to_string());
@@ -2805,7 +2817,7 @@ mod tests {
                 "claude",
                 None,
                 "claude",
-                vec!["-p", "Run slice T01", "--model", "claude-haiku"],
+                vec!["-p", "Run slice T01", "--model", "haiku"],
             ),
             (
                 HarnessKind::Antigravity,
@@ -3283,6 +3295,35 @@ Running tests... ok
         assert!(parse_claude_json_envelope("just prose").is_none());
         assert!(parse_claude_json_envelope(r#"{"signal": "advance", "summary": "ok"}"#).is_none());
         assert!(parse_claude_json_envelope("").is_none());
+    }
+
+    #[test]
+    fn claude_logical_model_names_become_cli_aliases() {
+        for (from, to) in [
+            ("claude-haiku", "haiku"),
+            (" Claude-Sonnet ", "sonnet"),
+            ("CLAUDE-OPUS", "opus"),
+            ("claude-haiku-5-5", "claude-haiku-5-5"),
+            ("haiku", "haiku"),
+        ] {
+            assert_eq!(claude_cli_model(from), to);
+        }
+    }
+
+    #[test]
+    fn an_escalated_claude_sonnet_invocation_passes_model_sonnet_other_harnesses_untouched() {
+        let inv = HarnessInvocation {
+            working_dir: PathBuf::from("/work"),
+            prompt: "Run slice T01".into(),
+            model: Some("claude-sonnet".into()),
+            skill_file: None,
+            env: Vec::new(),
+            resume_session: None,
+        };
+        let claude = CliHarnessAdapter::new(HarnessKind::Claude, None, "prism").build_command(&inv);
+        assert_eq!(flag_value(&claude.args, "--model"), Some("sonnet"));
+        let codex = CliHarnessAdapter::new(HarnessKind::Codex, None, "prism").build_command(&inv);
+        assert_eq!(flag_value(&codex.args, "--model"), Some("claude-sonnet"));
     }
 
     #[test]
