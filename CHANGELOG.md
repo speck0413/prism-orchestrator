@@ -13,7 +13,8 @@ Changes since rc.5.
   and acceptance reviewers, the planner and plan generation). Over 240 Haiku runs it cost x0.72
   (input tokens x0.63, turns x0.94) with the same fixes, and missed the final signal less often
   (1 of 120 against 6 of 120). `claude_call = "default"` keeps Claude Code's own system prompt and
-  the rc.5 flags. A `claude_tools` list you changed still wins. `prism doctor --claude-call` makes one
+  the rc.5 flags. The owned call also sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, because Claude Code
+  loads its auto-memory even with no setting sources. A `claude_tools` list you changed still wins. `prism doctor --claude-call` makes one
   cheap call with the exact flags and prints the context tokens (warns above 7k owned, 12k default).
 
 ### Models and the UI guide

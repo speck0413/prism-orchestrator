@@ -1289,6 +1289,11 @@ impl CliHarnessAdapter {
                 ]
                 .map(String::from),
             );
+            // Claude Code's auto-memory loads even with no setting sources.
+            spec.env.push((
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(),
+                "1".to_string(),
+            ));
         } else if self.claude_lean {
             // No user-level MCP servers, slash commands or user settings: they are fixed prompt
             // overhead on every message of every dispatch.
@@ -3184,6 +3189,31 @@ Running tests... ok
         );
         let reader = claude_flags(crate::config::ClaudeCall::Owned, None, true);
         assert_eq!(flag_value(&reader, "--tools"), Some("Bash,Read,Grep"));
+    }
+
+    #[test]
+    fn only_the_owned_claude_call_turns_off_claude_codes_auto_memory() {
+        let env_of = |call| {
+            let adapter =
+                CliHarnessAdapter::new(HarnessKind::Claude, None, "prism").with_claude_call(call);
+            let inv = HarnessInvocation {
+                working_dir: PathBuf::from("/work/wt"),
+                prompt: "p".into(),
+                model: None,
+                skill_file: None,
+                env: vec![],
+                resume_session: None,
+            };
+            let mut spec = adapter.build_command(&inv);
+            adapter.apply_claude_flags(&mut spec, None, false, false, None, Some("SYS"));
+            spec.env
+        };
+        let off = (
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(),
+            "1".to_string(),
+        );
+        assert!(env_of(crate::config::ClaudeCall::Owned).contains(&off));
+        assert!(!env_of(crate::config::ClaudeCall::Default).contains(&off));
     }
 
     #[test]
