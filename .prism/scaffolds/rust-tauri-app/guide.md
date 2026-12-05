@@ -27,7 +27,7 @@ Build order and stale installs
 {{#if design_kit}}
 
 UI
-{{#if design_prism_guide}}- Design: `docs/ui-guide.md` (rules `UI-01` to `UI-105`; markdown surfaces: `docs/ui-guide-markdown.md`). Read its Quick card before writing UI.
+{{#if design_prism_guide}}- Design: `docs/ui-guide.md` (rules `UI-01` to `UI-106`; markdown surfaces: `docs/ui-guide-markdown.md`). Read its Quick card before writing UI.
 {{else}}- Design: the project's own guide (`[design] system` in `prism.config.toml`); PRISM's tokens and style check are still here, and `docs/ui-guide.md` is not copied.
 {{/if}}- `ui/src/theme/` holds the tokens (`tokens.css`, `tokens.ts`) and the shared classes (`base.css`); `ui/src/shell/` is the shell (`SHELL` in `ui/src/app.config.ts`: {{shell}}), the command registry (`commands.ts`), the More sheet and palette (`sheet.ts`) and the state helpers (`states.ts`: `emptyState`, `loadingState`, `inlineError`, `toast`, `busy`). `ui/src/main.ts` and `ui/src/harness.ts` import the theme and call `initTheme()`. These are shared files: a feature slice never edits them.
 - The shell: wide windows show the app bar (and, for `workspace`, the command row with Ctrl+K palette); below 600 px a 48 px top bar and a 56 px bottom bar take over (sections for `simple` and `data`; up to four `phone: 'bar'` commands plus More for `workspace`), and the More sheet lists every command. Section controls keep `data-testid` `nav-<id>` (wide) and `bar-<id>` (phone); a workspace shows `nav-<id>` under its `View` tab (`tab-view`). The window may shrink to 320 x 480 (`minWidth`, `minHeight` in `src-tauri/tauri.conf.json`).

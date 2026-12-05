@@ -189,7 +189,7 @@ fn every_rule_cited_outside_the_guide_exists_in_it() {
         }
     }
     assert!(
-        defined.contains("UI-01") && defined.contains("UI-105"),
+        defined.contains("UI-01") && defined.contains("UI-106"),
         "{defined:?}"
     );
     let mut files: Vec<PathBuf> = Vec::new();

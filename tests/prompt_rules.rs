@@ -266,7 +266,7 @@ fn ui_prompts_cite_the_guide_and_its_rule_ids_when_the_project_has_prisms_guide(
     assert!(outline.contains("every capability also works at phone width"));
     assert!(outline.contains("`shell` parameter is exactly `simple`, `workspace` or `data`"));
     assert!(find(&all, "planner/intervention").contains("UI-33"));
-    assert!(find(&all, "plan/spec-design").contains("`UI-01` to `UI-105`"));
+    assert!(find(&all, "plan/spec-design").contains("`UI-01` to `UI-106`"));
     let _ = std::fs::remove_dir_all(&root);
 }
 

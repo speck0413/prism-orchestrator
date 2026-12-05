@@ -24,8 +24,9 @@ Changes since rc.5.
 - The UI guide for built apps follows the owner's house style: running is yellow (amber in dark
   themes), "needs you" is red like failures because both need the person (told apart by icon, word
   and badge), content spans the window with only long reading text wrapped at about 720 px, and new rules
-  UI-100 to UI-105 cover density, collapsing lists, needs-you first, a "..." menu on every item, Enter
-  to send with queued typing, and advanced choices hidden. PRISM's own window uses the same yellow.
+  UI-100 to UI-106 cover density, collapsing lists, needs-you first, a "..." menu on every item, Enter
+  to send with queued typing, advanced choices hidden and no command line in the GUI. PRISM's own UI
+  guide (`docs/UI-GUIDE.md`) gains the same house style. PRISM's own window uses the same colours.
 
 ### Fixed
 - Claude Code rejected PRISM's short model names (`claude-haiku`, `claude-sonnet`, `claude-opus`) with

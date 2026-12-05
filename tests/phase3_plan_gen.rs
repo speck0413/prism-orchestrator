@@ -2486,7 +2486,7 @@ fn a_graphical_apps_plan_prompts_and_specification_carry_the_ui_guide() {
         .split("## Design")
         .nth(1)
         .expect("## Design section");
-    assert!(design.contains(guide) && design.contains("`UI-01` to `UI-105`"));
+    assert!(design.contains(guide) && design.contains("`UI-01` to `UI-106`"));
     assert!(design.contains("phone width"));
     let _ = std::fs::remove_dir_all(&scratch);
 }
@@ -2496,7 +2496,7 @@ fn a_specification_with_its_own_design_section_is_left_alone() {
     let own = "# Spec\n\n## Design\nOur own words.\n\n## Stack\nS\n";
     let (plan, _prompts, scratch) = ui_plan("ui-own-design", &config(), "ui_ux_app", Some(own));
     assert_eq!(plan.prd_markdown.matches("## Design").count(), 1);
-    assert!(!plan.prd_markdown.contains("`UI-01` to `UI-105`"));
+    assert!(!plan.prd_markdown.contains("`UI-01` to `UI-106`"));
     let _ = std::fs::remove_dir_all(&scratch);
 }
 

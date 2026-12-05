@@ -137,3 +137,33 @@ Before a commit that touches `ui/src`: `npm run build` (this runs the style lint
 ## 12. Responsiveness
 
 Every backend command that touches disk, git, the network or a process is `async` and runs off the window's thread. The window polls the run, board and activity every 1.5 s while building and 4 s otherwise; the git report is read only while the Changes tab is open (at most every 10 s). App-side git reads use `--no-optional-locks`. The model list shows what is known at once and looks for new models in the background. The first paint shows a spinner ("Loading your project...") until the first snapshot arrives. Anything that takes more than a moment uses `BusyButton`.
+
+## 13. House style
+
+The house style for every GUI PRISM has or builds. The guide for built apps carries it as UI-100 to
+UI-106 in `.prism/design/prism/ui-guide.md`. In PRISM's own window it means:
+
+- **Dense.** 13 px text, rows 24 to 32 px, 28 px controls, no large heading over each view.
+- **Status colours.** Done green, running yellow (amber in dark), needs you and failed red (both need
+  the person; the icon, the word and a badge naming the reason tell them apart), queued grey, usage
+  purple. Never colour alone. Needs-you items sort first, then failed, running, waiting, done.
+- **Plain words.** Steps read "Writing tests", "Making it pass", "Reviewing", "Waiting for you";
+  never `tdd-red`, ticket ids or enum names in the default view.
+- **Hidden machinery.** Model names and pickers sit behind "Show advanced choices"; the default
+  reads "Auto". Raw config, token formulas and log text go behind a closed "Details".
+- **No command line.** Signing in to an AI tool is a button, the browser, an optional "Paste the
+  code" box, then "You're signed in". Errors are one sentence and one button.
+- **Collapsing.** Runs, phases and long lists collapse; finished ones start closed, active, failed
+  and queued ones open.
+- **Home dashboard.** With several projects or sessions open: one card each (state, current task
+  and step in plain words, done/total, cost today, last activity, context use), sorted as above,
+  with filter chips and search.
+- **Input.** Enter sends, Shift+Enter or Ctrl+J adds a line; typing while work runs is queued
+  ("Queued – read at the next step"); Esc never stops work.
+- **Task menus.** Right-click and a "..." button on every task: View conversation, Give feedback,
+  Status & history, Move / Approve / Reject / Retry / Run now, Open check log.
+- **Progress.** Schedules show start, original and current estimate, actual and slip, from the
+  clock; test screenshots are grouped per run and bordered by pass or fail.
+
+Where the window does not do one of these yet, it is a gap to close, not a reason to change the
+rule.

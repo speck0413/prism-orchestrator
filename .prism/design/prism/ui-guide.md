@@ -250,6 +250,7 @@ React + MUI: `Button` (`variant="contained"` only for the one primary), `TextFie
 - **UI-103** (must, review) Every item in a list, board or table has a context menu: right-click, and a visible "..." button (UI-34). Its commands come from the registry (UI-25).
 - **UI-104** (must, test) In a chat or message box, Enter sends; Shift+Enter and Ctrl+J add a line. Typing stays possible while work runs: the message is queued and marked "Queued", and it never interrupts. Esc never stops work; stopping is its own confirmed action (UI-56).
 - **UI-105** (must, review) Advanced choices (which model, raw settings, limits) are hidden behind one "Show advanced choices" setting. By default the app shows the choice it made in plain words ("Auto").
+- **UI-106** (must, review) Nothing feels like a command line. Every main screen, welcome and empty states included, sits inside the shell. Signing in is a button, then the browser, then an optional "Paste the code" box, then "Signed in"; the person never types a command.
 
 ---
 
@@ -271,7 +272,7 @@ with taps only.
 5. Keyboard and names: reach and operate everything with Tab, Enter, Esc and arrows; the focus ring is visible (UI-70 to UI-75).
 6. Both themes look right; no element assumes a background (UI-96, UI-97).
 7. Markdown surfaces follow the markdown guide (UI-98).
-8. Density, collapsing, sort order, item menus, Enter to send, advanced choices hidden (UI-100 to UI-105).
+8. Density, collapsing, sort order, item menus, Enter to send, advanced choices hidden (UI-100 to UI-106).
 
 **How to report.** One finding per defect, starting with the rule id, then where, what you saw and
 the one fix:
