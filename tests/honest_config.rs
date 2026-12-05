@@ -112,3 +112,19 @@ fn the_documented_optional_settings_in_the_template_parse() {
     let prices = prism_core::pricing::parse_overrides(&overrides).unwrap();
     assert!(prices["anthropic"].contains_key("claude-opus-5-5"));
 }
+
+#[test]
+fn the_claude_call_defaults_to_claude_codes_own_and_owned_is_opt_in() {
+    use prism_core::ClaudeCall;
+    assert_eq!(
+        default_starter_config().harness.claude_call,
+        ClaudeCall::Default
+    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("prism.config.toml");
+    let config = PrismConfig::load_from_file(&root).unwrap();
+    assert_eq!(config.harness.claude_call, ClaudeCall::Default);
+    let text = fs::read_to_string(&root).unwrap();
+    let owned = text.replacen("claude_call = \"default\"", "claude_call = \"owned\"", 1);
+    let config: PrismConfig = toml::from_str(&owned).unwrap();
+    assert_eq!(config.harness.claude_call, ClaudeCall::Owned);
+}

@@ -78,12 +78,17 @@ pub fn mcp_hash(config: &PrismConfig) -> String {
     servers.sort();
     let mut tools = config.harness.claude_tools.clone();
     tools.sort();
-    hash_hex(&format!(
+    let mut text = format!(
         "mcp_servers={}\nclaude_lean={}\nclaude_tools={}\n",
         servers.join(","),
         config.harness.claude_lean,
         tools.join(",")
-    ))
+    );
+    // Only when set, so the hash of an unchanged configuration stays the same.
+    if config.harness.claude_call == crate::config::ClaudeCall::Owned {
+        text.push_str("claude_call=owned\n");
+    }
+    hash_hex(&text)
 }
 
 /// Hash of the serialised implementation flow (policy and every key of every state).

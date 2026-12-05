@@ -72,7 +72,7 @@ pub use cli::CliError;
 pub use computer_check::{check_computer, ClaudeCheck, ComputerCheck, ToolCheck};
 pub use config::{
     normalize_harness_name, split_harness_model, AcceptanceConfig, AcceptanceMode, AgentPair,
-    ConfigError, ConfigValidationError, FallbackRule, FallbackTarget, HarnessOverride,
+    ClaudeCall, ConfigError, ConfigValidationError, FallbackRule, FallbackTarget, HarnessOverride,
     ModelEndpointConfig, ModelsConfig, PrismConfig, RoleConfig, RunnerConfig, SessionReuse,
     Severity, StandupReviewConfig, ValidationReport, DEFAULT_CLAUDE_TOOLS, DEFAULT_MAX_QA_ROUNDS,
     DEFAULT_MAX_USAGE_WAIT_SECS, DEFAULT_RESUME_MAX_CONTEXT_TOKENS, DEFAULT_RESUME_MAX_IDLE_SECS,

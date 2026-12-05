@@ -25,6 +25,14 @@ claude_lean = true
 # Claude Code only: built-in tools the agent gets (`--tools Bash,Edit,...`). Every tool definition is
 # paid for on every message. An empty list does not pass the flag (all tools available).
 claude_tools = ["Bash", "Edit", "Read", "Write", "Glob", "Grep"]
+# Claude Code only: who writes the call. "default" keeps Claude Code's own system prompt and the
+# settings above. "owned" passes PRISM's short system prompt (edit it in
+# .prism/prompts/shared/claude-system.md), `--setting-sources ""` (no setting files from anywhere)
+# and the tools each role needs: Bash,Read,Edit,Write,Grep for roles that edit files, Bash,Read,Grep
+# for QA, milestone and acceptance reviewers, the planner and plan generation. A `claude_tools` list
+# you changed from the default above wins over those. Opt in; `prism doctor --claude-call` makes one
+# cheap call with these exact flags and prints its context size.
+claude_call = "default"
 
 # `skills` and `mcp_servers` (lists of names) are saved but not used yet: PRISM passes neither to a
 # harness launch, so naming one here changes nothing for the agents. `prism doctor` warns when

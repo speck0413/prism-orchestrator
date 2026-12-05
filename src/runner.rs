@@ -8655,6 +8655,16 @@ where
                     ("PRISM_MODEL".into(), state_model.clone()),
                     ("PRISM_HARNESS".into(), pair.harness.clone()),
                     ("PRISM_ROLE".into(), role_key.to_string()),
+                    // The QA role never edits files (an owned Claude call gives it no Edit/Write).
+                    (
+                        "PRISM_READ_ONLY".into(),
+                        if current_state.has_role(StateRole::Qa) {
+                            "1"
+                        } else {
+                            "0"
+                        }
+                        .to_string(),
+                    ),
                     ("PRISM_VISUAL_TIER".into(), visual_tier.to_string()),
                     (
                         "PRISM_EXECUTION_PHASE".into(),

@@ -141,6 +141,7 @@ impl CliHarnessRegistry {
                     self.config.harness.claude_lean,
                     self.config.harness.claude_tools.clone(),
                 )
+                .with_claude_call(self.config.harness.claude_call)
                 .with_list_models_command(models_cfg.list_models_command)
                 .with_endpoints(models_cfg.endpoints)
                 .with_advisor_model(advisor_model)

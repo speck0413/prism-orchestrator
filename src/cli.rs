@@ -38,7 +38,7 @@ Usage:
   prism models list [--refresh] [--config <path>]
   prism models check <model_or_alias> [--config <path>]
   prism usage [--config <path>]
-  prism doctor [--workspace <path>]
+  prism doctor [--claude-call] [--workspace <path>]
   prism permissions show | allow <command> | remove <command>
                     | mode <project_commands|approved_list|allow_everything>
                     | reviewers <allow_everything|same_as_agents> [--workspace <path>]
@@ -109,6 +109,7 @@ Commands:
   ticket reject <ticket_id>      Reject it with a note; it goes back to the step the gate names
   ticket resolve <ticket_id>     Unblock a blocked ticket with a note (optionally at a given state)
   doctor                         Check that the tools this project's plan needs are installed
+                                 (--claude-call also makes one cheap Claude call and reports its context)
   clone <link> [<folder>]        Copy a repository (add --partial to copy the history and the list of
                                  files now and the files themselves only for the part you choose later)
   scope                          Scopes for very large repositories: what PRISM may change, what it may only
@@ -2010,12 +2011,88 @@ fn cmd_clone(args: &[&str], cwd: &Path) -> Result<String, CliError> {
 
 fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     let (root, rest) = workspace_arg(args, cwd);
-    if !rest.is_empty() {
+    let claude_call = rest == ["--claude-call"];
+    if !rest.is_empty() && !claude_call {
         return Err(CliError::Usage(
-            "invalid arguments for `prism doctor`; expected `prism doctor [--workspace <path>]`"
+            "invalid arguments for `prism doctor`; expected `prism doctor [--claude-call] [--workspace <path>]`"
                 .into(),
         ));
     }
+    let mut out = doctor_report(&root)?;
+    if claude_call {
+        out.push_str(&claude_call_doctor_lines(&root));
+    }
+    Ok(out)
+}
+
+/// `prism doctor --claude-call`: one cheap call with PRISM's exact flags for `claude_call`.
+fn claude_call_doctor_lines(root: &Path) -> String {
+    let Ok(config) = PrismConfig::load_from_file(root.join("prism.config.toml")) else {
+        return "\nClaude call: prism.config.toml could not be read.\n".to_string();
+    };
+    if config.harness.active.trim() != "claude" {
+        return "\nClaude call: the active harness is not Claude Code, nothing to check.\n"
+            .to_string();
+    }
+    let prism_binary = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("prism"));
+    let adapter = match crate::harness::CliHarnessAdapter::from_prism_config(&config, prism_binary)
+    {
+        Ok(adapter) => adapter.with_claude_max_budget_usd(Some(0.02)),
+        Err(err) => return format!("\nClaude call: {err}\n"),
+    };
+    if !adapter.is_real_claude() {
+        return "\nClaude call: the Claude Code binary is a custom one, nothing to check.\n"
+            .to_string();
+    }
+    let model = claude_call_model(&config.planning.default_execution_model);
+    claude_call_report(&adapter, root, &model, &crate::harness::run_probe_command)
+}
+
+/// The configured cheapest model, without a `harness:` prefix; `haiku` when none is set.
+fn claude_call_model(configured: &str) -> String {
+    let (_, model) = crate::config::split_harness_model(configured);
+    if model.trim().is_empty() {
+        "haiku".to_string()
+    } else {
+        model.trim().to_string()
+    }
+}
+
+fn claude_call_report(
+    adapter: &crate::harness::CliHarnessAdapter,
+    root: &Path,
+    model: &str,
+    run: crate::harness::ProbeRunner<'_>,
+) -> String {
+    let mode = adapter.claude_call;
+    let mode_name = match mode {
+        crate::config::ClaudeCall::Owned => "owned",
+        crate::config::ClaudeCall::Default => "default",
+    };
+    match adapter.claude_call_probe(root, model, run) {
+        Err(err) => format!(
+            "\nClaude call ({mode_name}, model {model}): FAILED. {err}\nChange claude_call back to \"default\" in [harness] if this keeps failing.\n"
+        ),
+        Ok(usage) => {
+            let tokens = usage
+                .input_tokens
+                .saturating_add(usage.cache_creation_input_tokens)
+                .saturating_add(usage.cache_read_input_tokens);
+            let mut text = format!(
+                "\nClaude call ({mode_name}, model {model}): ok. Context of one call: {tokens} tokens (input {}, cache written {}, cache read {}).\n",
+                usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens
+            );
+            if let Some(warning) = crate::harness::claude_context_warning(mode, tokens) {
+                text.push_str(&warning);
+                text.push('\n');
+            }
+            text
+        }
+    }
+}
+
+fn doctor_report(root: &Path) -> Result<String, CliError> {
+    let root = root.to_path_buf();
     let statuses = crate::runner::doctor(&root)?;
     let mut out = String::new();
     if statuses.is_empty() {

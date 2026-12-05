@@ -103,6 +103,101 @@ pub struct HarnessInvocation {
     pub resume_session: Option<String>,
 }
 
+/// The owned call's system prompt file, relative to the workspace.
+pub const CLAUDE_SYSTEM_PROMPT_REL: &str = ".prism/prompts/shared/claude-system.md";
+
+/// Tools of an owned call for roles that edit files (author, implementer, e2e builder).
+pub const OWNED_BUILDER_TOOLS: &str = "Bash,Read,Edit,Write,Grep";
+
+/// Tools of an owned call for roles that only read (reviewers, planner, verification).
+pub const OWNED_READ_ONLY_TOOLS: &str = "Bash,Read,Grep";
+
+/// The compiled `shared/claude-system.md`.
+pub fn factory_claude_system_prompt() -> String {
+    crate::prompts::template_def(CLAUDE_SYSTEM_PROMPT_REL)
+        .map(|d| d.default.to_string())
+        .unwrap_or_default()
+}
+
+/// The `--tools` value of an owned call.
+pub fn owned_role_tools(read_only: bool) -> &'static str {
+    if read_only {
+        OWNED_READ_ONLY_TOOLS
+    } else {
+        OWNED_BUILDER_TOOLS
+    }
+}
+
+/// True for a dispatch whose role never edits files: slice QA (`PRISM_READ_ONLY=1`), the planner,
+/// plan generation and the availability probes. Milestone checks and acceptance are reviewers
+/// and are handled by the caller. Any other dispatch is a builder.
+pub fn is_read_only_role(env: &[(String, String)]) -> bool {
+    env.iter().any(|(k, v)| {
+        (k == "PRISM_READ_ONLY" && v == "1")
+            || (k == "PRISM_EXECUTION_PHASE"
+                && matches!(
+                    v.as_str(),
+                    "planner"
+                        | "plan_generation"
+                        | crate::agents::PHASE_USAGE_PROBE
+                        | crate::agents::PHASE_LIMIT_CROSS_CHECK
+                ))
+    })
+}
+
+/// The prompt of the `prism doctor --claude-call` probe.
+pub const CLAUDE_CALL_PROBE_PROMPT: &str = "Reply with exactly: ok";
+
+/// What running the probe command produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeRun {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs a probe command (the real one, or a fake in tests).
+pub type ProbeRunner<'a> = &'a dyn Fn(&HarnessCommandSpec, &[u8]) -> Result<ProbeRun, String>;
+
+/// Run a probe command for real (60 s limit).
+pub fn run_probe_command(spec: &HarnessCommandSpec, stdin: &[u8]) -> Result<ProbeRun, String> {
+    let mut cmd = crate::process_util::command(&spec.program);
+    cmd.args(&spec.args)
+        .current_dir(&spec.working_dir)
+        .env("PWD", &spec.working_dir);
+    for (k, v) in &spec.env {
+        cmd.env(k, v);
+    }
+    let out = crate::process_util::run_command_isolated(
+        &mut cmd,
+        Some(std::time::Duration::from_secs(60)),
+        Some(stdin),
+    )
+    .map_err(|e| format!("could not start {}: {e}", spec.program.display()))?;
+    Ok(ProbeRun {
+        success: out.success(),
+        stdout: out.stdout.clone(),
+        stderr: out.stderr.clone(),
+    })
+}
+
+/// Context size above which `prism doctor --claude-call` warns, per mode (tokens).
+pub const CLAUDE_CALL_WARN_OWNED: u64 = 7_000;
+pub const CLAUDE_CALL_WARN_DEFAULT: u64 = 12_000;
+
+/// The warning for a call whose context is `tokens`, or `None` when it is within the limit.
+pub fn claude_context_warning(call: crate::config::ClaudeCall, tokens: u64) -> Option<String> {
+    let (limit, mode) = match call {
+        crate::config::ClaudeCall::Owned => (CLAUDE_CALL_WARN_OWNED, "owned"),
+        crate::config::ClaudeCall::Default => (CLAUDE_CALL_WARN_DEFAULT, "default"),
+    };
+    (tokens > limit).then(|| {
+        format!(
+            "Warning: the context of one call is {tokens} tokens, above {limit} for claude_call = \"{mode}\". Something (a setting file, an MCP server, a larger prompt) is adding to it."
+        )
+    })
+}
+
 /// How a harness lets PRISM keep one agent session alive across dispatches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionSupport {
@@ -704,6 +799,8 @@ pub struct CliHarnessAdapter {
     pub claude_tools: Vec<String>,
     /// Claude Code: `--max-budget-usd` per dispatch, when set.
     pub claude_max_budget_usd: Option<f64>,
+    /// Claude Code: PRISM's own call (`owned`) or Claude Code's defaults (`default`).
+    pub claude_call: crate::config::ClaudeCall,
     /// The configuration and workspace the `[permissions]` allowlist is built from at each
     /// dispatch (so a command allowed during a run applies to the next dispatch). `None` keeps
     /// the plain `claude_permission_mode` behaviour.
@@ -885,6 +982,7 @@ impl CliHarnessAdapter {
                 .map(|t| t.to_string())
                 .collect(),
             claude_max_budget_usd: None,
+            claude_call: crate::config::ClaudeCall::Default,
             permissions: None,
         }
     }
@@ -921,7 +1019,8 @@ impl CliHarnessAdapter {
             .map(PathBuf::from);
         Ok(Self::new(kind, binary_override, prism_binary)
             .with_claude_permission_mode(config.claude_permission_mode.clone())
-            .with_claude_lean(config.claude_lean, config.claude_tools.clone()))
+            .with_claude_lean(config.claude_lean, config.claude_tools.clone())
+            .with_claude_call(config.claude_call))
     }
 
     pub fn from_prism_config(
@@ -981,6 +1080,12 @@ impl CliHarnessAdapter {
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .collect();
+        self
+    }
+
+    /// `[harness].claude_call`: `Owned` passes PRISM's system prompt and per-role tools.
+    pub fn with_claude_call(mut self, call: crate::config::ClaudeCall) -> Self {
+        self.claude_call = call;
         self
     }
 
@@ -1116,6 +1221,22 @@ impl CliHarnessAdapter {
         reviewer: bool,
         working_dir: Option<&Path>,
     ) {
+        self.apply_claude_flags(spec, effective_model, reviewer, reviewer, working_dir, None);
+    }
+
+    /// The flags of [`Self::apply_claude_runtime_flags_for`] plus the owned call's two inputs:
+    /// `read_only` picks the role's tools and `system_prompt` is the resolved
+    /// `shared/claude-system.md` (the factory text when `None`).
+    pub fn apply_claude_flags(
+        &self,
+        spec: &mut HarnessCommandSpec,
+        effective_model: Option<&str>,
+        reviewer: bool,
+        read_only: bool,
+        working_dir: Option<&Path>,
+        system_prompt: Option<&str>,
+    ) {
+        let owned = self.claude_call == crate::config::ClaudeCall::Owned;
         let (permission_mode, allowed) = self.claude_permission_args_for(reviewer);
         spec.args.push("--permission-mode".to_string());
         spec.args.push(permission_mode);
@@ -1137,7 +1258,23 @@ impl CliHarnessAdapter {
                 spec.args.push(advisor.clone());
             }
         }
-        if self.claude_lean {
+        if owned {
+            // PRISM's own call: its system prompt, and no setting files from anywhere.
+            let text = system_prompt
+                .map(str::to_string)
+                .unwrap_or_else(factory_claude_system_prompt);
+            spec.args.push("--system-prompt".to_string());
+            spec.args.push(text);
+            spec.args.extend(
+                [
+                    "--strict-mcp-config",
+                    "--disable-slash-commands",
+                    "--setting-sources",
+                    "",
+                ]
+                .map(String::from),
+            );
+        } else if self.claude_lean {
             // No user-level MCP servers, slash commands or user settings: they are fixed prompt
             // overhead on every message of every dispatch.
             spec.args.extend(
@@ -1150,13 +1287,95 @@ impl CliHarnessAdapter {
                 .map(String::from),
             );
         }
-        if !self.claude_tools.is_empty() {
+        // A `claude_tools` list the user changed wins over the role tools.
+        if owned && self.claude_tools == crate::config::DEFAULT_CLAUDE_TOOLS {
+            spec.args.push("--tools".to_string());
+            spec.args.push(owned_role_tools(read_only).to_string());
+        } else if !self.claude_tools.is_empty() {
             spec.args.push("--tools".to_string());
             spec.args.push(self.claude_tools.join(","));
         }
         if let Some(budget) = self.claude_max_budget_usd {
             spec.args.push("--max-budget-usd".to_string());
             spec.args.push(format!("{budget}"));
+        }
+    }
+
+    /// The command and stdin of the one cheap call `prism doctor --claude-call` makes: the flags
+    /// of a real dispatch for the configured mode, a one-line prompt, JSON output.
+    pub fn claude_call_probe_spec(
+        &self,
+        workspace_root: &Path,
+        model: &str,
+    ) -> (HarnessCommandSpec, Vec<u8>) {
+        let prompt = CLAUDE_CALL_PROBE_PROMPT.to_string();
+        let env = vec![
+            (
+                "PRISM_EXECUTION_PHASE".to_string(),
+                crate::agents::PHASE_USAGE_PROBE.to_string(),
+            ),
+            (
+                "PRISM_WORKSPACE_ROOT".to_string(),
+                workspace_root.display().to_string(),
+            ),
+        ];
+        let inv = HarnessInvocation {
+            working_dir: workspace_root.to_path_buf(),
+            prompt: prompt.clone(),
+            model: Some(model.to_string()),
+            skill_file: None,
+            env,
+            resume_session: None,
+        };
+        let mut spec = self.build_command(&inv);
+        if let Some(pos) = spec.args.iter().position(|a| a == &prompt) {
+            spec.args.remove(pos);
+        }
+        spec.args.push("--output-format".to_string());
+        spec.args.push("json".to_string());
+        let system_prompt = (self.claude_call == crate::config::ClaudeCall::Owned).then(|| {
+            crate::prompts::read_file(workspace_root, CLAUDE_SYSTEM_PROMPT_REL)
+                .unwrap_or_else(factory_claude_system_prompt)
+        });
+        self.apply_claude_flags(
+            &mut spec,
+            Some(model),
+            false,
+            true,
+            Some(workspace_root),
+            system_prompt.as_deref(),
+        );
+        (spec, prompt.into_bytes())
+    }
+
+    /// Make the probe call through `run` (a fake in tests) and return its token usage. An error
+    /// means Claude Code rejected a flag or the call failed.
+    pub fn claude_call_probe(
+        &self,
+        workspace_root: &Path,
+        model: &str,
+        run: ProbeRunner<'_>,
+    ) -> Result<TokenUsage, String> {
+        let (spec, stdin) = self.claude_call_probe_spec(workspace_root, model);
+        let out = run(&spec, &stdin)?;
+        if !out.success {
+            let detail = if out.stderr.trim().is_empty() {
+                out.stdout.trim()
+            } else {
+                out.stderr.trim()
+            };
+            return Err(format!(
+                "Claude Code rejected the call: {}",
+                detail.chars().take(400).collect::<String>()
+            ));
+        }
+        match parse_claude_json_envelope(&out.stdout) {
+            Some(env) if env.is_error => Err(format!(
+                "Claude Code returned an error: {}",
+                env.result.chars().take(400).collect::<String>()
+            )),
+            Some(env) => Ok(env.usage),
+            None => Err("Claude Code did not return its JSON result".to_string()),
         }
     }
 
@@ -1495,11 +1714,17 @@ impl HarnessAdapter for CliHarnessAdapter {
             }
             spec.args.push("--output-format".to_string());
             spec.args.push("json".to_string());
-            self.apply_claude_runtime_flags_for(
+            let system_prompt = (self.claude_call == crate::config::ClaudeCall::Owned).then(|| {
+                crate::prompts::read_file(&prompt_root, CLAUDE_SYSTEM_PROMPT_REL)
+                    .unwrap_or_else(factory_claude_system_prompt)
+            });
+            self.apply_claude_flags(
                 &mut spec,
                 effective.model.as_deref(),
                 is_reviewer,
+                is_reviewer || is_read_only_role(&effective.env),
                 Some(&effective.working_dir),
+                system_prompt.as_deref(),
             );
             // A scratch folder outside the working folder (milestone, planner, acceptance): Claude
             // Code may write there only when it is an added directory. It is not an allowlist
@@ -2869,6 +3094,153 @@ Running tests... ok
         }
         assert!(!rules.iter().any(|r| r.contains("git -C /work/other")));
         assert!(!rules.iter().any(|r| r.contains("git -C /work/wt-1 push")));
+    }
+
+    fn claude_flags(
+        call: crate::config::ClaudeCall,
+        tools: Option<Vec<String>>,
+        read_only: bool,
+    ) -> Vec<String> {
+        let mut adapter =
+            CliHarnessAdapter::new(HarnessKind::Claude, None, "prism").with_claude_call(call);
+        if let Some(tools) = tools {
+            adapter = adapter.with_claude_lean(true, tools);
+        }
+        let inv = HarnessInvocation {
+            working_dir: PathBuf::from("/work/wt"),
+            prompt: "p".into(),
+            model: None,
+            skill_file: None,
+            env: vec![],
+            resume_session: None,
+        };
+        let mut spec = adapter.build_command(&inv);
+        adapter.apply_claude_flags(&mut spec, None, false, read_only, None, Some("SYS TEXT"));
+        spec.args
+    }
+
+    fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.windows(2)
+            .find(|w| w[0] == flag)
+            .map(|w| w[1].as_str())
+    }
+
+    #[test]
+    fn the_default_claude_call_keeps_todays_flags() {
+        let args = claude_flags(crate::config::ClaudeCall::Default, None, true);
+        assert_eq!(flag_value(&args, "--setting-sources"), Some("project"));
+        assert_eq!(
+            flag_value(&args, "--tools"),
+            Some("Bash,Edit,Read,Write,Glob,Grep")
+        );
+        assert!(!args.iter().any(|a| a == "--system-prompt"));
+    }
+
+    #[test]
+    fn the_owned_claude_call_passes_the_system_prompt_no_settings_and_role_tools() {
+        let builder = claude_flags(crate::config::ClaudeCall::Owned, None, false);
+        assert_eq!(flag_value(&builder, "--system-prompt"), Some("SYS TEXT"));
+        assert_eq!(flag_value(&builder, "--setting-sources"), Some(""));
+        assert!(builder.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(builder.iter().any(|a| a == "--disable-slash-commands"));
+        assert_eq!(
+            flag_value(&builder, "--tools"),
+            Some("Bash,Read,Edit,Write,Grep")
+        );
+        let reader = claude_flags(crate::config::ClaudeCall::Owned, None, true);
+        assert_eq!(flag_value(&reader, "--tools"), Some("Bash,Read,Grep"));
+    }
+
+    #[test]
+    fn an_explicit_claude_tools_setting_wins_over_the_role_tools() {
+        let tools = Some(vec!["Read".to_string(), "Bash".to_string()]);
+        let args = claude_flags(crate::config::ClaudeCall::Owned, tools, false);
+        assert_eq!(flag_value(&args, "--tools"), Some("Read,Bash"));
+    }
+
+    #[test]
+    fn the_factory_system_prompt_is_the_tested_text() {
+        let text = factory_claude_system_prompt();
+        assert!(
+            text.starts_with("You are a coding agent run by PRISM"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn roles_map_to_read_only_or_builder_tools() {
+        let env = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        assert!(is_read_only_role(&env("PRISM_READ_ONLY", "1")));
+        assert!(!is_read_only_role(&env("PRISM_READ_ONLY", "0")));
+        for phase in [
+            "planner",
+            "plan_generation",
+            "usage_probe",
+            "limit_cross_check",
+        ] {
+            assert!(
+                is_read_only_role(&env("PRISM_EXECUTION_PHASE", phase)),
+                "{phase}"
+            );
+        }
+        assert!(!is_read_only_role(&env(
+            "PRISM_EXECUTION_PHASE",
+            "slice_implementation"
+        )));
+        assert!(!is_read_only_role(&[]));
+    }
+
+    #[test]
+    fn the_context_warning_thresholds_differ_by_mode() {
+        use crate::config::ClaudeCall::{Default, Owned};
+        assert!(claude_context_warning(Owned, 7_000).is_none());
+        assert!(claude_context_warning(Owned, 7_001).is_some());
+        assert!(claude_context_warning(Default, 7_001).is_none());
+        assert!(claude_context_warning(Default, 12_000).is_none());
+        assert!(claude_context_warning(Default, 12_001).is_some());
+    }
+
+    #[test]
+    fn the_claude_call_probe_uses_the_mode_flags_and_reads_the_usage_from_a_fake() {
+        let adapter = CliHarnessAdapter::new(HarnessKind::Claude, None, "prism")
+            .with_claude_call(crate::config::ClaudeCall::Owned)
+            .with_claude_max_budget_usd(Some(0.02));
+        let seen = std::cell::RefCell::new(Vec::new());
+        let ok = |spec: &HarnessCommandSpec, stdin: &[u8]| {
+            seen.borrow_mut().push((spec.args.clone(), stdin.to_vec()));
+            Ok(ProbeRun {
+                success: true,
+                stdout: r#"{"type":"result","result":"ok","usage":{"input_tokens":10,"cache_creation_input_tokens":3000,"cache_read_input_tokens":2000,"output_tokens":2}}"#.into(),
+                stderr: String::new(),
+            })
+        };
+        let usage = adapter
+            .claude_call_probe(Path::new("/work"), "haiku", &ok)
+            .unwrap();
+        assert_eq!(
+            usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens,
+            5010
+        );
+        let (args, stdin) = seen.borrow()[0].clone();
+        assert_eq!(stdin, b"Reply with exactly: ok");
+        assert_eq!(flag_value(&args, "--model"), Some("haiku"));
+        assert_eq!(flag_value(&args, "--max-budget-usd"), Some("0.02"));
+        assert_eq!(flag_value(&args, "--output-format"), Some("json"));
+        assert_eq!(flag_value(&args, "--setting-sources"), Some(""));
+        assert!(args.iter().any(|a| a == "--system-prompt"));
+        assert!(!args.iter().any(|a| a == "Reply with exactly: ok"));
+
+        let rejected = |_: &HarnessCommandSpec, _: &[u8]| {
+            Ok(ProbeRun {
+                success: false,
+                stdout: String::new(),
+                stderr: "error: unknown option '--system-prompt'".into(),
+            })
+        };
+        let err = adapter
+            .claude_call_probe(Path::new("/work"), "haiku", &rejected)
+            .unwrap_err();
+        assert!(err.contains("unknown option"), "{err}");
     }
 
     #[test]

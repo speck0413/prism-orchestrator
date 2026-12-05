@@ -6,6 +6,14 @@ Earlier release notes are the tag annotations (`git tag -n99`).
 
 Changes since rc.5.
 
+### Owned Claude call (opt in)
+- `[harness] claude_call = "owned"` lets PRISM write the Claude Code call: its own short system prompt
+  (`.prism/prompts/shared/claude-system.md`, editable), `--setting-sources ""` and per-role tools
+  (`Bash,Read,Edit,Write,Grep` for roles that edit, `Bash,Read,Grep` for QA, milestone and acceptance
+  reviewers, the planner and plan generation). The default stays `"default"`: flags are unchanged.
+  A `claude_tools` list you changed still wins. `prism doctor --claude-call` makes one cheap call
+  with the exact flags and prints the context tokens (warns above 7k owned, 12k default).
+
 ### Agents and code navigation
 - Code navigation is deleted: `prism nav`, `prism context`, the `[nav]` settings, Settings > Code
   navigation, the planner's `nav` prompt flag and `shared/nav.md` are gone, and releases no longer

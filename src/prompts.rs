@@ -105,6 +105,12 @@ pub const TEMPLATES: &[TemplateDef] = &[
     ),
     prompt!(
         "shared",
+        "shared/claude-system",
+        "System prompt of every Claude Code call when [harness] claude_call = \"owned\"",
+        false
+    ),
+    prompt!(
+        "shared",
         "shared/board-labels",
         "Headings and labels of the board sections in prompts",
         false
