@@ -993,7 +993,7 @@ impl CliHarnessAdapter {
                 .map(|t| t.to_string())
                 .collect(),
             claude_max_budget_usd: None,
-            claude_call: crate::config::ClaudeCall::Default,
+            claude_call: crate::config::ClaudeCall::Owned,
             permissions: None,
         }
     }
@@ -1274,7 +1274,9 @@ impl CliHarnessAdapter {
             // PRISM's own call: its system prompt, and no setting files from anywhere.
             let text = system_prompt
                 .map(str::to_string)
-                .unwrap_or_else(factory_claude_system_prompt);
+                .unwrap_or_else(factory_claude_system_prompt)
+                .trim()
+                .to_string();
             spec.args.push("--system-prompt".to_string());
             spec.args.push(text);
             spec.args.extend(

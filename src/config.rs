@@ -1160,9 +1160,10 @@ pub struct HarnessConfig {
     /// Claude Code only: tools passed as `--tools <comma-joined>`. Empty = do not pass the flag.
     #[serde(default = "default_claude_tools")]
     pub claude_tools: Vec<String>,
-    /// Claude Code only: `default` keeps Claude Code's own system prompt; `owned` replaces it with
+    /// Claude Code only: `owned` (the default) replaces Claude Code's system prompt with
     /// `.prism/prompts/shared/claude-system.md`, loads no setting files and gives each role only
-    /// the tools it needs (a `claude_tools` list that differs from the default still wins).
+    /// the tools it needs (a `claude_tools` list that differs from the default still wins);
+    /// `default` keeps Claude Code's own system prompt.
     #[serde(default)]
     pub claude_call: ClaudeCall,
 }
@@ -1171,8 +1172,8 @@ pub struct HarnessConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClaudeCall {
-    #[default]
     Default,
+    #[default]
     Owned,
 }
 
@@ -1187,7 +1188,7 @@ impl HarnessConfig {
             claude_permission_mode: None,
             claude_lean: true,
             claude_tools: default_claude_tools(),
-            claude_call: ClaudeCall::Default,
+            claude_call: ClaudeCall::Owned,
         }
     }
 }

@@ -2028,8 +2028,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
         .map(str::to_string)
         .collect();
     assert_eq!(
-        args,
-        vec![
+        args[..8],
+        [
             "-p",
             "--model",
             "sonnet",
@@ -2037,14 +2037,32 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
             "json",
             "--permission-mode",
             "acceptEdits",
+            "--system-prompt",
+        ],
+        "no prompt in argv; JSON output requested; default permission mode; owned call"
+    );
+    let rest = &args[8..];
+    let sys_end = rest
+        .iter()
+        .position(|a| a == "--strict-mcp-config")
+        .expect("owned flags follow the system prompt");
+    assert!(
+        rest[..sys_end]
+            .join("\n")
+            .starts_with("You are a coding agent run by PRISM"),
+        "PRISM's own system prompt, trimmed"
+    );
+    assert_eq!(
+        &rest[sys_end..],
+        [
             "--strict-mcp-config",
             "--disable-slash-commands",
             "--setting-sources",
-            "project",
+            "",
             "--tools",
-            "Bash,Edit,Read,Write,Glob,Grep"
+            "Bash,Read,Edit,Write,Grep"
         ],
-        "no prompt in argv; JSON output requested; default permission mode; lean launch"
+        "owned call: no setting files, builder tools"
     );
 
     assert_eq!(

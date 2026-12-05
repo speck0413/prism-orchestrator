@@ -114,17 +114,24 @@ fn the_documented_optional_settings_in_the_template_parse() {
 }
 
 #[test]
-fn the_claude_call_defaults_to_claude_codes_own_and_owned_is_opt_in() {
+fn the_claude_call_defaults_to_owned_and_claude_codes_own_is_opt_out() {
     use prism_core::ClaudeCall;
     assert_eq!(
         default_starter_config().harness.claude_call,
-        ClaudeCall::Default
+        ClaudeCall::Owned
     );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("prism.config.toml");
     let config = PrismConfig::load_from_file(&root).unwrap();
-    assert_eq!(config.harness.claude_call, ClaudeCall::Default);
-    let text = fs::read_to_string(&root).unwrap();
-    let owned = text.replacen("claude_call = \"default\"", "claude_call = \"owned\"", 1);
-    let config: PrismConfig = toml::from_str(&owned).unwrap();
     assert_eq!(config.harness.claude_call, ClaudeCall::Owned);
+    let text = fs::read_to_string(&root).unwrap();
+    let stock = text.replacen("claude_call = \"owned\"", "claude_call = \"default\"", 1);
+    let config: PrismConfig = toml::from_str(&stock).unwrap();
+    assert_eq!(config.harness.claude_call, ClaudeCall::Default);
+    let unset = text.replacen("claude_call = \"owned\"\n", "", 1);
+    let config: PrismConfig = toml::from_str(&unset).unwrap();
+    assert_eq!(
+        config.harness.claude_call,
+        ClaudeCall::Owned,
+        "an old config without the key gets owned"
+    );
 }

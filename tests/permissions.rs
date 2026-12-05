@@ -81,11 +81,25 @@ fn invoke_args(ws: &Path, args_file: &Path) -> Vec<String> {
             resume_session: None,
         })
         .expect("fake claude runs");
-    fs::read_to_string(args_file)
+    let args: Vec<String> = fs::read_to_string(args_file)
         .unwrap()
         .lines()
         .map(str::to_string)
-        .collect()
+        .collect();
+    // The owned call's system prompt spans several lines of the args file; keep one marker.
+    match args.iter().position(|a| a == "--system-prompt") {
+        Some(i) => {
+            let end = i + args[i..]
+                .iter()
+                .position(|a| a == "--strict-mcp-config")
+                .expect("owned flags follow the system prompt");
+            let mut out = args[..=i].to_vec();
+            out.push("<system prompt>".into());
+            out.extend_from_slice(&args[end..]);
+            out
+        }
+        None => args,
+    }
 }
 
 fn allowed(args: &[String]) -> Vec<String> {
@@ -177,12 +191,14 @@ fn project_commands_is_the_default_and_passes_the_projects_commands_as_allowed_t
     }
     expected.extend(
         [
+            "--system-prompt",
+            "<system prompt>",
             "--strict-mcp-config",
             "--disable-slash-commands",
             "--setting-sources",
-            "project",
+            "",
             "--tools",
-            "Bash,Edit,Read,Write,Glob,Grep",
+            "Bash,Read,Edit,Write,Grep",
         ]
         .map(String::from),
     );
@@ -233,12 +249,14 @@ fn allow_everything_is_bypass_permissions_without_an_allowlist() {
             "json",
             "--permission-mode",
             "bypassPermissions",
+            "--system-prompt",
+            "<system prompt>",
             "--strict-mcp-config",
             "--disable-slash-commands",
             "--setting-sources",
-            "project",
+            "",
             "--tools",
-            "Bash,Edit,Read,Write,Glob,Grep"
+            "Bash,Read,Edit,Write,Grep"
         ]
     );
     let _ = fs::remove_dir_all(&ws);

@@ -2404,19 +2404,34 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
         cfg
     };
 
-    // Defaults: lean launch + the six tools, no budget flag.
+    // Defaults: the owned call (PRISM's system prompt, no setting files, builder tools), no budget flag.
     let adapter = CliHarnessAdapter::from_prism_config(&config_with("", ""), "prism").unwrap();
     adapter.invoke(&invocation).unwrap();
     let args = read_args();
-    assert!(has(&args, &["--strict-mcp-config"]), "{args:?}");
+    assert!(has(&args, &["--system-prompt"]), "{args:?}");
+    assert!(has(&args, &["--strict-mcp-config"]));
+    assert!(has(&args, &["--disable-slash-commands"]));
+    assert!(has(&args, &["--setting-sources", ""]));
+    assert!(has(&args, &["--tools", "Bash,Read,Edit,Write,Grep"]));
+    assert!(!has(&args, &["--max-budget-usd"]));
+
+    // Claude Code's own call: lean launch + the six tools.
+    let stock = CliHarnessAdapter::from_prism_config(
+        &config_with("claude_call = \"default\"", ""),
+        "prism",
+    )
+    .unwrap();
+    stock.invoke(&invocation).unwrap();
+    let args = read_args();
+    assert!(!has(&args, &["--system-prompt"]), "{args:?}");
+    assert!(has(&args, &["--strict-mcp-config"]));
     assert!(has(&args, &["--disable-slash-commands"]));
     assert!(has(&args, &["--setting-sources", "project"]));
     assert!(has(&args, &["--tools", "Bash,Edit,Read,Write,Glob,Grep"]));
-    assert!(!has(&args, &["--max-budget-usd"]));
 
     // Switched off / customised in `[harness]`; budget from `[runner]`.
     let cfg = config_with(
-        "claude_lean = false\nclaude_tools = []",
+        "claude_call = \"default\"\nclaude_lean = false\nclaude_tools = []",
         "max_budget_usd_per_dispatch = 2.5",
     );
     assert_eq!(cfg.runner_config().max_budget_usd_per_dispatch, Some(2.5));
