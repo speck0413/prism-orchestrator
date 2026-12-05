@@ -177,14 +177,3 @@ fn every_agent_prompt_ends_with_the_signal_instruction() {
         );
     }
 }
-
-/// Agents get no code navigation: the allowlist has no `prism nav` or `prism context`, so no
-/// agent prompt may name them.
-#[test]
-fn no_agent_prompt_names_prism_nav_or_context() {
-    for (name, text) in agent_prompts() {
-        for banned in ["prism nav", "prism context", "\" nav ", "\" context "] {
-            assert!(!text.contains(banned), "{name} mentions `{banned}`");
-        }
-    }
-}

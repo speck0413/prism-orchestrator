@@ -109,9 +109,6 @@ Commands:
   ticket reject <ticket_id>      Reject it with a note; it goes back to the step the gate names
   ticket resolve <ticket_id>     Unblock a blocked ticket with a note (optionally at a given state)
   doctor                         Check that the tools this project's plan needs are installed
-  nav <verb> <name>              Code navigation: def, symbol, symbols, refs, callers, callees, outline, includes,
-                                 files, map [dir] [--depth n] (capped, labelled answers; --json for tools)
-  context show <path>[:a-b]      Print part of a file the ticket's scope may read (capped; refused outside the scope)
   clone <link> [<folder>]        Copy a repository (add --partial to copy the history and the list of
                                  files now and the files themselves only for the part you choose later)
   scope                          Scopes for very large repositories: what PRISM may change, what it may only
@@ -216,8 +213,6 @@ where
         )),
         ["usage", rest @ ..] => cmd_usage(rest, cwd),
         ["doctor", rest @ ..] => cmd_doctor(rest, cwd),
-        ["nav", rest @ ..] => Ok(crate::nav::cli(rest, cwd).text),
-        ["context", rest @ ..] => Ok(crate::nav::context::run(rest, cwd).text),
         ["scope", rest @ ..] => crate::scope_cli::run(rest, cwd),
         ["pack", rest @ ..] => crate::pack_cli::run(rest, cwd),
         ["clone", rest @ ..] => cmd_clone(rest, cwd),
@@ -2027,7 +2022,6 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
         let _ = writeln!(out, "This project's plan names no prerequisites.");
         write_permission_doctor_lines(&mut out, &root);
         write_design_doctor_line(&mut out, &root);
-        write_nav_doctor_lines(&mut out, &root);
         write_scope_doctor_lines(&mut out, &root);
         write_config_doctor_lines(&mut out, &root);
         return Ok(out);
@@ -2061,7 +2055,6 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
     }
     write_permission_doctor_lines(&mut out, &root);
     write_design_doctor_line(&mut out, &root);
-    write_nav_doctor_lines(&mut out, &root);
     write_scope_doctor_lines(&mut out, &root);
     write_config_doctor_lines(&mut out, &root);
     Ok(out)
@@ -2071,46 +2064,6 @@ fn cmd_doctor(args: &[&str], cwd: &Path) -> Result<String, CliError> {
 fn write_scope_doctor_lines(out: &mut String, root: &Path) {
     for line in crate::scope::doctor_lines(root) {
         let _ = writeln!(out, "{line}");
-    }
-}
-
-/// Code navigation (`prism doctor`): on or off, ripgrep, universal-ctags, the provider and the
-/// language servers found on this computer.
-fn write_nav_doctor_lines(out: &mut String, root: &Path) {
-    let cfg = crate::nav::configured(root);
-    if !cfg.is_enabled() {
-        let _ = writeln!(out, "\nCode navigation: off ([nav] enabled = false)");
-        return;
-    }
-    let _ = writeln!(out, "\nCode navigation (prism nav): on");
-    for line in crate::nav::doctor_lines(&crate::nav::detect_nav_tools(&cfg)) {
-        let _ = writeln!(out, "{line}");
-    }
-    if let Some(p) = cfg
-        .provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-    {
-        let program = crate::nav::split_words(p)
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        let found = crate::harness::find_executable_in_path_env(
-            &program,
-            std::env::var_os("PATH").as_deref(),
-        )
-        .is_some()
-            || Path::new(&program).is_file();
-        let _ = writeln!(
-            out,
-            "  Provider: {p} ({})",
-            if found {
-                "found"
-            } else {
-                "NOT FOUND: PRISM uses the built-in answers"
-            }
-        );
     }
 }
 

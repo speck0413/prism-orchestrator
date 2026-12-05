@@ -42,58 +42,22 @@ set for the prompts that build, review or plan UI (`slice/frame.md`, `milestone/
 `acceptance/walkthrough.md`, `planner/intervention.md`, `plan/outline.md`, `plan/area.md`,
 `plan/spec-design.md`) and only for graphical-app projects.
 
-## Code navigation values and the `[nav]` section
+## Old `nav` values
 
-Agents get no code navigation: no prompt mentions `prism nav` and the agent allowlist has no `nav` or
-`context` rule. An old ticket whose `prompt_flags` still has `nav` loads and the flag is ignored. `prism nav`
-and `prism context` remain commands for people; `[nav]` configures them.
+Agents get no code navigation command: they use the shell and their AI tool's own tools. An old
+ticket whose `prompt_flags` still has `nav` loads and the flag is ignored; an old `[nav]` table in
+`prism.config.toml` loads and is ignored.
 
-```toml
-[nav]
-enabled = true                  # false: `prism nav` answers "turned off"
-answer_tokens = 1500            # cap of one answer
-provider = "my-nav --stdio"     # optional: exact answers from your own tool; empty = built-in only
-# rg_path = "/opt/mine/rg"      # optional: your own ripgrep, used after PRISM's own and before PATH
-# ctags_path = "/opt/mine/ctags" # optional: your own universal-ctags, same order
-```
+## A scope that is too narrow
 
-`prism nav` uses ripgrep (else `git grep`) and universal-ctags (else a built-in scanner); both are
-optional. Releases bundle them (`tools/` next to `prism`, or `prism-rg` and `prism-ctags` next to the
-desktop app); a build without them can download the pinned build into PRISM's own folder
-(Settings › AI tools › Code navigation; `tools/manifest.toml` has the versions, URLs and SHA-256).
-Order: bundled, downloaded (`<app data>/prism/tools/<version>`), `[nav] rg_path` / `ctags_path`, `PATH`,
-fallback; `prism doctor` shows which one is in use. Nothing is installed system-wide. `nav map [dir] [--depth n]` lists the folders of
-Git's tree with file counts (it works in a sparse ticket folder); `prism context show <path>[:a-b]` prints part
-of a file, capped, and reads it through Git when a sparse folder does not hold it. In a scoped ticket
-(`PRISM_SCOPE`, or `--scope <id>`) results outside the scope are counted, not shown ("N more outside this
-ticket's scope", the `nav_outside_scope` entry of `board/records.md`), and `context show` refuses a path
-outside it (`context_refused`) with the way to ask for it: end with `escalate_to_planning` and the reason
-`scope_too_narrow: <paths>`. PRISM turns that reason, or a second put-back of the same ticket by the
-changed-paths guard, into one Needs-you card (`board/human-request.md`, `is_scope`): "Widen the scope" adds the
-paths to the scope file (`change` after the guard, `read` after a request) and commits it; "Keep it narrow"
-tells the agent. Their wording is the `scope_*`, `human_*_scope*` and `attempt_scope_too_narrow` entries of
-`board/records.md` (placeholders `count`, `path`, `paths`, `scope`, `tier`, `why`, `verb`, `extra` (the person's own words), `sparse`, `problem`, `reason`, `ticket`). Every call is logged in
-`.prism/state/nav-log.jsonl` (ticket, step, command, backend, results, tokens, milliseconds).
-
-**The provider.** `provider` is a command template. PRISM replaces `{verb}`, `{name}`, `{root}`,
-`{commit}` and `{path}` in it; a template that never writes `{verb}` gets
-`nav <verb> <name> --root <root> --commit <sha> [--path <dir>] --json` appended. The program runs
-once per call (20 second limit) in the checkout and prints exactly one JSON object on stdout:
-
-```json
-{ "provider": "my-nav 0.3 (clangd)", "exact": true,
-  "results": [ { "path": "src/a.c", "line": 12, "kind": "fn", "text": "int open(void)" } ],
-  "more": 0 }
-```
-
-`path` is relative to the checkout, `line` starts at 1 (0 = whole file), `kind` is `fn`, `type`,
-`macro`, `module`, `var`, `ref`, `call` or `include`, `text` is the line or signature, `more` counts
-results the provider left out. PRISM applies the folder filter, the cap and the log, and labels the
-answer `source: provider <provider> (exact)`. Exit code 3 ("cannot answer this"), any other failure,
-invalid JSON or the time limit makes PRISM answer with the built-in backend and say so on the first
-line. PRISM never installs, starts or configures a provider. Language servers found on the computer
-(typescript-language-server, rust-analyzer, csharp-ls, clangd, pyright) are only reported, as
-"available for exact navigation (later)".
+An agent in a scoped ticket (`PRISM_SCOPE`) that cannot finish without a path outside the scope ends
+with `escalate_to_planning` and the reason `scope_too_narrow: <paths>`. PRISM turns that reason, or
+a second put-back of the same ticket by the changed-paths guard, into one Needs-you card
+(`board/human-request.md`, `is_scope`): "Widen the scope" adds the paths to the scope file (`change`
+after the guard, `read` after a request) and commits it; "Keep it narrow" tells the agent. Their
+wording is the `scope_*`, `human_*_scope*` and `attempt_scope_too_narrow` entries of
+`board/records.md` (placeholders `count`, `path`, `paths`, `scope`, `tier`, `why`, `verb`, `extra`
+(the person's own words), `sparse`, `problem`, `reason`, `ticket`).
 
 ## The five sections
 

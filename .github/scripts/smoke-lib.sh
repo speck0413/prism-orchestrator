@@ -99,30 +99,3 @@ smoke_cli_checks() {
   grep -q "rust-cli" <<<"$SMOKE_OUT" || { echo "scaffold list is missing rust-cli:"; echo "$SMOKE_OUT"; return 1; }
   rm -rf "$(dirname "$repo")"
 }
-
-# The bundled tools run and `prism nav` uses them: smoke_tools_checks <prism> <rg> <ctags>
-# (paths of the installed files: <dir>/tools/rg and tools/ctags in archives and portable folders,
-# prism-rg and prism-ctags next to the app in installers). Runs the programs from where they are
-# installed, then asks the installed `prism` to navigate a tiny repository. Every step that fails
-# says which command failed, how, and what it printed.
-smoke_tools_checks() {
-  local prism="$1" rg="$2" ctags="$3" repo
-  [ -f "$rg" ] || { echo "bundled ripgrep missing: $rg"; return 1; }
-  [ -f "$ctags" ] || { echo "bundled universal-ctags missing: $ctags"; return 1; }
-  smoke_run "$rg" --version || return 1
-  echo "$SMOKE_OUT"
-  grep -q "^ripgrep " <<<"$SMOKE_OUT" || { echo "$rg --version does not say ripgrep"; return 1; }
-  smoke_run "$ctags" --version || return 1
-  sed -n 1p <<<"$SMOKE_OUT"
-  grep -q "Universal Ctags" <<<"$SMOKE_OUT" || { echo "$ctags --version does not say Universal Ctags:"; echo "$SMOKE_OUT"; return 1; }
-  smoke_run "$prism" --help || return 1
-  smoke_run smoke_git_repo || return 1
-  repo="$(tail -n1 <<<"$SMOKE_OUT")"
-  smoke_run smoke_in "$repo" "$prism" nav symbols add || return 1
-  echo "$SMOKE_OUT"
-  grep -q "universal-ctags index" <<<"$SMOKE_OUT" || { echo "prism nav symbols did not use universal-ctags"; return 1; }
-  smoke_run smoke_in "$repo" "$prism" nav refs add || return 1
-  echo "$SMOKE_OUT"
-  grep -q "source: ripgrep" <<<"$SMOKE_OUT" || { echo "prism nav refs did not use ripgrep"; return 1; }
-  rm -rf "$(dirname "$repo")"
-}

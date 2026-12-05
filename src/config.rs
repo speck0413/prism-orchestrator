@@ -188,10 +188,6 @@ pub struct PrismConfig {
     /// Optional `[preflight]`: what the command preflight rewrote (see [`crate::preflight`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight: Option<crate::preflight::PreflightRecord>,
-    /// Optional `[nav]`: code navigation for agents (`prism nav`; see [`crate::nav::NavConfig`]).
-    /// Absent = on, built-in backends only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nav: Option<crate::nav::NavConfig>,
     /// Optional `[scopes]`: scoped work on very large repositories (see [`crate::scope`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<crate::scope::ScopesConfig>,
@@ -2117,6 +2113,21 @@ agent_spec = ".prism/agents/implementer.md"
 "#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn an_old_config_with_a_nav_table_still_loads_and_saves_without_it() {
+        let cfg = sample_config();
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let old = format!(
+            "{raw}\n[nav]\nenabled = true\nprovider = \"my-lsp {{verb}}\"\nanswer_tokens = 900\n"
+        );
+        let dir = temp_dir("old-nav");
+        let path = dir.join("prism.config.toml");
+        std::fs::write(&path, &old).unwrap();
+        let loaded = PrismConfig::load_from_file(&path).expect("an old [nav] table is ignored");
+        let saved = toml::to_string_pretty(&loaded).unwrap();
+        assert!(!saved.contains("[nav]"), "{saved}");
     }
 
     #[test]

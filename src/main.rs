@@ -117,18 +117,6 @@ fn main() -> ExitCode {
             return ExitCode::from(outcome.code.clamp(0, 255) as u8);
         }
     }
-    if matches!(args.first().map(String::as_str), Some("nav" | "context")) {
-        // `prism nav` and `prism context` have their own exit codes: 0 found, 1 nothing found,
-        // 2 usage or refused, 3 needs a provider.
-        let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-        let outcome = if args[0] == "nav" {
-            prism_core::nav::cli(&rest, &cwd)
-        } else {
-            prism_core::nav::context::run(&rest, &cwd)
-        };
-        print!("{}", outcome.text);
-        return ExitCode::from(outcome.code as u8);
-    }
     let result = prism_core::cli::run_cli(args, &cwd);
     if prism_core::shutdown_requested() {
         eprintln!(

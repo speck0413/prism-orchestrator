@@ -4949,7 +4949,6 @@ pub fn starter_config(harness: &str, planning_model: &str, execution_model: &str
         harnesses: HashMap::new(),
         permissions: None,
         preflight: None,
-        nav: None,
         scopes: None,
         packs: None,
         domains: Default::default(),

@@ -33,8 +33,6 @@ launch_app() {
     echo "the app bundle does not contain the prism CLI next to the app executable"; return 1
   fi
   "$app/Contents/MacOS/prism" --help | grep -q PRISM
-  # The bundled ripgrep and universal-ctags sit beside it and must run from the installed app.
-  smoke_tools_checks "$app/Contents/MacOS/prism" "$app/Contents/MacOS/prism-rg" "$app/Contents/MacOS/prism-ctags"
   codesign --verify --deep --strict "$app" || echo "::warning::codesign --verify failed (ad-hoc signature)"
   log="$(mktemp -p "$WORK")"
   HOME="$(mktemp -d -p "$WORK")" "$app/Contents/MacOS/$exe" >"$log.out" 2>"$log" &
@@ -58,8 +56,7 @@ check_cli() {
   xattr -dr com.apple.quarantine "$d" 2>/dev/null || true
   [ -x "$d/prism" ]
   smoke_cli_checks "$d/prism"
-  [ -f "$d/THIRD_PARTY_LICENSES" ]
-  smoke_tools_checks "$d/prism" "$d/tools/rg" "$d/tools/ctags"
+  [ -f "$d/LICENSE" ]
 }
 
 check_dmg() {

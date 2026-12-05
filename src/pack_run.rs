@@ -180,7 +180,7 @@ pub fn approved_allow_prefixes(workspace: Option<&Path>, config: &PrismConfig) -
         return Vec::new();
     };
     let found = packs::discover_standard(workspace);
-    let bin = crate::nav::prism_binary().display().to_string();
+    let bin = crate::harness::prism_binary().display().to_string();
     let mut out = Vec::new();
     for id in used {
         if found.get(&id).is_some_and(|p| store.check(p).is_trusted()) {

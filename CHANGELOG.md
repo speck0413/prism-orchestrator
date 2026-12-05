@@ -7,9 +7,13 @@ Earlier release notes are the tag annotations (`git tag -n99`).
 Changes since rc.5.
 
 ### Agents and code navigation
-- Agents no longer get `prism nav`: the planner's `nav` prompt flag, `shared/nav.md` and the `prism nav`
-  and `prism context` allowlist rules are gone (benchmarks showed more input tokens and no better
-  searches). Old tickets that carry `nav` still load. `prism nav` stays a command for people.
+- Code navigation is deleted: `prism nav`, `prism context`, the `[nav]` settings, Settings > Code
+  navigation, the planner's `nav` prompt flag and `shared/nav.md` are gone, and releases no longer
+  bundle ripgrep and universal-ctags (the `prism-rg` and `prism-ctags` sidecars, the `tools/` folder,
+  `THIRD_PARTY_LICENSES` and the ctags source archives). Three benchmarks showed more input tokens
+  and no better searches, even with an exact list of the files to read. Agents use the shell and
+  their AI tool's own tools. Old tickets that carry `nav` and old configs with a `[nav]` table still
+  load; both are ignored.
 - Claude agents may run read-only `git -C <their own worktree> status|diff|log|show`; no other folder.
 - Agents may use pipes, `&&` and `;` again. Claude Code checks every part of a compound command
   against the allowlist (checked with PRISM's launch flags: `grep | head` runs, `grep && git push`

@@ -1485,7 +1485,7 @@ pub fn ticket_env_vars(ticket: &Ticket) -> Vec<(String, String)> {
     ];
     // `prism pack run ...` in a gate command must find the `prism` program: its folder goes first
     // on PATH (nothing changes when `prism` already is where this process runs from).
-    let bin = crate::nav::prism_binary();
+    let bin = crate::harness::prism_binary();
     if bin.is_file() {
         if let Some(dir) = bin.parent() {
             let mut paths = vec![dir.to_path_buf()];
@@ -14272,7 +14272,7 @@ mod tests {
     }
 
     #[test]
-    fn the_slice_prompt_never_mentions_prism_nav_even_for_an_old_ticket_flagged_nav() {
+    fn an_old_ticket_flagged_nav_still_loads_and_its_slice_prompt_has_no_nav() {
         let mut old = fixture_ticket();
         old.prompt_flags = vec!["nav".into()];
         let machine =

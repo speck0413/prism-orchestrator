@@ -51,7 +51,6 @@ import type {
   ModelEntry,
   ModelSource,
   HarnessInfo,
-  NavTool,
   RecentProjects,
   ModelCheckReport,
   ModelsConfig,
@@ -3896,69 +3895,6 @@ export async function detectHarnesses(fresh = false, workspaceRoot?: string): Pr
     tool('codex', 'Codex', false, null, true),
     tool('pi', 'Pi', false, null, true),
   ];
-}
-
-/** What code navigation can use on this computer: ripgrep, universal-ctags (bundled, downloaded, set in `[nav]` or on PATH) and the language servers that were found. */
-export async function detectNavTools(paths: { rg_path?: string | null; ctags_path?: string | null } = {}): Promise<NavTool[]> {
-  if (isTauriRuntime()) return invoke<NavTool[]>('detect_nav_tools', { rgPath: paths.rg_path || null, ctagsPath: paths.ctags_path || null });
-  // The browser preview: `window.__PRISM_PREVIEW_NAV_TOOLS` (a list of NavTool) stands in for the machine.
-  const set = (window as unknown as { __PRISM_PREVIEW_NAV_TOOLS?: NavTool[] }).__PRISM_PREVIEW_NAV_TOOLS;
-  if (set) return set.map((t) => ({ ...t }));
-  const tool = (id: string, name: string, found: boolean): NavTool => ({
-    id,
-    name,
-    kind: 'tool',
-    found,
-    version: found ? '1.0' : null,
-    path: found ? `/opt/prism/tools/${id}` : null,
-    purpose: '',
-    source: found ? 'bundled' : null,
-    source_label: found ? 'bundled with PRISM' : '',
-    can_download: !found,
-    download_version: found ? '' : '1.0',
-    download_url: found ? '' : `https://github.com/example/${id}/releases/download/1.0/${id}.tar.gz`,
-    download_license: found ? '' : id === 'ctags' ? 'GPL-2.0-or-later' : 'MIT OR Unlicense',
-    download_folder: found ? '' : '/home/me/.local/share/prism/tools/1.0',
-  });
-  const server = (id: string, found: boolean): NavTool => ({
-    id,
-    name: id,
-    kind: 'language_server',
-    found,
-    version: null,
-    path: found ? `/usr/bin/${id}` : null,
-    purpose: 'Available for exact navigation (later). PRISM does not use it yet.',
-    source: null,
-    source_label: '',
-    can_download: false,
-    download_version: '',
-    download_url: '',
-    download_license: '',
-    download_folder: '',
-  });
-  return [
-    tool('rg', 'ripgrep', true),
-    tool('ctags', 'universal-ctags', false),
-    server('rust-analyzer', true),
-    server('clangd', true),
-    server('csharp-ls', false),
-  ];
-}
-
-/** Downloads the pinned ripgrep or universal-ctags into PRISM's own tools folder (hash-checked, no administrator rights). Only after the person confirmed. */
-export async function downloadNavTool(id: string): Promise<string> {
-  if (isTauriRuntime()) return invoke<string>('download_nav_tool', { id });
-  // The browser preview: the download "works" and the tool is found afterwards, as a downloaded one.
-  const w = window as unknown as { __PRISM_PREVIEW_NAV_TOOLS?: NavTool[]; __PRISM_PREVIEW_NAV_DOWNLOADED?: string[]; __PRISM_PREVIEW_NAV_DOWNLOAD_FAILS?: string };
-  if (w.__PRISM_PREVIEW_NAV_DOWNLOAD_FAILS) throw new Error(w.__PRISM_PREVIEW_NAV_DOWNLOAD_FAILS);
-  w.__PRISM_PREVIEW_NAV_DOWNLOADED = [...(w.__PRISM_PREVIEW_NAV_DOWNLOADED ?? []), id];
-  const tools = await detectNavTools();
-  w.__PRISM_PREVIEW_NAV_TOOLS = tools.map((t) =>
-    t.id === id
-      ? { ...t, found: true, can_download: false, version: '1.0', path: `/home/me/.local/share/prism/tools/1.0/${id}`, source: 'downloaded', source_label: 'downloaded by PRISM' }
-      : t,
-  );
-  return 'Downloaded.';
 }
 
 /** Is this computer ready for a new project: Claude Code, Git, the GitHub CLI, other AI tools. Never calls a model. */

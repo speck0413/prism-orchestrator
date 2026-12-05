@@ -60,29 +60,6 @@ function Test-PrismCli([string]$prism) {
   Assert ((Run-Native $prism @('scaffold', 'list', '--workspace', $repo)) -match 'rust-cli') 'scaffold list is missing rust-cli'
 }
 
-# The bundled ripgrep and universal-ctags run from where they are installed, and the installed
-# prism uses them.
-function Test-BundledTools([string]$prism, [string]$rg, [string]$ctags) {
-  Assert (Test-Path $rg) "bundled ripgrep missing: $rg"
-  Assert (Test-Path $ctags) "bundled universal-ctags missing: $ctags"
-  $o = Run-Native $rg @('--version'); Write-Host $o
-  Assert ($o -match '^ripgrep ') "$rg --version does not say ripgrep"
-  $o = Run-Native $ctags @('--version'); Write-Host ($o -split "`n")[0]
-  Assert ($o -match 'Universal Ctags') "$ctags --version does not say Universal Ctags"
-  $repo = Join-Path $work ("navrepo-" + [guid]::NewGuid()); New-Item -ItemType Directory $repo | Out-Null
-  git init -q $repo
-  Set-Content -Path (Join-Path $repo 'a.c') -Value "int add(int a,int b){return a+b;}`nint main(){return add(1,2);}"
-  git -C $repo add a.c
-  git -C $repo -c user.name=smoke -c user.email=smoke@example.invalid commit -q -m smoke
-  Push-Location $repo
-  try {
-    $s = & $prism nav symbols add 2>&1 | Out-String; Write-Host $s
-    Assert ($s -match 'universal-ctags index') 'prism nav symbols did not use universal-ctags'
-    $r = & $prism nav refs add 2>&1 | Out-String; Write-Host $r
-    Assert ($r -match 'source: ripgrep') 'prism nav refs did not use ripgrep'
-  } finally { Pop-Location }
-}
-
 function Test-Launch([string]$exe) {
   $log = Join-Path $work ("launch-" + [guid]::NewGuid() + ".err")
   $p = Start-Process -FilePath $exe -PassThru -RedirectStandardError $log -RedirectStandardOutput "$log.out"
@@ -126,9 +103,6 @@ function Test-Installer([string]$file, [string]$hive, [string]$root, [string]$st
     $cli = Join-Path $dir 'prism.exe'
     Assert (Test-Path $cli) 'installer does not install prism.exe next to prism-desktop.exe'
     Test-PrismCli $cli
-    # The installer lays the tools down as sidecars next to the app: prism-rg.exe, prism-ctags.exe.
-    Test-BundledTools $cli (Join-Path $dir 'prism-rg.exe') (Join-Path $dir 'prism-ctags.exe')
-    Assert (Test-Path (Join-Path $dir 'THIRD_PARTY_LICENSES')) 'THIRD_PARTY_LICENSES missing from the install folder'
     Test-Launch $app
   } finally {
     # Uninstall silently. `_?=` makes the NSIS uninstaller run in-process so -Wait works; it then
@@ -171,8 +145,7 @@ Case "CLI zip: extract, --help, init, scaffold list" {
   $d = Join-Path $work 'cli'
   Expand-Archive -Path (Artifact "prism-$version-$os-$arch.zip") -DestinationPath $d
   Test-PrismCli (Join-Path $d 'prism.exe')
-  Assert (Test-Path (Join-Path $d 'THIRD_PARTY_LICENSES')) 'THIRD_PARTY_LICENSES missing from the CLI zip'
-  Test-BundledTools (Join-Path $d 'prism.exe') (Join-Path $d 'tools\rg.exe') (Join-Path $d 'tools\ctags.exe')
+  Assert (Test-Path (Join-Path $d 'LICENSE')) 'LICENSE missing from the CLI zip'
 }
 
 Case "Portable zip: extract, prism --help, launch ${seconds}s" {
@@ -184,8 +157,7 @@ Case "Portable zip: extract, prism --help, launch ${seconds}s" {
   $dir = $exe.DirectoryName
   foreach ($f in 'prism-desktop.exe', 'prism.exe', 'README.txt') { Assert (Test-Path (Join-Path $dir $f)) "$f missing from portable zip" }
   Assert ((Run-Native (Join-Path $dir 'prism.exe') @('--help')) -match 'PRISM') 'prism.exe --help does not mention PRISM'
-  Assert (Test-Path (Join-Path $dir 'THIRD_PARTY_LICENSES')) 'THIRD_PARTY_LICENSES missing from portable zip'
-  Test-BundledTools (Join-Path $dir 'prism.exe') (Join-Path $dir 'tools\rg.exe') (Join-Path $dir 'tools\ctags.exe')
+  Assert (Test-Path (Join-Path $dir 'LICENSE')) 'LICENSE missing from portable zip'
   Test-Launch (Join-Path $dir 'prism-desktop.exe')
 }
 

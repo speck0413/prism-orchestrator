@@ -25,7 +25,6 @@ pub mod import;
 pub mod increment;
 pub mod launcher;
 pub mod model_entries;
-pub mod nav;
 pub mod pack_check;
 pub mod pack_cli;
 pub mod pack_install;

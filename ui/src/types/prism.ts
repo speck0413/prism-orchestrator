@@ -307,8 +307,6 @@ export interface PrismConfig {
   design?: DesignConfig | null;
   /** `[budget]`: the switch for cost tracking and limits (absent = on). */
   budget?: BudgetConfig | null;
-  /** `[nav]`: code navigation for agents (absent = on, built-in backends only). */
-  nav?: NavConfig | null;
   /** `[pricing]`: where model prices come from (absent = models.dev, refreshed daily). */
   pricing?: PricingConfig | null;
   roles?: Record<string, RoleConfig>;
@@ -1445,41 +1443,6 @@ export interface HarnessInfo {
   version: string | null;
   path: string | null;
   experimental: boolean;
-}
-
-/** One program code navigation can use (the backend's `detect_nav_tools`). */
-export interface NavTool {
-  /** `rg`, `ctags`, or a language server's binary name. */
-  id: string;
-  name: string;
-  /** `tool` (baseline) or `language_server` (reported only: available for exact navigation later). */
-  kind: 'tool' | 'language_server';
-  found: boolean;
-  version: string | null;
-  path: string | null;
-  purpose: string;
-  /** Where the program in use comes from (null when not found). */
-  source: 'bundled' | 'downloaded' | 'configured' | 'path' | 'override' | null;
-  /** `source` in words. */
-  source_label: string;
-  /** PRISM has a pinned build for this computer that it can download into its own tools folder. */
-  can_download: boolean;
-  /** What the download would fetch (empty when it cannot). */
-  download_version: string;
-  download_url: string;
-  download_license: string;
-  download_folder: string;
-}
-
-/** `[nav]`: code navigation for agents (`prism nav`). Absent = on, built-in backends only. */
-export interface NavConfig {
-  enabled?: boolean | null;
-  provider?: string | null;
-  answer_tokens?: number | null;
-  /** Your own ripgrep (full path), used after PRISM's bundled and downloaded one and before PATH. */
-  rg_path?: string | null;
-  /** Your own universal-ctags (full path), same order. */
-  ctags_path?: string | null;
 }
 
 /** What the new-project wizard's "This computer is ready" card shows (the backend's `check_computer`). */

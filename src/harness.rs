@@ -718,6 +718,24 @@ pub struct PermissionContext {
     pub workspace_root: Option<PathBuf>,
 }
 
+/// The `prism` command line program: this executable when it is one, else the one beside it (the
+/// desktop app lives next to it), else the first on `PATH`.
+pub fn prism_binary() -> PathBuf {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.file_stem().is_some_and(|s| s == "prism") {
+            return exe;
+        }
+        if let Some(sibling) = exe.parent().map(|d| d.join(format!("prism{suffix}"))) {
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+    }
+    find_executable_in_path_env("prism", std::env::var_os("PATH").as_deref())
+        .unwrap_or_else(|| PathBuf::from("prism"))
+}
+
 /// Check whether an executable binary exists on the provided `PATH` value.
 ///
 /// On Windows this honours `PATHEXT` (so `claude.cmd`, `.bat` and `.exe` are all found).

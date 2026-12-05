@@ -51,10 +51,6 @@ Desktop app `prism-desktop`:
 | `prism-desktop-<version>-linux-x86_64.tar.gz` | Portable | Binary plus the `prism` CLI and a README; needs WebKitGTK 4.1 and GTK 3 from your distro. Extract anywhere, no root. |
 | `prism-desktop-<version>-linux-x86_64.deb` | Installer | System-wide install (needs root). |
 
-Source code of the bundled universal-ctags (GPL-2.0), attached to every release:
-
-- `universal-ctags-<version>-source.tar.gz` (one per bundled ctags build; the versions are listed in `THIRD_PARTY_LICENSES`).
-
 - `SHA256SUMS`: SHA-256 of every file above. Verify with `sha256sum -c SHA256SUMS` (Linux), `shasum -a 256 -c SHA256SUMS` (macOS) or `Get-FileHash` (Windows).
 
 ## Unsigned builds

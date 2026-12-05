@@ -51,8 +51,7 @@ check_cli() {
     ldd "$d/prism" 2>&1 | grep -q "not a dynamic executable\|statically linked"
   fi
   smoke_cli_checks "$d/prism"
-  [ -f "$d/THIRD_PARTY_LICENSES" ]
-  smoke_tools_checks "$d/prism" "$d/tools/rg" "$d/tools/ctags"
+  [ -f "$d/LICENSE" ]
 }
 
 check_portable() {
@@ -61,8 +60,7 @@ check_portable() {
   local dir; dir="$(echo "$d"/prism-desktop-*)"
   [ -x "$dir/prism-desktop" ] && [ -x "$dir/prism" ] && [ -f "$dir/README.txt" ]
   "$dir/prism" --help | grep -q PRISM
-  [ -f "$dir/THIRD_PARTY_LICENSES" ]
-  smoke_tools_checks "$dir/prism" "$dir/tools/rg" "$dir/tools/ctags"
+  [ -f "$dir/LICENSE" ]
   launch_smoke "$dir/prism-desktop"
 }
 
@@ -70,16 +68,16 @@ check_appimage() {
   local img="$WORK/PRISM.AppImage"
   cp "$(artifact "prism-desktop-${VERSION}-${OS}-${ARCH}.AppImage")" "$img"
   chmod +x "$img"
-  # The bundled tools sit next to the app inside the image: unpack it and run them from there.
+  # The prism CLI sits next to the app inside the image: unpack it and run it from there (it is
+  # the static sidecar appimage-restore-static.sh repairs).
   (cd "$WORK" && "$img" --appimage-extract >"$WORK/extract.log" 2>&1) || { echo "--appimage-extract failed"; tail -n 20 "$WORK/extract.log"; return 1; }
-  local root="$WORK/squashfs-root" ai_prism ai_rg ai_ctags
+  local root="$WORK/squashfs-root" ai_prism
   # -print -quit, not `| head -n1`: with pipefail, find dies of SIGPIPE when a name matches twice.
   ai_prism="$(find "$root" -type f -name prism -print -quit)"
-  ai_rg="$(find "$root" -type f -name prism-rg -print -quit)"
-  ai_ctags="$(find "$root" -type f -name prism-ctags -print -quit)"
-  echo "in the image: ${ai_prism:-no prism} ${ai_rg:-no prism-rg} ${ai_ctags:-no prism-ctags}"
-  [ -n "$ai_prism" ] && [ -n "$ai_rg" ] && [ -n "$ai_ctags" ] || { echo "a bundled binary is missing from the AppImage"; return 1; }
-  smoke_tools_checks "$ai_prism" "$ai_rg" "$ai_ctags"
+  echo "in the image: ${ai_prism:-no prism}"
+  [ -n "$ai_prism" ] || { echo "the prism CLI is missing from the AppImage"; return 1; }
+  smoke_run "$ai_prism" --help || return 1
+  grep -q "PRISM" <<<"$SMOKE_OUT" || { echo "$ai_prism --help does not mention PRISM"; return 1; }
   # No FUSE on the runner: --appimage-extract-and-run is what users without FUSE do.
   launch_smoke "$img" --appimage-extract-and-run
 }
@@ -97,9 +95,6 @@ check_deb() {
   cli="$(grep -E '^/usr/bin/prism$' <<<"$files" || true)"
   if [ -z "$cli" ]; then echo "the .deb does not install the prism CLI next to the app"; return 1; fi
   "$cli" --help | grep -q PRISM
-  grep -qE '^/usr/bin/prism-rg$' <<<"$files" || { echo "the .deb does not install prism-rg"; return 1; }
-  grep -qE '^/usr/bin/prism-ctags$' <<<"$files" || { echo "the .deb does not install prism-ctags"; return 1; }
-  smoke_tools_checks "$cli" /usr/bin/prism-rg /usr/bin/prism-ctags
   desktop="$(grep -E '\.desktop$' <<<"$files" | head -n1)"; [ -f "$desktop" ]
   grep -q '^Exec=' "$desktop"
   command -v "$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' "$desktop" | head -n1)" >/dev/null

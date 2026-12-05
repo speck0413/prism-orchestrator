@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Repair the Linux AppImage after `tauri build`: put the static sidecars (prism, prism-rg,
-# prism-ctags) back as they were staged, then package the AppDir again.
+# Repair the Linux AppImage after `tauri build`: put the static sidecar (prism) back as it was
+# staged, then package the AppDir again.
 #
 # Why: Tauri runs linuxdeploy on the AppDir, and linuxdeploy writes RUNPATH=$ORIGIN/../lib into
-# every ELF file in usr/bin. It skips classic static binaries but not static-pie ones (musl builds
-# of prism, ripgrep and universal-ctags are static-pie). patchelf moves their .dynamic section, the
-# self-relocation at startup then crashes, and the program dies with SIGSEGV before printing a
-# word. The sidecars need nothing from the AppDir, so the untouched copies are the right ones.
+# every ELF file in usr/bin. It skips classic static binaries but not static-pie ones (the musl
+# build of prism is static-pie). patchelf moves its .dynamic section, the self-relocation at
+# startup then crashes, and the program dies with SIGSEGV before printing a word. The sidecar needs
+# nothing from the AppDir, so the untouched copy is the right one.
 #
 # Usage: appimage-restore-static.sh [bundle dir] [sidecar dir]
 #   bundle dir   default target/release/bundle/appimage (holds <name>.AppDir and <name>.AppImage)
@@ -87,7 +87,7 @@ done
 # Every sidecar must run from inside the AppDir.
 for src in "$SIDECARS"/*-"$TRIPLE"; do
   name="$(basename "$src")"; name="${name%-"$TRIPLE"}"
-  case "$name" in prism) flag=--help ;; *) flag=--version ;; esac
+  flag=--help
   set +e
   out="$("$appdir/usr/bin/$name" "$flag" 2>&1)"; rc=$?
   set -e

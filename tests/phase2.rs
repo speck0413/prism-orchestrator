@@ -2315,7 +2315,7 @@ fn tokens_4_slice_prompt_is_stack_neutral_frugal_and_points_at_the_configured_sp
         !first.contains("look at it once"),
         "no UI advice for a CLI profile"
     );
-    // Code navigation is off unless the planner flagged the ticket.
+    // Agents get no code navigation command.
     assert!(!first.contains("nav def"), "{first}");
     let _ = fs::remove_dir_all(&repo);
 
