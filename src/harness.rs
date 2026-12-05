@@ -965,6 +965,7 @@ pub fn claude_cli_model(model: &str) -> String {
         "claude-haiku" => "haiku".to_string(),
         "claude-sonnet" => "sonnet".to_string(),
         "claude-opus" => "opus".to_string(),
+        "claude-fable" => "fable".to_string(),
         _ => model.to_string(),
     }
 }
@@ -2286,6 +2287,25 @@ pub fn resolve_model_catalog_cached_or_configured(
     }
 }
 
+/// An exact Claude id (`claude-sonnet-5-5`, `claude-opus-5-5[1m]`) is available when its family
+/// (`claude-sonnet` or `sonnet`) is: Claude Code rejects a wrong id at no cost, so new releases
+/// need no list in PRISM.
+fn claude_family_in_pool(pool: &[String], id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("claude-") else {
+        return false;
+    };
+    let mut parts = rest.trim_end_matches("[1m]").split('-');
+    let Some(family) = parts.next() else {
+        return false;
+    };
+    if !["haiku", "sonnet", "opus", "fable"].contains(&family) || parts.next().is_none() {
+        return false;
+    }
+    let named = format!("claude-{family}");
+    pool.iter().any(|m| m == &named || m == family)
+}
+
 /// Deterministically validate a model or alias selection against `[models]` policy and the
 /// effective selectable pool. Returns the resolved concrete model ID when permitted.
 pub fn validate_model_selection(
@@ -2317,6 +2337,7 @@ pub fn validate_model_selection(
     if !effective_pool
         .iter()
         .any(|m| m == &resolved || m == trimmed)
+        && !claude_family_in_pool(effective_pool, &resolved)
     {
         return Err(ModelPolicyError::Unavailable {
             requested: trimmed.to_string(),
@@ -3305,6 +3326,7 @@ Running tests... ok
             ("claude-haiku", "haiku"),
             (" Claude-Sonnet ", "sonnet"),
             ("CLAUDE-OPUS", "opus"),
+            ("claude-fable", "fable"),
             ("claude-haiku-5-5", "claude-haiku-5-5"),
             ("haiku", "haiku"),
         ] {
@@ -3347,5 +3369,26 @@ Running tests... ok
         assert_eq!(total.total_tokens(), 225);
         assert!(total.estimated);
         assert!((total.cost_usd() - 0.00025).abs() < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod claude_family_pool_tests {
+    use super::claude_family_in_pool;
+
+    #[test]
+    fn an_exact_claude_id_is_available_when_its_family_is() {
+        let pool = vec!["claude-haiku".to_string(), "sonnet".to_string()];
+        assert!(claude_family_in_pool(&pool, "claude-haiku-5-5"));
+        assert!(claude_family_in_pool(&pool, "claude-sonnet-5-5[1m]"));
+        assert!(
+            !claude_family_in_pool(&pool, "claude-opus-5-5"),
+            "family not in the pool"
+        );
+        assert!(
+            !claude_family_in_pool(&pool, "claude-haiku"),
+            "a bare family is matched exactly"
+        );
+        assert!(!claude_family_in_pool(&pool, "gpt-5"));
     }
 }

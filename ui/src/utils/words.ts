@@ -161,11 +161,15 @@ export function modelDisplayName(id: string, entries: ModelNameSource[] = []): s
   const name = named ?? parsed ?? id;
   if (parsed && !/\d/.test(name)) {
     const family = parsed.toLowerCase();
-    const newest = entries.find((e) => {
+    const version = (n: string) => n.slice(family.length + 1).split('.').map(Number);
+    const newer = (a: number[], b: number[]) => (a[0] ?? 0) - (b[0] ?? 0) || (a[1] ?? 0) - (b[1] ?? 0);
+    let newest: string | null = null;
+    for (const e of entries) {
       const n = parseClaudeName(e.id);
-      return n !== null && n.toLowerCase().startsWith(`${family} `) && /\d/.test(n);
-    });
-    if (newest) return parseClaudeName(newest.id) as string;
+      if (n === null || !n.toLowerCase().startsWith(`${family} `) || !/\d/.test(n)) continue;
+      if (newest === null || newer(version(n), version(newest)) > 0) newest = n;
+    }
+    if (newest) return newest;
   }
   return name;
 }

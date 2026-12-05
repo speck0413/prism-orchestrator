@@ -113,7 +113,7 @@ export function createFacetTheme(mode: ThemeMode): Theme {
       success: { main: status.ok.solid, contrastText: status.ok.onSolid },
       warning: { main: status.needsYou.solid, contrastText: status.needsYou.onSolid },
       error: { main: status.error.solid, contrastText: status.error.onSolid },
-      info: { main: status.running.solid, contrastText: status.running.onSolid },
+      info: { main: t.primary.main, contrastText: t.primary.contrastText },
       background: { default: t.surface.app, paper: t.surface.paper },
       text: { primary: t.text.primary, secondary: t.text.secondary, disabled: t.text.disabled },
       divider: t.border.hairline,

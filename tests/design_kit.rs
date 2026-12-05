@@ -151,11 +151,12 @@ fn rule_ids(text: &str) -> BTreeSet<String> {
     let mut i = 0;
     while let Some(at) = text[i..].find("UI-") {
         let start = i + at + 3;
-        if bytes.len() >= start + 2
-            && bytes[start].is_ascii_digit()
-            && bytes[start + 1].is_ascii_digit()
-        {
-            ids.insert(format!("UI-{}", &text[start..start + 2]));
+        let digits = bytes[start..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits >= 2 {
+            ids.insert(format!("UI-{}", &text[start..start + digits]));
         }
         i = start;
     }
@@ -182,12 +183,13 @@ fn every_rule_cited_outside_the_guide_exists_in_it() {
     let mut defined = BTreeSet::new();
     for line in guide.lines() {
         if let Some(rest) = line.strip_prefix("- **UI-") {
-            let id = format!("UI-{}", &rest[..2]);
+            let digits = rest.chars().take_while(char::is_ascii_digit).count();
+            let id = format!("UI-{}", &rest[..digits]);
             assert!(defined.insert(id.clone()), "{id} is defined twice");
         }
     }
     assert!(
-        defined.contains("UI-01") && defined.contains("UI-99"),
+        defined.contains("UI-01") && defined.contains("UI-105"),
         "{defined:?}"
     );
     let mut files: Vec<PathBuf> = Vec::new();

@@ -4889,9 +4889,9 @@ pub fn planning_usage_by_model(calls: &[PlanningCall]) -> BTreeMap<String, Token
 /// The harness a fresh project starts with.
 pub const STARTER_HARNESS: &str = "claude";
 /// The stronger (planning) model a fresh project starts with.
-pub const STARTER_PLANNING_MODEL: &str = "claude-sonnet-5-5";
+pub const STARTER_PLANNING_MODEL: &str = "claude-sonnet";
 /// The faster (execution) model a fresh project starts with.
-pub const STARTER_EXECUTION_MODEL: &str = "claude-haiku-5-5";
+pub const STARTER_EXECUTION_MODEL: &str = "claude-haiku";
 
 /// The configuration a fresh project starts with: Claude Code, the stronger model for planning and
 /// the faster one for execution. The desktop app and the CLI both start from this.

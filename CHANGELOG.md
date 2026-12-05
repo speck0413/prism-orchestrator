@@ -16,6 +16,17 @@ Changes since rc.5.
   the rc.5 flags. A `claude_tools` list you changed still wins. `prism doctor --claude-call` makes one
   cheap call with the exact flags and prints the context tokens (warns above 7k owned, 12k default).
 
+### Models and the UI guide
+- A fresh project starts on `claude-sonnet` (planning) and `claude-haiku` (building) instead of fixed
+  versions, so a new Claude release is used without a PRISM release. An exact Claude id
+  (`claude-opus-5-5`) is accepted whenever its family is available; Claude Code rejects a wrong one at
+  no cost. `claude-fable` is passed to Claude Code as `fable`.
+- The UI guide for built apps follows the owner's house style: running is yellow (amber in dark
+  themes), "needs you" is red like failures because both need the person (told apart by icon, word
+  and badge), content spans the window with only long reading text wrapped at about 720 px, and new rules
+  UI-100 to UI-105 cover density, collapsing lists, needs-you first, a "..." menu on every item, Enter
+  to send with queued typing, and advanced choices hidden. PRISM's own window uses the same yellow.
+
 ### Fixed
 - Claude Code rejected PRISM's short model names (`claude-haiku`, `claude-sonnet`, `claude-opus`) with
   "issue with the selected model", so a promotion to `claude-sonnet` failed on the first call. PRISM now

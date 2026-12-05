@@ -39,7 +39,7 @@ summary { line-height: var(--prism-target); cursor: pointer; }
   font: var(--prism-type-button); white-space: nowrap; cursor: pointer; text-decoration: none;
   transition: background var(--prism-motion-fast) var(--prism-easing);
 }
-.p-btn[aria-pressed='true'] { background: var(--prism-action-selected); border-color: var(--prism-status-running-border); }
+.p-btn[aria-pressed='true'] { background: var(--prism-action-selected); border-color: var(--prism-accent-fg); }
 .p-btn:disabled, .p-btn[aria-disabled='true'] { color: var(--prism-text-disabled); cursor: default; background: var(--prism-surface-paper); }
 .p-btn-primary { min-height: var(--prism-control-primary); border-color: var(--prism-primary); background: var(--prism-primary); color: var(--prism-primary-contrast); }
 .p-btn-primary:disabled { background: var(--prism-surface-sunken); border-color: var(--prism-border-hairline); }

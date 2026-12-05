@@ -7466,8 +7466,8 @@ mod phase3_tests {
     fn a_fresh_project_defaults_to_claude_with_the_stronger_and_faster_models() {
         let cfg = default_prism_config();
         assert_eq!(cfg.harness.active, "claude");
-        assert_eq!(cfg.planning.default_model, "claude-sonnet-5-5");
-        assert_eq!(cfg.planning.default_execution_model, "claude-haiku-5-5");
+        assert_eq!(cfg.planning.default_model, "claude-sonnet");
+        assert_eq!(cfg.planning.default_execution_model, "claude-haiku");
         // The browser preview mirrors these in one TypeScript file; keep it in step.
         let ts = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src/api/starterDefaults.ts"),

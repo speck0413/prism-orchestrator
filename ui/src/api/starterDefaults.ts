@@ -4,5 +4,5 @@
  * as the wizard's fallback. A Rust test keeps the two in step.
  */
 export const STARTER_HARNESS = 'claude';
-export const STARTER_PLANNING_MODEL = 'claude-sonnet-5-5';
-export const STARTER_EXECUTION_MODEL = 'claude-haiku-5-5';
+export const STARTER_PLANNING_MODEL = 'claude-sonnet';
+export const STARTER_EXECUTION_MODEL = 'claude-haiku';

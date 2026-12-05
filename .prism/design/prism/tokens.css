@@ -32,10 +32,10 @@
   --prism-accent-soft: #E4ECFC;
   --prism-action-selected: #DCE6FB;
   /* Status: fg text and icon, bg tinted fill, border, solid bar or strong button, on-solid text on solid */
-  --prism-status-needs-you-fg: #8A4B00;
-  --prism-status-needs-you-bg: #FFF1D6;
-  --prism-status-needs-you-border: #E9B44C;
-  --prism-status-needs-you-solid: #B45309;
+  --prism-status-needs-you-fg: #B3261E;
+  --prism-status-needs-you-bg: #FDE7E4;
+  --prism-status-needs-you-border: #F0A8A0;
+  --prism-status-needs-you-solid: #B3261E;
   --prism-status-needs-you-on-solid: #FFFFFF;
   --prism-status-waiting-fg: #4A5362;
   --prism-status-waiting-bg: #ECEEF2;
@@ -57,11 +57,11 @@
   --prism-status-error-border: #F0A8A0;
   --prism-status-error-solid: #B3261E;
   --prism-status-error-on-solid: #FFFFFF;
-  --prism-status-running-fg: #1D49B3;
-  --prism-status-running-bg: #E4ECFC;
-  --prism-status-running-border: #A9C0F3;
-  --prism-status-running-solid: #2458D3;
-  --prism-status-running-on-solid: #FFFFFF;
+  --prism-status-running-fg: #6B5300;
+  --prism-status-running-bg: #FFF6C2;
+  --prism-status-running-border: #E2C440;
+  --prism-status-running-solid: #A88400;
+  --prism-status-running-on-solid: #1F1A00;
   /* Scrim and elevation */
   --prism-scrim: rgba(20, 24, 33, 0.42);
   --prism-elevation-1: 0 1px 2px rgba(20, 24, 33, 0.08);
@@ -163,11 +163,11 @@
     --prism-accent-soft: #1B2747;
     --prism-action-selected: #26365C;
     /* Status: fg text and icon, bg tinted fill, border, solid bar or strong button, on-solid text on solid */
-    --prism-status-needs-you-fg: #FFC66B;
-    --prism-status-needs-you-bg: #3A2A0C;
-    --prism-status-needs-you-border: #7A5718;
-    --prism-status-needs-you-solid: #F2A93B;
-    --prism-status-needs-you-on-solid: #1B1300;
+    --prism-status-needs-you-fg: #FF9A8D;
+    --prism-status-needs-you-bg: #3B1714;
+    --prism-status-needs-you-border: #8A3129;
+    --prism-status-needs-you-solid: #E5594B;
+    --prism-status-needs-you-on-solid: #1F0503;
     --prism-status-waiting-fg: #B4BCC9;
     --prism-status-waiting-bg: #262A32;
     --prism-status-waiting-border: #434A57;
@@ -188,11 +188,11 @@
     --prism-status-error-border: #8A3129;
     --prism-status-error-solid: #E5594B;
     --prism-status-error-on-solid: #1F0503;
-    --prism-status-running-fg: #8FB0FF;
-    --prism-status-running-bg: #1B2747;
-    --prism-status-running-border: #34509A;
-    --prism-status-running-solid: #3564DB;
-    --prism-status-running-on-solid: #FFFFFF;
+    --prism-status-running-fg: #F2D54A;
+    --prism-status-running-bg: #2E290A;
+    --prism-status-running-border: #6E6018;
+    --prism-status-running-solid: #E3C11C;
+    --prism-status-running-on-solid: #1A1600;
     /* Scrim and elevation */
     --prism-scrim: rgba(0, 0, 0, 0.6);
     --prism-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -224,11 +224,11 @@
   --prism-accent-soft: #1B2747;
   --prism-action-selected: #26365C;
   /* Status: fg text and icon, bg tinted fill, border, solid bar or strong button, on-solid text on solid */
-  --prism-status-needs-you-fg: #FFC66B;
-  --prism-status-needs-you-bg: #3A2A0C;
-  --prism-status-needs-you-border: #7A5718;
-  --prism-status-needs-you-solid: #F2A93B;
-  --prism-status-needs-you-on-solid: #1B1300;
+  --prism-status-needs-you-fg: #FF9A8D;
+  --prism-status-needs-you-bg: #3B1714;
+  --prism-status-needs-you-border: #8A3129;
+  --prism-status-needs-you-solid: #E5594B;
+  --prism-status-needs-you-on-solid: #1F0503;
   --prism-status-waiting-fg: #B4BCC9;
   --prism-status-waiting-bg: #262A32;
   --prism-status-waiting-border: #434A57;
@@ -249,11 +249,11 @@
   --prism-status-error-border: #8A3129;
   --prism-status-error-solid: #E5594B;
   --prism-status-error-on-solid: #1F0503;
-  --prism-status-running-fg: #8FB0FF;
-  --prism-status-running-bg: #1B2747;
-  --prism-status-running-border: #34509A;
-  --prism-status-running-solid: #3564DB;
-  --prism-status-running-on-solid: #FFFFFF;
+  --prism-status-running-fg: #F2D54A;
+  --prism-status-running-bg: #2E290A;
+  --prism-status-running-border: #6E6018;
+  --prism-status-running-solid: #E3C11C;
+  --prism-status-running-on-solid: #1A1600;
   /* Scrim and elevation */
   --prism-scrim: rgba(0, 0, 0, 0.6);
   --prism-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.4);

@@ -45,11 +45,11 @@ test.describe('First run: empty folder, damaged project, wizard size', () => {
     await page.getByTestId('empty-workspace-new-project-btn').click();
     await page.getByTestId('wizard-project-name').fill('Recipe Box');
     await toSetup(page);
-    await expect(page.getByTestId('wizard-setup-sentence')).toContainText('Sonnet 5.5 plans and reviews, Haiku 5.5 writes the code, using Claude Code');
+    await expect(page.getByTestId('wizard-setup-sentence')).toContainText('Sonnet plans and reviews, Haiku writes the code, using Claude Code');
     await openSection(page, 'wizard-who-toggle');
-    await expect(page.getByTestId('wizard-planning-model-select')).toHaveAttribute('data-model', 'claude-sonnet-5-5');
-    await expect(page.getByTestId('wizard-planning-model-select')).toContainText('Sonnet 5.5 · via Claude Code');
-    await expect(page.getByTestId('wizard-execution-model-select')).toHaveAttribute('data-model', 'claude-haiku-5-5');
+    await expect(page.getByTestId('wizard-planning-model-select')).toHaveAttribute('data-model', 'claude-sonnet');
+    await expect(page.getByTestId('wizard-planning-model-select')).toContainText(/Sonnet( [\d.]+)? · via Claude Code/);
+    await expect(page.getByTestId('wizard-execution-model-select')).toHaveAttribute('data-model', 'claude-haiku');
     await openSection(page, 'wizard-advanced-toggle');
     await expect(page.getByTestId('wizard-harness-select')).toContainText('Claude Code');
   });

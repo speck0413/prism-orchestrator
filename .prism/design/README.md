@@ -8,7 +8,7 @@ writes prompts; a file you edit is never overwritten.
 
 | File | What it is |
 |---|---|
-| `ui-guide.md` | The guide: rules `UI-01` to `UI-99`, a quick card for builders and a review section for reviewers. Prompts cite it by rule id |
+| `ui-guide.md` | The guide: rules `UI-01` to `UI-105`, a quick card for builders and a review section for reviewers. Prompts cite it by rule id |
 | `ui-guide-markdown.md` | Rules for any markdown editing or rendering, mermaid diagrams included (`UI-98`) |
 | `tokens.css`, `tokens.ts` | Every colour, size, radius and type style as `--prism-*` variables (light, dark, system) and the same values for TypeScript |
 | `base.css` | Element defaults, the shell and the shared component classes |

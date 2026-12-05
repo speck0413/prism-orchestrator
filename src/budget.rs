@@ -195,8 +195,8 @@ struct SeedModels {
 impl Default for SeedModels {
     fn default() -> Self {
         Self {
-            implement: "claude-haiku-5-5".to_string(),
-            review: "claude-sonnet-5-5".to_string(),
+            implement: "claude-haiku".to_string(),
+            review: "claude-sonnet".to_string(),
         }
     }
 }

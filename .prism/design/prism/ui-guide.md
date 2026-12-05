@@ -45,6 +45,8 @@ Before writing UI, hold these. Each links to the full rule.
 11. No internal ids, file paths, error codes or developer words in the default UI. (UI-83)
 12. Both themes. Never assume a light or dark background. (UI-94, UI-96)
 13. Every control a test presses has a `data-testid` or `data-cmd`. (UI-99)
+14. Dense; long lists collapse; items that need the person sort first; every item has a "..." menu. (UI-100 to UI-103)
+15. In a message box Enter sends and Shift+Enter adds a line; typing while work runs is queued. (UI-104)
 
 ---
 
@@ -101,7 +103,7 @@ React + MUI: create the theme with `createTheme(muiThemeOptions(mode) as ThemeOp
 
 - **UI-21** (must, review) Three widths and no others: **phone** below 600 px, **medium** 600 to 1023, **wide** 1024 and up. In CSS: `@media (max-width: 599px)` and `@media (max-width: 1023px)`. Touch sizing also applies to `(pointer: coarse)` at any width; the tokens do this for you.
 - **UI-22** (must, test) Shell rows on a wide window, top to bottom: **app bar** 40 (app mark, title, tabs or sections, search, theme) · **command row** 44 (workspace only) · **status header** 56 (only while UI-47 applies) · **body** (side panel 240 · main · detail panel 340) · **status bar** 24 (optional, facts only: position, zoom, saved time). Markup: `p-app` > `p-appbar`, `p-ribbon`, `p-status-header`, `p-body` (`p-side`, `p-main`, `p-detail`), `p-statusbar`, `p-bottombar`. See `shell-demo.html`.
-- **UI-23** (must, review) **Simple tool.** App bar with the title and the sections as tabs; the main area holds one task as a single column no wider than 720 px, its primary button at the end of the form. No command row, no palette, no side panels. Phone: sections move to the bottom bar (UI-31); the primary button is full width.
+- **UI-23** (must, review) **Simple tool.** App bar with the title and the sections as tabs; the main area spans the window and holds one task as a single left-aligned column, its primary button at the end of the form. No command row, no palette, no side panels. Phone: sections move to the bottom bar (UI-31); the primary button is full width.
 - **UI-24** (must, review) **Workspace.** App bar tabs name command groups ("Home", "Insert", "View"); the command row shows the selected tab's commands as icon + label buttons in named groups (`role="toolbar"`, one `role="group"` with `aria-label` per group, Left/Right move between commands, Tab leaves the row). A contextual tab appears while something is selected and never steals the current tab. Commands that do not fit go behind a "More commands" button at the end of the row. At medium width low-priority commands become icon-only with a tooltip.
 - **UI-25** (must, review) **Command registry.** Every command is one entry in one list, and the ribbon, the palette, keyboard shortcuts, context menus, the phone bottom bar and the "More" sheet are all drawn from it. A feature adds its commands from its own folder; it never edits the shell. Minimum shape:
 
@@ -125,7 +127,7 @@ React + MUI: create the theme with `createTheme(muiThemeOptions(mode) as ThemeOp
 - **UI-26** (must, review) **Command palette** (workspace shell): Ctrl+K (Cmd+K on a Mac) and the search box in the app bar open it; it lists every command from the registry grouped by tab, with shortcuts, filtered as the person types; Enter runs, Esc closes. On a phone the "More" sheet is the palette (UI-32).
 - **UI-27** (must, review) **Data.** App bar with the collections as sections; a filter row (search, at most three filters, one "Add ..." primary button); then the collection as a table (UI-52), a card list or a board; selecting a record opens the detail panel. A board is columns of cards (`p-board`), each column with a heading and a count, cards per UI-46; moving a card always has a menu path ("Move to ..."), not only drag (UI-34).
 - **UI-28** (must, review) **Panels.** The side panel (navigation, outline, thumbnails) is 240 px, the detail panel 340 px. The detail panel shows only while something is selected and closes with Esc and a close button. At medium width the side panel hides behind a button and the detail panel overlays the main area instead of squeezing it. Phone: UI-38.
-- **UI-29** (must, test) Only the main area and the panels scroll; bars stay in place. The page never scrolls sideways at any width from 320 px up (a table, board or canvas scrolls inside its own box). Reading text and forms are at most 720 px wide.
+- **UI-29** (must, test) Only the main area and the panels scroll; bars stay in place. The page never scrolls sideways at any width from 320 px up (a table, board or canvas scrolls inside its own box). Content spans the window, like VS Code: no fixed-width centred column. Only long paragraphs of reading text wrap at about 720 px (`max-inline-size: 72ch`).
 
 React + MUI: the shell is your own layout components over the registry; do not use MUI `AppBar` colours (it paints primary). `useMediaQuery(theme.breakpoints.down('sm'))` is the phone test (`sm` = 600, `md` = 1024 in the theme).
 
@@ -186,7 +188,7 @@ React + MUI: `Button` (`variant="contained"` only for the one primary), `TextFie
   | `error` | Failed, not usable | "Failed", "Not found", "Offline" |
   | `running` | Work in motion | "Exporting", "Syncing", "Cutting" |
 
-- **UI-61** (must, review) A status is always an icon and a word; the colour reinforces it. One icon per status, the same everywhere.
+- **UI-61** (must, review) A status is always an icon and a word; the colour reinforces it. `needsYou` and `error` share the red, because both need the person; the icon, the word and the solid badge naming the reason (UI-102) tell them apart. One icon per status, the same everywhere.
 - **UI-62** (must, review) Use the five roles as named: `fg` for status text and icons on any surface; `bg` + `border` for a tinted chip or box; `solid` + `on-solid` for a bar, a left edge or a strong button. Set `data-status="<name>"` on a `p-chip`, `p-card`, `p-status` or `p-progress` and the class picks the roles.
 - **UI-63** (must, review) Status colours are for status only: never for decoration, categories, branding or charts (UI-16). At most one `needsYou` thing competes for attention per screen; several are counted ("3 need you").
 
@@ -240,6 +242,15 @@ React + MUI: `Button` (`variant="contained"` only for the one primary), `TextFie
 - **UI-98** (must, review) Any place the app edits or shows markdown (notes, descriptions, help, documents), mermaid diagrams included, follows `ui-guide-markdown.md`, the file next to this guide. Do not invent a second editor or renderer.
 - **UI-99** (must, review) Test hooks: each feature's root has `data-testid="feature-<id>"`, each section link `data-testid="nav-<id>"`, each command control `data-cmd="<command id>"` wherever it is drawn (ribbon, bottom bar, More sheet, palette), and any other control a test presses has a `data-testid` in kebab-case that says what it is. Tests never select by visible text that may be reworded, or by a CSS class.
 
+## 13. Density, lists and input
+
+- **UI-100** (must, review) Dense by default in the workspace and data shells: `dense` text (13), rows 24 to 32 px, controls 28 px with a mouse, and no large heading over every view. Touch sizes still follow UI-33.
+- **UI-101** (must, review) Anything that can grow collapses: lists of runs, steps, history, details. Finished items start closed; active, failed and queued items start open. The header shows the count and the state.
+- **UI-102** (must, review) Things that need the person sort first, then failed, running, waiting and done; newest first within each. A `needsYou` item has a solid badge that names the reason ("Approve", "Sign in", "Answer a question").
+- **UI-103** (must, review) Every item in a list, board or table has a context menu: right-click, and a visible "..." button (UI-34). Its commands come from the registry (UI-25).
+- **UI-104** (must, test) In a chat or message box, Enter sends; Shift+Enter and Ctrl+J add a line. Typing stays possible while work runs: the message is queued and marked "Queued", and it never interrupts. Esc never stops work; stopping is its own confirmed action (UI-56).
+- **UI-105** (must, review) Advanced choices (which model, raw settings, limits) are hidden behind one "Show advanced choices" setting. By default the app shows the choice it made in plain words ("Auto").
+
 ---
 
 ## Review
@@ -260,6 +271,7 @@ with taps only.
 5. Keyboard and names: reach and operate everything with Tab, Enter, Esc and arrows; the focus ring is visible (UI-70 to UI-75).
 6. Both themes look right; no element assumes a background (UI-96, UI-97).
 7. Markdown surfaces follow the markdown guide (UI-98).
+8. Density, collapsing, sort order, item menus, Enter to send, advanced choices hidden (UI-100 to UI-105).
 
 **How to report.** One finding per defect, starting with the rule id, then where, what you saw and
 the one fix:

@@ -97,12 +97,12 @@ export const PRISM_TOKENS: Record<ResolvedThemeMode, PrismTokens> = {
     primary: { main: ACCENT.light.main, hover: ACCENT.light.hover, contrastText: ACCENT.light.contrast },
     accent: { fg: ACCENT.light.fg, soft: ACCENT.light.soft },
     status: {
-      needsYou: { fg: '#8A4B00', bg: '#FFF1D6', border: '#E9B44C', solid: '#B45309', onSolid: '#FFFFFF' },
+      needsYou: { fg: '#B3261E', bg: '#FDE7E4', border: '#F0A8A0', solid: '#B3261E', onSolid: '#FFFFFF' },
       waiting: { fg: '#4A5362', bg: '#ECEEF2', border: '#C5CAD3', solid: '#586172', onSolid: '#FFFFFF' },
       usage: { fg: '#6B35C2', bg: '#F1E9FD', border: '#C9B1F2', solid: '#6B35C2', onSolid: '#FFFFFF' },
       ok: { fg: '#17693F', bg: '#E1F4E9', border: '#9AD3B3', solid: '#1A7F4B', onSolid: '#FFFFFF' },
       error: { fg: '#B3261E', bg: '#FDE7E4', border: '#F0A8A0', solid: '#B3261E', onSolid: '#FFFFFF' },
-      running: { fg: '#1D49B3', bg: '#E4ECFC', border: '#A9C0F3', solid: '#2458D3', onSolid: '#FFFFFF' },
+      running: { fg: '#6B5300', bg: '#FFF6C2', border: '#E2C440', solid: '#A88400', onSolid: '#1F1A00' },
     },
     scrim: 'rgba(20, 24, 33, 0.42)',
     elevation: {
@@ -121,12 +121,12 @@ export const PRISM_TOKENS: Record<ResolvedThemeMode, PrismTokens> = {
     primary: { main: ACCENT.dark.main, hover: ACCENT.dark.hover, contrastText: ACCENT.dark.contrast },
     accent: { fg: ACCENT.dark.fg, soft: ACCENT.dark.soft },
     status: {
-      needsYou: { fg: '#FFC66B', bg: '#3A2A0C', border: '#7A5718', solid: '#F2A93B', onSolid: '#1B1300' },
+      needsYou: { fg: '#FF9A8D', bg: '#3B1714', border: '#8A3129', solid: '#E5594B', onSolid: '#1F0503' },
       waiting: { fg: '#B4BCC9', bg: '#262A32', border: '#434A57', solid: '#8791A1', onSolid: '#14161A' },
       usage: { fg: '#C9AEFF', bg: '#2B2142', border: '#5B4691', solid: '#A583F5', onSolid: '#160B33' },
       ok: { fg: '#6FD9A4', bg: '#12301F', border: '#256B45', solid: '#3BB67A', onSolid: '#05210F' },
       error: { fg: '#FF9A8D', bg: '#3B1714', border: '#8A3129', solid: '#E5594B', onSolid: '#1F0503' },
-      running: { fg: '#8FB0FF', bg: '#1B2747', border: '#34509A', solid: '#3564DB', onSolid: '#FFFFFF' },
+      running: { fg: '#F2D54A', bg: '#2E290A', border: '#6E6018', solid: '#E3C11C', onSolid: '#1A1600' },
     },
     scrim: 'rgba(0, 0, 0, 0.6)',
     elevation: {
@@ -347,7 +347,7 @@ export function muiThemeOptions(mode: ResolvedThemeMode): Record<string, unknown
       success: { main: t.status.ok.solid, contrastText: t.status.ok.onSolid },
       warning: { main: t.status.needsYou.solid, contrastText: t.status.needsYou.onSolid },
       error: { main: t.status.error.solid, contrastText: t.status.error.onSolid },
-      info: { main: t.status.running.solid, contrastText: t.status.running.onSolid },
+      info: { main: t.primary.main, contrastText: t.primary.contrastText },
     },
     typography: {
       fontFamily: family,
